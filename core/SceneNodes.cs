@@ -1,4 +1,5 @@
 using System.Numerics;
+using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Lua;
 using Raylib_cs;
@@ -197,6 +198,7 @@ public sealed class PlayersNode : Node
 public sealed class PlayerNode : Node
 {
     private OctreeChunkStreamer? _streamer;
+    private EntityManager? _entityManager;
     private PlayerScriptHost? _scriptHost;
     private PlayerScriptContext? _scriptContext;
     private float _stepSmoothOffset;
@@ -320,9 +322,14 @@ public sealed class PlayerNode : Node
         SyncCameraChild();
     }
 
+    public void BindEntityManager(EntityManager? entityManager)
+    {
+        _entityManager = entityManager;
+    }
+
     public bool MoveAndSlide(float dt, float stepHeight)
     {
-        if (_streamer is null)
+        if (_streamer is null && _entityManager is null)
         {
             Position += Velocity * dt;
             return false;
@@ -336,7 +343,8 @@ public sealed class PlayerNode : Node
             Height,
             stepHeight,
             IsGrounded,
-            dt);
+            dt,
+            _entityManager);
 
         Position = result.Position;
         Velocity = result.Velocity;

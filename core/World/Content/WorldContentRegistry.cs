@@ -197,14 +197,33 @@ public sealed class PrefabVoxelEntry
     public string? Cover { get; init; }
 }
 
+public sealed class PrefabBoundsSpec
+{
+    public float[]? Size { get; init; }
+    public float[]? Offset { get; init; }
+}
+
+public sealed class PrefabVisualSpec
+{
+    public string Shape { get; init; } = "box";
+    public int[]? Color { get; init; }
+    public bool Emissive { get; init; }
+    public bool WireframeBorder { get; init; } = true;
+}
+
 public sealed class PrefabDefinition
 {
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public string Kind { get; init; } = "octree_stamp";
+    public bool Solid { get; init; } = true;
+    public List<string> Tags { get; init; } = [];
+    public PrefabBoundsSpec? Bounds { get; init; }
+    public PrefabVisualSpec? Visual { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
 
+    public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase);
     public CompiledScriptBinding? CompiledScript { get; internal set; }
 }
 

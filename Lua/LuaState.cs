@@ -725,6 +725,22 @@ public class LuaState : IDisposable
         tbl.Set(parts[^1], value);
     }
 
+    /// <summary>Creates a fresh MoonSharp Lua table owned by this LuaState's underlying Script VM.</summary>
+    public Table CreateTable()
+    {
+        var S = ScriptOrThrow();
+        return new Table(S);
+    }
+
+    /// <summary>Invokes a Lua DynValue function safely with arbitrary arguments.</summary>
+    public DynValue CallCallback(DynValue fn, params object?[] args)
+    {
+        if (fn is null || fn.Type != DataType.Function)
+            return DynValue.Nil;
+        var S = ScriptOrThrow();
+        return S.Call(fn, args);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

@@ -5,9 +5,12 @@ using System.Numerics;
 using Raylib_cs;
 using LunarRay.Lua;
 using LunarRay.Core;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
+using LunarRay.Core.World;
+using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using LunarRay.Assets;
-using LunarRay.Core.World;
 
 namespace LunarRay;
 
@@ -144,12 +147,6 @@ internal static class Program
         }
         Container.Register(player);
 
-        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
-        if (bootConfig.LoadedFromInitLua)
-            bootConfig.InvokeOnWorldReady();
-        else
-            RunStartupLuaScript(lua);
-
         var initialEye = player.GetVisualEyePosition();
         Camera3D camera = new()
         {
@@ -160,6 +157,21 @@ internal static class Program
             Projection = CameraProjection.Perspective
         };
         sceneTree.PlayerManager.SetRenderCameraProvider(() => camera);
+
+        var contentRegistry = streamerNode?.ContentRegistry ?? new WorldContentRegistry();
+        var accessManager = new AccessManager();
+        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua);
+        player.BindEntityManager(entityManager);
+        entityManager.BindLua(lua, streamerNode, () => camera);
+        accessManager.BindLua(lua, entityManager);
+        Container.Register(accessManager);
+        Container.Register(entityManager);
+
+        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
+        if (bootConfig.LoadedFromInitLua)
+            bootConfig.InvokeOnWorldReady();
+        else
+            RunStartupLuaScript(lua);
 
         var playerInput = new PlayerInputSnapshot();
         IDisposable? altCursorClaim = null;
@@ -258,9 +270,10 @@ internal static class Program
             camera.Position = eyePos;
             camera.Target = eyePos + player.GetLookDirection();
 
-            // --- Drain Lua main-thread queue, tick scene & evaluate observed conditions ---
+            // --- Drain Lua main-thread queue, tick scene, entities & evaluate observed conditions ---
             LuaMainThread.RunQueued();
             root.Update(dt);
+            entityManager.Tick(dt);
             conditionHost.Advance(dt * 1000.0);
 
             // --- Sauerbraten / Cube 2 octree editing ---
@@ -425,6 +438,8 @@ internal static class Program
         TaskManager.Stop();
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
+        entityManager.ClearAll();
+        accessManager.ClearPolicy();
         screenOverlay.ClearAll();
         conditionHost.Dispose();
         KeyBindingManager.ClearAll();
