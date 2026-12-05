@@ -194,6 +194,22 @@ public sealed class EntityLuaHandle
         return DynValue.NewTuple(DynValue.NewNumber(a.X), DynValue.NewNumber(a.Y), DynValue.NewNumber(a.Z));
     }
 
+    /// <summary>
+    /// Computes the world-space bottom-center of a voxel grid cell using the same parent-grid transform
+    /// as <c>Entities.AttachToGrid</c>, so mounted device previews align exactly with attachment placement.
+    /// </summary>
+    public DynValue GetCellBaseWorldPosition(int x, int y, int z)
+    {
+        if (_entity.VoxelGrid is null)
+            return DynValue.Nil;
+        var localBase = _entity.VoxelGrid.CellToEntityLocalBaseCenter(new VoxelGridCell(x, y, z));
+        var worldPos = _entity.TransformLocalPoint(localBase);
+        return DynValue.NewTuple(
+            DynValue.NewNumber(worldPos.X),
+            DynValue.NewNumber(worldPos.Y),
+            DynValue.NewNumber(worldPos.Z));
+    }
+
     public string? GetParentGridId()
         => _entity.ParentGrid is not null && _entity.ParentGrid.IsAlive ? _entity.ParentGrid.EntityId : null;
 

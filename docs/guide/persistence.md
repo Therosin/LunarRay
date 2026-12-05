@@ -101,5 +101,6 @@ end
 | `Save.GetDataDir()` | — | Resolved writable `data/` path |
 | `Save.GetWorldId()` | — | Active world ID |
 | `Save.HasInitialData()` | — | Whether `Assets/InitialData/` contains packaged files |
+| `Save.OnWorldLoaded(fn(worldId, isNewGame))` | — | Subscribe to world load / `NewGame` events (returns `unsubscribe`) |
 
 Next: [engine.toml reference](/reference/engine-toml#storage) · [Console & commands](/guide/console).

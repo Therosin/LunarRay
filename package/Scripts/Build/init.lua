@@ -54,6 +54,19 @@ local DEFAULT_STATS = {
     build_speed = 100,
 }
 
+local function ensureActorDefaults(actorId, defaultStats, defaultHotbar)
+    Stats.EnsureDefaults(actorId, defaultStats or DEFAULT_STATS)
+    Hotbar.EnsureDefaults(actorId, defaultHotbar or DEFAULT_HOTBAR)
+
+    -- Give starter example gear into persisted inventory once if player has no gear yet
+    if Inventory.Count(actorId, "suit_lunar") == 0 and not Inventory.GetEquipped(actorId, "armor") then
+        Inventory.Add(actorId, "suit_lunar", 1)
+    end
+    if Inventory.Count(actorId, "tool_plasma_wrench") == 0 and not Inventory.GetEquipped(actorId, "mainhand") then
+        Inventory.Add(actorId, "tool_plasma_wrench", 1)
+    end
+end
+
 function Build.Init(opts)
     if Build._initialized then
         return Build
@@ -62,6 +75,8 @@ function Build.Init(opts)
 
     opts = opts or {}
     local actorId = opts.actorId or "player:Player01"
+    local defaultStats = opts.defaultStats or DEFAULT_STATS
+    local defaultHotbar = opts.defaultHotbar or DEFAULT_HOTBAR
     GridBuilder._actorId = actorId
     if opts.reach then GridBuilder._reach = tonumber(opts.reach) or 12.0 end
     if opts.creativeMode ~= nil then GridBuilder.SetCreativeMode(opts.creativeMode == true) end
@@ -70,15 +85,16 @@ function Build.Init(opts)
         Catalog.RegisterDefaultPack()
     end
 
-    Stats.EnsureDefaults(actorId, opts.defaultStats or DEFAULT_STATS)
-    Hotbar.EnsureDefaults(actorId, opts.defaultHotbar or DEFAULT_HOTBAR)
+    ensureActorDefaults(actorId, defaultStats, defaultHotbar)
 
-    -- Give starter example gear into persisted inventory once if player has no gear yet
-    if Inventory.Count(actorId, "suit_lunar") == 0 and not Inventory.GetEquipped(actorId, "armor") then
-        Inventory.Add(actorId, "suit_lunar", 1)
-    end
-    if Inventory.Count(actorId, "tool_plasma_wrench") == 0 and not Inventory.GetEquipped(actorId, "mainhand") then
-        Inventory.Add(actorId, "tool_plasma_wrench", 1)
+    if Save and Save.OnWorldLoaded then
+        table.insert(Build._unsubs, Save.OnWorldLoaded(function(_worldId, _isNewGame)
+            ensureActorDefaults(actorId, defaultStats, defaultHotbar)
+            HotbarUI.Refresh()
+            if BuildCatalogUI.IsOpen() then
+                BuildCatalogUI.Refresh()
+            end
+        end))
     end
 
     if opts.showHotbar ~= false then
@@ -129,7 +145,14 @@ function Build.Init(opts)
         end))
 
         table.insert(Build._unsubs, Input.RegisterPressAction("toggle_inventory", function()
-            BuildCatalogUI.Toggle(actorId)
+            if BuildCatalogUI.IsOpen() then
+                BuildCatalogUI.Close()
+                return true
+            end
+            if Input and Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then
+                return false
+            end
+            BuildCatalogUI.Open(actorId)
             return true
         end, 50))
     end

@@ -333,4 +333,135 @@ public sealed class GridBuilderAndHotbarTests
             Assert.IsTrue(res.Tuple[3].Boolean, "catalog, give, and buildmode console commands should register cleanly.");
         }
     }
+
+    [TestMethod]
+    public void GridBuilder_MountedPreview_EnforceConnectivity_NewGameRestore_AndSuppressedInventoryToggle()
+    {
+        string dataDir = CreateTempDir("gridbuilder_regressions");
+        var (lua, entities, io, sandboxes, _, _, _) = CreateRuntime(dataDir);
+        using (lua)
+        using (io)
+        using (sandboxes)
+        {
+            var tokenRegistry = new TokenRegistry();
+            tokenRegistry.BindLua(lua);
+            var keyReg = new KeyBindingRegistry();
+            keyReg.BindLua(lua, tokenRegistry);
+
+            var res = lua.Global.DoString("""
+                local Build = require("Build")
+                local Catalog = require("Build.Catalog")
+                local GridBuilder = require("Build.GridBuilder")
+                local Hotbar = require("lib.Hotbar")
+                local Stats = require("lib.Stats")
+                local Inventory = require("lib.Inventory")
+
+                Build.Shutdown()
+                Build.Init()
+
+                local actor = "player:Player01"
+
+                -- 1. enforceConnectivity = false in catalog must propagate to SpawnBuildableGrid
+                Catalog.Register({
+                    id = "floating_block",
+                    name = "Floating Block",
+                    category = "Blocks",
+                    kind = "grid_block",
+                    brush = "stone",
+                    connectivity = false,
+                })
+                Hotbar.SetSlot(actor, 1, "floating_block")
+                Hotbar.Select(actor, 1)
+                GridBuilder.SetYaw(90)
+                local okFloat, floatId = GridBuilder.PrimaryAction(actor, {
+                    kind = "terrain", hitX = 4, hitY = 2, hitZ = 4, normalX = 0, normalY = 1, normalZ = 0,
+                })
+
+                -- 2. Mounted device preview on rotated grid uses device entry.size and combined yaw (parent + builder)
+                Catalog.Register({
+                    id = "tall_panel",
+                    name = "Tall Panel",
+                    category = "Devices",
+                    kind = "entity",
+                    prefabId = "lamp",
+                    size = { x = 0.4, y = 2.0, z = 0.8 },
+                })
+                Hotbar.SetSlot(actor, 2, "tall_panel")
+                Hotbar.Select(actor, 2)
+                GridBuilder.SetYaw(90) -- parent yaw is 90 => combined yaw must be 180
+
+                local gridEnt = Entities.Get(floatId)
+                local ax, ay, az = gridEnt:GetAnchorCell()
+                local bx, by, bz = gridEnt:GetCellBaseWorldPosition(ax, ay + 1, az)
+                local hitGrid = {
+                    kind = "entity",
+                    entity = gridEnt,
+                    hitX = bx, hitY = by, hitZ = bz,
+                    normalX = 0, normalY = 1, normalZ = 0,
+                    hitCellX = ax, hitCellY = ay, hitCellZ = az,
+                }
+                GridBuilder.UpdatePreview(actor, hitGrid)
+                local p1 = World.Preview.GetState()
+
+                GridBuilder.Rotate(90) -- builder yaw 180 => combined yaw 270
+                GridBuilder.UpdatePreview(actor, hitGrid)
+                local p2 = World.Preview.GetState()
+
+                -- 3. Save.NewGame() clears PlayerData and re-triggers Build defaults via Save.OnWorldLoaded
+                local okNew = Save.NewGame("fresh_world")
+                local slot1AfterNew = Hotbar.GetSlot(actor, 1)
+                local hpAfterNew = Stats.Get(actor, "hp")
+                local suitAfterNew = Inventory.Count(actor, "suit_lunar")
+
+                -- 4. Opening BuildCatalog acquires Input.Suppress; toggle_inventory still closes it
+                Build.BuildCatalogUI.Open(actor)
+                local openBefore = Build.BuildCatalogUI.IsOpen()
+                local suppressedWhileOpen = Input.Suppress.IsActive()
+
+                return okFloat, floatId, p1.sx, p1.sy, p1.sz, p1.yaw, p1.y, by + 1.0, p2.yaw,
+                       okNew, slot1AfterNew, hpAfterNew, suitAfterNew, openBefore, suppressedWhileOpen
+            """);
+
+            Assert.IsTrue(res.Tuple[0].Boolean);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(res.Tuple[1].String));
+            Assert.AreEqual(0.4, res.Tuple[2].Number, 1e-4, "Mounted device preview must use entry.size.x.");
+            Assert.AreEqual(2.0, res.Tuple[3].Number, 1e-4, "Mounted device preview must use entry.size.y.");
+            Assert.AreEqual(0.8, res.Tuple[4].Number, 1e-4, "Mounted device preview must use entry.size.z.");
+            Assert.AreEqual(180.0, res.Tuple[5].Number, 1e-4, "Mounted device preview yaw must combine parent yaw (90) + builder yaw (90).");
+            Assert.AreEqual(res.Tuple[7].Number, res.Tuple[6].Number, 1e-4, "Mounted device preview Y center must sit at baseY + entry.size.y * 0.5.");
+            Assert.AreEqual(270.0, res.Tuple[8].Number, 1e-4, "Pressing Q must rotate mounted device preview yaw live.");
+
+            Assert.IsTrue(res.Tuple[9].Boolean, "Save.NewGame should succeed.");
+            Assert.AreEqual("grid_stone", res.Tuple[10].String, "NewGame must restore default Build hotbar via Save.OnWorldLoaded.");
+            Assert.AreEqual(100.0, res.Tuple[11].Number, "NewGame must restore default Build stats via Save.OnWorldLoaded.");
+            Assert.AreEqual(1.0, res.Tuple[12].Number, "NewGame must restore starter gear via Save.OnWorldLoaded.");
+            Assert.IsTrue(res.Tuple[13].Boolean, "BuildCatalog should be open.");
+            Assert.IsTrue(res.Tuple[14].Boolean, "BuildCatalog should activate Input.Suppress.");
+
+            // Trigger toggle_inventory just as Program.cs does while suppressed & not typing
+            Assert.IsTrue(keyReg.TriggerActionPress("toggle_inventory"));
+            var closedAfterToggle = lua.Global.DoString("""
+                local Build = require("Build")
+                local isOpen = Build.BuildCatalogUI.IsOpen()
+                local stillSuppressed = Input.Suppress.IsActive()
+                -- Verify enforceConnectivity=false survived on a fresh grid without pruning
+                local Catalog = require("Build.Catalog")
+                local GridBuilder = require("Build.GridBuilder")
+                local Hotbar = require("lib.Hotbar")
+                Hotbar.SetSlot("player:Player01", 1, "floating_block")
+                Hotbar.Select("player:Player01", 1)
+                local _, fid = GridBuilder.PrimaryAction("player:Player01", {
+                    kind = "terrain", hitX = 4, hitY = 2, hitZ = 4, normalX = 0, normalY = 1, normalZ = 0,
+                })
+                Build.Shutdown()
+                return isOpen, stillSuppressed, fid
+            """);
+
+            Assert.IsFalse(closedAfterToggle.Tuple[0].Boolean, "toggle_inventory must close BuildCatalog while suppressed.");
+            Assert.IsFalse(closedAfterToggle.Tuple[1].Boolean, "Closing BuildCatalog must release Input.Suppress.");
+            string fid2 = closedAfterToggle.Tuple[2].String;
+            Assert.IsTrue(entities.TryGet(fid2, out var floatGrid) && floatGrid.VoxelGrid is not null);
+            Assert.IsFalse(floatGrid.VoxelGrid.EnforceConnectivity, "GridBuilder must forward enforceConnectivity=false to SpawnBuildableGrid.");
+        }
+    }
 }

@@ -172,6 +172,10 @@ public sealed class WorldPersistenceService
 
     public string DataDirectory { get; }
     public string WorldId { get; private set; }
+    public event Action<string, bool>? OnWorldLoaded;
+
+    private readonly List<(long Id, Closure Callback)> _luaWorldLoadedListeners = [];
+    private long _nextWorldLoadedListenerId;
     public string InitialDataPrefix => _initialDataPrefix;
     public string ActiveWorldDirectory => GetWorldDirectory(WorldId);
 
@@ -582,6 +586,9 @@ public sealed class WorldPersistenceService
     }
 
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)
+        => LoadWorldCore(worldId, out error, reloadChunks, isNewGame: false);
+
+    private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
         error = null;
         try
@@ -647,7 +654,8 @@ public sealed class WorldPersistenceService
                 }
             }
 
-            _logger.LogInfo($"Loaded world '{WorldId}' (entities={_entities?.Count ?? 0}, wires={_io?.WireCount ?? 0}, sandboxes={_sandboxes?.Count ?? 0}).");
+            _logger.LogInfo($"Loaded world '{WorldId}' (entities={_entities?.Count ?? 0}, wires={_io?.WireCount ?? 0}, sandboxes={_sandboxes?.Count ?? 0}, isNewGame={isNewGame}).");
+            NotifyWorldLoaded(WorldId, isNewGame);
             return true;
         }
         catch (Exception ex)
@@ -655,6 +663,26 @@ public sealed class WorldPersistenceService
             error = ex.Message;
             _logger.LogError($"LoadWorld('{WorldId}') failed: {ex.Message}");
             return false;
+        }
+    }
+
+    private void NotifyWorldLoaded(string worldId, bool isNewGame)
+    {
+        OnWorldLoaded?.Invoke(worldId, isNewGame);
+        if (_luaWorldLoadedListeners.Count == 0)
+            return;
+
+        var snapshot = _luaWorldLoadedListeners.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            try
+            {
+                snapshot[i].Callback.Call(DynValue.NewString(worldId), DynValue.NewBoolean(isNewGame));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Save.OnWorldLoaded listener error: {ex.Message}");
+            }
         }
     }
 
@@ -690,7 +718,7 @@ public sealed class WorldPersistenceService
             MaterializeInitialData(overwriteExisting: true, scopedWorldId: WorldId);
 
             // Reload world state (chunks + any InitialData entities/IO/sandboxes/GameKeys)
-            return LoadWorld(WorldId, out error, reloadChunks: true);
+            return LoadWorldCore(WorldId, out error, reloadChunks: true, isNewGame: true);
         }
         catch (Exception ex)
         {
@@ -740,6 +768,20 @@ public sealed class WorldPersistenceService
             for (int i = 0; i < list.Count; i++)
                 tbl[i + 1] = list[i];
             return DynValue.NewTable(tbl);
+        }));
+
+        lua.RegisterFunction("Save.OnWorldLoaded", new Func<DynValue, DynValue>(fn =>
+        {
+            if (fn.Type != DataType.Function || fn.Function is null)
+                throw new ScriptRuntimeException("Save.OnWorldLoaded requires a function callback.");
+
+            long id = ++_nextWorldLoadedListenerId;
+            _luaWorldLoadedListeners.Add((id, fn.Function));
+            return DynValue.NewCallback((_, _) =>
+            {
+                _luaWorldLoadedListeners.RemoveAll(e => e.Id == id);
+                return DynValue.True;
+            });
         }));
     }
 

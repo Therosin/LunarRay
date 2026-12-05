@@ -44,6 +44,7 @@ Save.GetDataDir() -> string
 Save.GetWorldId() -> string
 Save.HasInitialData() -> bool
 Save.ListWorlds() -> string[]
+Save.OnWorldLoaded(fn(worldId, isNewGame)) -> unsubscribe
 ```
 
 ## FS — writable `data/`

@@ -22,19 +22,27 @@ id: lamp
 name: Indicator Lamp
 kind: entity
 solid: true
-size: [0.8, 0.8, 0.8]
-color: [65, 65, 78, 255]
-tags: [device, light]
-access:
-  default: operate
+tags: [device, logic, output]
+bounds:
+  size: [0.7, 0.7, 0.7]
+  offset: [0.0, 0.35, 0.0]
+visual:
+  shape: box
+  color: [86, 92, 102, 255]
+  emissive: false
+  wireframe_border: true
 io:
   inputs:
     on:
       type: boolean
       mode: single
       default: false
+      anchor: [0.0, 0.35, 0.0]
 script:
   file: Devices/Prefabs/Lamp.lua
+  events:
+    on_spawn: on_spawn
+    on_input_changed: on_input_changed
 ```
 
 ### Flyweight scripts with per-instance state
@@ -45,59 +53,87 @@ one compiled script without leaking state between instances:
 
 ```lua
 -- package/Scripts/Devices/Prefabs/Lamp.lua
+local function applyLamp(ent, isOn)
+  if isOn then
+    ent:SetColor(255, 224, 118, 255)
+    ent:SetEmissive(true)
+  else
+    ent:SetColor(86, 92, 102, 255)
+    ent:SetEmissive(false)
+  end
+end
+
 function on_spawn(ctx)
-  ctx.state.lit = false
+  ctx.state.on = false
+  applyLamp(ctx.entity, false)
 end
 
 function on_input_changed(ctx)
-  if ctx.port ~= "on" then return end
-  local lit = ctx.value == true
-  ctx.state.lit = lit
-  if lit then
-    ctx.entity:SetColor(255, 224, 130, 255)
-    ctx.entity:SetEmissive(true)
-  else
-    ctx.entity:SetColor(65, 65, 78, 255)
-    ctx.entity:SetEmissive(false)
-  end
+  local isOn = ctx.value == true
+  ctx.state.on = isOn
+  applyLamp(ctx.entity, isOn)
 end
 ```
 
 Supported lifecycle callbacks: `on_spawn`, `on_update`, `on_interact`, `on_input_changed`,
-`on_message`, and `on_destroy`. See [Entities & Access API](/lua/entities).
+`on_message`, `on_save`, `on_load`, and `on_destroy`. Map them under `script.events` in your
+prefab YAML. See [Entities & Access API](/lua/entities).
 
 ## Multi-resolution voxel prefabs (AssetStudio)
 
 Instead of a simple box, an entity can be backed by its own **adaptive octree voxel model**
 authored in [AssetStudio](/tools/asset-studio).
 
-AssetStudio exports YAML containing a `palette`, optional `voxel_scale`, and one or more
-resolution layers (`×1`, `×2`, `×4`):
+AssetStudio exports YAML containing a base `gridsize`, a numeric `brushes` palette, and a
+`Layers` mapping where each layer declares its `name`, optional higher-resolution `gridsize`
+(`×1`, `×2`, `×4`), and `content` rows of colon-separated brush IDs:
 
 ```yaml
-id: lantern_post
-name: Lantern Post
-kind: entity
-solid: true
-voxel_scale: 0.5
-palette:
-  "1": stone
-  "2": wood
-  "3": glowstone
-layers:
-  - resolution: 1
-    voxels:
-      - [0, 0, 0, "1"]
-      - [0, 1, 0, "2"]
-      - [0, 2, 0, "3"]
+# package/Assets/Prefabs/lantern_post.yml (AssetStudio export)
+gridsize: [3, 3]
+
+brushes:
+  0: null
+  1: "stone"
+  2: "wood"
+  3: "stone+copper"
+
+Layers:
+  layer_0:
+    name: "Base"
+    gridsize: [3, 3]
+    content: |
+      00:01:00
+      01:01:01
+      00:01:00
+  layer_1:
+    name: "Post"
+    gridsize: [3, 3]
+    content: |
+      00:00:00
+      00:02:00
+      00:00:00
+  layer_2:
+    name: "Lantern (2x detail)"
+    gridsize: [6, 6]
+    content: |
+      00:00:00:00:00:00
+      00:00:03:03:00:00
+      00:03:03:03:03:00
+      00:03:03:03:03:00
+      00:00:03:03:00:00
+      00:00:00:00:00:00
 ```
 
-You can reference the YAML from a prefab (`model: Prefabs/lantern_post.yml`) or spawn raw
-AssetStudio YAML directly from Lua:
+You can reference the exported file from a `kind: entity` prefab (`model: Prefabs/lantern_post.yml`,
+optional `voxel_scale: 0.5`) or spawn raw AssetStudio YAML directly from Lua:
 
 ```lua
 local modelText = Assets.ReadAllText("Prefabs/lantern_post.yml")
-local ent = Entities.SpawnModelYaml(modelText, 12, 65, 12, { owner = "player:Player01" })
+local ent = Entities.SpawnModelYaml(modelText, 12, 65, 12, {
+  voxelScale = 0.5,
+  owner = "player:Player01",
+})
 ```
 
 Voxel entities render with the **same texture atlas and lighting shader** as terrain, so
@@ -111,38 +147,50 @@ or modular rigs — as **buildable voxel grids**:
 ```lua
 local grid = Entities.SpawnBuildableGrid("stone", 10, 65, 10, {
   owner = "player:Player01",
-  anchor = { 0, 0, 0 },
-  connectivity = true, -- prune cells disconnected from the anchor on the next tick
+  voxelScale = 1.0,
+  enforceConnectivity = true, -- prune cells disconnected from the anchor on the next tick
 })
 
-grid:PlaceVoxel(1, 0, 0, "wood")
-grid:PlaceVoxel(2, 0, 0, "stone+copper")
+-- SpawnBuildableGrid creates its own centered anchor cell automatically:
+local ax, ay, az = grid:GetAnchorCell()
+grid:PlaceVoxel(ax + 1, ay, az, "wood")
+grid:PlaceVoxel(ax + 2, ay, az, "stone+copper")
 ```
 
-- **Structural pruning:** When `connectivity` is enabled, removing a supporting voxel queues
-  a next-tick BFS check from the grid's anchor cell at integer base-cell resolution. Any
-  cells no longer reachable from the anchor are pruned cleanly (and entities attached to
-  those cells are detached or destroyed).
+- **Automatic anchor:** `SpawnBuildableGrid` places its root anchor cell at the bottom center
+  of the grid (`(rootSize / 2, 0, rootSize / 2)`). Query it at runtime with `grid:GetAnchorCell()`.
+- **Structural pruning:** When `enforceConnectivity` is enabled (the default), removing a
+  supporting voxel queues a next-tick BFS check from the grid's anchor cell at integer
+  base-cell resolution. Any cells no longer reachable from the anchor are pruned cleanly (and
+  entities attached to those cells are destroyed).
 - **Sub-entity attachment:** Mount devices onto a grid cell with
-  `Entities.AttachToGrid(child, grid, cx, cy, cz)`. Attached entities move and rotate with
-  their parent grid, and ancestor-cycle checks prevent circular attachments.
+  `Entities.AttachToGrid(child, grid, cx, cy, cz, { yaw = ... })`. Attached entities move and
+  rotate with their parent grid, and ancestor-cycle checks prevent circular attachments.
 
 ## Access control & custom policies
 
 Every entity carries an `Access` profile with an **owner**, an optional **access group**
-(for factions, squads, or NPC zones), per-actor grants, and a default permission level:
+(for factions, squads, or NPC zones), per-actor grants/revokes, and a default permission mask:
 
-| Permission | Typical use |
+| Flag | Typical use |
 |---|---|
-| `none` | No access |
+| `none` | No access (`0`) |
 | `inspect` | View wires, read diagnostics |
-| `operate` | Press buttons, flip switches, open doors |
-| `configure` | Wire/unwire ports, edit grid blocks |
-| `program` | Edit Programmable Block Lua source |
-| `admin` | Full control and ownership changes |
+| `operate` | Press buttons, flip switches, open doors (aliases: `use`, `interact`) |
+| `configure` | Wire/unwire ports, edit grid blocks (aliases: `wire`, `edit`) |
+| `program` | Edit Programmable Block Lua source (aliases: `script`, `code`) |
+| `all` | Shorthand combining `inspect \| operate \| configure \| program` (aliases: `admin`, `*`) |
 
-Permissions are hierarchical (`admin` includes `program`, `configure`, `operate`, `inspect`).
-Owners always pass every check.
+Permissions are **independent bitmask flags**, not strictly hierarchical — granting
+`configure` does not implicitly grant `operate` or `inspect`. Multiple flags can be combined
+in a single string (for example `"inspect,operate"` or `"all"`).
+
+- **Owners:** An entity's owner has full access by default, **except** for any flags
+  explicitly revoked with `Access.Revoke(entity, ownerId, perm)`.
+- **Non-owners:** Effective permissions start from the entity's `DefaultPermissions` (or
+  `all` if unowned, `none` if owned), then apply explicit per-actor `Grant` and `Revoke`
+  overrides (`Revoke` wins over `Grant`).
+- **System actor:** The reserved `"system"` actor always passes default permission checks.
 
 When your game needs faction membership, keycards, or quest flags, register a **Lua policy
 hook** with `Access.SetPolicy`:

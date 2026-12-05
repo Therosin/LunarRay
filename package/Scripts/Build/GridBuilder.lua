@@ -150,21 +150,35 @@ function GridBuilder.UpdatePreview(actorId, hitOverride)
     if entry.kind == "entity" then
         local affordable = canAfford(actor, entry)
         local sz = entry.size or { x = 1, y = 1, z = 1 }
+        local sx = sz.x or 1
+        local sy = sz.y or 1
+        local szz = sz.z or 1
         if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
             and hit.entity:HasVoxelGrid() and hit.hitCellX ~= nil then
             local canEdit = not Access or Access.Can(actor, hit.entity, "configure")
-            World.Preview.SetGridCell(hit.entity, hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ, {
-                valid = canEdit and affordable,
-                showArrow = true,
-                label = entry.name,
-            })
-            return true
+            local bx, by, bz = hit.entity:GetCellBaseWorldPosition(hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ)
+            if bx ~= nil then
+                local combinedYaw = ((hit.entity:GetYaw() or 0) + GridBuilder._yawDeg) % 360
+                World.Preview.SetBox({
+                    x = bx,
+                    y = by + (sy * 0.5),
+                    z = bz,
+                    sx = sx,
+                    sy = sy,
+                    sz = szz,
+                    yaw = combinedYaw,
+                    valid = canEdit and affordable,
+                    showArrow = true,
+                    label = entry.name,
+                })
+                return true
+            end
         end
 
         local gx, gy, gz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
         World.Preview.SetBox({
-            x = gx, y = gy + ((sz.y or 1) * 0.5), z = gz,
-            sx = sz.x or 1, sy = sz.y or 1, sz = sz.z or 1,
+            x = gx, y = gy + (sy * 0.5), z = gz,
+            sx = sx, sy = sy, sz = szz,
             yaw = GridBuilder._yawDeg,
             valid = affordable,
             showArrow = true,
@@ -240,7 +254,7 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
         local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", gx, gy, gz, {
             yaw = GridBuilder._yawDeg,
             voxelScale = entry.voxelScale or 1.0,
-            connectivity = entry.connectivity ~= false,
+            enforceConnectivity = entry.enforceConnectivity ~= false,
             owner = actor,
             name = entry.name .. " Grid",
         })

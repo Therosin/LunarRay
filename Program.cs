@@ -270,10 +270,19 @@ internal static class Program
             {
                 KeyBindingManager.Update();
             }
-            else if (KeyBindingManager.WasPressed("toggle_console"))
+            else
             {
-                // Allow the console toggle key (`) to close the console even while typing in its Input box
-                KeyBindingManager.TriggerActionPress("toggle_console");
+                if (KeyBindingManager.WasPressed("toggle_console"))
+                {
+                    // Allow the console toggle key (`) to close the console even while typing in its Input box
+                    KeyBindingManager.TriggerActionPress("toggle_console");
+                }
+                else if (!screenOverlay.ConsumedTextInput && KeyBindingManager.WasPressed("toggle_inventory"))
+                {
+                    // Allow the inventory/catalog toggle key (I) to close the catalog while suppressed,
+                    // without intercepting typing inside a focused text input (e.g. Console or CodeTerminal).
+                    KeyBindingManager.TriggerActionPress("toggle_inventory");
+                }
             }
 
             // --- Mode & diagnostic toggles (driven by [keybindings] in engine.toml) ---

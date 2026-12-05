@@ -44,7 +44,10 @@ function Catalog.Register(spec)
         modelPath = spec.modelPath,
         modelYaml = spec.modelYaml,
         voxelScale = tonumber(spec.voxelScale) or 1.0,
-        connectivity = spec.connectivity ~= false,
+        enforceConnectivity = (spec.enforceConnectivity ~= nil and spec.enforceConnectivity ~= false)
+            or (spec.enforceConnectivity == nil and spec.connectivity ~= false),
+        connectivity = (spec.enforceConnectivity ~= nil and spec.enforceConnectivity ~= false)
+            or (spec.enforceConnectivity == nil and spec.connectivity ~= false),
         size = spec.size or { x = 1.0, y = 1.0, z = 1.0 },
         cost = spec.cost,
         equipSlot = spec.equipSlot,
