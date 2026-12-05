@@ -105,9 +105,15 @@ public sealed class OctreeChunkStreamer : Node
     private const int MaxUndoHistory = 256;
 
     private readonly Logger _logger = new("OctreeChunkStreamer");
+    private readonly object _streamEpochLock = new();
+    private long _streamEpoch;
     private int _generationJobQueued;
     private bool _debugColorByLeafDepth;
     private float _elapsedTime;
+
+    public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
+    public int StreamWorldSeed => _streamWorldSeed;
+    public int StreamChunkDepth => _streamChunkDepth;
 
     public EditableOctreeWorld EditableWorld { get; } = new(OctreeCellState.Empty);
     public WorldContentRegistry? ContentRegistry { get; set; }
@@ -1305,33 +1311,76 @@ public sealed class OctreeChunkStreamer : Node
     }
 
     /// <summary>
-    /// Clears all loaded chunks, edit history, and GPU buckets so the streamer cleanly reloads
-    /// chunks from disk persistence / procedural generation (used by Save.LoadWorld / Save.NewGame).
+    /// Clears all loaded chunks, edit history, and GPU buckets, invalidates any in-flight background
+    /// generation jobs via an atomic stream epoch bump, and optionally applies a new world's complete
+    /// generation configuration (seed, height, sea level, chunk depth, biome provider) before reloading.
     /// </summary>
-    public void ReloadAllChunksFromPersistence(int? updatedSeed = null)
+    public void ReloadAllChunksFromPersistence(WorldStartupOptions? updatedOptions = null)
     {
-        if (updatedSeed.HasValue)
-            _streamWorldSeed = updatedSeed.Value;
+        lock (_streamEpochLock)
+        {
+            Interlocked.Increment(ref _streamEpoch);
 
-        foreach (var bucket in _chunkRenderBuckets.Values)
-            bucket.Destroy();
-        _chunkRenderBuckets.Clear();
+            if (updatedOptions is not null)
+                ApplyWorldGenerationConfigLocked(updatedOptions);
 
-        while (_pendingLoads.TryDequeue(out _)) { }
-        while (_pendingUnloads.TryDequeue(out _)) { }
-        while (_pendingGpuUnloads.TryDequeue(out _)) { }
-        while (_meshPayloads.TryDequeue(out _)) { }
+            foreach (var bucket in _chunkRenderBuckets.Values)
+                bucket.Destroy();
+            _chunkRenderBuckets.Clear();
 
-        _chunkWorlds.Clear();
-        _dirtyChunks.Clear();
-        _editedChunks.Clear();
-        _unsavedChunks.Clear();
-        _undoStack.Clear();
-        _redoStack.Clear();
-        _streamingState.Clear();
-        _columnSurfaceChunkYCache.Clear();
-        _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
-        _streamHasPendingWork = true;
+            while (_pendingLoads.TryDequeue(out _)) { }
+            while (_pendingUnloads.TryDequeue(out _)) { }
+            while (_pendingGpuUnloads.TryDequeue(out _)) { }
+            while (_meshPayloads.TryDequeue(out _)) { }
+
+            _chunkWorlds.Clear();
+            _dirtyChunks.Clear();
+            _editedChunks.Clear();
+            _unsavedChunks.Clear();
+            _undoStack.Clear();
+            _redoStack.Clear();
+            _streamingState.Clear();
+            _columnSurfaceChunkYCache.Clear();
+            _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
+            _streamHasPendingWork = true;
+        }
+    }
+
+    private void ApplyWorldGenerationConfigLocked(WorldStartupOptions options)
+    {
+        int chunkDepth = Math.Clamp(options.ChunkDepth, 2, 6);
+        int chunkRes = 1 << chunkDepth;
+        int normalizedHeight = GameBootConfig.NormalizeWorldHeight(options.WorldHeight, chunkRes);
+        float seaLevel = Math.Clamp(
+            options.SeaLevel ?? GameBootConfig.ComputeDefaultSeaLevel(normalizedHeight),
+            4f,
+            normalizedHeight - 32f);
+
+        OctreeBiomeTerrainGenerator.ConfigureWorldScale(normalizedHeight, seaLevel);
+
+        string[] activeBiomes = options.Biomes is { Length: > 0 }
+            ? options.Biomes
+            : (_streamBiomeCatalog is { Count: > 0 }
+                ? _streamBiomeCatalog.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray()
+                : ["Plains", "Highlands", "Islands"]);
+
+        IBiomeProvider newProvider = options.UseOrganicBiomeBlending
+            ? new OrganicBiomeProvider(
+                activeBiomes,
+                cellSize: Math.Clamp(options.BiomeRegionSize, 64, 1024),
+                seed: options.BiomeSeed)
+            : new RegionGridBiomeProvider(
+                activeBiomes,
+                regionSize: Math.Clamp(options.BiomeRegionSize, 64, 1024),
+                seed: options.BiomeSeed);
+
+        BiomeProvider = newProvider;
+        BiomeLuaBinder.SetProvider(newProvider);
+
+        _streamWorldSeed = options.BiomeSeed;
+        _streamChunkDepth = chunkDepth;
+        ChunkResolution = chunkRes;
+        MaxStreamChunkY = Math.Max(3, (normalizedHeight / chunkRes) - 1);
     }
 
     private static void EnsurePathSubdividedCommands(
@@ -1671,54 +1720,72 @@ public sealed class OctreeChunkStreamer : Node
             bool genWater = HasVoxelWaterEnabled;
             bool buildFoliage = FoliageEnabled && registry is not null;
             float foliageDensity = FoliageDensity;
+            long jobEpoch = Interlocked.Read(ref _streamEpoch);
+            var chunkLoader = ChunkPersistenceLoader;
 
             TaskManager.EnqueueBackground(() =>
             {
                 try
                 {
+                    if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                        return;
+
                     if (!realGen || catalog is null || templates is null)
                     {
                         var stubPayload = new ChunkGenerationPayload(request.Coord, DeterministicChunkHash(request.Coord));
-                        record.ApplyGenerationPayload(stubPayload);
-                        record.TryTransition(ChunkLifecycleState.Meshing, "generation complete", out _);
-
                         var stubMesh = new ChunkMeshPayload(request.Coord, stubPayload.DeterministicHash, 0);
-                        record.ApplyMeshPayload(stubMesh);
-                        record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _);
-                        _meshPayloads.Enqueue(stubMesh);
+                        lock (_streamEpochLock)
+                        {
+                            if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                                return;
+                            record.ApplyGenerationPayload(stubPayload);
+                            record.TryTransition(ChunkLifecycleState.Meshing, "generation complete", out _);
+                            record.ApplyMeshPayload(stubMesh);
+                            record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _);
+                            _meshPayloads.Enqueue(stubMesh);
+                        }
                         return;
                     }
 
-                    var chunkLoader = ChunkPersistenceLoader;
-                    var chunkWorld = _chunkWorlds.GetOrAdd(request.Coord, c =>
+                    EditableOctreeWorld chunkWorld;
+                    if (!_chunkWorlds.TryGetValue(request.Coord, out chunkWorld!))
                     {
-                        if (chunkLoader is not null)
+                        EditableOctreeWorld? loaded = chunkLoader is not null ? chunkLoader(request.Coord) : null;
+                        if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                            return;
+
+                        if (loaded is null)
                         {
-                            var loaded = chunkLoader(c);
-                            if (loaded is not null)
-                                return loaded;
+                            loaded = new EditableOctreeWorld(OctreeCellState.Empty);
+                            var origin = request.Coord.ToWorldOrigin(chunkSize);
+                            OctreeBiomeTerrainGenerator.GenerateIntoWorld(
+                                loaded,
+                                provider,
+                                catalog,
+                                new OctreeBiomeGenerationSettings
+                                {
+                                    Seed = seed,
+                                    TargetDepth = depth,
+                                    OriginX = (int)MathF.Round(origin.X),
+                                    OriginY = (int)MathF.Round(origin.Y),
+                                    OriginZ = (int)MathF.Round(origin.Z),
+                                },
+                                includeCommands: false,
+                                preloadedTemplates: templates,
+                                generateVoxelWater: genWater,
+                                preloadedStamps: stamps);
                         }
 
-                        var w = new EditableOctreeWorld(OctreeCellState.Empty);
-                        var origin = c.ToWorldOrigin(chunkSize);
-                        OctreeBiomeTerrainGenerator.GenerateIntoWorld(
-                            w,
-                            provider,
-                            catalog,
-                            new OctreeBiomeGenerationSettings
-                            {
-                                Seed = seed,
-                                TargetDepth = depth,
-                                OriginX = (int)MathF.Round(origin.X),
-                                OriginY = (int)MathF.Round(origin.Y),
-                                OriginZ = (int)MathF.Round(origin.Z),
-                            },
-                            includeCommands: false,
-                            preloadedTemplates: templates,
-                            generateVoxelWater: genWater,
-                            preloadedStamps: stamps);
-                        return w;
-                    });
+                        lock (_streamEpochLock)
+                        {
+                            if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                                return;
+                            chunkWorld = _chunkWorlds.GetOrAdd(request.Coord, loaded);
+                        }
+                    }
+
+                    if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                        return;
 
                     var hash = DeterministicChunkHash(request.Coord);
                     record.ApplyGenerationPayload(new ChunkGenerationPayload(request.Coord, hash, chunkWorld));
@@ -1736,6 +1803,9 @@ public sealed class OctreeChunkStreamer : Node
                         contentRegistry: registry,
                         externalNeighborSampler: p => SampleExternalNeighbor(p, chunkSize, seed, provider, catalog, templates, stamps, registry, genWater),
                         biomeBlendSampler: (pos, slope) => OctreeBiomeTerrainGenerator.SampleSecondaryBiomeSurface(provider, catalog, pos.X, pos.Y, pos.Z, slope, seed, weightScratch));
+
+                    if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                        return;
 
                     Dictionary<string, FoliageMeshData>? foliageData = null;
                     if (buildFoliage && registry is not null && meshResult.FoliageSurfaces.Count > 0)
@@ -1755,10 +1825,16 @@ public sealed class OctreeChunkStreamer : Node
                         chunkWorld,
                         foliageData);
 
-                    record.ApplyMeshPayload(meshPayload);
-                    if (record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _))
+                    lock (_streamEpochLock)
                     {
-                        _meshPayloads.Enqueue(meshPayload);
+                        if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                            return;
+
+                        record.ApplyMeshPayload(meshPayload);
+                        if (record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _))
+                        {
+                            _meshPayloads.Enqueue(meshPayload);
+                        }
                     }
                 }
                 catch (Exception ex)

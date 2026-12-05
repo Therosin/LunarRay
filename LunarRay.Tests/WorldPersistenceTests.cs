@@ -470,4 +470,123 @@ public sealed class WorldPersistenceTests
         Assert.IsNotNull(reloaded);
         Assert.AreEqual(streamer.EditableWorld.ComputeDeterministicStateHash(), reloaded.ComputeDeterministicStateHash());
     }
+
+    [TestMethod]
+    public void LoadWorld_AppliesCompleteTargetGenerationConfigAndDropsStaleInFlightChunks()
+    {
+        string dataDir = CreateTempDir("switch_world_data");
+
+        // Pre-author a target world 'beta' with completely different generation parameters than startup defaults
+        var persistence = new WorldPersistenceService(dataDir, "default");
+        string betaMetaPath = persistence.GetWorldMetadataPath("beta");
+        Directory.CreateDirectory(Path.GetDirectoryName(betaMetaPath)!);
+        File.WriteAllText(betaMetaPath, """
+            {
+              "formatVersion": 1,
+              "worldId": "beta",
+              "seed": 7777,
+              "worldHeight": 320,
+              "seaLevel": 110,
+              "chunkDepth": 5,
+              "biomeRegionSize": 512,
+              "organicBiomeBlending": false
+            }
+            """);
+
+        var startupOptions = new WorldStartupOptions
+        {
+            BiomeSeed = 1337,
+            WorldHeight = 256,
+            SeaLevel = 85f,
+            ChunkDepth = 4,
+            ChunkResolution = 16,
+            BiomeRegionSize = 256,
+            UseOrganicBiomeBlending = true,
+            EnableMultiChunkStreaming = true,
+        };
+
+        var streamer = new OctreeChunkStreamer
+        {
+            ChunkResolution = 16,
+            CellSize = 1f,
+            LoadRadius = 2,
+            MinStreamChunkY = 0,
+            MaxStreamChunkY = 3,
+            BiomeProvider = new OrganicBiomeProvider(["Plains", "Highlands"], cellSize: 256, seed: 1337),
+        };
+        var catalog = new Dictionary<string, BiomeAssetDefinition>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Plains"] = new BiomeAssetDefinition { Name = "Plains" },
+            ["Highlands"] = new BiomeAssetDefinition { Name = "Highlands" },
+        };
+        streamer.ConfigureStreamingWorld(catalog, new TemplateCatalog(), worldSeed: 1337, chunkDepth: 4);
+
+        persistence.BindRuntime(streamer, null, null, null, null, null, null, null, startupOptions);
+
+        // Start an in-flight chunk load for world 'default' that blocks inside ChunkPersistenceLoader
+        using var enteredLoader = new ManualResetEventSlim(false);
+        using var releaseLoader = new ManualResetEventSlim(false);
+        var staleChunk = new EditableOctreeWorld(OctreeCellState.Solid);
+        staleChunk.Root.SetBlockId("lava");
+
+        streamer.ChunkPersistenceLoader = coord =>
+        {
+            if (coord == new OctreeChunkCoord(0, 0, 0) && !enteredLoader.IsSet)
+            {
+                enteredLoader.Set();
+                releaseLoader.Wait(TimeSpan.FromSeconds(5));
+                return staleChunk;
+            }
+            return persistence.TryLoadChunk(coord);
+        };
+
+        TaskManager.Start(targetFps: 60, backgroundWorkers: 2);
+        try
+        {
+            streamer.FocusPosition = Vector3.Zero;
+            streamer.Update(0.016f);
+            Assert.IsTrue(enteredLoader.Wait(TimeSpan.FromSeconds(5)), "Background chunk loader should enter for default world.");
+
+            long epochBefore = streamer.StreamEpoch;
+
+            // Switch to world 'beta' while the old-world job is still in flight!
+            streamer.ChunkPersistenceLoader = persistence.TryLoadChunk;
+            Assert.IsTrue(persistence.LoadWorld("beta", out var loadErr, reloadChunks: true), loadErr);
+            Assert.IsGreaterThan(epochBefore, streamer.StreamEpoch);
+
+            // Release the stale in-flight job and allow it to complete
+            releaseLoader.Set();
+            Thread.Sleep(150);
+
+            // Verify target world's full generation config was applied cleanly
+            Assert.AreEqual(7777, streamer.StreamWorldSeed);
+            Assert.AreEqual(5, streamer.StreamChunkDepth);
+            Assert.AreEqual(32, streamer.ChunkResolution);
+            Assert.IsInstanceOfType<RegionGridBiomeProvider>(streamer.BiomeProvider);
+            Assert.AreEqual(320, OctreeBiomeTerrainGenerator.WorldHeight);
+            Assert.AreEqual(110f, OctreeBiomeTerrainGenerator.SeaLevel, 1e-4f);
+            Assert.AreEqual(7777, persistence.ActiveWorldOptions!.BiomeSeed);
+            Assert.AreEqual(5, persistence.ActiveWorldOptions.ChunkDepth);
+
+            // Verify saving 'beta' preserves its own metadata (never overwritten with startup 'default' config!)
+            Assert.IsTrue(persistence.SaveWorld(out var saveErr), saveErr);
+            var resavedMeta = persistence.TryReadWorldMetadata("beta");
+            Assert.IsNotNull(resavedMeta);
+            Assert.AreEqual(7777, resavedMeta.Seed);
+            Assert.AreEqual(5, resavedMeta.ChunkDepth);
+            Assert.AreEqual(320, resavedMeta.WorldHeight);
+            Assert.AreEqual(110f, resavedMeta.SeaLevel, 1e-4f);
+            Assert.IsFalse(resavedMeta.OrganicBiomeBlending);
+
+            // Stale lava chunk from old epoch must NEVER have been inserted into beta's chunk map
+            bool loadedChunk0 = streamer.TryInspectVoxelAt(0, 0, 0, out _, out var blockAtOrigin, out _);
+            if (loadedChunk0)
+                Assert.AreNotEqual("lava", blockAtOrigin, "Stale in-flight chunk from previous epoch must not pollute new world.");
+        }
+        finally
+        {
+            TaskManager.Stop();
+            OctreeBiomeTerrainGenerator.ConfigureWorldScale(256, 85f);
+        }
+    }
 }

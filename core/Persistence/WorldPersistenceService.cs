@@ -164,7 +164,10 @@ public sealed class WorldPersistenceService
     private PlayerNode? _player;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
+    private WorldStartupOptions? _defaultWorldOptions;
     private WorldStartupOptions? _worldOptions;
+
+    public WorldStartupOptions? ActiveWorldOptions => _worldOptions;
 
     public string DataDirectory { get; }
     public string WorldId { get; private set; }
@@ -246,6 +249,7 @@ public sealed class WorldPersistenceService
         _gameKeys = gameKeys;
         _lua = lua;
         _wireOverlay = wireOverlay;
+        _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
         if (_streamer is not null)
@@ -255,7 +259,11 @@ public sealed class WorldPersistenceService
         }
     }
 
-    public void SetWorldStartupOptions(WorldStartupOptions options) => _worldOptions = options;
+    public void SetWorldStartupOptions(WorldStartupOptions options)
+    {
+        _defaultWorldOptions ??= options;
+        _worldOptions = options;
+    }
 
     // ==================== Assets/InitialData Materialization ====================
 
@@ -585,12 +593,16 @@ public sealed class WorldPersistenceService
                 LoadGameKeys(_gameKeys);
             }
 
-            // Restore player transform if saved
+            // Resolve and apply the target world's full generation configuration (seed, height, sea level,
+            // chunk depth, biome region size, organic blending) so untouched terrain and subsequent autosaves
+            // match the target world rather than retaining the startup world's settings.
             var meta = TryReadWorldMetadata();
+            var resolvedOptions = ApplySavedWorldMetadata(_defaultWorldOptions ?? _worldOptions ?? new WorldStartupOptions());
+            _worldOptions = resolvedOptions;
 
-            // Reload terrain chunks from disk / generator (applying saved seed if present)
+            // Reload terrain chunks from disk / generator (invalidating any in-flight jobs via epoch bump)
             if (reloadChunks)
-                _streamer?.ReloadAllChunksFromPersistence(meta?.Seed);
+                _streamer?.ReloadAllChunksFromPersistence(resolvedOptions);
 
             if (meta?.Player is not null && _player is not null)
             {
