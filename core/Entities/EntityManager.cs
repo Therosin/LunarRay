@@ -403,6 +403,138 @@ public sealed class EntityManager
         var ids = _entities.Keys.ToArray();
         for (int i = 0; i < ids.Length; i++)
             Destroy(ids[i]);
+        _nextEntityNumber = 0;
+    }
+
+    /// <summary>
+    /// Restores a previously persisted entity with its exact ID, transform, visuals, tags, access profile,
+    /// optional voxel grid, and state table without firing on_spawn. Fires OnEntitySpawned so IO ports hydrate.
+    /// </summary>
+    public EntityNode RestoreEntity(
+        string entityId,
+        string prefabId,
+        string displayName,
+        Vector3 position,
+        float yawDeg,
+        Vector3 scale,
+        Vector3 localSize,
+        Vector3 localOffset,
+        bool isSolid,
+        bool isVisible,
+        Color color,
+        bool isEmissive,
+        string visualShape,
+        Vector3 visualScale,
+        Vector3 visualOffset,
+        IEnumerable<string>? tags,
+        string? ownerId,
+        string? accessGroup,
+        ActorPermission? defaultPermissions,
+        IReadOnlyDictionary<string, ActorPermission>? grants,
+        IReadOnlyDictionary<string, ActorPermission>? revokes,
+        VoxelGridComponent? voxelGrid = null)
+    {
+        if (string.IsNullOrWhiteSpace(entityId))
+            throw new ArgumentException("Restored entity ID cannot be empty.", nameof(entityId));
+
+        string id = entityId.Trim();
+        if (_entities.ContainsKey(id))
+            Destroy(id);
+
+        if (id.StartsWith("ent_", StringComparison.OrdinalIgnoreCase) &&
+            long.TryParse(id.AsSpan(4), out long parsedNum) && parsedNum > _nextEntityNumber)
+        {
+            _nextEntityNumber = parsedNum;
+        }
+
+        PrefabDefinition? prefab = null;
+        if (!string.IsNullOrWhiteSpace(prefabId) &&
+            !prefabId.StartsWith("__", StringComparison.Ordinal))
+        {
+            _contentRegistry.TryGetPrefab(prefabId, out prefab);
+        }
+
+        var entity = new EntityNode(id, string.IsNullOrWhiteSpace(prefabId) ? "__entity" : prefabId.Trim(), displayName)
+        {
+            IsSolid = isSolid,
+            Color = color,
+            IsEmissive = isEmissive,
+            VisualShape = string.IsNullOrWhiteSpace(visualShape) ? "box" : visualShape,
+            VisualScale = visualScale,
+            VisualOffset = visualOffset,
+            VoxelVisuals = prefab is not null && prefab.Voxels.Count > 0 ? prefab.Voxels : null,
+            PrefabScript = prefab?.CompiledScript,
+            StateTable = _lua?.CreateTable(),
+            VoxelGrid = voxelGrid,
+            RenderStreamer = _renderStreamer,
+            RenderContentRegistry = _contentRegistry,
+        };
+
+        if (!isVisible)
+            entity.Hide();
+
+        entity.Scale = scale;
+        entity.SetLocalBounds(localSize, localOffset);
+        entity.SetTransform(position, yawDeg);
+
+        if (voxelGrid is not null)
+            entity.SyncBoundsFromVoxelGrid();
+
+        if (tags is not null)
+        {
+            foreach (var tag in tags)
+                entity.AddTag(tag);
+        }
+
+        entity.Access.OwnerId = string.IsNullOrWhiteSpace(ownerId) ? null : ownerId.Trim();
+        entity.Access.AccessGroup = string.IsNullOrWhiteSpace(accessGroup) ? null : accessGroup.Trim();
+        entity.Access.DefaultPermissions = defaultPermissions;
+
+        if (grants is not null)
+        {
+            foreach (var kv in grants)
+                entity.Access.Grant(kv.Key, kv.Value);
+        }
+
+        if (revokes is not null)
+        {
+            foreach (var kv in revokes)
+                entity.Access.Revoke(kv.Key, kv.Value);
+        }
+
+        entity.OnBoundsChanged = UpdateSpatialHash;
+
+        _entities[id] = entity;
+        _handles[id] = new EntityLuaHandle(entity, this);
+        UpdateSpatialHash(entity);
+        _objectsRoot?.AddChild(entity);
+
+        if (entity.PrefabScript is not null && entity.PrefabScript.HasEvent("on_update"))
+            _updatingEntities.Add(entity);
+
+        OnEntitySpawned?.Invoke(entity, prefab);
+        return entity;
+    }
+
+    public DynValue InvokeOnSave(EntityNode entity)
+    {
+        if (entity is null || !entity.IsAlive || entity.PrefabScript is null || !entity.PrefabScript.HasEvent("on_save"))
+            return DynValue.Nil;
+
+        var ctx = new EntityScriptContext("on_save", GetHandle(entity), entity.StateTable);
+        return entity.PrefabScript.TryInvokeReturning("on_save", out var result, ctx) ? result : DynValue.Nil;
+    }
+
+    public void InvokeOnLoad(EntityNode entity, DynValue? customData = null)
+    {
+        if (entity is null || !entity.IsAlive || entity.PrefabScript is null || !entity.PrefabScript.HasEvent("on_load"))
+            return;
+
+        var ctx = new EntityScriptContext("on_load", GetHandle(entity), entity.StateTable);
+        if (customData is not null && !customData.IsNil())
+            entity.PrefabScript.TryInvokeReturning("on_load", out _, ctx, customData);
+        else
+            entity.PrefabScript.TryInvoke("on_load", ctx);
     }
 
     public bool Contains(string entityId)

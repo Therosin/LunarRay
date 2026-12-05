@@ -34,6 +34,18 @@ Script.ReloadScript(path) -> value
 Script.LoadScriptFolder(path, recursive?) -> { count, loaded, errors }
 ```
 
+## Save
+
+```lua
+Save.SaveWorld() -> ok, err?
+Save.LoadWorld(worldId?) -> ok, err?
+Save.NewGame(worldId?) -> ok, err?
+Save.GetDataDir() -> string
+Save.GetWorldId() -> string
+Save.HasInitialData() -> bool
+Save.ListWorlds() -> string[]
+```
+
 ## FS — writable `data/`
 
 ```lua

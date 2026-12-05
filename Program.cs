@@ -8,6 +8,7 @@ using LunarRay.Core;
 using LunarRay.Core.Access;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
@@ -49,7 +50,8 @@ internal static class Program
 
         LuaFSBinder.BindLua(lua);
         AssetLoader.BindLua(lua);
-        LuaFSBinder.SetRoot(Path.Combine(AppContext.BaseDirectory, "data"));
+        string resolvedDataDir = engineSettings.ResolveDataDirectory(AppContext.BaseDirectory);
+        LuaFSBinder.SetRoot(resolvedDataDir);
         TaskManager.BindLua(lua);
         Tokens.BindLua(lua);
         GameKeys.BindLua(lua);
@@ -86,6 +88,15 @@ internal static class Program
         // Execute scripts/init.lua (Minetest/Onset-style game boot returning world/game overrides)
         var bootConfig = GameBootConfig.LoadAndRun(lua, engineSettings);
 
+        // Initialize portable world persistence & materialize Assets/InitialData/ once on first boot
+        var persistence = new WorldPersistenceService(
+            resolvedDataDir,
+            bootConfig.WorldId,
+            engineSettings.InitialDataPrefix);
+        persistence.EnsureInitialDataOnFirstBoot();
+        persistence.LoadGameKeys(GameKeys.Default);
+        Container.Register(persistence);
+
         ConfigFlags configFlags = 0;
         if (engineSettings.WindowVSync) configFlags |= ConfigFlags.VSyncHint;
         if (engineSettings.WindowResizable) configFlags |= ConfigFlags.ResizableWindow;
@@ -104,7 +115,8 @@ internal static class Program
             "0",
             StringComparison.Ordinal);
 
-        var worldOptions = bootConfig.ToWorldStartupOptions(engineSettings, enableScaffold);
+        var worldOptions = persistence.ApplySavedWorldMetadata(
+            bootConfig.ToWorldStartupOptions(engineSettings, enableScaffold));
 
         IWorldRuntimeFactory worldFactory = new DefaultWorldRuntimeFactory();
         var worldRuntime = worldFactory.Create(lua, worldOptions);
@@ -167,6 +179,16 @@ internal static class Program
         Container.Register(wireOverlay);
         Container.Register(sandboxManager);
 
+        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions);
+        persistence.BindLua(lua);
+        if (File.Exists(persistence.GetWorldMetadataPath()))
+        {
+            persistence.LoadWorld(persistence.WorldId, out _, reloadChunks: false);
+            var restoredEye = player.GetVisualEyePosition();
+            camera.Position = restoredEye;
+            camera.Target = restoredEye + player.GetLookDirection();
+        }
+
         // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
         if (bootConfig.LoadedFromInitLua)
             bootConfig.InvokeOnWorldReady();
@@ -188,9 +210,20 @@ internal static class Program
 
         TaskManager.Start(targetFps: engineSettings.TaskTargetFps, backgroundWorkers: engineSettings.TaskBackgroundWorkers);
 
+        float autosaveTimer = 0f;
         while (!Raylib.WindowShouldClose())
         {
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
+
+            if (engineSettings.AutosaveIntervalSeconds > 0)
+            {
+                autosaveTimer += dt;
+                if (autosaveTimer >= engineSettings.AutosaveIntervalSeconds)
+                {
+                    autosaveTimer = 0f;
+                    persistence.SaveWorld(out _);
+                }
+            }
 
             // --- Token-based Cursor & Input Suppression ---
             // Hold [Alt] strictly owns its own lease token (never reverses Console, Inventory, or Tab).
@@ -440,6 +473,8 @@ internal static class Program
 
         // Clean shutdown
         TaskManager.Stop();
+        if (engineSettings.SaveOnExit)
+            persistence.SaveWorld(out _);
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
         wireOverlay.Clear();

@@ -95,6 +95,8 @@ prefab. Each callback receives a context table `ctx`:
 | `on_interact(ctx)` | `ctx.actor` | `Entities.Interact(...)` passes `operate` check |
 | `on_input_changed(ctx)` | `ctx.port`, `ctx.value`, `ctx.oldValue` | Committed IO port input changes on a logic tick |
 | `on_message(ctx)` | `ctx.channel`, `ctx.payload`, `ctx.sender` | Channel pub/sub message delivered to entity |
+| `on_save(ctx)` | — | Optional: return a plain serializable Lua table to persist custom state |
+| `on_load(ctx, data)` | — | Optional: invoked after restore with entities, IO, and sandboxes live |
 | `on_destroy(ctx)` | — | Just before entity teardown |
 
 Every callback receives `ctx.entity` (`EntityHandle`) and `ctx.state` (that entity's

@@ -171,6 +171,12 @@ public sealed class CompiledScriptBinding
                 }
             }
 
+            // Also auto-discover optional entity persistence hooks if declared in the script
+            if (!resolved.ContainsKey("on_save") && ns.IsFunction("on_save"))
+                resolved["on_save"] = "on_save";
+            if (!resolved.ContainsKey("on_load") && ns.IsFunction("on_load"))
+                resolved["on_load"] = "on_load";
+
             return new CompiledScriptBinding(lua, nsName, resolved);
         }
         catch (Exception ex)
@@ -187,8 +193,12 @@ public sealed class CompiledScriptBinding
         => TryInvoke(eventName, (object)context);
 
     public bool TryInvoke(string eventName, object context)
+        => TryInvokeReturning(eventName, out _, context);
+
+    public bool TryInvokeReturning(string eventName, out DynValue result, params object[] args)
     {
-        if (context is null || string.IsNullOrWhiteSpace(eventName))
+        result = DynValue.Nil;
+        if (string.IsNullOrWhiteSpace(eventName))
             return false;
 
         if (!_eventHandlers.TryGetValue(eventName, out var fnName))
@@ -196,7 +206,7 @@ public sealed class CompiledScriptBinding
 
         try
         {
-            _lua.CallFunction(fnName, _namespaceName, context);
+            result = _lua.CallFunction(fnName, _namespaceName, args);
             return true;
         }
         catch (Exception ex)
