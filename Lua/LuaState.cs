@@ -340,10 +340,15 @@ public class LuaState : IDisposable
             // Create a shared context table (metatable backed) once
             var shared = EnsureSharedContextTable(main);
 
-            // Whitelist: expose all globals by __index to main.Globals
-            // LuaScriptContainer already sets __index = vm.Globals and injects provided shared context table.
+            // Whitelist: expose all globals by __index to main.Globals (and Global.Globals for non-default namespaces
+            // so isolated prefab/block/entity namespaces can read engine APIs registered via RegisterFunction).
             var container = LuaScriptContainer.FromString("return true", main, shared, name);
             var globals = container.Env;
+            if (!string.Equals(name, DefaultNamespaceName, StringComparison.Ordinal))
+            {
+                var globalEnv = GetNamespace(DefaultNamespaceName).Globals;
+                globals.MetaTable = new Table(main) { ["__index"] = globalEnv };
+            }
 
             var sub = new LuaNamespace(name, main, globals, container);
             _namespaces[name] = sub;

@@ -1,0 +1,36 @@
+id: logic_delay
+name: Delay Gate
+kind: entity
+solid: true
+tags: [device, logic, gate]
+bounds:
+  size: [0.8, 0.8, 0.8]
+  offset: [0.0, 0.4, 0.0]
+visual:
+  shape: box
+  color: [176, 146, 86, 255]
+  emissive: false
+  wireframe_border: true
+io:
+  inputs:
+    in:
+      type: boolean
+      mode: single
+      default: false
+      anchor: [-0.35, 0.4, 0.0]
+    delay:
+      type: number
+      mode: single
+      default: 0.5
+      anchor: [0.0, 0.75, 0.0]
+  outputs:
+    out:
+      type: boolean
+      default: false
+      anchor: [0.35, 0.4, 0.0]
+script:
+  file: Devices/Prefabs/Delay.lua
+  events:
+    on_spawn: on_spawn
+    on_input_changed: on_input_changed
+    on_update: on_update

@@ -41,6 +41,11 @@ return {
         local Console = require("GUI.Console")
         Console.Init({ visible = false })
 
+        -- Optional bundled logic devices & contextual wiring UX (E interact, H wires, X/Z wire tool).
+        -- Remove or omit this block if your game provides its own device/wiring layer.
+        local Devices = require("Devices")
+        Devices.Init()
+
         require("test")
     end,
 }

@@ -1,0 +1,31 @@
+id: auto_door
+name: Automatic Door
+kind: entity
+solid: true
+tags: [device, mechanical, door]
+bounds:
+  size: [1.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  shape: box
+  color: [122, 134, 150, 255]
+  emissive: false
+  wireframe_border: true
+io:
+  inputs:
+    open:
+      type: boolean
+      mode: single
+      default: false
+      anchor: [0.0, 1.6, 0.0]
+  outputs:
+    is_open:
+      type: boolean
+      default: false
+      anchor: [0.0, 0.4, 0.0]
+script:
+  file: Devices/Prefabs/AutoDoor.lua
+  events:
+    on_spawn: on_spawn
+    on_input_changed: on_input_changed
+    on_interact: on_interact

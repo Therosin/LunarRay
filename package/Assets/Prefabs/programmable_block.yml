@@ -1,0 +1,42 @@
+id: programmable_block
+name: Programmable Block
+kind: entity
+solid: true
+tags: [device, computer, programmable]
+bounds:
+  size: [1.0, 1.0, 1.0]
+  offset: [0.0, 0.5, 0.0]
+visual:
+  shape: box
+  color: [66, 96, 134, 255]
+  emissive: false
+  wireframe_border: true
+io:
+  inputs:
+    in1:
+      type: any
+      mode: single
+      anchor: [-0.45, 0.7, 0.0]
+    in2:
+      type: any
+      mode: single
+      anchor: [-0.45, 0.3, 0.0]
+    trigger:
+      type: boolean
+      mode: single
+      default: false
+      anchor: [0.0, 0.95, 0.0]
+  outputs:
+    out1:
+      type: any
+      anchor: [0.45, 0.7, 0.0]
+    out2:
+      type: any
+      anchor: [0.45, 0.3, 0.0]
+script:
+  file: Devices/Prefabs/ProgrammableBlock.lua
+  events:
+    on_spawn: on_spawn
+    on_interact: on_interact
+    on_input_changed: on_input_changed
+    on_destroy: on_destroy
