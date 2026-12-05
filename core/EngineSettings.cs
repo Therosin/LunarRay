@@ -74,7 +74,9 @@ public sealed record EngineSettings(
     IReadOnlyDictionary<string, string>? KeyBindings = null,
     // [brushes]
     IReadOnlyList<string>? Brushes = null,
-    IReadOnlyDictionary<string, string>? BrushAliases = null)
+    IReadOnlyDictionary<string, string>? BrushAliases = null,
+    // [runtime] IO logic tick rate
+    int LogicTickHz = 20)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -255,6 +257,7 @@ public sealed record EngineSettings(
         int targetFps = ReadInt(root, runtime, "target_fps", Default.TargetFps, 0, 1000);
         int taskTargetFps = ReadInt(root, runtime, "task_target_fps", Default.TaskTargetFps, 1, 1000);
         int taskBackgroundWorkers = ReadInt(root, runtime, "task_background_workers", Default.TaskBackgroundWorkers, 0, 64);
+        int logicTickHz = ReadInt(root, runtime, "logic_tick_hz", Default.LogicTickHz, 1, 240);
 
         int windowWidth = ReadInt(root, window, "width", Default.WindowWidth, 320, 16384);
         int windowHeight = ReadInt(root, window, "height", Default.WindowHeight, 200, 16384);
@@ -432,7 +435,8 @@ public sealed record EngineSettings(
             SourcePath: sourcePath,
             KeyBindings: keyBindings,
             Brushes: brushesList.Count > 0 ? brushesList : null,
-            BrushAliases: brushAliases.Count > 0 ? brushAliases : null);
+            BrushAliases: brushAliases.Count > 0 ? brushAliases : null,
+            LogicTickHz: logicTickHz);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

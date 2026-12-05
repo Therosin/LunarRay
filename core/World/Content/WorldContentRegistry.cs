@@ -211,6 +211,20 @@ public sealed class PrefabVisualSpec
     public bool WireframeBorder { get; init; } = true;
 }
 
+public sealed class PrefabIOPortSpec
+{
+    public string Type { get; init; } = "boolean";
+    public string Mode { get; init; } = "single";
+    public object? Default { get; init; }
+    public float[]? Anchor { get; init; }
+}
+
+public sealed class PrefabIOSpec
+{
+    public Dictionary<string, PrefabIOPortSpec> Inputs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, PrefabIOPortSpec> Outputs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 public sealed class PrefabDefinition
 {
     public string Id { get; init; } = string.Empty;
@@ -225,6 +239,7 @@ public sealed class PrefabDefinition
     public List<string> Tags { get; init; } = [];
     public PrefabBoundsSpec? Bounds { get; init; }
     public PrefabVisualSpec? Visual { get; init; }
+    public PrefabIOSpec? Io { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
 

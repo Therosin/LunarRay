@@ -7,6 +7,7 @@ using LunarRay.Lua;
 using LunarRay.Core;
 using LunarRay.Core.Access;
 using LunarRay.Core.Entities;
+using LunarRay.Core.IO;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
@@ -150,12 +151,17 @@ internal static class Program
         brushRegistry.BindLua(lua);
         var accessManager = new AccessManager();
         var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+        var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
+        var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
         player.BindEntityManager(entityManager);
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
+        ioNetwork.BindLua(lua, wireOverlay);
         Container.Register(brushRegistry);
         Container.Register(accessManager);
         Container.Register(entityManager);
+        Container.Register(ioNetwork);
+        Container.Register(wireOverlay);
 
         // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
         if (bootConfig.LoadedFromInitLua)
@@ -260,10 +266,11 @@ internal static class Program
             camera.Position = eyePos;
             camera.Target = eyePos + player.GetLookDirection();
 
-            // --- Drain Lua main-thread queue, tick scene, entities & evaluate observed conditions ---
+            // --- Drain Lua main-thread queue, tick scene, entities, IO logic & evaluate observed conditions ---
             LuaMainThread.RunQueued();
             root.Update(dt);
             entityManager.Tick(dt);
+            ioNetwork.Advance(dt);
             conditionHost.Advance(dt * 1000.0);
 
             // --- Sauerbraten / Cube 2 octree editing ---
@@ -378,6 +385,8 @@ internal static class Program
                 DrawSauerbratenSelection(currentGridSel.Value, fDown, rDown);
             }
 
+            wireOverlay.Draw3D((float)Raylib.GetTime());
+
             Raylib.EndMode3D();
 
             // Subtle underwater / submerged-fluid full-screen tint when eyes dip beneath a fluid surface
@@ -428,6 +437,8 @@ internal static class Program
         TaskManager.Stop();
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
+        wireOverlay.Clear();
+        ioNetwork.Dispose();
         entityManager.ClearAll();
         accessManager.ClearPolicy();
         screenOverlay.ClearAll();
