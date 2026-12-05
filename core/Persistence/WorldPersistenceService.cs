@@ -49,6 +49,16 @@ public sealed class SavedWorldMetadata
     public SavedAtmosphereState? Atmosphere { get; set; }
 }
 
+/// <summary>
+/// Delta-only persistence for procedurally scattered biome props: only harvested/removed prop IDs
+/// are stored, so untouched forests serialize no file at all.
+/// </summary>
+public sealed class SavedPropDeltas
+{
+    public int FormatVersion { get; set; } = 1;
+    public List<string> RemovedPropIds { get; set; } = [];
+}
+
 public sealed class SavedPlayerState
 {
     public float X { get; set; }
@@ -166,6 +176,7 @@ public sealed class WorldPersistenceService
     private PlayerDataStore? _playerData;
     private AtmosphereManager? _atmosphere;
     private PointLightManager? _pointLights;
+    private BiomePropManager? _props;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
     private WorldStartupOptions? _defaultWorldOptions;
@@ -235,6 +246,9 @@ public sealed class WorldPersistenceService
     public string GetSandboxesPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "sandboxes.json");
 
+    public string GetPropDeltasPath(string? worldId = null)
+        => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "prop_deltas.json");
+
     public string GetGameKeysPath()
         => Path.Combine(DataDirectory, "game_keys.json");
 
@@ -253,7 +267,8 @@ public sealed class WorldPersistenceService
         WorldStartupOptions? worldOptions = null,
         PlayerDataStore? playerData = null,
         AtmosphereManager? atmosphere = null,
-        PointLightManager? pointLights = null)
+        PointLightManager? pointLights = null,
+        BiomePropManager? props = null)
     {
         _streamer = streamer;
         _entities = entities;
@@ -266,6 +281,7 @@ public sealed class WorldPersistenceService
         _playerData = playerData;
         _atmosphere = atmosphere;
         _pointLights = pointLights;
+        _props = props;
         _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
@@ -570,6 +586,9 @@ public sealed class WorldPersistenceService
             // 3. Save entities + voxel grids
             int savedEntities = SaveEntitiesInternal();
 
+            // 3b. Save delta-only biome prop edits (harvested/removed procedural props)
+            int savedProps = SavePropDeltasInternal();
+
             // 4. Save IO ports, latched outputs, wires, subscriptions, silenced channels
             int savedWires = SaveIOInternal();
 
@@ -582,7 +601,7 @@ public sealed class WorldPersistenceService
             // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
             return true;
         }
         catch (Exception ex)
@@ -595,6 +614,53 @@ public sealed class WorldPersistenceService
 
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)
         => LoadWorldCore(worldId, out error, reloadChunks, isNewGame: false);
+
+    /// <summary>
+    /// Persists only harvested/removed procedural prop IDs. Deletes the file entirely when no deltas exist
+    /// so untouched forests cost zero bytes on disk.
+    /// </summary>
+    private int SavePropDeltasInternal()
+    {
+        if (_props is null)
+            return 0;
+
+        var ids = _props.ExportRemovedPropIds();
+        string path = GetPropDeltasPath();
+        if (ids.Count == 0)
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+            return 0;
+        }
+
+        var doc = new SavedPropDeltas { RemovedPropIds = ids };
+        OctreeBinaryCodec.WriteTextAtomic(path, JsonSerializer.Serialize(doc, JsonOpts));
+        return ids.Count;
+    }
+
+    private void LoadPropDeltasInternal()
+    {
+        if (_props is null)
+            return;
+
+        string path = GetPropDeltasPath();
+        if (!File.Exists(path))
+        {
+            _props.RestoreRemovedPropIds(null);
+            return;
+        }
+
+        try
+        {
+            var doc = JsonSerializer.Deserialize<SavedPropDeltas>(File.ReadAllText(path), JsonOpts);
+            _props.RestoreRemovedPropIds(doc?.RemovedPropIds);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Failed to load prop deltas '{path}': {ex.Message}");
+            _props.RestoreRemovedPropIds(null);
+        }
+    }
 
     private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
@@ -611,6 +677,10 @@ public sealed class WorldPersistenceService
             _entities?.ClearAll();
             _pointLights?.Clear();
             _playerData?.ClearAll();
+
+            // Reset cached procedural props and restore this world's delta-only prop edits
+            _props?.InvalidateChunkCache();
+            LoadPropDeltasInternal();
 
             // Restore GameKeys
             if (_gameKeys is not null && File.Exists(GetGameKeysPath()))

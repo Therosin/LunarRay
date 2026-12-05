@@ -91,6 +91,14 @@ World.ClearMaterialTint(material)
 World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
 World.RaycastFromCamera(maxDist?, opts?) -> hit?
 World.IsEditMode() -> bool
+World.Props.IsEnabled() / SetEnabled(enabled)
+World.Props.GetRenderDistance() / SetRenderDistance(units)  -- 24..320
+World.Props.GetRemovedCount() / GetActiveChunkCount() / GetVisibleCount() -> int
+World.Props.GetInChunk(cx, cz) -> array
+World.Props.QueryRadius(x, y, z, radius) -> array
+World.Props.Raycast(ox, oy, oz, dx, dy, dz, maxDist?) -> hit?
+World.Props.Remove(propId) / Restore(propId) -> bool
+World.Props.ConvertToEntity(propId, ownerId?) -> entity?
 World.Preview.SetBox(opts) / SetGridCell(e, cx, cy, cz, opts?) / Clear() / IsVisible() / GetState()
 ```
 

@@ -172,6 +172,7 @@ internal static class Program
         var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
         var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
         var buildPreview = new BuildPreviewRenderer(entityManager);
+        var biomeProps = new BiomePropManager(streamerNode, contentRegistry, brushRegistry, entityManager, engineSettings);
         var sandboxManager = new SandboxManager(entityManager, ioNetwork);
         var playerDataStore = new PlayerDataStore();
         player.BindEntityManager(entityManager);
@@ -182,6 +183,7 @@ internal static class Program
         pointLights.BindLua(lua);
         ioNetwork.BindLua(lua, wireOverlay);
         buildPreview.BindLua(lua);
+        biomeProps.BindLua(lua);
         sandboxManager.BindLua(lua);
         playerDataStore.BindLua(lua);
         Container.Register(brushRegistry);
@@ -193,10 +195,11 @@ internal static class Program
         Container.Register(ioNetwork);
         Container.Register(wireOverlay);
         Container.Register(buildPreview);
+        Container.Register(biomeProps);
         Container.Register(sandboxManager);
         Container.Register(playerDataStore);
 
-        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights);
+        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
         persistence.BindLua(lua);
         bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
@@ -433,7 +436,7 @@ internal static class Program
             atmosphere.Update(dt);
             audioManager.Update(dt, camera.Position, camera.Target - camera.Position, camera.Up);
             var atmo = atmosphere.Evaluate();
-            shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager);
+            shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager, biomeProps);
             streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
 
             // --- Render ---
@@ -448,6 +451,11 @@ internal static class Program
             if (wireframeMode) Rlgl.EnableWireMode();
             root.Draw(dt);
             if (wireframeMode) Rlgl.DisableWireMode();
+
+            float propAspect = Raylib.GetScreenHeight() > 0
+                ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
+                : 16f / 9f;
+            biomeProps.Draw3D(camera, propAspect);
 
             if (engineSettings.ShowWater && streamerNode?.HasVoxelWaterEnabled != true)
                 DrawWaterPlane(camera.Position, streamerNode);
@@ -516,6 +524,7 @@ internal static class Program
         buildPreview.Clear();
         pointLights.Clear();
         audioManager.Dispose();
+        biomeProps.Dispose();
         shadowMap.Dispose();
         skyDome.Dispose();
         sandboxManager.Dispose();

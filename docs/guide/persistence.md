@@ -41,6 +41,7 @@ data/
         ├── grids/                  # Voxel-backed entities & buildable grids (.lrch)
         │   └── ent_000004.lrch
         ├── entities.json           # Entities, tags, access profiles, ctx.state, grid attachments
+        ├── prop_deltas.json        # Only harvested/removed procedural prop IDs (absent when untouched)
         ├── io.json                 # Dynamic ports, wires, latched outputs, channel subscriptions
         └── sandboxes.json          # Programmable block VMs, budgets, Lua source & memory
 ```

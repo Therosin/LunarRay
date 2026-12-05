@@ -1,0 +1,887 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Numerics;
+using LunarRay.Assets;
+using LunarRay.Core.Entities;
+using LunarRay.Core.World.Content;
+using LunarRay.Lua;
+using MoonSharp.Interpreter;
+using Raylib_cs;
+
+namespace LunarRay.Core.World;
+
+/// <summary>
+/// A single deterministically placed biome prop (e.g. tree or boulder) in a chunk column.
+/// Never serialized unless harvested, removed, or converted into an entity.
+/// </summary>
+public readonly record struct BiomePropInstance(
+    string Id,
+    string RuleId,
+    string ModelPath,
+    int ChunkX,
+    int ChunkZ,
+    Vector3 Position,
+    float YawDeg,
+    float VoxelScale,
+    float UniformScale,
+    Vector3 WorldBoundsMin,
+    Vector3 WorldBoundsMax);
+
+public readonly record struct BiomePropRaycastHit(
+    BiomePropInstance Prop,
+    float Distance,
+    Vector3 HitPoint);
+
+/// <summary>
+/// Deterministic, chunk-seeded biome prop scatterer and instanced-prototype renderer with
+/// delta-only persistence (<c>prop_deltas.json</c>). Untouched forests serialize zero bytes
+/// and share compiled AssetStudio GPU mesh prototypes across all instances.
+/// </summary>
+public sealed class BiomePropManager : IDisposable
+{
+    private static readonly Logger _logger = new("BiomePropManager");
+
+    private sealed class PropPrototype : IDisposable
+    {
+        public required string ModelPath { get; init; }
+        public required Vector3 ModelOriginOffset { get; init; }
+        public required Vector3 LocalMin { get; init; }
+        public required Vector3 LocalMax { get; init; }
+        public List<OctreeChunkStreamer.VoxelGpuMeshEntry> GpuMeshes { get; } = [];
+        public bool GpuBuilt { get; set; }
+        public bool HasCutout { get; set; }
+        public bool HasTranslucent { get; set; }
+        public OctreeMesher.MeshResult? CpuMesh { get; set; }
+
+        public void UnloadGpu()
+        {
+            if (GpuMeshes.Count > 0 && Raylib.IsWindowReady())
+            {
+                for (int i = 0; i < GpuMeshes.Count; i++)
+                    Raylib.UnloadMesh(GpuMeshes[i].Mesh);
+            }
+            GpuMeshes.Clear();
+            GpuBuilt = false;
+        }
+
+        public void Dispose()
+        {
+            UnloadGpu();
+            CpuMesh = null;
+        }
+    }
+
+    private readonly OctreeChunkStreamer? _streamer;
+    private readonly WorldContentRegistry? _contentRegistry;
+    private readonly BrushRegistry _brushes;
+    private readonly EntityManager? _entities;
+
+    private readonly Dictionary<string, PropPrototype> _prototypes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(int X, int Z), List<BiomePropInstance>> _chunkProps = new();
+    private readonly HashSet<string> _removedPropIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(BiomePropInstance Prop, PropPrototype Proto, Matrix4x4 Transform)> _visibleScratch = new(128);
+
+    private int _cachedSeed = int.MinValue;
+    private bool _enabled = true;
+    private float _renderDistance = 96.0f;
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set => _enabled = value;
+    }
+
+    public float RenderDistance
+    {
+        get => _renderDistance;
+        set => _renderDistance = float.IsFinite(value) ? Math.Clamp(value, 24f, 320f) : 96f;
+    }
+
+    public int RemovedCount => _removedPropIds.Count;
+    public int CachedChunkColumnCount => _chunkProps.Count;
+    public int VisiblePropCount { get; private set; }
+    public int LastDrawCalls { get; private set; }
+
+    public BiomePropManager(
+        OctreeChunkStreamer? streamer,
+        WorldContentRegistry? contentRegistry,
+        BrushRegistry? brushes = null,
+        EntityManager? entities = null,
+        EngineSettings? settings = null)
+    {
+        _streamer = streamer;
+        _contentRegistry = contentRegistry ?? streamer?.ContentRegistry;
+        _brushes = brushes ?? BrushRegistry.FromSettings(settings ?? EngineSettings.Default, _contentRegistry);
+        _entities = entities;
+        if (settings is not null)
+        {
+            _enabled = settings.PropsEnabled;
+            RenderDistance = settings.PropDistance;
+        }
+    }
+
+    public bool IsRemoved(string propId)
+        => !string.IsNullOrWhiteSpace(propId) && _removedPropIds.Contains(propId.Trim());
+
+    public bool RemoveProp(string propId)
+    {
+        if (string.IsNullOrWhiteSpace(propId))
+            return false;
+        return _removedPropIds.Add(propId.Trim());
+    }
+
+    public bool RestoreProp(string propId)
+    {
+        if (string.IsNullOrWhiteSpace(propId))
+            return false;
+        return _removedPropIds.Remove(propId.Trim());
+    }
+
+    public List<string> ExportRemovedPropIds()
+        => _removedPropIds.OrderBy(static id => id, StringComparer.OrdinalIgnoreCase).ToList();
+
+    public void RestoreRemovedPropIds(IEnumerable<string>? ids)
+    {
+        _removedPropIds.Clear();
+        if (ids is null) return;
+        foreach (var id in ids)
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+                _removedPropIds.Add(id.Trim());
+        }
+    }
+
+    public void InvalidateChunkCache()
+    {
+        _chunkProps.Clear();
+        _cachedSeed = int.MinValue;
+    }
+
+    /// <summary>
+    /// Deterministically generates (or fetches from cache) all props belonging to chunk column (cx, cz).
+    /// Untouched props have stable IDs (<c>prop:cx,cz:ruleId:slot</c>) and identical coordinates across sessions.
+    /// </summary>
+    public IReadOnlyList<BiomePropInstance> GetPropsInChunk(int chunkX, int chunkZ)
+    {
+        if (_streamer is null || _streamer.StreamBiomeCatalog is null || _streamer.StreamBiomeCatalog.Count == 0)
+            return [];
+
+        if (_cachedSeed != _streamer.StreamWorldSeed)
+        {
+            _chunkProps.Clear();
+            _cachedSeed = _streamer.StreamWorldSeed;
+        }
+
+        var key = (chunkX, chunkZ);
+        if (_chunkProps.TryGetValue(key, out var cached))
+            return cached;
+
+        var list = GenerateChunkColumnProps(chunkX, chunkZ);
+        _chunkProps[key] = list;
+        return list;
+    }
+
+    public List<BiomePropInstance> QueryRadius(Vector3 center, float radius, bool includeRemoved = false)
+    {
+        var results = new List<BiomePropInstance>();
+        if (_streamer is null || radius <= 0f)
+            return results;
+
+        float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
+        int minCx = (int)MathF.Floor((center.X - radius) / chunkSize);
+        int maxCx = (int)MathF.Floor((center.X + radius) / chunkSize);
+        int minCz = (int)MathF.Floor((center.Z - radius) / chunkSize);
+        int maxCz = (int)MathF.Floor((center.Z + radius) / chunkSize);
+        float rSq = radius * radius;
+
+        for (int cx = minCx; cx <= maxCx; cx++)
+        {
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                var props = GetPropsInChunk(cx, cz);
+                for (int i = 0; i < props.Count; i++)
+                {
+                    var p = props[i];
+                    if (!includeRemoved && _removedPropIds.Contains(p.Id))
+                        continue;
+                    if (Vector3.DistanceSquared(p.Position, center) <= rSq)
+                        results.Add(p);
+                }
+            }
+        }
+        return results;
+    }
+
+    public bool TryRaycast(Vector3 origin, Vector3 direction, float maxDistance, out BiomePropRaycastHit hit)
+    {
+        hit = default;
+        if (!_enabled || _streamer is null || maxDistance <= 0f || direction.LengthSquared() < 1e-8f)
+            return false;
+
+        var dir = Vector3.Normalize(direction);
+        var center = origin + (dir * (maxDistance * 0.5f));
+        float queryRad = (maxDistance * 0.5f) + 12f;
+        var candidates = QueryRadius(center, queryRad, includeRemoved: false);
+
+        float bestT = maxDistance;
+        BiomePropInstance? best = null;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var p = candidates[i];
+            if (RayIntersectsAabb(origin, dir, p.WorldBoundsMin, p.WorldBoundsMax, out float t) && t >= 0f && t < bestT)
+            {
+                bestT = t;
+                best = p;
+            }
+        }
+
+        if (best is null)
+            return false;
+
+        hit = new BiomePropRaycastHit(best.Value, bestT, origin + (dir * bestT));
+        return true;
+    }
+
+    /// <summary>
+    /// Converts a procedural prop into a live editable voxel entity at the exact same world transform,
+    /// recording the procedural prop's ID in delta persistence so it never duplicates on reload.
+    /// </summary>
+    public EntityNode? ConvertToEntity(string propId, string? ownerId = null)
+    {
+        if (_entities is null || string.IsNullOrWhiteSpace(propId))
+            return null;
+
+        if (!TryFindPropById(propId.Trim(), out var prop) || _removedPropIds.Contains(prop.Id))
+            return null;
+
+        if (!AssetLoader.Exists(prop.ModelPath))
+            return null;
+
+        string yaml = AssetLoader.ReadAllText(prop.ModelPath);
+        if (string.IsNullOrWhiteSpace(yaml))
+            return null;
+
+        float effectiveVoxelScale = prop.VoxelScale * prop.UniformScale;
+        var entity = _entities.SpawnFromModelYaml(
+            yaml,
+            prop.Position,
+            prop.YawDeg,
+            effectiveVoxelScale,
+            enforceConnectivity: true,
+            ownerId: ownerId,
+            customName: prop.RuleId);
+
+        _removedPropIds.Add(prop.Id);
+        return entity;
+    }
+
+    public bool TryFindPropById(string propId, out BiomePropInstance prop)
+    {
+        prop = default;
+        if (string.IsNullOrWhiteSpace(propId))
+            return false;
+
+        // Parse deterministic ID format "prop:<cx>,<cz>:<ruleId>:<slot>"
+        if (!propId.StartsWith("prop:", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var parts = propId.Split(':');
+        if (parts.Length < 4)
+            return false;
+        var coords = parts[1].Split(',');
+        if (coords.Length != 2 || !int.TryParse(coords[0], out int cx) || !int.TryParse(coords[1], out int cz))
+            return false;
+
+        var list = GetPropsInChunk(cx, cz);
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i].Id, propId, StringComparison.OrdinalIgnoreCase))
+            {
+                prop = list[i];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Updates nearby chunk-column caches, prunes far columns, and renders visible procedural props
+    /// through Opaque → Cutout (double-sided 0.45 cutoff) → Translucent passes using shared GPU prototypes.
+    /// </summary>
+    public void Draw3D(Camera3D camera, float aspect)
+    {
+        VisiblePropCount = 0;
+        LastDrawCalls = 0;
+
+        if (!_enabled || _streamer is null || !Raylib.IsWindowReady())
+            return;
+
+        EnsureNearbyColumns(camera.Position, _renderDistance);
+        PruneDistantColumns(camera.Position, _renderDistance + (_streamer.ChunkWorldSize * 3f));
+
+        float maxDistSq = _renderDistance * _renderDistance;
+        var frustum = ViewFrustum.FromCamera(camera, aspect, 0.1f, _renderDistance + 32f);
+
+        _visibleScratch.Clear();
+        bool hasCutout = false;
+        bool hasTranslucent = false;
+
+        foreach (var list in _chunkProps.Values)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var p = list[i];
+                if (_removedPropIds.Contains(p.Id))
+                    continue;
+                if (Vector3.DistanceSquared(p.Position, camera.Position) > maxDistSq)
+                    continue;
+                if (!frustum.IntersectsAabb(p.WorldBoundsMin, p.WorldBoundsMax))
+                    continue;
+
+                var proto = GetOrBuildPrototype(p.ModelPath, ensureGpu: true);
+                if (proto is null || proto.GpuMeshes.Count == 0)
+                    continue;
+
+                var transform = BuildPropTransform(proto, p);
+                _visibleScratch.Add((p, proto, transform));
+                if (proto.HasCutout) hasCutout = true;
+                if (proto.HasTranslucent) hasTranslucent = true;
+            }
+        }
+
+        VisiblePropCount = _visibleScratch.Count;
+        if (_visibleScratch.Count == 0)
+            return;
+
+        bool hasAtlas = _streamer.TryGetAtlasMaterial(out var atlasMaterial);
+        int drawCalls = 0;
+
+        void DrawPass(VoxelOpacity targetOpacity)
+        {
+            for (int i = 0; i < _visibleScratch.Count; i++)
+            {
+                var (_, proto, transform) = _visibleScratch[i];
+                var meshes = proto.GpuMeshes;
+                for (int m = 0; m < meshes.Count; m++)
+                {
+                    var entry = meshes[m];
+                    if (entry.Opacity != targetOpacity) continue;
+                    if (entry.UsesAtlas)
+                    {
+                        if (hasAtlas)
+                        {
+                            Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
+                            drawCalls++;
+                        }
+                    }
+                    else
+                    {
+                        Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                        drawCalls++;
+                    }
+                }
+            }
+        }
+
+        // Pass 1: Opaque trunks & boulders
+        _streamer.SetTerrainAlphaCutoff(0.0f);
+        DrawPass(VoxelOpacity.Opaque);
+
+        // Pass 2: Cutout leaf canopies (double-sided crisp alpha test)
+        if (hasCutout)
+        {
+            Rlgl.DisableBackfaceCulling();
+            _streamer.SetTerrainAlphaCutoff(0.45f);
+            DrawPass(VoxelOpacity.Cutout);
+            Rlgl.EnableBackfaceCulling();
+        }
+
+        // Pass 3: Translucent prop voxels if any
+        if (hasTranslucent)
+        {
+            Rlgl.DisableBackfaceCulling();
+            Rlgl.DisableDepthMask();
+            _streamer.SetTerrainAlphaCutoff(0.02f);
+            DrawPass(VoxelOpacity.Translucent);
+            Rlgl.EnableDepthMask();
+            Rlgl.EnableBackfaceCulling();
+        }
+
+        _streamer.SetTerrainAlphaCutoff(0.0f);
+        LastDrawCalls = drawCalls;
+    }
+
+    /// <summary>
+    /// Submits procedural props within <paramref name="shadowDistance"/> into the directional shadow map
+    /// using fast depth-only for opaque trunks/boulders and alpha-tested depth for cutout foliage canopies.
+    /// </summary>
+    public unsafe int DrawShadowPass(ShadowMapRenderer shadowMap, Vector3 shadowCenter, float shadowDistance)
+    {
+        if (!_enabled || _streamer is null || !Raylib.IsWindowReady())
+            return 0;
+
+        float effectiveDist = MathF.Min(shadowDistance, _renderDistance);
+        EnsureNearbyColumns(shadowCenter, effectiveDist);
+        float maxDistSq = (effectiveDist + 16f) * (effectiveDist + 16f);
+
+        _visibleScratch.Clear();
+        bool hasCutout = false;
+
+        foreach (var list in _chunkProps.Values)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var p = list[i];
+                if (_removedPropIds.Contains(p.Id))
+                    continue;
+                if (Vector3.DistanceSquared(p.Position, shadowCenter) > maxDistSq)
+                    continue;
+
+                var proto = GetOrBuildPrototype(p.ModelPath, ensureGpu: true);
+                if (proto is null || proto.GpuMeshes.Count == 0)
+                    continue;
+
+                _visibleScratch.Add((p, proto, BuildPropTransform(proto, p)));
+                if (proto.HasCutout) hasCutout = true;
+            }
+        }
+
+        if (_visibleScratch.Count == 0)
+            return 0;
+
+        int drawCalls = 0;
+        var opaqueMat = shadowMap.OpaqueDepthMaterial;
+        shadowMap.SetAlphaCutoff(0.0f);
+
+        for (int i = 0; i < _visibleScratch.Count; i++)
+        {
+            var (_, proto, transform) = _visibleScratch[i];
+            for (int m = 0; m < proto.GpuMeshes.Count; m++)
+            {
+                if (proto.GpuMeshes[m].Opacity == VoxelOpacity.Opaque)
+                {
+                    Raylib.DrawMesh(proto.GpuMeshes[m].Mesh, opaqueMat, transform);
+                    drawCalls++;
+                }
+            }
+        }
+
+        if (hasCutout)
+        {
+            bool hasAtlas = _streamer.TryGetAtlasMaterial(out var atlasMaterial);
+            var atlasTex = (hasAtlas && atlasMaterial.Maps != null)
+                ? atlasMaterial.Maps[(int)MaterialMapIndex.Albedo].Texture
+                : default;
+
+            Rlgl.DisableBackfaceCulling();
+            shadowMap.SetAlphaCutoff(0.45f);
+            for (int i = 0; i < _visibleScratch.Count; i++)
+            {
+                var (_, proto, transform) = _visibleScratch[i];
+                if (!proto.HasCutout) continue;
+                for (int m = 0; m < proto.GpuMeshes.Count; m++)
+                {
+                    var entry = proto.GpuMeshes[m];
+                    if (entry.Opacity != VoxelOpacity.Cutout) continue;
+                    var tex = entry.UsesAtlas
+                        ? atlasTex
+                        : (entry.Material.Maps != null ? entry.Material.Maps[(int)MaterialMapIndex.Albedo].Texture : default);
+                    var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(tex);
+                    Raylib.DrawMesh(entry.Mesh, cutoutMat, transform);
+                    drawCalls++;
+                }
+            }
+            Rlgl.EnableBackfaceCulling();
+            shadowMap.SetAlphaCutoff(0.0f);
+        }
+
+        return drawCalls;
+    }
+
+    public void BindLua(LuaState lua)
+    {
+        ArgumentNullException.ThrowIfNull(lua);
+
+        lua.RegisterFunction("World.Props.IsEnabled", new Func<bool>(() => Enabled));
+        lua.RegisterFunction("World.Props.SetEnabled", new Action<bool>(v => Enabled = v));
+        lua.RegisterFunction("World.Props.GetRenderDistance", new Func<double>(() => RenderDistance));
+        lua.RegisterFunction("World.Props.SetRenderDistance", new Action<double>(d => RenderDistance = (float)d));
+        lua.RegisterFunction("World.Props.GetRemovedCount", new Func<int>(() => RemovedCount));
+        lua.RegisterFunction("World.Props.GetActiveChunkCount", new Func<int>(() => CachedChunkColumnCount));
+        lua.RegisterFunction("World.Props.GetVisibleCount", new Func<int>(() => VisiblePropCount));
+        lua.RegisterFunction("World.Props.Remove", new Func<string, bool>(RemoveProp));
+        lua.RegisterFunction("World.Props.Restore", new Func<string, bool>(RestoreProp));
+
+        lua.RegisterFunction("World.Props.GetInChunk", new Func<int, int, DynValue>((cx, cz) =>
+            ToLuaPropArray(lua, GetPropsInChunk(cx, cz))));
+
+        lua.RegisterFunction("World.Props.QueryRadius", new Func<double, double, double, double, DynValue>((x, y, z, r) =>
+            ToLuaPropArray(lua, QueryRadius(new Vector3((float)x, (float)y, (float)z), (float)r))));
+
+        lua.RegisterFunction("World.Props.Raycast", new Func<double, double, double, double, double, double, double?, DynValue>((ox, oy, oz, dx, dy, dz, maxDist) =>
+        {
+            if (!TryRaycast(new Vector3((float)ox, (float)oy, (float)oz), new Vector3((float)dx, (float)dy, (float)dz), (float)(maxDist ?? 12.0), out var hit))
+                return DynValue.Nil;
+
+            var tbl = ToLuaPropTable(lua, hit.Prop);
+            tbl["distance"] = hit.Distance;
+            tbl["hitX"] = hit.HitPoint.X;
+            tbl["hitY"] = hit.HitPoint.Y;
+            tbl["hitZ"] = hit.HitPoint.Z;
+            return DynValue.NewTable(tbl);
+        }));
+
+        lua.RegisterFunction("World.Props.ConvertToEntity", new Func<string, string?, DynValue>((propId, ownerId) =>
+        {
+            var ent = ConvertToEntity(propId, ownerId);
+            if (ent is null || _entities is null)
+                return DynValue.Nil;
+            return _entities.TryGet(ent.EntityId, out _)
+                ? UserData.Create(new EntityLuaHandle(ent, _entities))
+                : DynValue.Nil;
+        }));
+    }
+
+    private List<BiomePropInstance> GenerateChunkColumnProps(int chunkX, int chunkZ)
+    {
+        var results = new List<BiomePropInstance>(4);
+        if (_streamer is null || _streamer.StreamBiomeCatalog is null)
+            return results;
+
+        float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
+        float originX = chunkX * chunkSize;
+        float originZ = chunkZ * chunkSize;
+        int seed = _streamer.StreamWorldSeed;
+
+        string centerBiomeName = _streamer.BiomeProvider.GetBiomeAt(originX + (chunkSize * 0.5f), originZ + (chunkSize * 0.5f));
+        if (!_streamer.StreamBiomeCatalog.TryGetValue(centerBiomeName, out var biome) || biome.Props.Count == 0)
+            return results;
+
+        for (int r = 0; r < biome.Props.Count; r++)
+        {
+            var rule = biome.Props[r];
+            if (string.IsNullOrWhiteSpace(rule.Model) || rule.Density <= 0f)
+                continue;
+
+            string ruleId = string.IsNullOrWhiteSpace(rule.Id) ? $"prop_{r}" : rule.Id.Trim();
+            float clampedDensity = Math.Clamp(rule.Density, 0f, 6f);
+            int whole = (int)MathF.Floor(clampedDensity);
+            float frac = clampedDensity - whole;
+            int count = whole + (Hash01(seed, chunkX, chunkZ, r, -1) < frac ? 1 : 0);
+            if (count <= 0)
+                continue;
+
+            float margin = MathF.Min(2.0f, chunkSize * 0.2f);
+            float span = MathF.Max(1f, chunkSize - (margin * 2f));
+            float minSpacingSq = rule.MinSpacing * rule.MinSpacing;
+
+            for (int slot = 0; slot < count; slot++)
+            {
+                float u = Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 0);
+                float v = Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 1);
+                float wx = originX + margin + (u * span);
+                float wz = originZ + margin + (v * span);
+
+                _streamer.SampleTerrainSurfaceAt(wx, wz, out float surfaceY, out float slope, out string localBiome);
+                if (!string.Equals(localBiome, biome.Name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (slope > rule.MaxSlope)
+                    continue;
+
+                float evalHeight = biome.RelativeToSeaLevel
+                    ? surfaceY - OctreeBiomeTerrainGenerator.SeaLevel
+                    : surfaceY;
+                if (evalHeight < rule.MinHeight || evalHeight > rule.MaxHeight)
+                    continue;
+
+                bool tooClose = false;
+                for (int e = 0; e < results.Count; e++)
+                {
+                    float dx = results[e].Position.X - wx;
+                    float dz = results[e].Position.Z - wz;
+                    if ((dx * dx) + (dz * dz) < minSpacingSq)
+                    {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (tooClose)
+                    continue;
+
+                float yawDeg = rule.RandomYaw ? Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 2) * 360f : 0f;
+                float scaleT = Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 3);
+                float minS = MathF.Max(0.25f, rule.ScaleMin);
+                float maxS = MathF.Max(minS, rule.ScaleMax);
+                float uniformScale = minS + ((maxS - minS) * scaleT);
+                float voxelScale = MathF.Max(0.1f, rule.VoxelScale);
+
+                // Sink slightly into ground so trunks stay cleanly seated on sloped cells
+                var pos = new Vector3(wx, surfaceY - 0.15f, wz);
+
+                var proto = GetOrBuildPrototype(rule.Model, ensureGpu: false);
+                var (wMin, wMax) = ComputeWorldBounds(proto, pos, voxelScale * uniformScale);
+
+                string id = $"prop:{chunkX},{chunkZ}:{ruleId}:{slot}";
+                results.Add(new BiomePropInstance(
+                    id,
+                    ruleId,
+                    rule.Model.Trim(),
+                    chunkX,
+                    chunkZ,
+                    pos,
+                    yawDeg,
+                    voxelScale,
+                    uniformScale,
+                    wMin,
+                    wMax));
+            }
+        }
+
+        return results;
+    }
+
+    private PropPrototype? GetOrBuildPrototype(string modelPath, bool ensureGpu)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+            return null;
+
+        string key = modelPath.Trim();
+        if (_prototypes.TryGetValue(key, out var existing))
+        {
+            if (ensureGpu && !existing.GpuBuilt && existing.CpuMesh is not null && _streamer is not null && Raylib.IsWindowReady())
+            {
+                UploadPrototypeGpu(existing);
+            }
+            return existing;
+        }
+
+        try
+        {
+            var modelData = VoxelModelLoader.LoadFromAssetsVfs(key);
+            if (modelData is null)
+                return null;
+
+            var built = VoxelModelLoader.BuildOctree(modelData, _brushes);
+            // Match VoxelGridComponent's local-space convention: center X/Z and seat Y on the content floor.
+            var span = built.ContentMax - built.ContentMin;
+            var originOffset = new Vector3(
+                -(built.ContentMin.X + (span.X * 0.5f)),
+                -built.ContentMin.Y,
+                -(built.ContentMin.Z + (span.Z * 0.5f)));
+            var cpuMesh = OctreeMesher.GenerateMesh(
+                built.World.Root,
+                Vector3.Zero,
+                built.RootSize,
+                built.BaseDepth,
+                static _ => false,
+                contentRegistry: _contentRegistry);
+
+            var proto = new PropPrototype
+            {
+                ModelPath = key,
+                ModelOriginOffset = originOffset,
+                LocalMin = originOffset + built.ContentMin,
+                LocalMax = originOffset + built.ContentMax,
+                CpuMesh = cpuMesh,
+            };
+
+            if (ensureGpu && _streamer is not null && Raylib.IsWindowReady())
+                UploadPrototypeGpu(proto);
+
+            _prototypes[key] = proto;
+            return proto;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Failed to load biome prop model '{key}': {ex.Message}");
+            return null;
+        }
+    }
+
+    private void UploadPrototypeGpu(PropPrototype proto)
+    {
+        if (_streamer is null || proto.CpuMesh is null || !Raylib.IsWindowReady())
+            return;
+
+        proto.UnloadGpu();
+        var built = _streamer.BuildGpuMeshesForOctree(proto.CpuMesh);
+        proto.GpuMeshes.AddRange(built);
+        proto.HasCutout = built.Any(static m => m.Opacity == VoxelOpacity.Cutout);
+        proto.HasTranslucent = built.Any(static m => m.Opacity == VoxelOpacity.Translucent);
+        proto.GpuBuilt = true;
+    }
+
+    private void EnsureNearbyColumns(Vector3 center, float distance)
+    {
+        if (_streamer is null) return;
+        float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
+        int radiusChunks = Math.Clamp((int)MathF.Ceiling(distance / chunkSize), 1, 24);
+        int centerCx = (int)MathF.Floor(center.X / chunkSize);
+        int centerCz = (int)MathF.Floor(center.Z / chunkSize);
+
+        for (int cx = centerCx - radiusChunks; cx <= centerCx + radiusChunks; cx++)
+        {
+            for (int cz = centerCz - radiusChunks; cz <= centerCz + radiusChunks; cz++)
+            {
+                if (!_chunkProps.ContainsKey((cx, cz)))
+                    GetPropsInChunk(cx, cz);
+            }
+        }
+    }
+
+    private void PruneDistantColumns(Vector3 center, float pruneDistance)
+    {
+        if (_streamer is null || _chunkProps.Count <= 64)
+            return;
+
+        float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
+        float maxDistSq = pruneDistance * pruneDistance;
+        List<(int, int)>? stale = null;
+
+        foreach (var key in _chunkProps.Keys)
+        {
+            float cx = (key.X + 0.5f) * chunkSize;
+            float cz = (key.Z + 0.5f) * chunkSize;
+            float dx = cx - center.X;
+            float dz = cz - center.Z;
+            if ((dx * dx) + (dz * dz) > maxDistSq)
+            {
+                stale ??= [];
+                stale.Add(key);
+            }
+        }
+
+        if (stale is not null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+                _chunkProps.Remove(stale[i]);
+        }
+    }
+
+    private static Matrix4x4 BuildPropTransform(PropPrototype proto, in BiomePropInstance prop)
+    {
+        float rad = prop.YawDeg * (MathF.PI / 180f);
+        float scale = prop.VoxelScale * prop.UniformScale;
+        var srt = Matrix4x4.CreateTranslation(proto.ModelOriginOffset)
+                * Matrix4x4.CreateScale(scale)
+                * Matrix4x4.CreateRotationY(rad)
+                * Matrix4x4.CreateTranslation(prop.Position);
+        return Matrix4x4.Transpose(srt);
+    }
+
+    private static (Vector3 Min, Vector3 Max) ComputeWorldBounds(PropPrototype? proto, Vector3 pos, float scale)
+    {
+        if (proto is null)
+            return (pos - new Vector3(1.5f, 0f, 1.5f), pos + new Vector3(1.5f, 4f, 1.5f));
+
+        // Conservative yaw-invariant horizontal bounding cylinder radius
+        float rx = MathF.Max(MathF.Abs(proto.LocalMin.X), MathF.Abs(proto.LocalMax.X));
+        float rz = MathF.Max(MathF.Abs(proto.LocalMin.Z), MathF.Abs(proto.LocalMax.Z));
+        float r = MathF.Sqrt((rx * rx) + (rz * rz)) * scale;
+        float minY = pos.Y + (proto.LocalMin.Y * scale);
+        float maxY = pos.Y + (proto.LocalMax.Y * scale);
+        return (new Vector3(pos.X - r, minY, pos.Z - r), new Vector3(pos.X + r, maxY, pos.Z + r));
+    }
+
+    private static float Hash01(int seed, int cx, int cz, int ruleIdx, int salt)
+    {
+        unchecked
+        {
+            uint h = 2166136261u;
+            h = (h ^ (uint)seed) * 16777619u;
+            h = (h ^ (uint)cx) * 16777619u;
+            h = (h ^ (uint)cz) * 16777619u;
+            h = (h ^ (uint)ruleIdx) * 16777619u;
+            h = (h ^ (uint)salt) * 16777619u;
+            h ^= h >> 13;
+            h *= 0x5bd1e995u;
+            h ^= h >> 15;
+            return (h & 0x00FFFFFFu) / 16777216.0f;
+        }
+    }
+
+    private static bool RayIntersectsAabb(Vector3 origin, Vector3 dir, Vector3 min, Vector3 max, out float tHit)
+    {
+        tHit = 0f;
+        float tmin = 0f;
+        float tmax = float.PositiveInfinity;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = axis == 0 ? origin.X : (axis == 1 ? origin.Y : origin.Z);
+            float d = axis == 0 ? dir.X : (axis == 1 ? dir.Y : dir.Z);
+            float mn = axis == 0 ? min.X : (axis == 1 ? min.Y : min.Z);
+            float mx = axis == 0 ? max.X : (axis == 1 ? max.Y : max.Z);
+
+            if (MathF.Abs(d) < 1e-8f)
+            {
+                if (o < mn || o > mx) return false;
+            }
+            else
+            {
+                float inv = 1f / d;
+                float t1 = (mn - o) * inv;
+                float t2 = (mx - o) * inv;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                tmin = MathF.Max(tmin, t1);
+                tmax = MathF.Min(tmax, t2);
+                if (tmin > tmax) return false;
+            }
+        }
+
+        tHit = tmin;
+        return true;
+    }
+
+    private DynValue ToLuaPropArray(LuaState lua, IReadOnlyList<BiomePropInstance> list)
+    {
+        var tbl = lua.CreateTable();
+        for (int i = 0; i < list.Count; i++)
+            tbl[i + 1] = ToLuaPropTable(lua, list[i]);
+        return DynValue.NewTable(tbl);
+    }
+
+    private Table ToLuaPropTable(LuaState lua, in BiomePropInstance p)
+    {
+        var t = lua.CreateTable();
+        t["id"] = p.Id;
+        t["ruleId"] = p.RuleId;
+        t["model"] = p.ModelPath;
+        t["chunkX"] = p.ChunkX;
+        t["chunkZ"] = p.ChunkZ;
+        t["x"] = p.Position.X;
+        t["y"] = p.Position.Y;
+        t["z"] = p.Position.Z;
+        t["yaw"] = p.YawDeg;
+        t["voxelScale"] = p.VoxelScale;
+        t["scale"] = p.UniformScale;
+        t["removed"] = _removedPropIds.Contains(p.Id);
+        return t;
+    }
+
+    public void Dispose()
+    {
+        foreach (var proto in _prototypes.Values)
+            proto.Dispose();
+        _prototypes.Clear();
+        _chunkProps.Clear();
+    }
+}

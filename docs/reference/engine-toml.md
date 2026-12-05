@@ -68,6 +68,8 @@ Missing keys use the defaults below.
 | `foliage_enabled` | `true` | bool | Grass/flowers billboards |
 | `foliage_distance` | `5` | 1–12 | Foliage chunk radius |
 | `foliage_density` | `1.0` | 0.1–2.5 | Billboard density multiplier |
+| `props_enabled` | `true` | bool | Deterministic biome prop scatter (trees, boulders, cairns) |
+| `prop_distance` | `96.0` | 24–320 | Prop render radius in world units |
 
 `render_distance` is also accepted under `[world]` for convenience; `[graphics]` wins.
 

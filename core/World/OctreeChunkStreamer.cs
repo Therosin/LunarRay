@@ -113,6 +113,7 @@ public sealed class OctreeChunkStreamer : Node
 
     public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
     public int StreamWorldSeed => _streamWorldSeed;
+    public IReadOnlyDictionary<string, BiomeAssetDefinition>? StreamBiomeCatalog => _streamBiomeCatalog;
     public int StreamChunkDepth => _streamChunkDepth;
 
     public EditableOctreeWorld EditableWorld { get; } = new(OctreeCellState.Empty);
@@ -262,19 +263,36 @@ public sealed class OctreeChunkStreamer : Node
 
     public float SampleTerrainHeightAt(float worldX, float worldZ)
     {
+        SampleTerrainSurfaceAt(worldX, worldZ, out float height, out _, out _);
+        return height;
+    }
+
+    public void SampleTerrainSurfaceAt(float worldX, float worldZ, out float height, out float slope, out string biomeName)
+    {
+        biomeName = BiomeProvider.GetBiomeAt(worldX, worldZ);
         if (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
         {
-            return BiomeMacroWorld.SampleTerrain(
+            var center = BiomeMacroWorld.SampleTerrain(
                 worldX,
                 worldZ,
                 _streamWorldSeed,
                 BiomeProvider,
                 _streamBiomeCatalog,
                 _streamTemplateCatalog,
-                _streamStampCatalog).Height;
+                _streamStampCatalog);
+            height = center.Height;
+
+            // Central-difference slope magnitude over 1m sample offset for accurate prop placement
+            float hx = BiomeMacroWorld.SampleTerrain(worldX + 1f, worldZ, _streamWorldSeed, BiomeProvider, _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog).Height
+                     - BiomeMacroWorld.SampleTerrain(worldX - 1f, worldZ, _streamWorldSeed, BiomeProvider, _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog).Height;
+            float hz = BiomeMacroWorld.SampleTerrain(worldX, worldZ + 1f, _streamWorldSeed, BiomeProvider, _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog).Height
+                     - BiomeMacroWorld.SampleTerrain(worldX, worldZ - 1f, _streamWorldSeed, BiomeProvider, _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog).Height;
+            slope = MathF.Sqrt((hx * hx) + (hz * hz)) * 0.5f;
+            return;
         }
 
-        return OctreeBiomeTerrainGenerator.SeaLevel + 2f;
+        height = OctreeBiomeTerrainGenerator.SeaLevel + 2f;
+        slope = 0f;
     }
 
     private readonly Vector4[] _lightPosRadiusScratch = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
@@ -2999,6 +3017,20 @@ public sealed class OctreeChunkStreamer : Node
                     NoiseScale = l.NoiseScale,
                     AllowOres = l.AllowOres,
                     StrataBlocks = l.StrataBlocks?.ToList() ?? [],
+                }).ToList() ?? [],
+                Props = kv.Value.Props?.Select(static p => new BiomePropScatterDefinition
+                {
+                    Id = p.Id,
+                    Model = p.Model,
+                    Density = p.Density,
+                    MinHeight = p.MinHeight,
+                    MaxHeight = p.MaxHeight,
+                    MaxSlope = p.MaxSlope,
+                    VoxelScale = p.VoxelScale,
+                    ScaleMin = p.ScaleMin,
+                    ScaleMax = p.ScaleMax,
+                    MinSpacing = p.MinSpacing,
+                    RandomYaw = p.RandomYaw,
                 }).ToList() ?? [],
             },
             StringComparer.Ordinal);

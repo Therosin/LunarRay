@@ -245,7 +245,8 @@ void main()
         Camera3D mainCamera,
         in AtmosphereSnapshot atmo,
         OctreeChunkStreamer? streamer,
-        EntityManager? entities)
+        EntityManager? entities,
+        BiomePropManager? props = null)
     {
         HasActiveShadowMap = false;
         LastDrawCalls = 0;
@@ -274,6 +275,11 @@ void main()
         if (streamer is not null)
         {
             drawCalls += streamer.DrawShadowPass(this, ShadowCenter, dist);
+        }
+
+        if (props is not null)
+        {
+            drawCalls += props.DrawShadowPass(this, ShadowCenter, dist);
         }
 
         if (entities is not null && streamer is not null)
