@@ -71,19 +71,20 @@ end
 
 function Hotbar.EnsureDefaults(actorId, defaultItems)
     if type(defaultItems) ~= "table" then return end
-    local state = readState(actorId)
-    local hasAny = false
-    for i = 1, Hotbar.SLOT_COUNT do
-        if state.slots[i] ~= nil then
-            hasAny = true
-            break
-        end
+    local actor = resolveActor(actorId)
+    local alreadyInitialized
+    if PlayerData and PlayerData.Has then
+        alreadyInitialized = PlayerData.Has(actor, SECTION)
+    else
+        alreadyInitialized = Hotbar._fallback[actor] ~= nil
     end
-    if hasAny then return end
+    if alreadyInitialized then return end
+
+    local state = readState(actor)
     for i = 1, math.min(Hotbar.SLOT_COUNT, #defaultItems) do
         state.slots[i] = defaultItems[i]
     end
-    writeState(actorId, state)
+    writeState(actor, state)
 end
 
 function Hotbar.GetSlots(actorId)

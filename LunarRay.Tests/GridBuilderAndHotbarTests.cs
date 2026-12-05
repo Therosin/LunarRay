@@ -464,4 +464,67 @@ public sealed class GridBuilderAndHotbarTests
             Assert.IsFalse(floatGrid.VoxelGrid.EnforceConnectivity, "GridBuilder must forward enforceConnectivity=false to SpawnBuildableGrid.");
         }
     }
+
+    [TestMethod]
+    public void BuildInit_DoesNotReplenishRemovedStarterGearOrIntentionallyEmptiedHotbarOnLoad()
+    {
+        string dataDir = CreateTempDir("build_defaults_once");
+        var (lua, _, io, sandboxes, _, _, _) = CreateRuntime(dataDir);
+        using (lua)
+        using (io)
+        using (sandboxes)
+        {
+            var res = lua.Global.DoString("""
+                local Build = require("Build")
+                local Hotbar = require("lib.Hotbar")
+                local Inventory = require("lib.Inventory")
+
+                Build.Shutdown()
+                Build.Init()
+
+                local actor = "player:Player01"
+                local initSuit = Inventory.Count(actor, "suit_lunar")
+                local initWrench = Inventory.Count(actor, "tool_plasma_wrench")
+
+                -- Intentionally clear all hotbar slots and remove both starter items
+                for i = 1, Hotbar.SLOT_COUNT do
+                    Hotbar.ClearSlot(actor, i)
+                end
+                Inventory.Remove(actor, "suit_lunar", 1)
+                Inventory.Remove(actor, "tool_plasma_wrench", 1)
+
+                -- Save and reload the same world: neither hotbar nor starter gear should be replenished
+                Save.SaveWorld()
+                Save.LoadWorld()
+
+                local anyHotbarAfterLoad = false
+                for i = 1, Hotbar.SLOT_COUNT do
+                    if Hotbar.GetSlot(actor, i) ~= nil then
+                        anyHotbarAfterLoad = true
+                    end
+                end
+                local suitAfterLoad = Inventory.Count(actor, "suit_lunar")
+                local wrenchAfterLoad = Inventory.Count(actor, "tool_plasma_wrench")
+
+                -- Starting a brand new game (no InitialData) SHOULD seed defaults again
+                Save.NewGame("clean_start")
+                local slot1AfterNew = Hotbar.GetSlot(actor, 1)
+                local suitAfterNew = Inventory.Count(actor, "suit_lunar")
+                local wrenchAfterNew = Inventory.Count(actor, "tool_plasma_wrench")
+
+                Build.Shutdown()
+                return initSuit, initWrench, anyHotbarAfterLoad, suitAfterLoad, wrenchAfterLoad,
+                       slot1AfterNew, suitAfterNew, wrenchAfterNew
+            """);
+
+            Assert.AreEqual(1.0, res.Tuple[0].Number);
+            Assert.AreEqual(1.0, res.Tuple[1].Number);
+            Assert.IsFalse(res.Tuple[2].Boolean, "Intentionally emptied hotbar must stay empty across Save.LoadWorld().");
+            Assert.AreEqual(0.0, res.Tuple[3].Number, "Removed starter armor must not be replenished on Save.LoadWorld().");
+            Assert.AreEqual(0.0, res.Tuple[4].Number, "Removed starter wrench must not be replenished on Save.LoadWorld().");
+            Assert.AreEqual("grid_stone", res.Tuple[5].String, "Save.NewGame() should seed default hotbar for a fresh world.");
+            Assert.AreEqual(1.0, res.Tuple[6].Number, "Save.NewGame() should seed starter armor for a fresh world.");
+            Assert.AreEqual(1.0, res.Tuple[7].Number, "Save.NewGame() should seed starter wrench for a fresh world.");
+        }
+    }
 }

@@ -54,16 +54,29 @@ local DEFAULT_STATS = {
     build_speed = 100,
 }
 
+local BUILD_META_SECTION = "build_pack"
+
+local function hasPersistedSection(actorId, section)
+    return PlayerData ~= nil and PlayerData.Has ~= nil and PlayerData.Has(actorId, section)
+end
+
 local function ensureActorDefaults(actorId, defaultStats, defaultHotbar)
     Stats.EnsureDefaults(actorId, defaultStats or DEFAULT_STATS)
     Hotbar.EnsureDefaults(actorId, defaultHotbar or DEFAULT_HOTBAR)
 
-    -- Give starter example gear into persisted inventory once if player has no gear yet
-    if Inventory.Count(actorId, "suit_lunar") == 0 and not Inventory.GetEquipped(actorId, "armor") then
+    -- Grant starter example gear strictly once per fresh actor/new-game so ordinary world reloads
+    -- never replenish dropped/consumed gear and authored InitialData inventories are never overwritten.
+    local meta = (PlayerData and PlayerData.Get) and PlayerData.Get(actorId, BUILD_META_SECTION) or nil
+    local alreadySeeded = (type(meta) == "table" and meta.starterGearGranted == true)
+        or hasPersistedSection(actorId, "inventory")
+        or hasPersistedSection(actorId, "equipment")
+
+    if not alreadySeeded then
         Inventory.Add(actorId, "suit_lunar", 1)
-    end
-    if Inventory.Count(actorId, "tool_plasma_wrench") == 0 and not Inventory.GetEquipped(actorId, "mainhand") then
         Inventory.Add(actorId, "tool_plasma_wrench", 1)
+        if PlayerData and PlayerData.Set then
+            PlayerData.Set(actorId, BUILD_META_SECTION, { starterGearGranted = true })
+        end
     end
 end
 
