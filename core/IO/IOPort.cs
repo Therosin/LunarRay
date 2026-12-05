@@ -115,11 +115,36 @@ public sealed class IOPortDefinition
     {
         var type = IOPortUtility.ParseType(spec.Type);
         var mode = IOPortUtility.ParseMode(spec.Mode);
-        IOValue? defVal = spec.Default is not null ? IOValue.FromObject(spec.Default) : null;
+        IOValue? defVal = ParseYamlDefaultValue(spec.Default, type);
         Vector3? anchor = spec.Anchor is { Length: >= 3 } a
             ? new Vector3(a[0], a[1], a[2])
             : null;
         return new IOPortDefinition(name, direction, type, mode, defVal, anchor);
+    }
+
+    private static IOValue? ParseYamlDefaultValue(object? raw, IOPortType targetType)
+    {
+        if (raw is null)
+            return null;
+
+        // YamlDotNet deserializes untyped 'object?' scalars as strings; parse typed defaults cleanly.
+        if (raw is string s)
+        {
+            string trimmed = s.Trim();
+            if (targetType == IOPortType.Boolean && bool.TryParse(trimmed, out bool b))
+                return IOValue.FromBool(b);
+            if (targetType == IOPortType.Number &&
+                double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
+                return IOValue.FromNumber(d);
+            if (targetType == IOPortType.Any)
+            {
+                if (bool.TryParse(trimmed, out bool ab)) return IOValue.FromBool(ab);
+                if (double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ad))
+                    return IOValue.FromNumber(ad);
+            }
+        }
+
+        return IOValue.FromObject(raw);
     }
 }
 

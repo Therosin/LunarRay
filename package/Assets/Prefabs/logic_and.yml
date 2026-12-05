@@ -1,0 +1,30 @@
+id: logic_and
+name: AND Gate
+kind: entity
+solid: true
+tags: [device, logic, gate]
+bounds:
+  size: [0.8, 0.8, 0.8]
+  offset: [0.0, 0.4, 0.0]
+visual:
+  shape: box
+  color: [72, 130, 175, 255]
+  emissive: false
+  wireframe_border: true
+io:
+  inputs:
+    in:
+      type: boolean
+      mode: multi
+      default: false
+      anchor: [-0.35, 0.4, 0.0]
+  outputs:
+    out:
+      type: boolean
+      default: false
+      anchor: [0.35, 0.4, 0.0]
+script:
+  file: Devices/Prefabs/LogicGate.lua
+  events:
+    on_spawn: on_spawn
+    on_input_changed: on_input_changed
