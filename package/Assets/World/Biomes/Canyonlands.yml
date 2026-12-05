@@ -61,3 +61,26 @@ surfaceLayers:
     noiseMin: 0.68
     noiseScale: 18
   - block: sand
+props:
+  - id: boulder
+    model: Prefabs/Props/boulder.yml
+    density: 0.32
+    minHeight: 1.5
+    maxHeight: 68.0
+    maxSlope: 0.82
+    voxelScale: 0.60
+    scaleMin: 0.80
+    scaleMax: 1.45
+    minSpacing: 7.0
+caves:
+  enabled: true
+  density: 0.62
+  minY: 4
+  minDepthBelowSurface: 4
+  surfaceOpeningChance: 0.38
+  cheeseStrength: 0.58
+  spaghettiStrength: 0.74
+  noodleStrength: 0.48
+  aquiferChance: 0.14
+  allowLava: true
+  lavaMaxY: 14

@@ -46,3 +46,24 @@ surfaceLayers:
   - block: dirt
     cover: grass
     minHeight: 1.5
+props:
+  - id: oak_tree
+    model: Prefabs/Props/oak_tree.yml
+    density: 0.45
+    minHeight: 2.0
+    maxHeight: 36.0
+    maxSlope: 0.55
+    voxelScale: 0.85
+    scaleMin: 0.85
+    scaleMax: 1.25
+    minSpacing: 8.0
+  - id: boulder
+    model: Prefabs/Props/boulder.yml
+    density: 0.16
+    minHeight: 1.5
+    maxHeight: 40.0
+    maxSlope: 0.80
+    voxelScale: 0.50
+    scaleMin: 0.75
+    scaleMax: 1.30
+    minSpacing: 6.0

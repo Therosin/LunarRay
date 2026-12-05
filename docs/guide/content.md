@@ -41,9 +41,9 @@ script:
 | `dropItem`, `minYield`, `maxYield` | Descriptive gameplay data for your rules |
 | `script` | Optional Lua, see [Block events](/lua/block-events) |
 
-The current engine has no built-in inventory or loot system. `dropItem` and the yield
-range are content metadata: they document intent and are available to your own gameplay
-Lua. Resources are visible, editable in the editor's palette (stone + copper), and
+The bundled Lua building pack includes an inventory, but resource drops are not
+automatically added to it. `dropItem` and the yield range are content metadata for your
+own gameplay rules. Resources are visible, editable in the editor's palette (stone + copper), and
 participate in biome surface generation via `allowOres`.
 
 Resources always render with a crisp edge (`feather: none`) so ore reads clearly

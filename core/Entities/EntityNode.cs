@@ -216,7 +216,12 @@ public sealed class EntityNode : Node3D
 
         if (VoxelGrid is not null && RenderStreamer is not null)
         {
-            VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
+            if (RenderStreamer.EntityRenderFrustum is { } frustum)
+            {
+                var (min, max) = VoxelGrid.GetRenderBounds(Position, RotationEulerDeg.Y, Scale);
+                if (!frustum.IntersectsAabb(min, max)) return;
+            }
+            RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
             return;
         }
 

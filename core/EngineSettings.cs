@@ -38,6 +38,8 @@ public sealed record EngineSettings(
     bool FoliageEnabled,
     int FoliageDistance,
     float FoliageDensity,
+    bool PropsEnabled,
+    float PropDistance,
     // [performance]
     bool FrustumCulling,
     bool FluidSimulation,
@@ -101,7 +103,9 @@ public sealed record EngineSettings(
     float SfxVolume = 0.90f,
     float MusicVolume = 0.60f,
     float AmbientVolume = 0.70f,
-    float UiVolume = 0.80f)
+    float UiVolume = 0.80f,
+    int TerrainShadowTaps = 4,
+    bool TerrainMacroVariation = true)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -264,6 +268,8 @@ public sealed record EngineSettings(
         FoliageEnabled: true,
         FoliageDistance: 5,
         FoliageDensity: 1.0f,
+        PropsEnabled: true,
+        PropDistance: 96f,
         FrustumCulling: true,
         FluidSimulation: true,
         ChunkLoadsPerTick: 12,
@@ -356,6 +362,8 @@ public sealed record EngineSettings(
         bool foliageEnabled = ReadBool(root, graphics, "foliage_enabled", Default.FoliageEnabled);
         int foliageDistance = ReadInt(root, graphics, "foliage_distance", Default.FoliageDistance, 1, 12);
         float foliageDensity = ReadFloat(root, graphics, "foliage_density", Default.FoliageDensity, 0.1f, 2.5f);
+        bool propsEnabled = ReadBool(root, graphics, "props_enabled", Default.PropsEnabled);
+        float propDistance = ReadFloat(root, graphics, "prop_distance", Default.PropDistance, 24f, 320f);
 
         bool frustumCulling = ReadBool(root, performance, "frustum_culling", Default.FrustumCulling);
         bool fluidSimulation = ReadBool(root, performance, "fluid_simulation", Default.FluidSimulation);
@@ -404,6 +412,8 @@ public sealed record EngineSettings(
         int shadowMapSize = ReadInt(root, atmosphere, "shadow_map_size", Default.ShadowMapSize, 512, 4096);
         float shadowDistance = ReadFloat(root, atmosphere, "shadow_distance", Default.ShadowDistance, 24f, 320f);
         float shadowStrength = ReadFloat(root, atmosphere, "shadow_strength", Default.ShadowStrength, 0f, 1f);
+        int terrainShadowTaps = ReadInt(root, atmosphere, "terrain_shadow_taps", Default.TerrainShadowTaps, 4, 9);
+        bool terrainMacroVariation = ReadBool(root, graphics, "terrain_macro_variation", Default.TerrainMacroVariation);
         int maxPointLights = ReadInt(root, atmosphere, "max_point_lights", Default.MaxPointLights, 0, 16);
         float pointLightDistance = ReadFloat(root, atmosphere, "point_light_distance", Default.PointLightDistance, 8f, 320f);
 
@@ -498,6 +508,8 @@ public sealed record EngineSettings(
             FoliageEnabled: foliageEnabled,
             FoliageDistance: foliageDistance,
             FoliageDensity: foliageDensity,
+            PropsEnabled: propsEnabled,
+            PropDistance: propDistance,
             FrustumCulling: frustumCulling,
             FluidSimulation: fluidSimulation,
             ChunkLoadsPerTick: chunkLoadsPerTick,
@@ -551,7 +563,9 @@ public sealed record EngineSettings(
             SfxVolume: sfxVolume,
             MusicVolume: musicVolume,
             AmbientVolume: ambientVolume,
-            UiVolume: uiVolume);
+            UiVolume: uiVolume,
+            TerrainShadowTaps: terrainShadowTaps == 9 ? 9 : 4,
+            TerrainMacroVariation: terrainMacroVariation);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

@@ -183,6 +183,29 @@ Flex-like layout with percentage strings supported for some sizes:
 }
 ```
 
+### Layout invalidation
+
+Layout is the expensive retained pass. `Context:Frame` runs it only when something
+changed — `SetStyle`, `SetText`, `SetVisible`, `Add`/`Remove`, the root count or the
+viewport. A static HUD pays render only.
+
+```lua
+label:SetText("Idle")             -- no-op when the text is unchanged
+panel:SetStyle({ width = 320 })   -- invalidates only for layout-affecting keys
+window:SetVisible(false)          -- skipped while hidden
+UI.InvalidateLayout()             -- force a re-layout after raw style writes
+```
+
+::: warning Direct style writes bypass tracking
+`el.style.width = 200` changes the table without notifying the context. Call
+`UI.InvalidateLayout()` afterwards, or the element keeps stale bounds until some other
+mutation happens.
+
+Do not refresh widgets every frame. Set text/styles from change events (hotbar selection,
+inventory updates, resize) — repeated full-tree layout is the most common LunarUI frame
+cost, and can reach tens of milliseconds on larger trees.
+:::
+
 ### Events
 
 ```lua

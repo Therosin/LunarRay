@@ -62,6 +62,6 @@ See [Validation](/engine/validation) for the hash-based checks that enforce this
 - Biome borders blend in height but materials keep their own identity; deliberate hard
   material boundaries remain where `biomeBlend: false`.
 - Template transforms are rotate/mirror only; templates are not scaled.
-- Prefabs are loaded but not yet scattered by generation.
-- There is no world save format yet; chunk streaming exposes journal primitives for a
-  future persistence layer.
+- Biomes can scatter configured voxel props such as trees and boulders; see
+  [Biomes](/world/biomes).
+- Modified chunks and other world state can be saved; see [Saves & InitialData](/guide/persistence).

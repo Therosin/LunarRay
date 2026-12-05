@@ -71,8 +71,11 @@ LunarRay/
 
 ## `package/data`
 
-The `FS` root. Written at runtime for saves, settings and logs. Safe to delete; the
-engine recreates folders on demand.
+The default `[storage].data_dir = "data"` resolves relative to the executable's
+directory, regardless of the working directory. An executable inside `package/`
+uses `package/data`. An executable elsewhere launched with `package/` as its
+working directory uses the `data` directory beside that executable. The directory
+can contain world saves, player data, shared GameKeys and custom files.
 
 ## `docs/`
 
@@ -86,7 +89,7 @@ cd docs && bun install && bun run dev
 
 | I want to… | Edit |
 |---|---|
-| Rebind keys | `package/engine.toml` |
+| Rebind keys | The `engine.toml` used by the executable; edit the root copy before rebuilding |
 | Change the world seed/height | `package/Scripts/init.lua` (or `engine.toml`) |
 | Change movement | `package/Scripts/Core/Player.lua` |
 | Add a block | `package/Assets/Blocks/*.yml` |

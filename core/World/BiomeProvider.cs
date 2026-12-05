@@ -40,6 +40,15 @@ public sealed class NoOpBiomeProvider : IBiomeProvider
 }
 
 /// <summary>
+/// Optional extension for <see cref="IBiomeProvider"/> implementations that can
+/// conservatively enumerate which biomes may appear inside an XZ world AABB.
+/// </summary>
+public interface IBiomeCaveBoundsProvider
+{
+    bool TryGetBiomesInBounds(int minX, int minZ, int maxX, int maxZ, ISet<string> biomes);
+}
+
+/// <summary>
 /// Deterministic world-layer biome provider based on fixed-size biome regions.
 /// Produces hard biome boundaries and does not depend on chunk load order.
 /// </summary>

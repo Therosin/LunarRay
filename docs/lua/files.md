@@ -12,8 +12,8 @@ LunarRay mounts two virtual file systems at startup:
 | `scripts` | `Scripts/` | read-only | Lua modules, content scripts, commands, UI |
 | `assets` | `Assets/` | read-only | YAML content, textures, templates, stamps |
 
-`FS` is separate: a normal disk folder rooted at `data/` next to the executable, and it
-is writable.
+`FS` is separate: a writable disk folder initially rooted at `[storage].data_dir`
+(`data/` next to the executable by default). `FS.SetRoot` can change its root.
 
 ## Loading Lua
 
@@ -35,8 +35,8 @@ A leading `scripts/` is optional. `require("GUI.Console")` resolves to
 
 ## Disk access (`FS`)
 
-`FS` is rooted at the game's `data/` directory. Paths are relative and **cannot escape**
-the root.
+`FS` paths are relative to its current root and **cannot escape** that root. The
+initial root is configured with `[storage].data_dir`; see [Saves & InitialData](/guide/persistence).
 
 | Call | Returns |
 |---|---|

@@ -33,7 +33,7 @@ single-player world engine with an editor in the same process.
 | MoonSharp | 2.0.0 | Lua 5.2 VM |
 | YamlDotNet | 15.1.2 | Content and biome YAML |
 | Tomlyn | 0.15.0 | `engine.toml` |
-| xUnit | — | `LunarRay.Tests` |
+| MSTest | 4.0.1 | `LunarRay.Tests` |
 
 Target: `net9.0`, nullable enabled, unsafe allowed (Raylib interop).
 

@@ -57,6 +57,11 @@ public sealed class VoxelGridComponent : IDisposable
 
     private readonly HashSet<VoxelGridCell> _occupiedCells = [];
     private readonly List<OctreeChunkStreamer.VoxelGpuMeshEntry> _gpuMeshes = [];
+    private SharedPrefabMesh? _sharedPrefab;
+    private SharedPrefabMesh.Lease? _sharedMesh;
+    private IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
+    private bool _meshDirty = true;
+    private float? _renderDeformation;
 
     public EditableOctreeWorld World { get; }
     public int RootSize { get; }
@@ -68,7 +73,21 @@ public sealed class VoxelGridComponent : IDisposable
 
     public Vector3 ContentMinVoxel { get; private set; }
     public Vector3 ContentMaxVoxel { get; private set; }
-    public bool IsMeshDirty { get; set; } = true;
+    public bool IsMeshDirty
+    {
+        get => _meshDirty;
+        set
+        {
+            if (value)
+            {
+                _renderDeformation = null;
+                MarkMeshDirty();
+            }
+            else
+                _meshDirty = false;
+        }
+    }
+    internal long MeshRevision { get; private set; }
     public bool IsConnectivityDirty { get; private set; }
     public int OccupiedCellCount => _occupiedCells.Count;
 
@@ -190,6 +209,82 @@ public sealed class VoxelGridComponent : IDisposable
         return (size, offset);
     }
 
+    internal (Vector3 Min, Vector3 Max) GetRenderBounds(Vector3 position, float yawDeg, Vector3 scale)
+    {
+        float pad = _renderDeformation ??= MeasureDeformation(World.Root, RootSize);
+        var rotation = Matrix4x4.CreateRotationY(yawDeg * (MathF.PI / 180f));
+        var center = ((ContentMinVoxel + ContentMaxVoxel) * 0.5f + ModelOriginOffset) * (scale * VoxelScale);
+        var extent = ((ContentMaxVoxel - ContentMinVoxel) * 0.5f + new Vector3(pad)) * Vector3.Abs(scale * VoxelScale);
+        var worldCenter = position + Vector3.TransformNormal(center, rotation);
+        var worldExtent = new Vector3(
+            (extent.X * MathF.Abs(rotation.M11)) + (extent.Z * MathF.Abs(rotation.M31)),
+            extent.Y,
+            (extent.X * MathF.Abs(rotation.M13)) + (extent.Z * MathF.Abs(rotation.M33)));
+        return (worldCenter - worldExtent, worldCenter + worldExtent);
+    }
+
+    private static float MeasureDeformation(EditableOctreeNode node, float size)
+    {
+        float pad = 0f;
+        if (node.IsInternal)
+        {
+            for (byte i = 0; i < 8; i++)
+                pad = MathF.Max(pad, MeasureDeformation(node.GetChildOrThrow(i), size * 0.5f));
+            return pad;
+        }
+        if (!node.HasAnyGeometryDeformation) return 0f;
+
+        float maxFace = 0f;
+        for (int i = 0; i < 6; i++)
+            maxFace = MathF.Max(maxFace, MathF.Abs(node.GetFaceOffset((OctreeFace)i)));
+        for (int i = 0; i < 8; i++)
+        {
+            var p = Vector3.Abs(node.GetCornerDisplacement((OctreeCorner)i));
+            pad = MathF.Max(pad, MathF.Max(p.X, MathF.Max(p.Y, p.Z)));
+        }
+        return (pad + maxFace) * size;
+    }
+
+    private void MarkMeshDirty()
+    {
+        _meshDirty = true;
+        MeshRevision++;
+        _sharedPrefab = null;
+    }
+
+    internal void UseSharedPrefabMesh(SharedPrefabMesh sharedMesh) => _sharedPrefab = sharedMesh;
+
+    internal sealed class SharedPrefabMesh
+    {
+        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?), Lease> _leases = [];
+
+        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry)
+        {
+            var key = (streamer, registry);
+            if (!_leases.TryGetValue(key, out var lease))
+            {
+                lease = new Lease(this, key, streamer.BuildGpuMeshesForOctree(grid.BuildCpuMesh(registry)));
+                _leases.Add(key, lease);
+            }
+            lease.Users++;
+            return lease;
+        }
+
+        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?) key,
+            IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+        {
+            public IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes { get; } = meshes;
+            public int Users { get; set; }
+
+            public void Release()
+            {
+                if (--Users != 0) return;
+                owner._leases.Remove(key);
+                UnloadMeshes(Meshes);
+            }
+        }
+    }
+
     /// <summary>
     /// Converts a grid integer cell's bottom-center into entity-local coordinates (for child device placement).
     /// </summary>
@@ -209,7 +304,7 @@ public sealed class VoxelGridComponent : IDisposable
         VoxelModelLoader.SetVoxelAtDepth(World.Root, RootSize, BaseDepth, cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f, brush);
         _occupiedCells.Add(cell);
         RecomputeContentBounds();
-        IsMeshDirty = true;
+        MarkMeshDirty();
 
         // If a cell is placed without an occupied 6-neighbor (and isn't the anchor), schedule next-tick
         // connectivity validation so disconnected placements cannot survive indefinitely while still
@@ -239,7 +334,7 @@ public sealed class VoxelGridComponent : IDisposable
         VoxelModelLoader.SetVoxelAtDepth(World.Root, RootSize, BaseDepth, cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f, null);
         VoxelModelLoader.CollapseUniformSubtrees(World.Root);
         RecomputeContentBounds();
-        IsMeshDirty = true;
+        MarkMeshDirty();
 
         if (EnforceConnectivity)
             IsConnectivityDirty = true;
@@ -296,7 +391,7 @@ public sealed class VoxelGridComponent : IDisposable
 
         VoxelModelLoader.CollapseUniformSubtrees(World.Root);
         RecomputeContentBounds();
-        IsMeshDirty = true;
+        MarkMeshDirty();
         return new GridConnectivityPruneResult(false, pruned);
     }
 
@@ -399,21 +494,23 @@ public sealed class VoxelGridComponent : IDisposable
         if (streamer is null || !Raylib.IsWindowReady())
             return;
 
-        UnloadGpuMeshes();
-        var meshResult = BuildCpuMesh(contentRegistry);
-        var built = streamer.BuildGpuMeshesForOctree(meshResult);
-        _gpuMeshes.AddRange(built);
+        ReleaseGpuMeshes();
+        if (_sharedPrefab is not null)
+            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry);
+        else
+            _gpuMeshes.AddRange(streamer.BuildGpuMeshesForOctree(BuildCpuMesh(contentRegistry)));
         IsMeshDirty = false;
     }
 
-    public void Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, float yawDeg, Vector3 scale)
+    public int Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, float yawDeg, Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
-            return;
+            return 0;
 
         EnsureGpuMeshes(streamer, contentRegistry);
-        if (_gpuMeshes.Count == 0)
-            return;
+        var meshes = Meshes;
+        if (meshes.Count == 0)
+            return 0;
 
         float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
@@ -423,22 +520,27 @@ public sealed class VoxelGridComponent : IDisposable
         var transform = Matrix4x4.Transpose(srt);
 
         bool hasAtlas = streamer.TryGetAtlasMaterial(out var atlasMaterial);
+        int drawCalls = 0;
 
         void DrawPass(VoxelOpacity targetOpacity)
         {
-            for (int i = 0; i < _gpuMeshes.Count; i++)
+            for (int i = 0; i < meshes.Count; i++)
             {
-                var entry = _gpuMeshes[i];
+                var entry = meshes[i];
                 if (entry.Opacity != targetOpacity)
                     continue;
                 if (entry.UsesAtlas)
                 {
                     if (hasAtlas)
+                    {
                         Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
+                        drawCalls++;
+                    }
                 }
                 else
                 {
                     Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                    drawCalls++;
                 }
             }
         }
@@ -450,10 +552,10 @@ public sealed class VoxelGridComponent : IDisposable
         // Pass 2: Cutout voxels (leaves, grates, lattice fences) — double-sided crisp alpha test
         bool hasCutout = false;
         bool hasTranslucent = false;
-        for (int i = 0; i < _gpuMeshes.Count; i++)
+        for (int i = 0; i < meshes.Count; i++)
         {
-            if (_gpuMeshes[i].Opacity == VoxelOpacity.Cutout) hasCutout = true;
-            else if (_gpuMeshes[i].Opacity == VoxelOpacity.Translucent) hasTranslucent = true;
+            if (meshes[i].Opacity == VoxelOpacity.Cutout) hasCutout = true;
+            else if (meshes[i].Opacity == VoxelOpacity.Translucent) hasTranslucent = true;
         }
 
         if (hasCutout)
@@ -476,9 +578,10 @@ public sealed class VoxelGridComponent : IDisposable
         }
 
         streamer.SetTerrainAlphaCutoff(0.0f);
+        return drawCalls;
     }
 
-    public unsafe void DrawShadowDepth(
+    public unsafe int DrawShadowDepth(
         OctreeChunkStreamer? streamer,
         WorldContentRegistry? contentRegistry,
         ShadowMapRenderer shadowMap,
@@ -487,11 +590,12 @@ public sealed class VoxelGridComponent : IDisposable
         Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
-            return;
+            return 0;
 
         EnsureGpuMeshes(streamer, contentRegistry);
-        if (_gpuMeshes.Count == 0)
-            return;
+        var meshes = Meshes;
+        if (meshes.Count == 0)
+            return 0;
 
         float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
@@ -502,12 +606,16 @@ public sealed class VoxelGridComponent : IDisposable
 
         var opaqueMat = shadowMap.OpaqueDepthMaterial;
         bool hasCutout = false;
+        int drawCalls = 0;
         shadowMap.SetAlphaCutoff(0.0f);
-        for (int i = 0; i < _gpuMeshes.Count; i++)
+        for (int i = 0; i < meshes.Count; i++)
         {
-            var entry = _gpuMeshes[i];
+            var entry = meshes[i];
             if (entry.Opacity == VoxelOpacity.Opaque)
+            {
                 Raylib.DrawMesh(entry.Mesh, opaqueMat, transform);
+                drawCalls++;
+            }
             else if (entry.Opacity == VoxelOpacity.Cutout)
                 hasCutout = true;
         }
@@ -521,9 +629,9 @@ public sealed class VoxelGridComponent : IDisposable
 
             Rlgl.DisableBackfaceCulling();
             shadowMap.SetAlphaCutoff(0.45f);
-            for (int i = 0; i < _gpuMeshes.Count; i++)
+            for (int i = 0; i < meshes.Count; i++)
             {
-                var entry = _gpuMeshes[i];
+                var entry = meshes[i];
                 if (entry.Opacity != VoxelOpacity.Cutout)
                     continue;
 
@@ -532,28 +640,42 @@ public sealed class VoxelGridComponent : IDisposable
                     : (entry.Material.Maps != null ? entry.Material.Maps[(int)MaterialMapIndex.Albedo].Texture : default);
                 var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(tex);
                 Raylib.DrawMesh(entry.Mesh, cutoutMat, transform);
+                drawCalls++;
             }
             Rlgl.EnableBackfaceCulling();
             shadowMap.SetAlphaCutoff(0.0f);
         }
+        return drawCalls;
     }
 
     public void UnloadGpuMeshes()
     {
-        if (_gpuMeshes.Count == 0)
-            return;
+        ReleaseGpuMeshes();
+        _meshDirty = true;
+        MeshRevision++;
+    }
 
+    private void ReleaseGpuMeshes()
+    {
+        _sharedMesh?.Release();
+        _sharedMesh = null;
+        UnloadMeshes(_gpuMeshes);
+        _gpuMeshes.Clear();
+    }
+
+    private static void UnloadMeshes(IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+    {
+        if (meshes.Count == 0) return;
         if (Raylib.IsWindowReady())
         {
-            for (int i = 0; i < _gpuMeshes.Count; i++)
-                Raylib.UnloadMesh(_gpuMeshes[i].Mesh);
+            for (int i = 0; i < meshes.Count; i++)
+                Raylib.UnloadMesh(meshes[i].Mesh);
         }
-        _gpuMeshes.Clear();
     }
 
     public void Dispose()
     {
-        UnloadGpuMeshes();
+        ReleaseGpuMeshes();
     }
 
     private void RebuildOccupiedCellsFromOctree()

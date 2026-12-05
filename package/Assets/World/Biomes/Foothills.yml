@@ -50,3 +50,35 @@ surfaceLayers:
   - block: dirt
     cover: grass
     minHeight: 1.5
+props:
+  - id: oak_tree
+    model: Prefabs/Props/oak_tree.yml
+    density: 0.40
+    minHeight: 2.0
+    maxHeight: 28.0
+    maxSlope: 0.58
+    voxelScale: 0.85
+    scaleMin: 0.85
+    scaleMax: 1.25
+    minSpacing: 8.0
+  - id: pine_tree
+    model: Prefabs/Props/pine_tree.yml
+    density: 0.35
+    minHeight: 14.0
+    maxHeight: 46.0
+    maxSlope: 0.65
+    voxelScale: 0.85
+    scaleMin: 0.85
+    scaleMax: 1.30
+    minSpacing: 7.5
+caves:
+  enabled: true
+  density: 0.45
+  minY: 4
+  minDepthBelowSurface: 5
+  surfaceOpeningChance: 0.20
+  cheeseStrength: 0.42
+  spaghettiStrength: 0.62
+  noodleStrength: 0.40
+  aquiferChance: 0.25
+  allowLava: false

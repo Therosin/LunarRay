@@ -17,7 +17,6 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System.Runtime.InteropServices;
 using LunarRay.Core.World.Content;
 using Raylib_cs;
 
@@ -41,8 +40,9 @@ public sealed class TerrainTextureAtlas : IDisposable
 
     private readonly Dictionary<string, int> _tileIndexByKey = new(StringComparer.Ordinal);
     private readonly byte[] _atlasRgba = new byte[AtlasSize * AtlasSize * 4];
+    private readonly byte[] _slotUpload = new byte[SlotSize * SlotSize * 4];
     private Texture2D _texture;
-    private bool _gpuDirty;
+    private int _uploadedSlots;
     private bool _mipmapsEnabled = true;
     private TextureFilter _filterMode = TextureFilter.Anisotropic4X;
     private int _nextSlot;
@@ -99,7 +99,6 @@ public sealed class TerrainTextureAtlas : IDisposable
         int slot = _nextSlot++;
         _tileIndexByKey[materialKey] = slot;
         WriteWrappedSlot(slot, tileRgba32x32);
-        _gpuDirty = true;
         return slot;
     }
 
@@ -108,47 +107,64 @@ public sealed class TerrainTextureAtlas : IDisposable
         if (!Raylib.IsWindowReady())
             return;
 
-        bool settingsChanged = _texture.Id > 0 && (_mipmapsEnabled != generateMipmaps || _filterMode != filterMode);
-        if (!_gpuDirty && _texture.Id > 0 && !settingsChanged)
+        bool mipmapsChanged = _mipmapsEnabled != generateMipmaps;
+        bool settingsChanged = mipmapsChanged || _filterMode != filterMode;
+        bool pixelsChanged = _uploadedSlots != _nextSlot;
+        if (!pixelsChanged && _texture.Id > 0 && !settingsChanged)
             return;
 
-        _mipmapsEnabled = generateMipmaps;
-        _filterMode = filterMode;
-
-        // Re-upload clean full RGBA texture + mipmaps (only fires on the rare frame a brand-new tile combo appears)
-        if (_texture.Id > 0)
+        bool createTexture = _texture.Id == 0 || _filterMode != filterMode || (mipmapsChanged && !generateMipmaps);
+        if (createTexture)
         {
-            Raylib.UnloadTexture(_texture);
-            _texture = default;
-        }
-
-        fixed (byte* ptr = _atlasRgba)
-        {
-            var img = new Image
+            Texture2D replacement;
+            fixed (byte* ptr = _atlasRgba)
             {
-                Data = ptr,
-                Width = AtlasSize,
-                Height = AtlasSize,
-                Mipmaps = 1,
-                Format = PixelFormat.UncompressedR8G8B8A8,
-            };
-
-            _texture = Raylib.LoadTextureFromImage(img);
-        }
-
-        if (_texture.Id > 0)
-        {
-            if (generateMipmaps)
-                Raylib.GenTextureMipmaps(ref _texture);
-
-            var filter = (!generateMipmaps && filterMode == TextureFilter.Trilinear)
-                ? TextureFilter.Bilinear
-                : filterMode;
-            Raylib.SetTextureFilter(_texture, filter);
+                replacement = Raylib.LoadTextureFromImage(new Image
+                {
+                    Data = ptr,
+                    Width = AtlasSize,
+                    Height = AtlasSize,
+                    Mipmaps = 1,
+                    Format = PixelFormat.UncompressedR8G8B8A8,
+                });
+            }
+            if (replacement.Id == 0)
+                return;
+            if (_texture.Id != 0)
+                Raylib.UnloadTexture(_texture);
+            _texture = replacement;
             Raylib.SetTextureWrap(_texture, TextureWrap.Clamp);
         }
+        else if (pixelsChanged)
+        {
+            const int rowBytes = SlotSize * 4;
+            if (_nextSlot - _uploadedSlots > 32)
+            {
+                fixed (byte* pixels = _atlasRgba)
+                    Raylib.UpdateTexture(_texture, pixels);
+            }
+            else
+            {
+                for (int slot = _uploadedSlots; slot < _nextSlot; slot++)
+                {
+                    int x = (slot % GridDim) * SlotSize;
+                    int y = (slot / GridDim) * SlotSize;
+                    for (int row = 0; row < SlotSize; row++)
+                        _atlasRgba.AsSpan(((y + row) * AtlasSize + x) * 4, rowBytes)
+                            .CopyTo(_slotUpload.AsSpan(row * rowBytes, rowBytes));
+                    Raylib.UpdateTextureRec<byte>(_texture, new Rectangle(x, y, SlotSize, SlotSize), _slotUpload);
+                }
+            }
+        }
 
-        _gpuDirty = false;
+        if (generateMipmaps && (createTexture || pixelsChanged || mipmapsChanged))
+            Raylib.GenTextureMipmaps(ref _texture);
+        if (createTexture || settingsChanged || (generateMipmaps && pixelsChanged))
+            Raylib.SetTextureFilter(_texture, !generateMipmaps && filterMode == TextureFilter.Trilinear
+                ? TextureFilter.Bilinear : filterMode);
+        _mipmapsEnabled = generateMipmaps;
+        _filterMode = filterMode;
+        _uploadedSlots = _nextSlot;
     }
 
     /// <summary>
@@ -197,6 +213,6 @@ public sealed class TerrainTextureAtlas : IDisposable
         _texture = default;
         _tileIndexByKey.Clear();
         _nextSlot = 0;
-        _gpuDirty = false;
+        _uploadedSlots = 0;
     }
 }

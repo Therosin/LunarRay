@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using System.Runtime.InteropServices;
 using LunarRay.Core.Entities;
 using Raylib_cs;
 
@@ -39,7 +40,13 @@ in vec3 vertexPosition;
 in vec2 vertexTexCoord;
 in vec4 vertexTangent; // x = tileA, y = tileB, z = blendWeight, w = 2.0 when atlas-batched
 
+#ifdef INSTANCED
+layout(location = 8) in mat4 instanceTransform;
+uniform mat4 matView;
+uniform mat4 matProjection;
+#else
 uniform mat4 mvp;
+#endif
 
 out vec2 fragTexCoord;
 flat out vec2 fragTiles;
@@ -50,7 +57,11 @@ void main()
     fragTexCoord = vertexTexCoord;
     fragTiles = vertexTangent.xy;
     fragBlendMeta = vertexTangent.zw;
+    #ifdef INSTANCED
+    gl_Position = (matProjection * (matView * instanceTransform)) * vec4(vertexPosition, 1.0);
+    #else
     gl_Position = mvp * vec4(vertexPosition, 1.0);
+    #endif
 }
 ";
 
@@ -97,11 +108,27 @@ void main()
 
     private RenderTexture2D _shadowTarget;
     private Shader _depthShader;
+    private Shader _instancedDepthShader;
     private Material _depthMaterial;
     private Material _cutoutDepthMaterial;
     private int _locAlphaCutoff = -1;
+    private int _locInstancedAlphaCutoff = -1;
+    private float _alphaCutoff = float.NaN;
+    private float _instancedAlphaCutoff = float.NaN;
     private int _allocatedSize;
     private bool _ready;
+    private Camera3D _cachedLightCamera;
+    private OctreeChunkStreamer? _cachedStreamer;
+    private BiomePropManager? _cachedProps;
+    private long _cachedTerrainRevision;
+    private long _cachedPropRevision;
+    private List<EntityCaster> _cachedEntityCasters = [];
+    private List<EntityCaster> _entityCasters = [];
+    private Vector3 _lightRight;
+    private Vector3 _lightUp;
+    private float _lightHalfSpan;
+
+    private readonly record struct EntityCaster(VoxelGridComponent Grid, Vector3 Position, float Yaw, Vector3 Scale, long MeshRevision);
 
     public bool IsReady => _ready && _shadowTarget.Id > 0 && _shadowTarget.Depth.Id > 0;
     public bool HasActiveShadowMap { get; private set; }
@@ -111,12 +138,42 @@ void main()
     public Vector3 ShadowCenter { get; private set; }
     public float ShadowDistance { get; private set; } = 110f;
     public int LastDrawCalls { get; private set; }
+    public bool ReusedLastFrame { get; private set; }
     public Material OpaqueDepthMaterial => _depthMaterial;
 
     public void SetAlphaCutoff(float cutoff)
     {
-        if (_ready && _depthShader.Id > 0 && _locAlphaCutoff >= 0)
+        if (_ready && _locAlphaCutoff >= 0 && _alphaCutoff != cutoff)
+        {
             Raylib.SetShaderValue(_depthShader, _locAlphaCutoff, cutoff, ShaderUniformDataType.Float);
+            _alphaCutoff = cutoff;
+        }
+    }
+
+    internal void SetPropAlphaCutoff(float cutoff)
+    {
+        SetAlphaCutoff(cutoff);
+        if (_ready && _locInstancedAlphaCutoff >= 0 && _instancedAlphaCutoff != cutoff)
+        {
+            Raylib.SetShaderValue(_instancedDepthShader, _locInstancedAlphaCutoff, cutoff, ShaderUniformDataType.Float);
+            _instancedAlphaCutoff = cutoff;
+        }
+    }
+
+    internal bool TryGetInstancedDepthMaterial(Material original, out Material material)
+    {
+        material = original;
+        if (_instancedDepthShader.Id == 0) return false;
+        material.Shader = _instancedDepthShader;
+        return true;
+    }
+
+    internal bool IntersectsLightVolume(Vector3 min, Vector3 max)
+    {
+        var center = (min + max) * 0.5f - ShadowCenter;
+        var extent = (max - min) * 0.5f;
+        return MathF.Abs(Vector3.Dot(center, _lightRight)) <= _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightRight))
+            && MathF.Abs(Vector3.Dot(center, _lightUp)) <= _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightUp));
     }
 
     public unsafe Material PrepareCutoutDepthMaterial(Texture2D albedoTexture)
@@ -140,13 +197,36 @@ void main()
         try
         {
             _depthShader = Raylib.LoadShaderFromMemory(DepthVertexShaderGlsl330, DepthFragmentShaderGlsl330);
-            if (_depthShader.Id == 0)
+            if (_depthShader.Id == 0 || _depthShader.Id == Rlgl.GetShaderIdDefault())
+            {
+                _depthShader = default;
                 return false;
+            }
 
             int tangentLoc = Raylib.GetShaderLocationAttrib(_depthShader, "vertexTangent");
             if (tangentLoc >= 0 && _depthShader.Locs != null)
                 _depthShader.Locs[(int)ShaderLocationIndex.VertexTangent] = tangentLoc;
             _locAlphaCutoff = Raylib.GetShaderLocation(_depthShader, "alphaCutoff");
+
+            string instancedVertex = DepthVertexShaderGlsl330.Replace("#version 330", "#version 330\n#define INSTANCED");
+            _instancedDepthShader = Raylib.LoadShaderFromMemory(instancedVertex, DepthFragmentShaderGlsl330);
+            if (_instancedDepthShader.Id != 0 && _instancedDepthShader.Id != Rlgl.GetShaderIdDefault())
+            {
+                int location = Raylib.GetShaderLocationAttrib(_instancedDepthShader, "instanceTransform");
+                if (location >= 0)
+                {
+                    _instancedDepthShader.Locs[(int)ShaderLocationIndex.MatrixModel] = location;
+                    _instancedDepthShader.Locs[(int)ShaderLocationIndex.VertexTangent] = Raylib.GetShaderLocationAttrib(_instancedDepthShader, "vertexTangent");
+                    _locInstancedAlphaCutoff = Raylib.GetShaderLocation(_instancedDepthShader, "alphaCutoff");
+                }
+                else
+                {
+                    Raylib.UnloadShader(_instancedDepthShader);
+                    _instancedDepthShader = default;
+                }
+            }
+            else
+                _instancedDepthShader = default;
 
             _depthMaterial = Raylib.LoadMaterialDefault();
             _depthMaterial.Shader = _depthShader;
@@ -245,19 +325,55 @@ void main()
         Camera3D mainCamera,
         in AtmosphereSnapshot atmo,
         OctreeChunkStreamer? streamer,
-        EntityManager? entities)
+        EntityManager? entities,
+        BiomePropManager? props = null)
     {
-        HasActiveShadowMap = false;
         LastDrawCalls = 0;
+        ReusedLastFrame = false;
 
         if (!atmo.ShadowsEnabled || atmo.ShadowStrength <= 0.01f || atmo.SunDirection.Y <= 0.04f)
+        {
+            HasActiveShadowMap = false;
+            _cachedEntityCasters.Clear();
             return;
+        }
         if (!EnsureInitialized(atmo.ShadowMapSize))
             return;
 
         float dist = atmo.ShadowDistance;
         var lightCam = BuildSnappedLightCamera(mainCamera.Position, atmo.SunDirection, dist, _allocatedSize);
         ShadowCenter = lightCam.Target;
+        var lightForward = Vector3.Normalize(lightCam.Target - lightCam.Position);
+        _lightRight = Vector3.Normalize(Vector3.Cross(lightForward, lightCam.Up));
+        _lightUp = Vector3.Cross(_lightRight, lightForward);
+        _lightHalfSpan = lightCam.FovY * 0.5f;
+
+        _entityCasters.Clear();
+        if (entities is not null && streamer is not null)
+        {
+            float maxDistSq = (dist + 24f) * (dist + 24f);
+            foreach (var entity in entities.RenderEntities)
+            {
+                if (!entity.IsAlive || !entity.Visible || entity.VoxelGrid is not { } grid) continue;
+                if (Vector3.DistanceSquared(entity.Position, ShadowCenter) > maxDistSq) continue;
+                var (min, max) = grid.GetRenderBounds(entity.Position, entity.RotationEulerDeg.Y, entity.Scale);
+                if (!IntersectsLightVolume(min, max)) continue;
+                _entityCasters.Add(new EntityCaster(grid, entity.Position, entity.RotationEulerDeg.Y, entity.Scale, grid.MeshRevision));
+            }
+        }
+
+        long terrainRevision = streamer?.ShadowGeometryRevision ?? 0;
+        long propRevision = props?.ShadowRevision ?? 0;
+        if (HasActiveShadowMap && _cachedLightCamera.Position == lightCam.Position
+            && _cachedLightCamera.Target == lightCam.Target && _cachedLightCamera.Up == lightCam.Up && ShadowDistance == dist
+            && _cachedStreamer == streamer && _cachedProps == props
+            && _cachedTerrainRevision == terrainRevision && _cachedPropRevision == propRevision
+            && CollectionsMarshal.AsSpan(_entityCasters).SequenceEqual(CollectionsMarshal.AsSpan(_cachedEntityCasters)))
+        {
+            ReusedLastFrame = true;
+            return;
+        }
+
         ShadowDistance = dist;
 
         int drawCalls = 0;
@@ -276,26 +392,15 @@ void main()
             drawCalls += streamer.DrawShadowPass(this, ShadowCenter, dist);
         }
 
-        if (entities is not null && streamer is not null)
+        if (props is not null)
         {
-            float maxEntDistSq = (dist + 24f) * (dist + 24f);
-            var allEntities = entities.GetAll();
-            for (int i = 0; i < allEntities.Count; i++)
-            {
-                var ent = allEntities[i];
-                if (!ent.IsAlive || !ent.Visible || ent.VoxelGrid is null)
-                    continue;
-                if (Vector3.DistanceSquared(ent.Position, ShadowCenter) > maxEntDistSq)
-                    continue;
-                ent.VoxelGrid.DrawShadowDepth(
-                    streamer,
-                    streamer.ContentRegistry,
-                    this,
-                    ent.Position,
-                    ent.RotationEulerDeg.Y,
-                    ent.Scale);
-                drawCalls++;
-            }
+            drawCalls += props.DrawShadowPass(this, ShadowCenter, dist);
+        }
+
+        foreach (var caster in _entityCasters)
+        {
+            drawCalls += caster.Grid.DrawShadowDepth(streamer, streamer?.ContentRegistry, this,
+                caster.Position, caster.Yaw, caster.Scale);
         }
 
         SetAlphaCutoff(0.0f);
@@ -303,6 +408,13 @@ void main()
         Raylib.EndTextureMode();
 
         LastDrawCalls = drawCalls;
+        _cachedLightCamera = lightCam;
+        _cachedStreamer = streamer;
+        _cachedProps = props;
+        _cachedTerrainRevision = terrainRevision;
+        _cachedPropRevision = propRevision;
+        (_cachedEntityCasters, _entityCasters) = (_entityCasters, _cachedEntityCasters);
+        _entityCasters.Clear();
         HasActiveShadowMap = true;
     }
 
@@ -334,16 +446,25 @@ void main()
             {
                 Raylib.UnloadShader(_depthShader);
             }
+            if (_instancedDepthShader.Id > 0)
+                Raylib.UnloadShader(_instancedDepthShader);
         }
 
         _shadowTarget = default;
         _depthShader = default;
+        _instancedDepthShader = default;
         _depthMaterial = default;
         _cutoutDepthMaterial = default;
         _locAlphaCutoff = -1;
+        _locInstancedAlphaCutoff = -1;
+        _alphaCutoff = _instancedAlphaCutoff = float.NaN;
         _allocatedSize = 0;
         _ready = false;
         HasActiveShadowMap = false;
+        _cachedEntityCasters.Clear();
+        _entityCasters.Clear();
+        _cachedStreamer = null;
+        _cachedProps = null;
     }
 
     public void Dispose() => DisposeGpuResources();

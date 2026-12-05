@@ -48,6 +48,7 @@ public sealed class OctreeChunkStreamer : Node
     // Multi-chunk streaming runtime
     private readonly ConcurrentDictionary<OctreeChunkCoord, EditableOctreeWorld> _chunkWorlds = new();
     private readonly Dictionary<OctreeChunkCoord, ChunkRenderBucket> _chunkRenderBuckets = new();
+    private readonly List<ChunkRenderBucket> _shadowBuckets = [];
     private readonly ConcurrentQueue<OctreeChunkCoord> _pendingGpuUnloads = new();
     private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
     private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
@@ -70,6 +71,7 @@ public sealed class OctreeChunkStreamer : Node
 
     // Shared GPU resources owned strictly by the streamer
     private readonly TerrainLightingShader _terrainShader = new();
+    private readonly TerrainLightingShader _instancedTerrainShader = new(instanced: true);
     private readonly FoliageShader _foliageShader = new();
     private readonly LayeredTextureCompositor _textureCompositor = new();
     private readonly TerrainTextureAtlas _terrainAtlas = new();
@@ -80,6 +82,7 @@ public sealed class OctreeChunkStreamer : Node
 
     // Cached streaming state to avoid redundant per-frame Voronoi/WFC column scans
     private readonly Dictionary<(int ChunkX, int ChunkZ), int> _columnSurfaceChunkYCache = new();
+    private OctreeBiomeTerrainGenerator.TerrainColumnCache _terrainColumns = new();
     private OctreeChunkCoord _lastStreamFocusCoord = new(int.MinValue, int.MinValue, int.MinValue);
     private int _lastStreamLoadRadius = -1;
     private bool _streamHasPendingWork = true;
@@ -94,6 +97,7 @@ public sealed class OctreeChunkStreamer : Node
 
     // Chunk streaming queues & state machine
     private readonly OctreeChunkStreamingState _streamingState = new();
+    private readonly HashSet<OctreeChunkStreamingState.ChunkRecord> _streamingUnloadCandidates = new();
     private readonly ConcurrentQueue<OctreeStreamRequest> _pendingLoads = new();
     private readonly ConcurrentQueue<OctreeStreamRequest> _pendingUnloads = new();
     private readonly ConcurrentQueue<ChunkMeshPayload> _meshPayloads = new();
@@ -113,6 +117,7 @@ public sealed class OctreeChunkStreamer : Node
 
     public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
     public int StreamWorldSeed => _streamWorldSeed;
+    public IReadOnlyDictionary<string, BiomeAssetDefinition>? StreamBiomeCatalog => _streamBiomeCatalog;
     public int StreamChunkDepth => _streamChunkDepth;
 
     public EditableOctreeWorld EditableWorld { get; } = new(OctreeCellState.Empty);
@@ -153,12 +158,16 @@ public sealed class OctreeChunkStreamer : Node
     public float ChunkWorldSize => ChunkResolution * CellSize * ChunkWorldSizeMultiplier;
     public bool IsMultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
     public bool IsTerrainShaderActive => EnableLightingShader && _terrainShader.IsReady;
+    internal ViewFrustum? EntityRenderFrustum { get; private set; }
+    internal long ShadowGeometryRevision { get; private set; }
+    private float FoliageFadeEnd => MathF.Max(ChunkWorldSize * Math.Max(1, FoliageDistanceChunks), 24f) * 0.98f;
     public bool HasVoxelWaterEnabled => ShowWater && ContentRegistry is not null && ContentRegistry.TryGetBlock("water", out _);
 
     public int ActiveChunkCount => _chunkRenderBuckets.Count;
     public int VisibleChunkCount { get; private set; }
     public int VisibleTriangleCount { get; private set; }
     public int VisibleDrawCallCount { get; private set; }
+    internal int VoxelEntityDrawCalls { get; set; }
     public int AtlasTileCount => _terrainAtlas.TileCount;
     public int LoadedChunkWorldCount => _chunkWorlds.Count;
     public int PendingLoadCount => _pendingLoads.Count;
@@ -205,7 +214,18 @@ public sealed class OctreeChunkStreamer : Node
         }
     }
 
-    public IBiomeProvider BiomeProvider { get; set; } = NoOpBiomeProvider.Instance;
+    private IBiomeProvider _biomeProvider = NoOpBiomeProvider.Instance;
+    public IBiomeProvider BiomeProvider
+    {
+        get => _biomeProvider;
+        set
+        {
+            if (_biomeProvider == value) return;
+            _biomeProvider = value;
+            _terrainColumns = new();
+            _columnSurfaceChunkYCache.Clear();
+        }
+    }
     public string CurrentBiome { get; private set; } = "Plains";
     public string LastGenerationHash { get; private set; } = string.Empty;
     public int LastGenerationAppliedCommandCount { get; private set; }
@@ -218,6 +238,8 @@ public sealed class OctreeChunkStreamer : Node
         TextureFilterMode = settings.TextureFilter;
         GenerateMipmaps = settings.GenerateMipmaps;
         EnableLightingShader = settings.EnableLightingShader;
+        _terrainShader.ConfigureQuality(settings.TerrainShadowTaps, settings.TerrainMacroVariation);
+        _instancedTerrainShader.ConfigureQuality(settings.TerrainShadowTaps, settings.TerrainMacroVariation);
         FogEnabled = settings.FogEnabled;
         FogStartRatio = settings.FogStartRatio;
         FogEndRatio = settings.FogEndRatio;
@@ -254,6 +276,7 @@ public sealed class OctreeChunkStreamer : Node
         _streamChunkDepth = Math.Clamp(chunkDepth, 2, 6);
         ChunkResolution = 1 << _streamChunkDepth;
         _columnSurfaceChunkYCache.Clear();
+        _terrainColumns = new();
         _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
         _streamHasPendingWork = true;
         _multiChunkStreamingEnabled = true;
@@ -277,6 +300,20 @@ public sealed class OctreeChunkStreamer : Node
         return OctreeBiomeTerrainGenerator.SeaLevel + 2f;
     }
 
+    public void SampleTerrainSurfaceAt(float worldX, float worldZ, out float height, out float slope, out string biomeName)
+    {
+        biomeName = BiomeProvider.GetBiomeAt(worldX, worldZ);
+        height = SampleTerrainHeightAt(worldX, worldZ);
+        slope = SampleTerrainSlopeAt(worldX, worldZ);
+    }
+
+    internal float SampleTerrainSlopeAt(float worldX, float worldZ)
+    {
+        float hx = SampleTerrainHeightAt(worldX + 1f, worldZ) - SampleTerrainHeightAt(worldX - 1f, worldZ);
+        float hz = SampleTerrainHeightAt(worldX, worldZ + 1f) - SampleTerrainHeightAt(worldX, worldZ - 1f);
+        return MathF.Sqrt((hx * hx) + (hz * hz)) * 0.5f;
+    }
+
     private readonly Vector4[] _lightPosRadiusScratch = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private readonly Vector4[] _lightColorIntensityScratch = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
 
@@ -284,6 +321,21 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (EnableLightingShader && _terrainShader.IsReady)
             _terrainShader.SetAlphaCutoff(cutoff);
+    }
+
+    internal void SetPropAlphaCutoff(float cutoff)
+    {
+        SetTerrainAlphaCutoff(cutoff);
+        _instancedTerrainShader.SetAlphaCutoff(cutoff);
+    }
+
+    internal bool TryGetInstancedMaterial(Material original, out Material material)
+    {
+        material = original;
+        if (!_instancedTerrainShader.IsReady || original.Shader.Id != _terrainShader.Shader.Id)
+            return false;
+        material.Shader = _instancedTerrainShader.Shader;
+        return true;
     }
 
     public void UpdateLighting(Vector3 cameraPosition, Vector3 sunDirection, Color fogColor)
@@ -340,6 +392,9 @@ public sealed class OctreeChunkStreamer : Node
                 lightCount,
                 _lightPosRadiusScratch,
                 _lightColorIntensityScratch);
+            if (_instancedTerrainShader.TryInitialize())
+                _instancedTerrainShader.UpdateAtmosphereUniforms(cameraPosition, atmo, fogStart, fogEnd,
+                    shadowMap, lightCount, _lightPosRadiusScratch, _lightColorIntensityScratch);
         }
 
         if (FoliageEnabled)
@@ -354,7 +409,7 @@ public sealed class OctreeChunkStreamer : Node
                 fogEnd,
                 _elapsedTime,
                 fadeStart: foliageMaxDist * 0.65f,
-                fadeEnd: foliageMaxDist * 0.98f,
+                fadeEnd: FoliageFadeEnd,
                 shadowMap,
                 lightCount,
                 _lightPosRadiusScratch,
@@ -383,8 +438,7 @@ public sealed class OctreeChunkStreamer : Node
         bool hasAtlas = EnsureAtlasMaterialReady();
         var atlasTex = hasAtlas ? _terrainAtlas.Texture : default;
 
-        // Pass 1: Opaque terrain meshes (fast depth-only, no texture fetch)
-        shadowMap.SetAlphaCutoff(0.0f);
+        _shadowBuckets.Clear();
         foreach (var kv in _chunkRenderBuckets)
         {
             var origin = kv.Key.ToWorldOrigin(size);
@@ -393,29 +447,28 @@ public sealed class OctreeChunkStreamer : Node
             if ((dx * dx) + (dz * dz) > maxReachSq)
                 continue;
 
-            drawCalls += kv.Value.DrawOpaqueShadowDepth(opaqueMat);
+            if (kv.Value.HasShadowGeometry && shadowMap.IntersectsLightVolume(kv.Value.ShadowMin, kv.Value.ShadowMax))
+                _shadowBuckets.Add(kv.Value);
         }
+
+        // Pass 1: Opaque terrain meshes (fast depth-only, no texture fetch)
+        shadowMap.SetAlphaCutoff(0.0f);
+        foreach (var bucket in _shadowBuckets)
+            drawCalls += bucket.DrawOpaqueShadowDepth(opaqueMat);
 
         // Pass 2: Cutout meshes (double-sided alpha-tested depth)
         Rlgl.DisableBackfaceCulling();
         shadowMap.SetAlphaCutoff(0.45f);
-        foreach (var kv in _chunkRenderBuckets)
-        {
-            var origin = kv.Key.ToWorldOrigin(size);
-            float dx = (origin.X + halfSize) - shadowCenter.X;
-            float dz = (origin.Z + halfSize) - shadowCenter.Z;
-            if ((dx * dx) + (dz * dz) > maxReachSq)
-                continue;
-
-            drawCalls += kv.Value.DrawCutoutShadowDepth(shadowMap, hasAtlas, atlasTex);
-        }
+        foreach (var bucket in _shadowBuckets)
+            drawCalls += bucket.DrawCutoutShadowDepth(shadowMap, hasAtlas, atlasTex);
+        _shadowBuckets.Clear();
         Rlgl.EnableBackfaceCulling();
         shadowMap.SetAlphaCutoff(0.0f);
 
         return drawCalls;
     }
 
-    public void UpdateFrustumVisibility(Camera3D camera, float aspect)
+    public void UpdateFrustumVisibility(Camera3D camera, float aspect, float entityNearClip = 0.1f, float entityFarClip = 1000f)
     {
         int visibleChunks = 0;
         int visibleTris = 0;
@@ -424,10 +477,14 @@ public sealed class OctreeChunkStreamer : Node
         ViewFrustum frustum = EnableFrustumCulling
             ? ViewFrustum.FromCamera(camera, aspect, nearDist: 0.1f, farDist: farClip)
             : default;
+        EntityRenderFrustum = EnableFrustumCulling
+            ? ViewFrustum.FromCamera(camera, aspect, entityNearClip, entityFarClip)
+            : null;
 
         float size = ChunkWorldSize;
         var pad = new Vector3(1.25f);
-        float foliageMaxDistSq = MathF.Pow(ChunkWorldSize * (Math.Max(1, FoliageDistanceChunks) + 0.75f), 2f);
+        float foliageMaxDistSq = FoliageFadeEnd * FoliageFadeEnd;
+        float fallbackFoliageDistSq = MathF.Pow(size * (Math.Max(1, FoliageDistanceChunks) + 0.75f), 2f);
 
         foreach (var kv in _chunkRenderBuckets)
         {
@@ -440,10 +497,11 @@ public sealed class OctreeChunkStreamer : Node
             bucket.IsVisibleThisFrame = vis;
             if (vis)
             {
-                var center = origin + new Vector3(size * 0.5f);
-                float dx = center.X - camera.Position.X;
-                float dz = center.Z - camera.Position.Z;
-                bucket.FoliageVisibleThisFrame = FoliageEnabled && ((dx * dx) + (dz * dz) <= foliageMaxDistSq);
+                bucket.FoliageVisibleThisFrame = FoliageEnabled && bucket.FoliageTriangleCount > 0
+                    && (_foliageShader.IsReady
+                        ? Vector3.DistanceSquared(camera.Position, Vector3.Clamp(camera.Position, bucket.FoliageMin, bucket.FoliageMax)) <= foliageMaxDistSq
+                        : Vector2.DistanceSquared(new(camera.Position.X, camera.Position.Z), new(origin.X + (size * 0.5f), origin.Z + (size * 0.5f)))
+                            <= fallbackFoliageDistSq);
                 visibleChunks++;
                 visibleTris += bucket.TriangleCount + (bucket.FoliageVisibleThisFrame ? bucket.FoliageTriangleCount : 0);
             }
@@ -1441,6 +1499,7 @@ public sealed class OctreeChunkStreamer : Node
             foreach (var bucket in _chunkRenderBuckets.Values)
                 bucket.Destroy();
             _chunkRenderBuckets.Clear();
+            ShadowGeometryRevision++;
 
             while (_pendingLoads.TryDequeue(out _)) { }
             while (_pendingUnloads.TryDequeue(out _)) { }
@@ -1454,7 +1513,9 @@ public sealed class OctreeChunkStreamer : Node
             _undoStack.Clear();
             _redoStack.Clear();
             _streamingState.Clear();
+            _streamingUnloadCandidates.Clear();
             _columnSurfaceChunkYCache.Clear();
+            _terrainColumns = new();
             _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
             _streamHasPendingWork = true;
         }
@@ -1726,12 +1787,16 @@ public sealed class OctreeChunkStreamer : Node
         {
             var coord = candidates[i].Coord;
             var record = _streamingState.GetOrCreate(coord);
-            if (record.State == ChunkLifecycleState.Unloaded || record.State == ChunkLifecycleState.Failed)
+            var state = record.State;
+            if (state == ChunkLifecycleState.Unloading)
+                remainingUnloaded = true;
+            if (state is ChunkLifecycleState.Unloaded or ChunkLifecycleState.Failed)
             {
                 if (loadsQueued < MaxChunkLoadsPerTick)
                 {
                     if (record.TryTransition(ChunkLifecycleState.QueuedForLoad, "focus in range", out var transition))
                     {
+                        _streamingUnloadCandidates.Add(record);
                         _pendingLoads.Enqueue(new OctreeStreamRequest(coord, candidates[i].DistSq, transition.Reason));
                         loadsQueued++;
                     }
@@ -1747,7 +1812,8 @@ public sealed class OctreeChunkStreamer : Node
         int unloadRadius = LoadRadius + Math.Max(0, UnloadHysteresisChunks);
         int unloadsQueued = 0;
         bool remainingOutOfRange = false;
-        foreach (var record in _streamingState.EnumerateChunks())
+        _streamingUnloadCandidates.RemoveWhere(static record => record.State is ChunkLifecycleState.Unloaded or ChunkLifecycleState.Failed);
+        foreach (var record in OctreeChunkStreamingState.OrderByCoordinate(_streamingUnloadCandidates))
         {
             if (desired.Contains(record.Coord))
                 continue;
@@ -1836,6 +1902,7 @@ public sealed class OctreeChunkStreamer : Node
             float foliageDensity = FoliageDensity;
             long jobEpoch = Interlocked.Read(ref _streamEpoch);
             var chunkLoader = ChunkPersistenceLoader;
+            var terrainColumns = _terrainColumns;
 
             TaskManager.EnqueueBackground(() =>
             {
@@ -1887,7 +1954,8 @@ public sealed class OctreeChunkStreamer : Node
                                 includeCommands: false,
                                 preloadedTemplates: templates,
                                 generateVoxelWater: genWater,
-                                preloadedStamps: stamps);
+                                preloadedStamps: stamps,
+                                sharedColumns: terrainColumns);
                         }
 
                         lock (_streamEpochLock)
@@ -1961,6 +2029,26 @@ public sealed class OctreeChunkStreamer : Node
         }
     }
 
+    internal bool IsSurfaceCarvedByCave(float worldX, float surfaceY, float worldZ)
+    {
+        if (_streamBiomeCatalog is null || _streamBiomeCatalog.Count == 0 || _streamTemplateCatalog is null)
+            return false;
+
+        float sampleX = MathF.Floor(worldX) + 0.5f;
+        float sampleY = MathF.Max(0.5f, MathF.Floor(surfaceY) - 0.5f);
+        float sampleZ = MathF.Floor(worldZ) + 0.5f;
+        return CaveMacroWorld.EvaluateCave(
+            sampleX,
+            sampleY,
+            sampleZ,
+            surfaceY,
+            _streamWorldSeed,
+            BiomeProvider,
+            _streamBiomeCatalog,
+            _streamTemplateCatalog,
+            _streamStampCatalog).IsCarved;
+    }
+
     private OctreeMesher.ExternalNeighborSample SampleExternalNeighbor(
         Vector3 worldPoint,
         float chunkSize,
@@ -1994,7 +2082,29 @@ public sealed class OctreeChunkStreamer : Node
         float centerHeight = BiomeMacroWorld.SampleTerrain(voxelCenterX, voxelCenterZ, seed, provider, catalog, templates, stamps).Height;
 
         if (voxelTopY <= centerHeight)
-            return new OctreeMesher.ExternalNeighborSample(true, "stone");
+        {
+            var cave = CaveMacroWorld.EvaluateCave(
+                voxelCenterX,
+                voxelBottomY + 0.5f,
+                voxelCenterZ,
+                centerHeight,
+                seed,
+                provider,
+                catalog,
+                templates,
+                stamps);
+            if (!cave.IsCarved)
+                return new OctreeMesher.ExternalNeighborSample(true, "stone");
+
+            if (hasVoxelWater)
+            {
+                string? fluidId = cave.FluidId ?? (cave.IsSurfaceOpening && voxelBottomY < OctreeBiomeTerrainGenerator.SeaLevel && centerHeight < OctreeBiomeTerrainGenerator.SeaLevel ? "water" : null);
+                if (fluidId is not null)
+                    return new OctreeMesher.ExternalNeighborSample(false, fluidId);
+            }
+
+            return new OctreeMesher.ExternalNeighborSample(false, null);
+        }
         if (hasVoxelWater && voxelBottomY < OctreeBiomeTerrainGenerator.SeaLevel)
         {
             if (voxelBottomY >= centerHeight)
@@ -2057,9 +2167,8 @@ public sealed class OctreeChunkStreamer : Node
             if (!record.TryTransition(ChunkLifecycleState.Unloading, "scheduled unload", out _))
                 continue;
 
-            record.ClearMeshPayload();
+            record.ClearPayloads();
             _pendingGpuUnloads.Enqueue(request.Coord);
-            record.TryTransition(ChunkLifecycleState.Unloaded, "unload complete", out _);
             scheduled++;
         }
     }
@@ -2101,6 +2210,7 @@ public sealed class OctreeChunkStreamer : Node
             {
                 bucket.Destroy();
                 _chunkRenderBuckets.Remove(coord);
+                ShadowGeometryRevision++;
             }
 
             if (ChunkPersistenceSaver is not null)
@@ -2130,6 +2240,11 @@ public sealed class OctreeChunkStreamer : Node
                 _dirtyChunks.Remove(coord);
             }
 
+            if (_streamingState.TryGetChunk(coord, out var record))
+            {
+                record.TryTransition(ChunkLifecycleState.Unloaded, "unload complete", out _);
+                _streamingUnloadCandidates.Remove(record);
+            }
             unloads++;
         }
     }
@@ -2201,6 +2316,7 @@ public sealed class OctreeChunkStreamer : Node
         EditableOctreeWorld? world,
         Dictionary<string, FoliageMeshData>? foliageData)
     {
+        ShadowGeometryRevision++;
         if (meshResult.TotalTriangleCount == 0)
         {
             if (_chunkRenderBuckets.TryGetValue(coord, out var emptyBucket))
@@ -2227,6 +2343,18 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         bucket.ClearGeometry();
+        bucket.ShadowMin = new Vector3(float.PositiveInfinity);
+        bucket.ShadowMax = new Vector3(float.NegativeInfinity);
+        foreach (var (key, vertices) in meshResult.VerticesByMaterial)
+        {
+            if (meshResult.OpacityByMaterial.TryGetValue(key, out var opacity) && opacity == VoxelOpacity.Translucent)
+                continue;
+            foreach (var vertex in vertices)
+            {
+                bucket.ShadowMin = Vector3.Min(bucket.ShadowMin, vertex);
+                bucket.ShadowMax = Vector3.Max(bucket.ShadowMax, vertex);
+            }
+        }
 
         if (EnableLightingShader && !_terrainShader.IsReady)
             _terrainShader.TryInitialize();
@@ -2320,6 +2448,8 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         int foliageTris = 0;
+        bucket.FoliageMin = new Vector3(float.PositiveInfinity);
+        bucket.FoliageMax = new Vector3(float.NegativeInfinity);
         if (foliageData is not null && foliageData.Count > 0)
         {
             foreach (var kv in foliageData)
@@ -2332,6 +2462,12 @@ public sealed class OctreeChunkStreamer : Node
 
                 if (!TryBuildRaylibFoliageMeshes(kv.Value, out var fMeshes))
                     continue;
+
+                foreach (var vertex in kv.Value.Vertices)
+                {
+                    bucket.FoliageMin = Vector3.Min(bucket.FoliageMin, vertex);
+                    bucket.FoliageMax = Vector3.Max(bucket.FoliageMax, vertex);
+                }
 
                 for (int i = 0; i < fMeshes.Count; i++)
                 {
@@ -2429,6 +2565,7 @@ public sealed class OctreeChunkStreamer : Node
         foreach (var bucket in _chunkRenderBuckets.Values)
             bucket.Destroy();
         _chunkRenderBuckets.Clear();
+        ShadowGeometryRevision++;
 
         foreach (var list in _materialMeshNodes.Values)
         {
@@ -2455,6 +2592,7 @@ public sealed class OctreeChunkStreamer : Node
         _textureCompositor.Dispose();
         _foliageShader.Dispose();
         _terrainShader.Dispose();
+        _instancedTerrainShader.Dispose();
     }
 
     private static string DeterministicChunkHash(OctreeChunkCoord coord)
@@ -3000,6 +3138,36 @@ public sealed class OctreeChunkStreamer : Node
                     AllowOres = l.AllowOres,
                     StrataBlocks = l.StrataBlocks?.ToList() ?? [],
                 }).ToList() ?? [],
+                Props = kv.Value.Props?.Select(static p => new BiomePropScatterDefinition
+                {
+                    Id = p.Id,
+                    Model = p.Model,
+                    Density = p.Density,
+                    MinHeight = p.MinHeight,
+                    MaxHeight = p.MaxHeight,
+                    MaxSlope = p.MaxSlope,
+                    VoxelScale = p.VoxelScale,
+                    ScaleMin = p.ScaleMin,
+                    ScaleMax = p.ScaleMax,
+                    MinSpacing = p.MinSpacing,
+                    RandomYaw = p.RandomYaw,
+                }).ToList() ?? [],
+                Caves = kv.Value.Caves is null
+                    ? new BiomeCaveSettings()
+                    : new BiomeCaveSettings
+                    {
+                        Enabled = kv.Value.Caves.Enabled,
+                        Density = kv.Value.Caves.Density,
+                        MinY = kv.Value.Caves.MinY,
+                        MinDepthBelowSurface = kv.Value.Caves.MinDepthBelowSurface,
+                        SurfaceOpeningChance = kv.Value.Caves.SurfaceOpeningChance,
+                        CheeseStrength = kv.Value.Caves.CheeseStrength,
+                        SpaghettiStrength = kv.Value.Caves.SpaghettiStrength,
+                        NoodleStrength = kv.Value.Caves.NoodleStrength,
+                        AquiferChance = kv.Value.Caves.AquiferChance,
+                        AllowLava = kv.Value.Caves.AllowLava,
+                        LavaMaxY = kv.Value.Caves.LavaMaxY,
+                    },
             },
             StringComparer.Ordinal);
     }
@@ -3184,6 +3352,11 @@ public sealed class OctreeChunkStreamer : Node
         public int VertexCount { get; set; }
         public int TriangleCount { get; set; }
         public int FoliageTriangleCount { get; set; }
+        public Vector3 FoliageMin { get; set; }
+        public Vector3 FoliageMax { get; set; }
+        public Vector3 ShadowMin { get; set; }
+        public Vector3 ShadowMax { get; set; }
+        public bool HasShadowGeometry => AtlasOpaqueMeshes.Count + OpaqueMeshes.Count + AtlasCutoutMeshes.Count + CutoutMeshes.Count > 0;
 
         public int DrawAtlasOpaque(Material atlasMat) => DrawAtlasList(AtlasOpaqueMeshes, atlasMat);
         public int DrawAtlasCutout(Material atlasMat) => DrawAtlasList(AtlasCutoutMeshes, atlasMat);

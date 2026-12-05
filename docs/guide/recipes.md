@@ -10,8 +10,8 @@ Each recipe is self-contained. Put it in a file under `Scripts/` and `require` i
 
 ## A day/night tint
 
-There is no sun controller exposed to Lua, but material tinting is. This cycles a cold
-moonlight tint across the four base materials.
+This cycles a cold tint across four base materials. For actual time of day, sun and
+sky controls, use the [Atmosphere API](/lua/atmosphere).
 
 ```lua
 -- Scripts/MyGame/night.lua
@@ -139,7 +139,8 @@ is safe — it is idempotent — but losing it leaks the claim.
 
 ## Writing a tiny save file
 
-`FS` is rooted at the game's `data/` folder. It is the right place for user state.
+By default, `FS` uses the configured `[storage].data_dir` (usually `data/` next to
+the executable). It is the right place for user state.
 
 ```lua
 local SAVE = "moon_save.txt"
@@ -199,7 +200,7 @@ The engine's collision sweep is unchanged; only the launch decision is new.
 local last = ""
 
 Screen.OnDraw(function()
-  if not Screen.IsCursorUnlocked() then return end
+  if not World.IsEditMode() then return end
   local text = ("%.1f %.1f %.1f"):format(Player.x, Player.y, Player.z)
   if text ~= last then last = text end
   Screen.Draw.Text(last, 20, 20, 18, { r = 165, g = 180, b = 252, a = 255 })

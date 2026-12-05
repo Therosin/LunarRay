@@ -50,7 +50,5 @@ return {
         -- Remove or omit this block if your game provides its own building/inventory UI.
         local Build = require("Build")
         Build.Init()
-
-        require("test")
     end,
 }

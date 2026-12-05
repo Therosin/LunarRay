@@ -34,10 +34,13 @@ smooth_terrain_normals = true       # true = smooth shaded hills, false = crisp 
 texture_filter = "anisotropic_4x"   # point | bilinear | trilinear | anisotropic_4x | anisotropic_8x | anisotropic_16x
 mipmaps = true
 lighting_shader = true              # directional sun + hemisphere ambient + fog shader
+terrain_macro_variation = true      # procedural terrain color and biome blend detail
 show_water = true
 foliage_enabled = true              # wind-swaying grass & flower billboards on grass covers
 foliage_distance = 5                # chunk radius for foliage rendering (1..12)
 foliage_density = 1.0               # foliage scatter density multiplier (0.1..2.5)
+props_enabled = true                 # deterministic biome prop scatter (trees, boulders, cairns)
+prop_distance = 96.0                 # prop render radius in world units (24..320)
 
 [atmosphere]
 time_of_day = 10.0                  # starting hour in 0..24 (6=sunrise, 12=noon, 18=sunset, 0=midnight)
@@ -49,6 +52,7 @@ shadows_enabled = true              # directional sun shadow map pass
 shadow_map_size = 2048              # depth texture resolution (512 | 1024 | 2048 | 4096)
 shadow_distance = 110.0             # independent shadow radius in world units (24..320; decoupled from render_distance)
 shadow_strength = 0.65              # shadow darkening intensity (0.0..1.0)
+terrain_shadow_taps = 4             # 4 for lower pixel cost, 9 for softer terrain shadows
 max_point_lights = 12               # max simultaneous active local point lights in shader (0..16)
 point_light_distance = 96.0         # max camera distance to evaluate local point lights (8..320)
 

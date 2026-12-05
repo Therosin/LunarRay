@@ -75,7 +75,7 @@ flowchart LR
   Start at [Install & run](/guide/install).
 - **[Lua](/lua/)** — the scripting surface with exact signatures.
   Start at [Lua overview](/lua/).
-- **World** — authoring biomes and terrain. Start at [Biomes](/world/biomes).
+- **World generation** — authoring biomes and terrain within the guide. Start at the [world overview](/world/).
 - **Reference** — every setting and key. Start at [engine.toml](/reference/engine-toml).
 - **Engine (contributors)** — C# architecture and internals.
   Start at [Architecture](/engine/architecture).

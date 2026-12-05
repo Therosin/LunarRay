@@ -237,6 +237,13 @@ public sealed class EngineRuntimeTests
         Assert.AreEqual(1, streamer.RedoCount);
         Assert.IsTrue(streamer.RedoEdit(), "Redo should re-apply carve.");
         Assert.AreEqual(1, streamer.UndoCount);
+
+        streamer.FocusPosition = new Vector3(256f, 12f, 256f);
+        for (int i = 0; i < 60 && activeWithMesh.State != ChunkLifecycleState.Unloaded; i++)
+            streamer.Update(0.016f);
+        Assert.AreEqual(ChunkLifecycleState.Unloaded, activeWithMesh.State);
+        Assert.IsNull(activeWithMesh.GenerationPayload);
+        Assert.IsNull(activeWithMesh.MeshPayload);
     }
 
     [TestMethod]
@@ -256,7 +263,11 @@ smooth_terrain_normals = false
 texture_filter = ""point""
 mipmaps = false
 lighting_shader = true
+terrain_macro_variation = false
 show_water = false
+
+[atmosphere]
+terrain_shadow_taps = 9
 
 [performance]
 frustum_culling = true
@@ -288,6 +299,8 @@ organic_biome_blending = false
         Assert.AreEqual(Raylib_cs.TextureFilter.Point, s.TextureFilter);
         Assert.IsFalse(s.GenerateMipmaps);
         Assert.IsFalse(s.ShowWater);
+        Assert.IsFalse(s.TerrainMacroVariation);
+        Assert.AreEqual(9, s.TerrainShadowTaps);
         Assert.IsTrue(s.FrustumCulling);
         Assert.AreEqual(32, s.ChunkLoadsPerTick, "Out-of-range chunk_loads_per_tick should clamp to 32.");
         Assert.AreEqual(16, s.ChunkGpuUploadsPerTick);
