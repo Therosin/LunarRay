@@ -1121,10 +1121,10 @@ public sealed class IONetworkManager : IDisposable
         return DynValue.NewTable(root);
     }
 
-    private void HandleEntitySpawned(EntityNode entity, PrefabDefinition prefab)
+    private void HandleEntitySpawned(EntityNode entity, PrefabDefinition? prefab)
     {
         entity.IONetwork = this;
-        if (prefab.Io is not null)
+        if (prefab?.Io is not null)
             HydratePrefabPorts(entity, prefab.Io);
     }
 

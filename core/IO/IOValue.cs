@@ -32,6 +32,33 @@ public enum IOValueKind
 }
 
 /// <summary>
+/// Type-preserving Lua table key so numeric, boolean, and string keys round-trip
+/// losslessly across IO ports, pub/sub messages, and isolated sandboxes.
+/// </summary>
+public readonly record struct IOTableKey(IOValueKind Kind, string StringKey, double NumberKey, bool BoolKey)
+{
+    public static IOTableKey FromString(string s) => new(IOValueKind.String, s ?? string.Empty, 0.0, false);
+    public static IOTableKey FromNumber(double n) => new(IOValueKind.Number, string.Empty, n == 0.0 ? 0.0 : n, false);
+    public static IOTableKey FromBool(bool b) => new(IOValueKind.Boolean, string.Empty, 0.0, b);
+
+    public DynValue ToDynValue() => Kind switch
+    {
+        IOValueKind.String => DynValue.NewString(StringKey),
+        IOValueKind.Number => DynValue.NewNumber(NumberKey),
+        IOValueKind.Boolean => DynValue.NewBoolean(BoolKey),
+        _ => DynValue.Nil,
+    };
+
+    public int EstimatedByteSize => Kind switch
+    {
+        IOValueKind.String => 16 + (StringKey.Length * 2),
+        IOValueKind.Number => 8,
+        IOValueKind.Boolean => 4,
+        _ => 4,
+    };
+}
+
+/// <summary>
 /// Immutable, cycle-free, serialization-safe signal value transmitted over LunarRay IO ports.
 /// Rejects functions, coroutines, userdata, and cyclic tables so values can cross safely
 /// between the main game VM, native C# devices, and restricted player sandboxes.
@@ -44,20 +71,20 @@ public sealed class IOValue : IEquatable<IOValue>
     public static IOValue Zero { get; } = new(IOValueKind.Number, false, 0.0, string.Empty, null);
     public static IOValue EmptyString { get; } = new(IOValueKind.String, false, 0.0, string.Empty, null);
 
-    private readonly IReadOnlyDictionary<string, IOValue>? _tableEntries;
+    private readonly IReadOnlyDictionary<IOTableKey, IOValue>? _tableEntries;
 
     public IOValueKind Kind { get; }
     public bool BoolValue { get; }
     public double NumberValue { get; }
     public string StringValue { get; }
-    public IReadOnlyDictionary<string, IOValue>? TableEntries => _tableEntries;
+    public IReadOnlyDictionary<IOTableKey, IOValue>? TableEntries => _tableEntries;
 
     private IOValue(
         IOValueKind kind,
         bool boolValue,
         double numberValue,
         string stringValue,
-        IReadOnlyDictionary<string, IOValue>? tableEntries)
+        IReadOnlyDictionary<IOTableKey, IOValue>? tableEntries)
     {
         Kind = kind;
         BoolValue = boolValue;
@@ -78,11 +105,19 @@ public sealed class IOValue : IEquatable<IOValue>
     public static IOValue FromString(string? value)
         => string.IsNullOrEmpty(value) ? EmptyString : new IOValue(IOValueKind.String, true, 0.0, value, null);
 
-    public static IOValue FromTable(IReadOnlyDictionary<string, IOValue> entries)
+    public static IOValue FromTable(IReadOnlyDictionary<IOTableKey, IOValue> entries)
     {
-        var copy = new Dictionary<string, IOValue>(entries.Count, StringComparer.Ordinal);
+        var copy = new Dictionary<IOTableKey, IOValue>(entries.Count);
         foreach (var kv in entries)
             copy[kv.Key] = kv.Value;
+        return new IOValue(IOValueKind.Table, copy.Count > 0, copy.Count, string.Empty, copy);
+    }
+
+    public static IOValue FromTable(IReadOnlyDictionary<string, IOValue> entries)
+    {
+        var copy = new Dictionary<IOTableKey, IOValue>(entries.Count);
+        foreach (var kv in entries)
+            copy[IOTableKey.FromString(kv.Key)] = kv.Value;
         return new IOValue(IOValueKind.Table, copy.Count > 0, copy.Count, string.Empty, copy);
     }
 
@@ -160,17 +195,27 @@ public sealed class IOValue : IEquatable<IOValue>
                     throw new ScriptRuntimeException("IOValue cannot contain cyclic Lua tables.");
                 try
                 {
-                    var dict = new Dictionary<string, IOValue>(StringComparer.Ordinal);
+                    var dict = new Dictionary<IOTableKey, IOValue>();
                     foreach (var pair in tbl.Pairs)
                     {
                         if (pair.Value.IsNil()) continue;
-                        string key = pair.Key.Type switch
+                        IOTableKey key;
+                        switch (pair.Key.Type)
                         {
-                            DataType.String => pair.Key.String,
-                            DataType.Number => pair.Key.Number.ToString(CultureInfo.InvariantCulture),
-                            DataType.Boolean => pair.Key.Boolean ? "true" : "false",
-                            _ => throw new ScriptRuntimeException($"Unsupported IOValue table key type '{pair.Key.Type}'."),
-                        };
+                            case DataType.String:
+                                key = IOTableKey.FromString(pair.Key.String);
+                                break;
+                            case DataType.Number:
+                                if (double.IsNaN(pair.Key.Number) || double.IsInfinity(pair.Key.Number))
+                                    throw new ScriptRuntimeException("IOValue table numeric key cannot be NaN or Infinity.");
+                                key = IOTableKey.FromNumber(pair.Key.Number);
+                                break;
+                            case DataType.Boolean:
+                                key = IOTableKey.FromBool(pair.Key.Boolean);
+                                break;
+                            default:
+                                throw new ScriptRuntimeException($"Unsupported IOValue table key type '{pair.Key.Type}'.");
+                        }
                         dict[key] = FromDynValueInternal(pair.Value, ancestors, depth + 1);
                     }
                     return FromTable(dict);
@@ -203,12 +248,7 @@ public sealed class IOValue : IEquatable<IOValue>
         if (_tableEntries is not null)
         {
             foreach (var kv in _tableEntries)
-            {
-                if (int.TryParse(kv.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx) && idx >= 1)
-                    tbl[idx] = kv.Value.ToDynValue(script);
-                else
-                    tbl[kv.Key] = kv.Value.ToDynValue(script);
-            }
+                tbl.Set(kv.Key.ToDynValue(), kv.Value.ToDynValue(script));
         }
         return DynValue.NewTable(tbl);
     }
@@ -264,12 +304,21 @@ public sealed class IOValue : IEquatable<IOValue>
 
     private static IOValue FromRawDictionary(IDictionary<object, object?> map)
     {
-        var dict = new Dictionary<string, IOValue>(map.Count, StringComparer.Ordinal);
+        var dict = new Dictionary<IOTableKey, IOValue>(map.Count);
         foreach (var kv in map)
         {
-            string key = kv.Key?.ToString() ?? string.Empty;
-            if (!string.IsNullOrEmpty(key))
-                dict[key] = FromObject(kv.Value);
+            if (kv.Key is null) continue;
+            IOTableKey key = kv.Key switch
+            {
+                bool b => IOTableKey.FromBool(b),
+                int i => IOTableKey.FromNumber(i),
+                long l => IOTableKey.FromNumber(l),
+                float f => IOTableKey.FromNumber(f),
+                double d => IOTableKey.FromNumber(d),
+                decimal m => IOTableKey.FromNumber((double)m),
+                _ => IOTableKey.FromString(kv.Key.ToString() ?? string.Empty),
+            };
+            dict[key] = FromObject(kv.Value);
         }
         return FromTable(dict);
     }
@@ -291,8 +340,8 @@ public sealed class IOValue : IEquatable<IOValue>
     }
 
     private static bool TablesEqual(
-        IReadOnlyDictionary<string, IOValue>? a,
-        IReadOnlyDictionary<string, IOValue>? b)
+        IReadOnlyDictionary<IOTableKey, IOValue>? a,
+        IReadOnlyDictionary<IOTableKey, IOValue>? b)
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null || a.Count != b.Count) return false;

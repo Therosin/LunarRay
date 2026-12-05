@@ -77,8 +77,8 @@ public sealed class EntityManager
     public WorldContentRegistry ContentRegistry => _contentRegistry;
     public BrushRegistry Brushes => _brushes;
 
-    /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs.</summary>
-    public event Action<EntityNode, PrefabDefinition>? OnEntitySpawned;
+    /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs. Prefab is null for ad-hoc grids/models.</summary>
+    public event Action<EntityNode, PrefabDefinition?>? OnEntitySpawned;
 
     /// <summary>Fired before an entity is destroyed and removed from the scene.</summary>
     public event Action<EntityNode>? OnEntityDestroying;
@@ -351,6 +351,7 @@ public sealed class EntityManager
         _handles[entityId] = new EntityLuaHandle(entity, this);
         UpdateSpatialHash(entity);
         _objectsRoot?.AddChild(entity);
+        OnEntitySpawned?.Invoke(entity, null);
         return entity;
     }
 

@@ -37,6 +37,16 @@ public sealed class IONetworkTests
 
         var cyclic = lua.Global.DoString("local t = {}; t.self = t; return t");
         Assert.ThrowsExactly<MoonSharp.Interpreter.ScriptRuntimeException>(() => IOValue.FromDynValue(cyclic));
+
+        // Preserve mixed numeric, string, and boolean Lua table keys losslessly on round-trip
+        var mixedIn = lua.Global.DoString("""return { [1] = "numeric", ["1"] = "string", [false] = "bool_false", ["42"] = "str_num" }""");
+        var ioVal = IOValue.FromDynValue(mixedIn);
+        var mixedOut = ioVal.ToDynValue(lua.Global.Script);
+        Assert.AreEqual("numeric", mixedOut.Table.Get(1).String);
+        Assert.AreEqual("string", mixedOut.Table.Get("1").String);
+        Assert.AreEqual("bool_false", mixedOut.Table.Get(false).String);
+        Assert.AreEqual("str_num", mixedOut.Table.Get("42").String);
+        Assert.IsTrue(mixedOut.Table.Get(42).IsNil(), "Numeric-looking string key '42' must remain a string key, not integer 42.");
     }
 
     [TestMethod]
@@ -416,6 +426,19 @@ public sealed class IONetworkTests
         // Destroying compB automatically removes all its subscriptions
         Assert.IsTrue(entities.Destroy(compB.EntityId));
         Assert.IsEmpty(io.GetSubscriptions(compB.EntityId));
+
+        // Custom voxel entities spawned after IONetworkManager construction get IONetwork initialized immediately
+        var grid = entities.SpawnBuildableGrid("stone", new Vector3(1, 0, 1));
+        var gridHandleCheck = lua.Global.DoString($$"""
+            local g = Entities.Get("{{grid.EntityId}}")
+            local subOk = g:Subscribe("grid.bus")
+            local pubOk = g:Publish("grid.bus", { ok = true }, { scope = "global", includeSelf = true })
+            local unsubOk = g:Unsubscribe("grid.bus")
+            return subOk, pubOk, unsubOk
+        """);
+        Assert.IsTrue(gridHandleCheck.Tuple[0].Boolean, "Buildable grid handle should support Subscribe without dummy IO ports.");
+        Assert.IsTrue(gridHandleCheck.Tuple[1].Boolean, "Buildable grid handle should support Publish without dummy IO ports.");
+        Assert.IsTrue(gridHandleCheck.Tuple[2].Boolean, "Buildable grid handle should support Unsubscribe without dummy IO ports.");
     }
 
     [TestMethod]
