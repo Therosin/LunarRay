@@ -21,7 +21,7 @@ description: Startup sequence, main loop, scene tree, threading model and the Lu
 9. Create the world runtime (`DefaultWorldRuntimeFactory`) → biomes, content, brushes, streamer.
 10. Build the scene tree (`GameSceneTree.Create`), bind `Player`, and initialize `AccessManager`,
     `EntityManager`, `IONetworkManager`, `WireOverlayRenderer`, and `SandboxManager`.
-11. Invoke `on_world_ready` (or the fallback `test.lua`).
+11. Invoke `on_world_ready` in `init.lua`.
 12. Start `TaskManager`, enter the loop.
 
 Nothing in `init.lua` can query the world or player because none exists yet. That is a

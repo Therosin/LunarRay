@@ -98,8 +98,8 @@ Try, in order:
 ## Lua runs but nothing happens on the first frame
 
 `on_world_ready` runs after content and the player exist, but chunk streaming is still
-warming up. If you query terrain immediately, prefer `Tasks.set_timeout(fn, 1500)` as
-the bundled `test.lua` does.
+warming up. If you need loaded chunk counts or geometry right after boot, defer with
+`Tasks.set_timeout(fn, 1500)`.
 
 ## A GameKey cannot be set
 

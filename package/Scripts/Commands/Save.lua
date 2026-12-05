@@ -33,6 +33,14 @@ local SaveCommand = Command {
     end,
 }
 
+local function argAt(parsed, index)
+    if not parsed then return nil end
+    if type(parsed.getArg) == "function" then
+        return parsed:getArg(index)
+    end
+    return parsed[index]
+end
+
 local LoadCommand = Command {
     name = "load",
     summary = "Reload the active world or switch to another saved world ID",
@@ -42,13 +50,13 @@ local LoadCommand = Command {
             ctx:Error("Save API is not available.")
             return
         end
-        local target = args and args[1]
+        local target = argAt(args, 1)
         if target == "list" then
             local worlds = Save.ListWorlds() or {}
             ctx:Print("Saved worlds (" .. tostring(#worlds) .. "): " .. table.concat(worlds, ", "))
             return
         end
-        local ok, err = Save.LoadWorld(target)
+        local ok, err = Save.LoadWorld(target ~= nil and tostring(target) or nil)
         if ok then
             ctx:Print(string.format("Loaded world '%s'.", tostring(Save.GetWorldId())))
         else
@@ -67,8 +75,8 @@ local NewGameCommand = Command {
             ctx:Error("Save API is not available.")
             return
         end
-        local target = args and args[1]
-        local ok, err = Save.NewGame(target)
+        local target = argAt(args, 1)
+        local ok, err = Save.NewGame(target ~= nil and tostring(target) or nil)
         if ok then
             ctx:Print(string.format("Started new game for world '%s' (InitialData=%s).",
                 tostring(Save.GetWorldId()), tostring(Save.HasInitialData())))

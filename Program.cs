@@ -22,9 +22,6 @@ internal static class Program
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
 
-    private static readonly Color SkyHorizonColor = new(162, 198, 232, 255);
-    private static readonly Vector3 SunDirection = Vector3.Normalize(new Vector3(0.48f, 0.78f, 0.40f));
-
     private const int MinEditGridDepth = 2; // 4.0 units
     private const int MaxEditGridDepth = 7; // 0.125 units
     private const float SculptStep = 0.125f;
@@ -164,6 +161,11 @@ internal static class Program
         brushRegistry.BindLua(lua);
         var accessManager = new AccessManager();
         var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+        var atmosphere = new AtmosphereManager(engineSettings);
+        var pointLights = new PointLightManager();
+        var skyDome = new SkyDomeRenderer();
+        var shadowMap = new ShadowMapRenderer();
+        pointLights.AttachEntityManager(entityManager);
         var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
         var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
         var buildPreview = new BuildPreviewRenderer(entityManager);
@@ -172,6 +174,8 @@ internal static class Program
         player.BindEntityManager(entityManager);
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
+        atmosphere.BindLua(lua);
+        pointLights.BindLua(lua);
         ioNetwork.BindLua(lua, wireOverlay);
         buildPreview.BindLua(lua);
         sandboxManager.BindLua(lua);
@@ -179,13 +183,15 @@ internal static class Program
         Container.Register(brushRegistry);
         Container.Register(accessManager);
         Container.Register(entityManager);
+        Container.Register(atmosphere);
+        Container.Register(pointLights);
         Container.Register(ioNetwork);
         Container.Register(wireOverlay);
         Container.Register(buildPreview);
         Container.Register(sandboxManager);
         Container.Register(playerDataStore);
 
-        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore);
+        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights);
         persistence.BindLua(lua);
         bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
@@ -197,11 +203,9 @@ internal static class Program
             camera.Target = restoredEye + player.GetLookDirection();
         }
 
-        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
+        // Invoke scripts/init.lua on_world_ready()
         if (bootConfig.LoadedFromInitLua)
             bootConfig.InvokeOnWorldReady();
-        else
-            RunStartupLuaScript(lua);
 
         var playerInput = new PlayerInputSnapshot();
         IDisposable? altCursorClaim = null;
@@ -414,18 +418,26 @@ internal static class Program
                     }
                 }
 
-                streamerNode.UpdateLighting(camera.Position, SunDirection, SkyHorizonColor);
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                     : 16f / 9f;
                 streamerNode.UpdateFrustumVisibility(camera, aspect);
             }
 
+            // --- Atmosphere & Directional Shadow Map Pass ---
+            atmosphere.Update(dt);
+            var atmo = atmosphere.Evaluate();
+            shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager);
+            streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
+
             // --- Render ---
             Raylib.BeginDrawing();
-            Raylib.ClearBackground(SkyHorizonColor);
+            Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
 
             Raylib.BeginMode3D(camera);
+
+            skyDome.Draw3D(camera.Position, atmo);
+            shadowMap.BindShadowTexture(ShadowMapRenderer.DefaultShadowTextureSlot);
 
             if (wireframeMode) Rlgl.EnableWireMode();
             root.Draw(dt);
@@ -496,6 +508,9 @@ internal static class Program
         tabCursorClaim?.Dispose();
         wireOverlay.Clear();
         buildPreview.Clear();
+        pointLights.Clear();
+        shadowMap.Dispose();
+        skyDome.Dispose();
         sandboxManager.Dispose();
         ioNetwork.Dispose();
         entityManager.ClearAll();
@@ -665,27 +680,6 @@ internal static class Program
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
-    }
-
-    private static void RunStartupLuaScript(LuaState state)
-    {
-        try
-        {
-            var scriptsVfs = LuaFSBinder.UseVFS("scripts");
-            if (scriptsVfs is not null && scriptsVfs.Exists("test.lua"))
-            {
-                var source = scriptsVfs.ReadAllText("test.lua");
-                if (!string.IsNullOrWhiteSpace(source))
-                {
-                    state.Global.DoString(source, "Scripts/test.lua");
-                    _logger.LogInfo("Executed startup Lua script 'Scripts/test.lua'.");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning($"Startup Lua script failed: {ex.Message}");
-        }
     }
 
     private static bool TryHandleValidationCli(string[] args, EngineSettings engineSettings)

@@ -46,6 +46,7 @@ public sealed class SavedWorldMetadata
     public bool OrganicBiomeBlending { get; set; } = true;
     public DateTime SavedUtc { get; set; } = DateTime.UtcNow;
     public SavedPlayerState? Player { get; set; }
+    public SavedAtmosphereState? Atmosphere { get; set; }
 }
 
 public sealed class SavedPlayerState
@@ -163,6 +164,8 @@ public sealed class WorldPersistenceService
     private SandboxManager? _sandboxes;
     private PlayerNode? _player;
     private PlayerDataStore? _playerData;
+    private AtmosphereManager? _atmosphere;
+    private PointLightManager? _pointLights;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
     private WorldStartupOptions? _defaultWorldOptions;
@@ -248,7 +251,9 @@ public sealed class WorldPersistenceService
         LuaState? lua,
         WireOverlayRenderer? wireOverlay = null,
         WorldStartupOptions? worldOptions = null,
-        PlayerDataStore? playerData = null)
+        PlayerDataStore? playerData = null,
+        AtmosphereManager? atmosphere = null,
+        PointLightManager? pointLights = null)
     {
         _streamer = streamer;
         _entities = entities;
@@ -259,6 +264,8 @@ public sealed class WorldPersistenceService
         _lua = lua;
         _wireOverlay = wireOverlay;
         _playerData = playerData;
+        _atmosphere = atmosphere;
+        _pointLights = pointLights;
         _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
@@ -556,6 +563,7 @@ public sealed class WorldPersistenceService
                         IsFlying = _player.ScriptContext?.is_flying ?? false,
                     }
                     : existingMeta?.Player,
+                Atmosphere = _atmosphere?.ExportState() ?? existingMeta?.Atmosphere,
             };
             OctreeBinaryCodec.WriteTextAtomic(GetWorldMetadataPath(), JsonSerializer.Serialize(meta, JsonOpts));
 
@@ -601,6 +609,7 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _pointLights?.Clear();
             _playerData?.ClearAll();
 
             // Restore GameKeys
@@ -631,6 +640,10 @@ public sealed class WorldPersistenceService
                 _player.Pitch = meta.Player.Pitch;
                 if (_player.ScriptContext is not null)
                     _player.ScriptContext.is_flying = meta.Player.IsFlying;
+            }
+            if (_atmosphere is not null)
+            {
+                _atmosphere.RestoreState(meta?.Atmosphere);
             }
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)
@@ -703,7 +716,9 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _pointLights?.Clear();
             _playerData?.ClearAll();
+            _atmosphere?.ResetOverrides();
             _gameKeys?.ClearAll();
 
             string worldDir = ActiveWorldDirectory;

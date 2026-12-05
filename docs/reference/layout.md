@@ -53,7 +53,6 @@ LunarRay/
 | `lib/ParseArgs.lua` | Argument parsing |
 | `lib/Predicates.lua` | Boolean combinators |
 | `lib/Inspect.lua` | Table pretty-printer |
-| `test.lua` | Example startup script |
 
 ## `package/Assets`
 

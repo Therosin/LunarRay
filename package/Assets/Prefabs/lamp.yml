@@ -22,4 +22,5 @@ script:
   file: Devices/Prefabs/Lamp.lua
   events:
     on_spawn: on_spawn
+    on_load: on_load
     on_input_changed: on_input_changed

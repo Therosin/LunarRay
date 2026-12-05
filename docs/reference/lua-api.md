@@ -94,6 +94,27 @@ World.IsEditMode() -> bool
 World.Preview.SetBox(opts) / SetGridCell(e, cx, cy, cz, opts?) / Clear() / IsVisible() / GetState()
 ```
 
+## Atmosphere & Lighting
+
+```lua
+Atmosphere.GetTimeOfDay() / SetTimeOfDay(hours)
+Atmosphere.GetTimeScale() / SetTimeScale(hoursPerSec)
+Atmosphere.SetSun(opts) / SetSky(opts) / SetFog(opts) / ResetOverrides()
+Atmosphere.IsShadowsEnabled() / SetShadowsEnabled(bool)
+Atmosphere.GetShadowMapSize() / SetShadowMapSize(512..4096)
+Atmosphere.GetShadowDistance() / SetShadowDistance(units)
+Atmosphere.GetShadowStrength() / SetShadowStrength(0..1)
+Atmosphere.GetMaxPointLights() / SetMaxPointLights(0..16)
+Atmosphere.GetPointLightDistance() / SetPointLightDistance(units)
+Atmosphere.GetState() -> table
+
+Lighting.CreatePointLight(opts) -> light
+Lighting.Get(id) / GetAll() / Count() / Clear()
+-- light: GetId, IsValid, IsEnabled, SetEnabled, GetPosition, SetPosition,
+--        SetColor, GetIntensity, SetIntensity, GetRadius, SetRadius, Destroy
+-- entity: ent:SetLight(opts) / ClearLight() / HasLight()
+```
+
 ## PlayerData
 
 ```lua

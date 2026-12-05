@@ -162,13 +162,24 @@ public sealed class LayeredTextureCompositor : IDisposable
             && registry.TryGetBlock(blockId, out var blockDef))
         {
             string? basePath = blockDef.ResolveBaseTexture(face);
-            if (string.IsNullOrWhiteSpace(basePath) || !TryGetSourceImage(basePath, out var baseImg))
-                return false;
+            Image baseImg = default;
+            bool hasBase = !string.IsNullOrWhiteSpace(basePath) && TryGetSourceImage(basePath, out baseImg);
+            bool drewAnyLayer = hasBase;
 
-            canvas = Raylib.ImageCopy(baseImg);
-            Raylib.ImageFormat(ref canvas, PixelFormat.UncompressedR8G8B8A8);
-            if (canvas.Width != targetSize || canvas.Height != targetSize)
-                Raylib.ImageResizeNN(ref canvas, targetSize, targetSize);
+            if (hasBase)
+            {
+                canvas = Raylib.ImageCopy(baseImg);
+                Raylib.ImageFormat(ref canvas, PixelFormat.UncompressedR8G8B8A8);
+                if (canvas.Width != targetSize || canvas.Height != targetSize)
+                    Raylib.ImageResizeNN(ref canvas, targetSize, targetSize);
+            }
+            else
+            {
+                // Support transparent/blank-base blocks driven purely by resource, cover, or effect overlays
+                // (e.g. cutout foliage canopies, metal grates, lattice fences, frosted glass).
+                canvas = Raylib.GenImageColor(targetSize, targetSize, new Color((byte)0, (byte)0, (byte)0, (byte)0));
+                Raylib.ImageFormat(ref canvas, PixelFormat.UncompressedR8G8B8A8);
+            }
 
             if (!string.IsNullOrWhiteSpace(resourceId)
                 && registry.TryGetResource(resourceId, out var resDef)
@@ -176,7 +187,10 @@ public sealed class LayeredTextureCompositor : IDisposable
             {
                 string? resPath = resDef.ResolveOverlayTexture(face);
                 if (!string.IsNullOrWhiteSpace(resPath) && TryGetSourceImage(resPath, out var resImg))
+                {
                     CompositeOverlay(ref canvas, resImg, resDef.Overlay, targetSize, targetSize);
+                    drewAnyLayer = true;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(coverId)
@@ -185,12 +199,15 @@ public sealed class LayeredTextureCompositor : IDisposable
             {
                 string? covPath = covDef.ResolveOverlayTexture(face);
                 if (!string.IsNullOrWhiteSpace(covPath) && TryGetSourceImage(covPath, out var covImg))
+                {
                     CompositeOverlay(ref canvas, covImg, covDef.Overlay, targetSize, targetSize);
+                    drewAnyLayer = true;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(effectId) && registry.TryGetEffect(effectId, out var fxDef))
             {
-                if (fxDef.DarkenFactor > 0f && fxDef.DarkenFactor < 0.99f)
+                if (hasBase && fxDef.DarkenFactor > 0f && fxDef.DarkenFactor < 0.99f)
                 {
                     byte d = (byte)Math.Clamp((int)MathF.Round(fxDef.DarkenFactor * 255f), 40, 255);
                     Raylib.ImageColorTint(ref canvas, new Color(d, d, d, (byte)255));
@@ -200,8 +217,18 @@ public sealed class LayeredTextureCompositor : IDisposable
                 {
                     string? fxPath = fxDef.ResolveOverlayTexture(face);
                     if (!string.IsNullOrWhiteSpace(fxPath) && TryGetSourceImage(fxPath, out var fxImg))
+                    {
                         CompositeOverlay(ref canvas, fxImg, fxDef.Overlay, targetSize, targetSize);
+                        drewAnyLayer = true;
+                    }
                 }
+            }
+
+            if (!drewAnyLayer)
+            {
+                Raylib.UnloadImage(canvas);
+                canvas = default;
+                return false;
             }
 
             return true;
@@ -224,64 +251,8 @@ public sealed class LayeredTextureCompositor : IDisposable
         if (!Raylib.IsWindowReady())
             return false;
 
-        if (!TryParseKey(layeredKey, out var blockId, out var resourceId, out var coverId, out var effectId, out var face))
+        if (!TryComposeTileImage(layeredKey, registry, TerrainTextureAtlas.TileSize, out var canvas))
             return false;
-
-        if (!registry.TryGetBlock(blockId, out var blockDef))
-            return false;
-
-        string? basePath = blockDef.ResolveBaseTexture(face);
-        if (string.IsNullOrWhiteSpace(basePath) || !TryGetSourceImage(basePath, out var baseImg))
-            return false;
-
-        // Copy base image so cached source stays immutable
-        var canvas = Raylib.ImageCopy(baseImg);
-        Raylib.ImageFormat(ref canvas, PixelFormat.UncompressedR8G8B8A8);
-        int width = canvas.Width;
-        int height = canvas.Height;
-
-        // Layer 2: Resource overlay (e.g. copper/iron/coal ore inside stone; skipped if resource has no visual overlay)
-        if (!string.IsNullOrWhiteSpace(resourceId)
-            && registry.TryGetResource(resourceId, out var resDef)
-            && resDef.Overlay is not null)
-        {
-            string? resPath = resDef.ResolveOverlayTexture(face);
-            if (!string.IsNullOrWhiteSpace(resPath) && TryGetSourceImage(resPath, out var resImg))
-            {
-                CompositeOverlay(ref canvas, resImg, resDef.Overlay, width, height);
-            }
-        }
-
-        // Layer 3: Cover overlay (e.g. grass top + grass_side rim, or snow top + snow_side rim)
-        if (!string.IsNullOrWhiteSpace(coverId)
-            && registry.TryGetCover(coverId, out var covDef)
-            && covDef.Overlay is not null)
-        {
-            string? covPath = covDef.ResolveOverlayTexture(face);
-            if (!string.IsNullOrWhiteSpace(covPath) && TryGetSourceImage(covPath, out var covImg))
-            {
-                CompositeOverlay(ref canvas, covImg, covDef.Overlay, width, height);
-            }
-        }
-
-        // Layer 4: Effect overlay or darkening tint (e.g. wet darkening, crack spritesheet frame)
-        if (!string.IsNullOrWhiteSpace(effectId) && registry.TryGetEffect(effectId, out var fxDef))
-        {
-            if (fxDef.DarkenFactor > 0f && fxDef.DarkenFactor < 0.99f)
-            {
-                byte d = (byte)Math.Clamp((int)MathF.Round(fxDef.DarkenFactor * 255f), 40, 255);
-                Raylib.ImageColorTint(ref canvas, new Color(d, d, d, (byte)255));
-            }
-
-            if (fxDef.Overlay is not null)
-            {
-                string? fxPath = fxDef.ResolveOverlayTexture(face);
-                if (!string.IsNullOrWhiteSpace(fxPath) && TryGetSourceImage(fxPath, out var fxImg))
-                {
-                    CompositeOverlay(ref canvas, fxImg, fxDef.Overlay, width, height);
-                }
-            }
-        }
 
         texture = Raylib.LoadTextureFromImage(canvas);
         Raylib.UnloadImage(canvas);
