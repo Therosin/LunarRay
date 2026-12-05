@@ -5,7 +5,8 @@ description: Every bound namespace and call on one page, with links to the detai
 
 # Lua API index
 
-A lookup sheet. Detailed pages: [Lua](/lua/), [World](/lua/world), [Player](/lua/player),
+A lookup sheet. Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
+[IO Network & Messaging](/lua/io), [Sandbox](/lua/sandbox), [Player](/lua/player),
 [Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),
 [Files](/lua/files), [Events](/lua/block-events), [Commands](/lua/commands).
 
@@ -74,6 +75,71 @@ World.GetRenderDistance() -> int
 World.SetRenderDistance(radius)          -- 2..24
 World.SetMaterialTint(material, r, g, b)
 World.ClearMaterialTint(material)
+World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
+World.RaycastFromCamera(maxDist?, opts?) -> hit?
+```
+
+## Entities
+
+```lua
+Entities.Spawn(prefabId, x, y, z, opts?) -> entity
+Entities.SpawnBuildableGrid(brushSpec, x, y, z, opts?) -> entity
+Entities.SpawnModelYaml(yamlText, x, y, z, opts?) -> entity
+Entities.AttachToGrid(child, grid, sx, sy, sz, opts?) -> bool
+Entities.Destroy(entityOrId) -> bool
+Entities.Get(entityId) -> entity?
+Entities.Count() -> int
+Entities.GetAll() / QueryRadius(x, y, z, r) / FindByPrefab(id) / FindByTag(tag)
+Entities.Interact(entityOrId, actorId?) -> ok, err?
+Entities.SnapToGrid(x, y, z, nx?, ny?, nz?) -> gx, gy, gz
+Entities.GetPrefabIds() -> string[]
+```
+
+## Brushes
+
+```lua
+Brushes.Count() -> int
+Brushes.GetAll() / Brushes.GetQuickSlots()
+Brushes.Resolve(spec) -> table
+Brushes.Register(label, spec?) -> table
+```
+
+## Access
+
+```lua
+Access.Can(actorId, entityOrId, perm) -> bool
+Access.GetOwner(e) / SetOwner(e, actorId?)
+Access.GetGroup(e) / SetGroup(e, group?)
+Access.Grant(e, actorId, perm) / Revoke(e, actorId, perm) / SetDefault(e, perm?)
+Access.SetPolicy(fn(actorId, entity, perm)) / ClearPolicy()
+```
+
+## IO & WireOverlay
+
+```lua
+IO.Connect(src, srcPort, dst, dstPort, actorId?) -> wireId?, err?
+IO.Disconnect(src, srcPort, dst, dstPort, actorId?) -> ok, err?
+IO.DisconnectWire(wireId, actorId?) -> ok, err?
+IO.GetPorts(e) / AddPort(e, dir, spec) / RemovePort(e, dir, name)
+IO.GetWires(e) / GetConnectedNetwork(e, actorId?) / GetMinDistanceToNetwork(ids, x, y, z)
+IO.GetWireCount() / GetTickCount() / StepTick()
+IO.Subscribe(e, ch) / Unsubscribe(e, ch) / UnsubscribeAll(e) / GetSubscriptions(e)
+IO.Publish(e, ch, payload?, opts?) -> bool
+IO.SilenceChannel(ch) / UnsilenceChannel(ch) / IsChannelSilenced(ch)
+IO.WireOverlay.Show(ids) / Clear() / IsVisible() / Contains(e) / GetVisibleEntities()
+IO.WireOverlay.SetSelectedSource(e?) / GetSelectedSource()
+```
+
+## Sandbox
+
+```lua
+Sandbox.Create(opts?) -> vm
+Sandbox.Get(id) -> vm?
+Sandbox.Destroy(id) -> bool
+Sandbox.Count() -> int
+Sandbox.TickAll() -> int
+-- vm: IsValid, GetId, GetStatus, GetLastError, GetSource, Load, Call, Step,
+--     Stop, Reset, GetLogs, ClearLogs, ClearMemory, AttachEntityIO, SetCapability, Destroy
 ```
 
 ## Player
@@ -127,6 +193,7 @@ Every call above also exists as `KeyBindingManager.*`.
 Screen.GetWidth() / GetHeight()
 Screen.GetSize() -> w, h
 Screen.WorldToScreen(x, y, z) -> sx, sy, visible
+Screen.GetClipboard() / SetClipboard(text)
 Screen.OnDraw(fn, afterUI?) -> unsubscribe
 Screen.SetCursorUnlocked(bool)
 Screen.IsCursorUnlocked() / IsPointerOverUI() / IsKeyboardCaptured() / IsTextInputActive()
@@ -223,13 +290,17 @@ ctx:Log(message)
 
 ```lua
 require("lib.LunarUI")      -- UI, Color, Theme, Element, Panel, Label, Button,
-                            -- Toggle, Slider, Input, TextBox, Window
+                            -- Toggle, Slider, Input, TextBox, TextArea, Window
+require("lib.EventManager") -- EventManager.New() host pub/sub bus
 require("lib.ParseArgs")    -- parseArgs(str) -> ArgParser
 require("lib.Predicates")   -- all, any, never, state, ...
 require("lib.Inspect")      -- Inspect(value) -> string
 require("Core.Command")     -- Command { ... }
 require("Core.Command.Manager")
 require("GUI.Console")
+require("Devices")          -- optional bundled devices & StarMade wiring UX
+require("GUI.DeviceEditor.PortPicker")
+require("GUI.DeviceEditor.CodeTerminal")
 ```
 
 See [LunarUI](/lua/screen#lunalui) and [Commands](/lua/commands).

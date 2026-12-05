@@ -1,0 +1,25 @@
+id: lamp
+name: Indicator Lamp
+kind: entity
+solid: true
+tags: [device, logic, output]
+bounds:
+  size: [0.7, 0.7, 0.7]
+  offset: [0.0, 0.35, 0.0]
+visual:
+  shape: box
+  color: [86, 92, 102, 255]
+  emissive: false
+  wireframe_border: true
+io:
+  inputs:
+    on:
+      type: boolean
+      mode: single
+      default: false
+      anchor: [0.0, 0.35, 0.0]
+script:
+  file: Devices/Prefabs/Lamp.lua
+  events:
+    on_spawn: on_spawn
+    on_input_changed: on_input_changed

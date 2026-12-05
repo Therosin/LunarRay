@@ -71,14 +71,50 @@ public sealed record EngineSettings(
     bool ShowDevHud,
     string? SourcePath,
     // [keybindings]
-    IReadOnlyDictionary<string, string>? KeyBindings = null)
+    IReadOnlyDictionary<string, string>? KeyBindings = null,
+    // [brushes]
+    IReadOnlyList<string>? Brushes = null,
+    IReadOnlyDictionary<string, string>? BrushAliases = null,
+    // [runtime] IO logic tick rate
+    int LogicTickHz = 20)
 {
+    public static IReadOnlyList<string> DefaultBrushes { get; } =
+    [
+        "dirt+grass",
+        "dirt",
+        "stone",
+        "stone+copper",
+        "sand",
+        "wood",
+        "water",
+        "lava",
+        "cobble",
+        "gravel",
+        "glass",
+        "leaves",
+        "stone+iron",
+        "stone+gold",
+        "stone+coal",
+        "stone+diamond",
+        "dirt+snow",
+        "dirt+dry_grass",
+    ];
+
+    public static IReadOnlyDictionary<string, string> DefaultBrushAliases { get; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<string> EffectiveBrushes => Brushes is { Count: > 0 } ? Brushes : DefaultBrushes;
+    public IReadOnlyDictionary<string, string> EffectiveBrushAliases => BrushAliases ?? DefaultBrushAliases;
     public static IReadOnlyDictionary<string, string> DefaultKeyBindings { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["cursor_unlock"] = "LeftAlt",
             ["cursor_toggle"] = "Tab",
             ["toggle_console"] = "Grave",
+            ["interact"] = "E",
+            ["wire_toggle"] = "H",
+            ["wire_select"] = "X",
+            ["wire_connect"] = "Z",
             ["move_forward"] = "W",
             ["move_backward"] = "S",
             ["move_left"] = "A",
@@ -224,6 +260,7 @@ public sealed record EngineSettings(
         int targetFps = ReadInt(root, runtime, "target_fps", Default.TargetFps, 0, 1000);
         int taskTargetFps = ReadInt(root, runtime, "task_target_fps", Default.TaskTargetFps, 1, 1000);
         int taskBackgroundWorkers = ReadInt(root, runtime, "task_background_workers", Default.TaskBackgroundWorkers, 0, 64);
+        int logicTickHz = ReadInt(root, runtime, "logic_tick_hz", Default.LogicTickHz, 1, 240);
 
         int windowWidth = ReadInt(root, window, "width", Default.WindowWidth, 320, 16384);
         int windowHeight = ReadInt(root, window, "height", Default.WindowHeight, 200, 16384);
@@ -301,6 +338,47 @@ public sealed record EngineSettings(
             }
         }
 
+        var brushesSection = GetSection(root, "brushes");
+        var brushesList = new List<string>();
+        var brushAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (brushesSection is not null)
+        {
+            if (brushesSection.TryGetValue("palette", out var rawPalette) && rawPalette is TomlArray paletteArr)
+            {
+                for (int i = 0; i < paletteArr.Count; i++)
+                {
+                    var s = paletteArr[i]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        brushesList.Add(s);
+                }
+            }
+
+            // Also support numbered entries (1 = "dirt+grass") and named aliases (mossy = "cobble+grass")
+            var numbered = new SortedDictionary<int, string>();
+            foreach (var kv in brushesSection)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || string.Equals(kv.Key, "palette", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? val = kv.Value?.ToString()?.Trim();
+                if (string.IsNullOrWhiteSpace(val))
+                    continue;
+
+                if (int.TryParse(kv.Key.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int slotNum) && slotNum > 0)
+                {
+                    numbered[slotNum] = val;
+                }
+                else
+                {
+                    brushAliases[kv.Key.Trim()] = val;
+                    if (brushesList.Count == 0 && !brushesSection.ContainsKey("palette"))
+                        brushesList.Add(kv.Key.Trim());
+                }
+            }
+
+            foreach (var kv in numbered)
+                brushesList.Add(kv.Value);
+        }
+
         return new EngineSettings(
             Debug: debug,
             LogLevel: logLevel,
@@ -358,7 +436,10 @@ public sealed record EngineSettings(
             CaptureCursorOnStart: captureCursorOnStart,
             ShowDevHud: showDevHud,
             SourcePath: sourcePath,
-            KeyBindings: keyBindings);
+            KeyBindings: keyBindings,
+            Brushes: brushesList.Count > 0 ? brushesList : null,
+            BrushAliases: brushAliases.Count > 0 ? brushAliases : null,
+            LogicTickHz: logicTickHz);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

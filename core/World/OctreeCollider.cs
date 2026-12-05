@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using LunarRay.Core.Entities;
 using LunarRay.Core.World.Content;
 
 namespace LunarRay.Core.World;
@@ -121,18 +122,21 @@ public static class OctreeCollider
     }
 
     public static MoveAndSlideResult MoveAndSlide(
-        OctreeChunkStreamer streamer,
+        OctreeChunkStreamer? streamer,
         Vector3 feetPos,
         Vector3 velocity,
         float radius,
         float height,
         float stepHeight,
         bool wasGrounded,
-        float dt)
+        float dt,
+        EntityManager? entityManager = null)
     {
         if (dt <= 0f)
         {
-            var fluidIdle = SampleFluid(streamer, feetPos, height, MathF.Min(height * 0.9f, height - 0.15f));
+            var fluidIdle = streamer is not null
+                ? SampleFluid(streamer, feetPos, height, MathF.Min(height * 0.9f, height - 0.15f))
+                : default;
             return new MoveAndSlideResult(feetPos, velocity, wasGrounded, false, false, 0f, fluidIdle);
         }
 
@@ -141,7 +145,7 @@ public static class OctreeCollider
         stepHeight = Math.Clamp(stepHeight, 0f, 1.5f);
 
         // Safety floor while spawn/nearby chunk is still generating asynchronously
-        if (!streamer.IsChunkLoadedAt(new Vector3(feetPos.X, MathF.Max(0.5f, feetPos.Y), feetPos.Z)))
+        if (streamer is not null && !streamer.IsChunkLoadedAt(new Vector3(feetPos.X, MathF.Max(0.5f, feetPos.Y), feetPos.Z)))
         {
             float fallbackY = streamer.SampleTerrainHeightAt(feetPos.X, feetPos.Z);
             var safePos = new Vector3(
@@ -165,6 +169,7 @@ public static class OctreeCollider
         bool hitWall = false;
         bool hitCeiling = false;
         float totalStepUp = 0f;
+        List<SolidColliderBox>? entityBoxScratch = entityManager is not null ? new List<SolidColliderBox>(8) : null;
 
         for (int s = 0; s < subSteps; s++)
         {
@@ -172,7 +177,7 @@ public static class OctreeCollider
             float dx = vel.X * subDt;
             if (MathF.Abs(dx) > 1e-6f)
             {
-                if (TryMoveHorizontalAxis(streamer, pos, dx, 0f, radius, height, stepHeight, out var nextPos, out float stepDelta))
+                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, pos, dx, 0f, radius, height, stepHeight, out var nextPos, out float stepDelta))
                 {
                     pos = nextPos;
                     totalStepUp += stepDelta;
@@ -190,7 +195,7 @@ public static class OctreeCollider
             float dz = vel.Z * subDt;
             if (MathF.Abs(dz) > 1e-6f)
             {
-                if (TryMoveHorizontalAxis(streamer, pos, 0f, dz, radius, height, stepHeight, out var nextPos, out float stepDelta))
+                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, pos, 0f, dz, radius, height, stepHeight, out var nextPos, out float stepDelta))
                 {
                     pos = nextPos;
                     totalStepUp += stepDelta;
@@ -213,7 +218,7 @@ public static class OctreeCollider
             {
                 float searchTop = prevY + 0.16f;
                 float searchBottom = targetY - (grounded ? 0.42f : 0.04f);
-                if (TryFindHighestFloor(streamer, pos.X, pos.Z, radius, searchBottom, searchTop, out float floorY))
+                if (TryFindHighestFloor(streamer, entityManager, entityBoxScratch, pos.X, pos.Z, radius, searchBottom, searchTop, out float floorY))
                 {
                     if (targetY <= floorY + 0.02f)
                     {
@@ -244,7 +249,7 @@ public static class OctreeCollider
             {
                 // Ascending: check ceiling clearance
                 grounded = false;
-                if (TryFindLowestCeiling(streamer, pos.X, pos.Z, radius, prevY + height - 0.05f, targetY + height, out float ceilingY))
+                if (TryFindLowestCeiling(streamer, entityManager, entityBoxScratch, pos.X, pos.Z, radius, prevY + height - 0.05f, targetY + height, out float ceilingY))
                 {
                     pos.Y = MathF.Min(targetY, ceilingY - height - SkinEps);
                     vel.Y = 0f;
@@ -265,12 +270,16 @@ public static class OctreeCollider
             }
         }
 
-        var fluid = SampleFluid(streamer, pos, height, MathF.Min(height * 0.9f, height - 0.16f));
+        var fluid = streamer is not null
+            ? SampleFluid(streamer, pos, height, MathF.Min(height * 0.9f, height - 0.16f))
+            : default;
         return new MoveAndSlideResult(pos, vel, grounded, hitWall, hitCeiling, totalStepUp, fluid);
     }
 
     private static bool TryMoveHorizontalAxis(
-        OctreeChunkStreamer streamer,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entityManager,
+        List<SolidColliderBox>? entityBoxes,
         Vector3 pos,
         float dx,
         float dz,
@@ -283,54 +292,89 @@ public static class OctreeCollider
         nextPos = new Vector3(pos.X + dx, pos.Y, pos.Z + dz);
         stepUpDelta = 0f;
 
-        var registry = streamer.ContentRegistry;
-        int minX = (int)MathF.Floor(nextPos.X - radius);
-        int maxX = (int)MathF.Floor(nextPos.X + radius);
-        int minZ = (int)MathF.Floor(nextPos.Z - radius);
-        int maxZ = (int)MathF.Floor(nextPos.Z + radius);
-        int minY = (int)MathF.Floor(pos.Y - 0.05f);
-        int maxY = (int)MathF.Floor(pos.Y + height - 0.04f);
-
         float requiredStepY = pos.Y;
         bool blocked = false;
 
-        for (int vy = minY; vy <= maxY; vy++)
+        if (streamer is not null)
         {
-            for (int vx = minX; vx <= maxX; vx++)
+            var registry = streamer.ContentRegistry;
+            int minX = (int)MathF.Floor(nextPos.X - radius);
+            int maxX = (int)MathF.Floor(nextPos.X + radius);
+            int minZ = (int)MathF.Floor(nextPos.Z - radius);
+            int maxZ = (int)MathF.Floor(nextPos.Z + radius);
+            int minY = (int)MathF.Floor(pos.Y - 0.05f);
+            int maxY = (int)MathF.Floor(pos.Y + height - 0.04f);
+
+            for (int vy = minY; vy <= maxY; vy++)
             {
-                for (int vz = minZ; vz <= maxZ; vz++)
+                for (int vx = minX; vx <= maxX; vx++)
                 {
-                    if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
-                        continue;
-
-                    if (!IsSolidCollider(leaf, registry))
-                        continue;
-
-                    if (!IntersectsHorizontalBox(nextPos.X, nextPos.Z, radius, lMin, lSize, leaf!))
-                        continue;
-
-                    float effectiveTopY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, nextPos.X, nextPos.Z, radius);
-                    float bottomY = lMin.Y + MathF.Max(0f, -leaf!.GetFaceOffset(OctreeFace.Bottom) * lSize);
-
-                    // Completely below feet or completely above head
-                    if (effectiveTopY <= pos.Y + 0.04f || bottomY >= pos.Y + height - 0.04f)
-                        continue;
-
-                    // Can we step up onto this slope / ledge?
-                    if (effectiveTopY <= pos.Y + stepHeight)
+                    for (int vz = minZ; vz <= maxZ; vz++)
                     {
-                        if (effectiveTopY > requiredStepY)
-                            requiredStepY = effectiveTopY;
+                        if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
+                            continue;
+
+                        if (!IsSolidCollider(leaf, registry))
+                            continue;
+
+                        if (!IntersectsHorizontalBox(nextPos.X, nextPos.Z, radius, lMin, lSize, leaf!))
+                            continue;
+
+                        float effectiveTopY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, nextPos.X, nextPos.Z, radius);
+                        float bottomY = lMin.Y + MathF.Max(0f, -leaf!.GetFaceOffset(OctreeFace.Bottom) * lSize);
+
+                        // Completely below feet or completely above head
+                        if (effectiveTopY <= pos.Y + 0.04f || bottomY >= pos.Y + height - 0.04f)
+                            continue;
+
+                        // Can we step up onto this slope / ledge?
+                        if (effectiveTopY <= pos.Y + stepHeight)
+                        {
+                            if (effectiveTopY > requiredStepY)
+                                requiredStepY = effectiveTopY;
+                        }
+                        else
+                        {
+                            blocked = true;
+                            break;
+                        }
                     }
-                    else
-                    {
-                        blocked = true;
-                        break;
-                    }
+                    if (blocked) break;
                 }
                 if (blocked) break;
             }
-            if (blocked) break;
+        }
+
+        if (!blocked && entityManager is not null && entityBoxes is not null)
+        {
+            entityManager.CollectSolidBoxesInAabb(
+                new Vector3(nextPos.X - radius, pos.Y - 0.05f, nextPos.Z - radius),
+                new Vector3(nextPos.X + radius, pos.Y + height, nextPos.Z + radius),
+                entityBoxes);
+
+            for (int i = 0; i < entityBoxes.Count; i++)
+            {
+                var box = entityBoxes[i];
+                if (!IntersectsHorizontalAabb(nextPos.X, nextPos.Z, radius, box.Min, box.Max))
+                    continue;
+                if (box.Max.Y <= pos.Y + 0.04f || box.Min.Y >= pos.Y + height - 0.04f)
+                    continue;
+
+                // Anti-trap: if player was already overlapping this solid entity (e.g. door closed on them), let them exit cleanly.
+                if (IntersectsHorizontalAabb(pos.X, pos.Z, radius, box.Min, box.Max))
+                    continue;
+
+                if (box.Max.Y <= pos.Y + stepHeight)
+                {
+                    if (box.Max.Y > requiredStepY)
+                        requiredStepY = box.Max.Y;
+                }
+                else
+                {
+                    blocked = true;
+                    break;
+                }
+            }
         }
 
         if (blocked)
@@ -339,7 +383,7 @@ public static class OctreeCollider
         if (requiredStepY > pos.Y + 0.001f)
         {
             // Verify the player's body + head fit cleanly at the stepped-up elevation
-            if (HasBodyOverlap(streamer, nextPos.X, requiredStepY + 0.04f, nextPos.Z, radius, height - 0.06f))
+            if (HasBodyOverlap(streamer, entityManager, entityBoxes, nextPos.X, requiredStepY + 0.04f, nextPos.Z, radius, height - 0.06f))
                 return false;
 
             stepUpDelta = requiredStepY - pos.Y;
@@ -350,42 +394,64 @@ public static class OctreeCollider
     }
 
     private static bool HasBodyOverlap(
-        OctreeChunkStreamer streamer,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entityManager,
+        List<SolidColliderBox>? entityBoxes,
         float cx,
         float minFootY,
         float cz,
         float radius,
         float checkHeight)
     {
-        var registry = streamer.ContentRegistry;
-        int minX = (int)MathF.Floor(cx - radius);
-        int maxX = (int)MathF.Floor(cx + radius);
-        int minZ = (int)MathF.Floor(cz - radius);
-        int maxZ = (int)MathF.Floor(cz + radius);
-        int minY = (int)MathF.Floor(minFootY);
-        int maxY = (int)MathF.Floor(minFootY + checkHeight);
-
-        for (int vy = minY; vy <= maxY; vy++)
+        if (streamer is not null)
         {
-            for (int vx = minX; vx <= maxX; vx++)
+            var registry = streamer.ContentRegistry;
+            int minX = (int)MathF.Floor(cx - radius);
+            int maxX = (int)MathF.Floor(cx + radius);
+            int minZ = (int)MathF.Floor(cz - radius);
+            int maxZ = (int)MathF.Floor(cz + radius);
+            int minY = (int)MathF.Floor(minFootY);
+            int maxY = (int)MathF.Floor(minFootY + checkHeight);
+
+            for (int vy = minY; vy <= maxY; vy++)
             {
-                for (int vz = minZ; vz <= maxZ; vz++)
+                for (int vx = minX; vx <= maxX; vx++)
                 {
-                    if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
-                        continue;
+                    for (int vz = minZ; vz <= maxZ; vz++)
+                    {
+                        if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
+                            continue;
 
-                    if (!IsSolidCollider(leaf, registry))
-                        continue;
+                        if (!IsSolidCollider(leaf, registry))
+                            continue;
 
-                    if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
-                        continue;
+                        if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
+                            continue;
 
-                    float effectiveTopY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, cx, cz, radius);
-                    float bottomY = lMin.Y;
+                        float effectiveTopY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, cx, cz, radius);
+                        float bottomY = lMin.Y;
 
-                    if (effectiveTopY > minFootY + 0.02f && bottomY < minFootY + checkHeight)
-                        return true;
+                        if (effectiveTopY > minFootY + 0.02f && bottomY < minFootY + checkHeight)
+                            return true;
+                    }
                 }
+            }
+        }
+
+        if (entityManager is not null && entityBoxes is not null)
+        {
+            entityManager.CollectSolidBoxesInAabb(
+                new Vector3(cx - radius, minFootY, cz - radius),
+                new Vector3(cx + radius, minFootY + checkHeight, cz + radius),
+                entityBoxes);
+
+            for (int i = 0; i < entityBoxes.Count; i++)
+            {
+                var box = entityBoxes[i];
+                if (!IntersectsHorizontalAabb(cx, cz, radius, box.Min, box.Max))
+                    continue;
+                if (box.Max.Y > minFootY + 0.02f && box.Min.Y < minFootY + checkHeight)
+                    return true;
             }
         }
 
@@ -393,7 +459,9 @@ public static class OctreeCollider
     }
 
     private static bool TryFindHighestFloor(
-        OctreeChunkStreamer streamer,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entityManager,
+        List<SolidColliderBox>? entityBoxes,
         float cx,
         float cz,
         float radius,
@@ -402,37 +470,60 @@ public static class OctreeCollider
         out float highestFloorY)
     {
         highestFloorY = float.NegativeInfinity;
-        var registry = streamer.ContentRegistry;
-
-        int minX = (int)MathF.Floor(cx - radius);
-        int maxX = (int)MathF.Floor(cx + radius);
-        int minZ = (int)MathF.Floor(cz - radius);
-        int maxZ = (int)MathF.Floor(cz + radius);
-        int minY = Math.Max(0, (int)MathF.Floor(minSearchY - 1f));
-        int maxY = (int)MathF.Floor(maxSearchY);
-
         bool found = false;
-        for (int vy = maxY; vy >= minY; vy--)
+
+        if (streamer is not null)
         {
-            for (int vx = minX; vx <= maxX; vx++)
+            var registry = streamer.ContentRegistry;
+            int minX = (int)MathF.Floor(cx - radius);
+            int maxX = (int)MathF.Floor(cx + radius);
+            int minZ = (int)MathF.Floor(cz - radius);
+            int maxZ = (int)MathF.Floor(cz + radius);
+            int minY = Math.Max(0, (int)MathF.Floor(minSearchY - 1f));
+            int maxY = (int)MathF.Floor(maxSearchY);
+
+            for (int vy = maxY; vy >= minY; vy--)
             {
-                for (int vz = minZ; vz <= maxZ; vz++)
+                for (int vx = minX; vx <= maxX; vx++)
                 {
-                    if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
-                        continue;
-
-                    if (!IsSolidCollider(leaf, registry))
-                        continue;
-
-                    if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
-                        continue;
-
-                    float topY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, cx, cz, radius);
-                    if (topY <= maxSearchY && topY >= minSearchY && topY > highestFloorY)
+                    for (int vz = minZ; vz <= maxZ; vz++)
                     {
-                        highestFloorY = topY;
-                        found = true;
+                        if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
+                            continue;
+
+                        if (!IsSolidCollider(leaf, registry))
+                            continue;
+
+                        if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
+                            continue;
+
+                        float topY = ComputeFootprintMaxTopY(leaf!, lMin, lSize, cx, cz, radius);
+                        if (topY <= maxSearchY && topY >= minSearchY && topY > highestFloorY)
+                        {
+                            highestFloorY = topY;
+                            found = true;
+                        }
                     }
+                }
+            }
+        }
+
+        if (entityManager is not null && entityBoxes is not null)
+        {
+            entityManager.CollectSolidBoxesInAabb(
+                new Vector3(cx - radius, minSearchY - 1f, cz - radius),
+                new Vector3(cx + radius, maxSearchY, cz + radius),
+                entityBoxes);
+
+            for (int i = 0; i < entityBoxes.Count; i++)
+            {
+                var box = entityBoxes[i];
+                if (!IntersectsHorizontalAabb(cx, cz, radius, box.Min, box.Max))
+                    continue;
+                if (box.Max.Y <= maxSearchY && box.Max.Y >= minSearchY && box.Max.Y > highestFloorY)
+                {
+                    highestFloorY = box.Max.Y;
+                    found = true;
                 }
             }
         }
@@ -441,7 +532,9 @@ public static class OctreeCollider
     }
 
     private static bool TryFindLowestCeiling(
-        OctreeChunkStreamer streamer,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entityManager,
+        List<SolidColliderBox>? entityBoxes,
         float cx,
         float cz,
         float radius,
@@ -450,42 +543,78 @@ public static class OctreeCollider
         out float lowestCeilingY)
     {
         lowestCeilingY = float.PositiveInfinity;
-        var registry = streamer.ContentRegistry;
-
-        int minX = (int)MathF.Floor(cx - radius);
-        int maxX = (int)MathF.Floor(cx + radius);
-        int minZ = (int)MathF.Floor(cz - radius);
-        int maxZ = (int)MathF.Floor(cz + radius);
-        int minY = (int)MathF.Floor(startHeadY);
-        int maxY = (int)MathF.Floor(endHeadY);
-
         bool found = false;
-        for (int vy = minY; vy <= maxY; vy++)
+
+        if (streamer is not null)
         {
-            for (int vx = minX; vx <= maxX; vx++)
+            var registry = streamer.ContentRegistry;
+            int minX = (int)MathF.Floor(cx - radius);
+            int maxX = (int)MathF.Floor(cx + radius);
+            int minZ = (int)MathF.Floor(cz - radius);
+            int maxZ = (int)MathF.Floor(cz + radius);
+            int minY = (int)MathF.Floor(startHeadY);
+            int maxY = (int)MathF.Floor(endHeadY);
+
+            for (int vy = minY; vy <= maxY; vy++)
             {
-                for (int vz = minZ; vz <= maxZ; vz++)
+                for (int vx = minX; vx <= maxX; vx++)
                 {
-                    if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
-                        continue;
-
-                    if (!IsSolidCollider(leaf, registry))
-                        continue;
-
-                    if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
-                        continue;
-
-                    float bottomY = lMin.Y;
-                    if (bottomY >= startHeadY - 0.1f && bottomY <= endHeadY && bottomY < lowestCeilingY)
+                    for (int vz = minZ; vz <= maxZ; vz++)
                     {
-                        lowestCeilingY = bottomY;
-                        found = true;
+                        if (!streamer.TryGetLeafAtWorldPoint(new Vector3(vx + 0.5f, vy + 0.5f, vz + 0.5f), out var leaf, out var lMin, out float lSize))
+                            continue;
+
+                        if (!IsSolidCollider(leaf, registry))
+                            continue;
+
+                        if (!IntersectsHorizontalBox(cx, cz, radius, lMin, lSize, leaf!))
+                            continue;
+
+                        float bottomY = lMin.Y;
+                        if (bottomY >= startHeadY - 0.1f && bottomY <= endHeadY && bottomY < lowestCeilingY)
+                        {
+                            lowestCeilingY = bottomY;
+                            found = true;
+                        }
                     }
                 }
             }
         }
 
+        if (entityManager is not null && entityBoxes is not null)
+        {
+            entityManager.CollectSolidBoxesInAabb(
+                new Vector3(cx - radius, startHeadY - 0.1f, cz - radius),
+                new Vector3(cx + radius, endHeadY, cz + radius),
+                entityBoxes);
+
+            for (int i = 0; i < entityBoxes.Count; i++)
+            {
+                var box = entityBoxes[i];
+                if (!IntersectsHorizontalAabb(cx, cz, radius, box.Min, box.Max))
+                    continue;
+                if (box.Min.Y >= startHeadY - 0.1f && box.Min.Y <= endHeadY && box.Min.Y < lowestCeilingY)
+                {
+                    lowestCeilingY = box.Min.Y;
+                    found = true;
+                }
+            }
+        }
+
         return found;
+    }
+
+    private static bool IntersectsHorizontalAabb(
+        float cx,
+        float cz,
+        float radius,
+        Vector3 min,
+        Vector3 max)
+    {
+        return (cx + radius) > min.X + 1e-4f
+            && (cx - radius) < max.X - 1e-4f
+            && (cz + radius) > min.Z + 1e-4f
+            && (cz - radius) < max.Z - 1e-4f;
     }
 
     private static bool IntersectsHorizontalBox(

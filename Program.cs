@@ -5,9 +5,14 @@ using System.Numerics;
 using Raylib_cs;
 using LunarRay.Lua;
 using LunarRay.Core;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
+using LunarRay.Core.IO;
+using LunarRay.Core.Sandbox;
+using LunarRay.Core.World;
+using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using LunarRay.Assets;
-using LunarRay.Core.World;
 
 namespace LunarRay;
 
@@ -16,19 +21,6 @@ internal static class Program
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
 
-    private readonly record struct EditPaletteEntry(string Label, string BlockId, string? ResourceId = null, string? CoverId = null);
-
-    private static readonly EditPaletteEntry[] Palette =
-    [
-        new("dirt+grass", "dirt", null, "grass"),
-        new("dirt", "dirt"),
-        new("stone", "stone"),
-        new("stone+copper", "stone", "copper"),
-        new("sand", "sand"),
-        new("wood", "wood"),
-        new("water", "water"),
-        new("lava", "lava"),
-    ];
     private static readonly Color SkyHorizonColor = new(162, 198, 232, 255);
     private static readonly Vector3 SunDirection = Vector3.Normalize(new Vector3(0.48f, 0.78f, 0.40f));
 
@@ -144,12 +136,6 @@ internal static class Program
         }
         Container.Register(player);
 
-        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
-        if (bootConfig.LoadedFromInitLua)
-            bootConfig.InvokeOnWorldReady();
-        else
-            RunStartupLuaScript(lua);
-
         var initialEye = player.GetVisualEyePosition();
         Camera3D camera = new()
         {
@@ -160,6 +146,32 @@ internal static class Program
             Projection = CameraProjection.Perspective
         };
         sceneTree.PlayerManager.SetRenderCameraProvider(() => camera);
+
+        var contentRegistry = streamerNode?.ContentRegistry ?? new WorldContentRegistry();
+        var brushRegistry = BrushRegistry.FromSettings(engineSettings, contentRegistry);
+        brushRegistry.BindLua(lua);
+        var accessManager = new AccessManager();
+        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+        var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
+        var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
+        var sandboxManager = new SandboxManager(entityManager, ioNetwork);
+        player.BindEntityManager(entityManager);
+        entityManager.BindLua(lua, streamerNode, () => camera);
+        accessManager.BindLua(lua, entityManager);
+        ioNetwork.BindLua(lua, wireOverlay);
+        sandboxManager.BindLua(lua);
+        Container.Register(brushRegistry);
+        Container.Register(accessManager);
+        Container.Register(entityManager);
+        Container.Register(ioNetwork);
+        Container.Register(wireOverlay);
+        Container.Register(sandboxManager);
+
+        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
+        if (bootConfig.LoadedFromInitLua)
+            bootConfig.InvokeOnWorldReady();
+        else
+            RunStartupLuaScript(lua);
 
         var playerInput = new PlayerInputSnapshot();
         IDisposable? altCursorClaim = null;
@@ -258,9 +270,12 @@ internal static class Program
             camera.Position = eyePos;
             camera.Target = eyePos + player.GetLookDirection();
 
-            // --- Drain Lua main-thread queue, tick scene & evaluate observed conditions ---
+            // --- Drain Lua main-thread queue, tick scene, entities, IO logic & evaluate observed conditions ---
             LuaMainThread.RunQueued();
             root.Update(dt);
+            entityManager.Tick(dt);
+            ioNetwork.Advance(dt);
+            sandboxManager.TickAll();
             conditionHost.Advance(dt * 1000.0);
 
             // --- Sauerbraten / Cube 2 octree editing ---
@@ -304,7 +319,7 @@ internal static class Program
                         else if (cameraCaptured && currentTargetHit.HasValue)
                         {
                             var activeHit = currentTargetHit.Value;
-                            var activeItem = Palette[selectedMaterialIndex];
+                            var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
 
                             if (fDown)
                             {
@@ -338,7 +353,7 @@ internal static class Program
                     // Clicks & dynamic layer toggles in Edit Mode
                     if (cameraCaptured && currentTargetHit.HasValue)
                     {
-                        var activeItem = Palette[selectedMaterialIndex];
+                        var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
                         if (Raylib.IsMouseButtonPressed(MouseButton.Left))
                             streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: true);
                         else if (Raylib.IsMouseButtonPressed(MouseButton.Right))
@@ -375,6 +390,8 @@ internal static class Program
                 DrawSauerbratenSelection(currentGridSel.Value, fDown, rDown);
             }
 
+            wireOverlay.Draw3D((float)Raylib.GetTime());
+
             Raylib.EndMode3D();
 
             // Subtle underwater / submerged-fluid full-screen tint when eyes dip beneath a fluid surface
@@ -408,7 +425,7 @@ internal static class Program
                     editGridDepth,
                     currentTargetHit,
                     currentGridSel,
-                    Palette[selectedMaterialIndex].Label,
+                    brushRegistry.GetByIndex(selectedMaterialIndex).Label,
                     fDown,
                     rDown,
                     wireframeMode,
@@ -425,6 +442,11 @@ internal static class Program
         TaskManager.Stop();
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
+        wireOverlay.Clear();
+        sandboxManager.Dispose();
+        ioNetwork.Dispose();
+        entityManager.ClearAll();
+        accessManager.ClearPolicy();
         screenOverlay.ClearAll();
         conditionHost.Dispose();
         KeyBindingManager.ClearAll();

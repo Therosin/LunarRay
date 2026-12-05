@@ -36,6 +36,8 @@ Coordinates are pixels from the top-left. The overlay draws after the 3D scene.
 | `Screen.GetHeight()` | Pixels |
 | `Screen.GetSize()` | `width, height` |
 | `Screen.WorldToScreen(x, y, z)` | `screenX, screenY, visible` |
+| `Screen.GetClipboard()` | Current OS clipboard text (`string`) |
+| `Screen.SetClipboard(text)` | Copies `text` to the OS clipboard |
 
 ```lua
 local sx, sy, visible = Screen.WorldToScreen(Player.x, Player.y + 2, Player.z)
@@ -139,6 +141,7 @@ Input hooks: `OnPointerDown`, `OnPointerUp`, `OnPointerMove`, `OnPointerEnter`,
 | `UI.Slider(o)` | `min`, `max`, `step`, `value`; emits `Change` |
 | `UI.Input(o)` | `text`, `placeholder`, `historyEnabled`, `historyLimit`; emits `Submit`, `Change`; `:SetText`, `:Submit` |
 | `UI.TextBox(o)` | `text`, `wordWrap`, `maxLines`; `:AddText`, `:ClearText`, `:ScrollToBottom` |
+| `UI.TextArea(o)` | Editable multi-line code/text editor: `text`, `showLineNumbers`, `tabSpaces`; `:GetText`, `:SetText`; emits `Change`; supports arrow/Home/End navigation, `Tab` indent, mouse-wheel scroll, and `Ctrl+C`/`Ctrl+V` clipboard |
 | `UI.Window(o)` | `title`, `visible`, `closeable`, `resizable`, `draggable`, `titleHeight` |
 
 Panel convenience methods add and return a child:

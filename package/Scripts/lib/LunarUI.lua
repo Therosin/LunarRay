@@ -727,9 +727,173 @@ function Window:DrawOverlay(ctx)
     if self.resizable then ctx.draw.fill(self:_ResizeRect(),T.border) end
 end
 
-UI.Element=Element; UI.Panel=Panel; UI.Label=Label; UI.Button=Button; UI.Toggle=Toggle; UI.Slider=Slider; UI.Input=Input; UI.TextBox=TextBox; UI.Window=Window
+-- Editable multi-line code / text area with cursor navigation, indentation, scrolling, and clipboard paste.
+local TextArea=Panel:Extend('LunarUITextArea')
+function TextArea:Init(o)
+    local defaults=controlStyle(); defaults.height=160; defaults.background=T.input
+    Panel.Init(self,controlOptions(o,defaults,true,true))
+    self.capturesTextInput=true
+    self.lines=splitLines(tostring(o.text or ''):gsub('\r\n','\n'):gsub('\r','\n'))
+    if #self.lines==0 then self.lines={''} end
+    self.row=#self.lines; self.col=#self.lines[self.row]
+    self.scroll=0; self._revealCaret=false; self.showLineNumbers=o.showLineNumbers~=false; self.tabSpaces=o.tabSpaces or 2
+end
+function TextArea:MeasureContent(ctx) return 200,(self.style.fontSize+4)*4 end
+function TextArea:GetText() return table.concat(self.lines,'\n') end
+function TextArea:SetText(v,silent)
+    local old=self:GetText()
+    local normalized=tostring(v or ''):gsub('\r\n','\n'):gsub('\r','\n')
+    self.lines=splitLines(normalized)
+    if #self.lines==0 then self.lines={''} end
+    self.row=clamp(self.row or 1,1,#self.lines)
+    self.col=clamp(self.col or 0,0,#self.lines[self.row])
+    self.scroll=0; self._revealCaret=false
+    local nextText=self:GetText()
+    if nextText~=old and not silent then self:Emit('Change',{value=nextText,previous=old}) end
+    return self
+end
+function TextArea:_ClampCursor()
+    if #self.lines==0 then self.lines={''} end
+    self.row=clamp(self.row,1,#self.lines)
+    self.col=clamp(self.col,0,#self.lines[self.row])
+end
+function TextArea:_InsertText(str)
+    if not str or str=='' then return end
+    self:_ClampCursor()
+    local old=self:GetText()
+    local clean=tostring(str):gsub('\r\n','\n'):gsub('\r','\n')
+    local parts=splitLines(clean)
+    local cur=self.lines[self.row]
+    local before=cur:sub(1,self.col)
+    local after=cur:sub(self.col+1)
+    if #parts<=1 then
+        local ins=parts[1] or ''
+        self.lines[self.row]=before..ins..after
+        self.col=self.col+#ins
+    else
+        self.lines[self.row]=before..parts[1]
+        for i=2,#parts-1 do
+            table.insert(self.lines,self.row+i-1,parts[i])
+        end
+        local last=parts[#parts]
+        table.insert(self.lines,self.row+#parts-1,last..after)
+        self.row=self.row+#parts-1
+        self.col=#last
+    end
+    self._revealCaret=true
+    local nextText=self:GetText()
+    if nextText~=old then self:Emit('Change',{value=nextText,previous=old}) end
+end
+function TextArea:DefaultTextInput(e)
+    self:_InsertText(e.text)
+end
+function TextArea:DefaultWheel(e)
+    local lh=self.style.fontSize+4
+    local maxScroll=max(0,#self.lines*lh-self.contentBounds.height)
+    self.scroll=clamp(self.scroll-e.delta*lh*3,0,maxScroll)
+    self._revealCaret=false
+end
+function TextArea:DefaultPointerDown(e)
+    local r=self.contentBounds; local lh=self.style.fontSize+4
+    local gutter=self.showLineNumbers and 34 or 0
+    local clickedRow=clamp(floor((e.y-r.y+self.scroll)/lh)+1,1,#self.lines)
+    self.row=clickedRow
+    local line=self.lines[self.row]
+    local x=max(0,e.x-(r.x+gutter)); local p=0
+    while p<#line do
+        local n=nextChar(line,p)
+        if x<(e.context.draw.measure(line:sub(1,p),self.style.fontSize)+e.context.draw.measure(line:sub(1,n),self.style.fontSize))/2 then break end
+        p=n
+    end
+    self.col=p
+    self._revealCaret=true
+end
+function TextArea:DefaultKeyDown(e)
+    self:_ClampCursor()
+    local k=e.key; local line=self.lines[self.row]
+    if k=='Left' then
+        if self.col>0 then self.col=previousChar(line,self.col)
+        elseif self.row>1 then self.row=self.row-1; self.col=#self.lines[self.row] end
+        self._revealCaret=true
+    elseif k=='Right' then
+        if self.col<#line then self.col=nextChar(line,self.col)
+        elseif self.row<#self.lines then self.row=self.row+1; self.col=0 end
+        self._revealCaret=true
+    elseif k=='Up' then
+        if self.row>1 then self.row=self.row-1; self.col=min(self.col,#self.lines[self.row]) end
+        self._revealCaret=true
+    elseif k=='Down' then
+        if self.row<#self.lines then self.row=self.row+1; self.col=min(self.col,#self.lines[self.row]) end
+        self._revealCaret=true
+    elseif k=='Home' then self.col=0; self._revealCaret=true
+    elseif k=='End' then self.col=#line; self._revealCaret=true
+    elseif k=='Enter' then self:_InsertText('\n')
+    elseif k=='Tab' then self:_InsertText(string.rep(' ',max(1,self.tabSpaces)))
+    elseif k=='Backspace' then
+        if self.col>0 then
+            local old=self:GetText(); local q=previousChar(line,self.col)
+            self.lines[self.row]=line:sub(1,q)..line:sub(self.col+1); self.col=q
+            self._revealCaret=true
+            self:Emit('Change',{value=self:GetText(),previous=old})
+        elseif self.row>1 then
+            local old=self:GetText(); local prev=self.lines[self.row-1]
+            self.lines[self.row-1]=prev..line; table.remove(self.lines,self.row)
+            self.row=self.row-1; self.col=#prev
+            self._revealCaret=true
+            self:Emit('Change',{value=self:GetText(),previous=old})
+        end
+    elseif k=='Delete' then
+        if self.col<#line then
+            local old=self:GetText()
+            self.lines[self.row]=line:sub(1,self.col)..line:sub(nextChar(line,self.col)+1)
+            self._revealCaret=true
+            self:Emit('Change',{value=self:GetText(),previous=old})
+        elseif self.row<#self.lines then
+            local old=self:GetText()
+            self.lines[self.row]=line..self.lines[self.row+1]; table.remove(self.lines,self.row+1)
+            self._revealCaret=true
+            self:Emit('Change',{value=self:GetText(),previous=old})
+        end
+    elseif k=='Ctrl+V' then
+        if Screen and Screen.GetClipboard then self:_InsertText(Screen.GetClipboard()) end
+    elseif k=='Ctrl+C' then
+        if Screen and Screen.SetClipboard then Screen.SetClipboard(self:GetText()) end
+    elseif k=='Escape' then e.context:SetFocus(nil)
+    end
+end
+function TextArea:Draw(ctx)
+    paintControl(self,ctx); self:_ClampCursor()
+    local r=self.contentBounds; local size=self.style.fontSize; local lh=size+4
+    local gutter=self.showLineNumbers and 34 or 0
+    local maxScroll=max(0,#self.lines*lh-r.height)
+    if self.focused and self._revealCaret then
+        local cy=(self.row-1)*lh
+        if cy<self.scroll then self.scroll=cy
+        elseif cy+lh>self.scroll+r.height then self.scroll=cy+lh-r.height end
+        self._revealCaret=false
+    end
+    self.scroll=clamp(self.scroll,0,maxScroll)
+    ctx:WithClip(r,function()
+        if gutter>0 then ctx.draw.fill(rect(r.x,r.y,gutter-4,r.height),T.surface) end
+        local y=r.y-self.scroll
+        for i=1,#self.lines do
+            if y+lh>=r.y and y<=r.y+r.height then
+                if self.focused and i==self.row then ctx.draw.fill(rect(r.x+gutter,y,max(0,r.width-gutter),lh),T.hover) end
+                if gutter>0 then ctx:Text(tostring(i),rect(r.x+2,y,gutter-8,lh),merge(self.style,{color=T.muted})) end
+                ctx:Text(self.lines[i],rect(r.x+gutter,y,max(0,r.width-gutter),lh),self.style)
+                if self.focused and i==self.row then
+                    local caret=ctx.draw.measure(self.lines[i]:sub(1,self.col),size)
+                    ctx.draw.fill(rect(r.x+gutter+caret,y+2,1,size),T.accent)
+                end
+            end
+            y=y+lh
+        end
+    end)
+end
+
+UI.Element=Element; UI.Panel=Panel; UI.Label=Label; UI.Button=Button; UI.Toggle=Toggle; UI.Slider=Slider; UI.Input=Input; UI.TextBox=TextBox; UI.TextArea=TextArea; UI.Window=Window
 UI.LunarUIElement=Element; UI.LunarUIPanel=Panel
-for name,widget in pairs({Label=Label,Button=Button,Toggle=Toggle,Slider=Slider,Input=Input,TextBox=TextBox,Window=Window}) do
+for name,widget in pairs({Label=Label,Button=Button,Toggle=Toggle,Slider=Slider,Input=Input,TextBox=TextBox,TextArea=TextArea,Window=Window}) do
     local cls=widget; Panel[name]=function(self,opts) return self:Add(cls(opts)) end
 end
 return UI

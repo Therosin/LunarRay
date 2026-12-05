@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voxel Layer Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#15191f;--panel:#20262e;--canvas:#11161c;--edge:#353e49;--text:#e4e9ef;--muted:#98a4b2;--accent:#72c5b7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:13px system-ui,sans-serif;color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--edge)}h1{font-size:17px;margin:0;font-weight:650}small,.muted{color:var(--muted);font-size:12px}
+.workspace{display:grid;grid-template-columns:minmax(0,3fr) minmax(260px,1fr);gap:8px;padding:8px;min-height:calc(100dvh - 54px)}
+.panel{border:1px solid var(--edge);border-radius:8px;min-width:0;overflow:hidden;background:var(--panel);display:flex;flex-direction:column}
+.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px;border-bottom:1px solid var(--edge)}
+button,select,input{font:inherit;color:var(--text);background:#272f39;border:1px solid var(--edge);border-radius:5px;padding:6px 9px;min-width:0}button,select{cursor:pointer}button:hover{background:#394653}button.active{border-color:var(--accent);background:#25413e;color:#d6fcf3}button:disabled{opacity:.4;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.spacer{flex:1}.sep{height:22px;border-left:1px solid var(--edge)}input[type=number]{width:60px}.scene{position:relative;background:var(--canvas);flex:1;min-height:440px;overflow:hidden}#viewport{width:100%;height:100%;position:absolute;inset:0;display:block;cursor:crosshair;touch-action:none}
+.overlay{position:absolute;background:#20262ee8;border:1px solid var(--edge);padding:8px 10px;border-radius:6px;pointer-events:none;max-width:45%}.overlay.controls{pointer-events:auto;max-width:48%;width:225px}.overlay select{width:100%}.overhead{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:6px}.overlay div+div{margin-top:3px}
+.palette{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;padding:8px}.brush{padding:4px;display:flex;flex-direction:column;gap:3px;min-width:0}.swatch{height:30px;border-radius:3px;display:grid;place-items:center;text-shadow:0 1px 3px #000;color:white;font-weight:700}.brushname{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px}.brush.active{outline:2px solid var(--accent);outline-offset:-1px}.brush-preview{width:24px;height:24px;border-radius:4px;border:1px solid var(--edge)}#brush-select{flex:1;max-width:340px}#brush-name{flex:1;min-width:110px;max-width:260px}
+.warning{color:#d6af70;font-size:11px}textarea{flex:1;min-height:360px;width:100%;background:#14191f;color:#c8e3dd;border:0;padding:12px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre;resize:none;tab-size:2;overflow:auto}
+#status{padding:8px;min-height:34px;overflow-wrap:anywhere}.hint{padding:8px;font-size:11px;color:var(--muted)}#file-input{display:none}#axes{width:60px;height:60px;display:block}
+@media(max-width:1000px){.workspace{grid-template-columns:1fr}.scene{min-height:55vh}textarea{min-height:350px}.overlay.controls{width:170px}.palette{gap:3px}.brushname{font-size:9px}}
+</style>
+</head><body>
+<header><div><h1>Voxel Layer Studio</h1><small>Layer-based prefab authoring · LunarRay brush palettes</small></div><small>Offline editor</small></header>
+<main class="workspace">
+<section class="panel">
+<div class="toolbar"><strong>Viewport</strong><button id="paint" class="active">Paint</button><button id="erase">Erase</button><button id="orbit">Orbit</button><span class="sep"></span><button id="rot-left" aria-label="Rotate left">↶</button><button id="rot-right" aria-label="Rotate right">↷</button><button id="zoom-out">−</button><button id="zoom-in">+</button><button id="fit">Fit</button><button id="top">Top</button><span class="spacer"></span><span id="view-label" class="muted">Orthographic</span></div>
+<div class="scene">
+<canvas id="viewport" tabindex="0" aria-label="3D voxel layer editor"></canvas>
+<div class="overlay" style="top:9px;left:9px"><strong id="model-name">The Jade Pagoda</strong><div id="dimensions" class="muted"></div><div id="count" class="muted"></div></div>
+<div class="overlay controls" style="top:9px;right:9px"><div class="overhead"><span class="muted">Active layer</span><button id="add-layer">+ Layer</button></div><select id="layers" aria-label="Active layer"></select><div style="display:flex;gap:4px;flex-wrap:wrap"><button id="layer-up">↑</button><button id="layer-down">↓</button><button id="copy-layer">Copy</button><button id="delete-layer">Delete</button></div></div>
+<div class="overlay" style="bottom:9px;left:9px"><div id="coords"></div><div id="grid-size" class="muted"></div><div id="hover-material" class="muted"></div></div>
+<div class="overlay" style="bottom:9px;right:9px;padding:3px"><canvas id="axes" width="60" height="60" aria-label="World axes"></canvas></div>
+</div>
+<div class="toolbar"><strong>Material brushes</strong><span class="muted">Quick slots 1–8</span><span class="spacer"></span><span id="brush-count" class="muted"></span></div>
+<div class="palette" id="palette"></div>
+<div class="toolbar"><div id="brush-preview" class="brush-preview"></div><select id="brush-select" aria-label="All registered brushes"></select><button id="add-brush">+ Brush</button><span class="sep"></span><input id="brush-name" aria-label="Brush name"><button id="rename">Rename</button></div>
+<div class="toolbar"><span class="muted">Visibility</span><button id="ghost" class="active">Ghost above</button><button id="isolate">Isolate</button><button id="grid">Grid</button><span class="sep"></span><span id="active-info" class="muted"></span><button id="fill">Fill</button><button id="clear-layer">Clear</button></div>
+<div class="toolbar"><span class="muted">Resolution</span><button id="subdivide">⊞ Subdivide ×2</button><button id="reset-layer">Reset layer</button><span class="warning">No subdivision undo. Reset clears the entire layer.</span></div>
+<div class="toolbar"><span class="muted">Base grid</span><label for="bx">X</label><input id="bx" type="number" min="1" max="32" value="19"><label for="bz">Z</label><input id="bz" type="number" min="1" max="32" value="19"><button id="base-apply">Apply</button><button id="new-model">New</button><span class="spacer"></span><select id="presets" aria-label="Load a premade model"><option value="">Load preset…</option><option value="pagoda">The Jade Pagoda</option><option value="cathedral">Gothic Cathedral</option><option value="citadel">Floating Citadel</option><option value="gate">Lunar Gateway</option><option value="starship">Asterion Starship</option></select></div>
+<div class="hint">LMB paint or drag · RMB erase · MMB / Alt+LMB orbit · Wheel zoom · 1–8 quick brushes</div>
+</section>
+<section class="panel">
+<div class="toolbar"><strong>layers.yaml</strong><span class="spacer"></span><span id="yaml-size" class="muted"></span></div>
+<textarea id="yaml" spellcheck="false" aria-label="Model YAML"></textarea>
+<div class="toolbar"><button id="yaml-apply">Apply YAML</button><button id="refresh">Refresh</button><span class="spacer"></span><button id="import">Open YAML</button><button id="export">Save YAML</button><input id="file-input" type="file" accept=".yaml,.yml,text/yaml,text/plain"></div>
+<div id="status" class="muted" role="status">Synchronized</div>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),canvas=$('viewport'),ctx=canvas.getContext('2d'),MAX=64;
+const names=['dirt+grass','dirt','stone','stone+copper','sand','wood','water','lava'];
+const quickColors=['#76a565','#936244','#929faf','#d18b45','#e7cc8c','#70513c','#429bd1','#df4f32'];
+let brushes=new Map(names.map((n,i)=>[i+1,n])),brush=3,base=[19,19],layers=[],active=0;
+let yaw=-.65,pitch=.53,zoom=1,ghost=true,isolated=false,showGrid=false,mode='paint',hover=null,pointer=null,view=null;
+let dirtyYaml=false,frame=0,sceneDirty=true;
+const rows=(w,d)=>Array.from({length:d},()=>Array(w).fill(0));
+const size=l=>[l.rows[0].length,l.rows.length];
+const status=s=>$('status').textContent=s;
+const box=(x,z,cx,cz,rx,rz)=>Math.abs(x-cx)<rx&&Math.abs(z-cz)<rz;
+const ell=(x,z,cx,cz,rx,rz)=>((x-cx)/rx)**2+((z-cz)/rz)**2<1;
+const wall=(x,z,cx,cz,rx,rz,t)=>box(x,z,cx,cz,rx,rz)&&!box(x,z,cx,cz,rx-t,rz-t);
+const mod=(a,b)=>((a%b)+b)%b;
+const B=(v,m)=>v?m:0;
+const presets={
+pagoda:{name:'The Jade Pagoda',base:[19,19],height:16,high:[0,5,6,10,11,13,14,15],labels:['Stone plinth','Stairs','Lower pillars','Lower screens','Lower lintel','Grand eaves','Lower roof','Upper terrace','Upper pillars','Upper screens','Second eaves','Second roof','Lantern room','Crown eaves','Crown roof','Finial'],shape(x,z,y){
+ const a=Math.abs(x),b=Math.abs(z),p=(r,t=.8)=>Math.abs(a-r)<t&&Math.abs(b-r)<t;
+ if(y===0)return B((a<8.5&&b<8.5&&a+b<15)||box(x,z,0,8.5,2.5,1),3);
+ if(y===1)return B(box(x,z,0,0,7,7)||box(x,z,0,7.7,2,1.8),3);
+ if(y===2)return B(p(5)||p(4)||wall(x,z,0,0,3.7,3.7,.8)&&!(a<1.4&&z>0),6);
+ if(y===3)return B(p(5)||p(3.5,.65)||wall(x,z,0,0,3.7,3.7,.85)&&!(a<1.3||b<1.3),6);
+ if(y===4)return B(p(5)||wall(x,z,0,0,5.5,5.5,.85)||wall(x,z,0,0,3.5,3.5,.85),6);
+ if(y===5)return B(box(x,z,0,0,7.5,7.5)&&(!(a>6&&b>6)||a+b<14.3),a>6.5||b>6.5?4:3);
+ if(y===6)return B(box(x,z,0,0,6.3,6.3)||p(7.1,.55),p(7.1,.55)?4:3);
+ if(y===7)return B(box(x,z,0,0,4.8,4.8)||wall(x,z,0,0,5.5,5.5,.55),6);
+ if(y===8)return B(p(4)||wall(x,z,0,0,2.8,2.8,.8)&&!(a<.7&&z>0),6);
+ if(y===9)return B(p(4)||wall(x,z,0,0,4.4,4.4,.75),6);
+ if(y===10)return B(box(x,z,0,0,6.1,6.1)&&(!(a>5&&b>5)||a+b<11.5),a>5.2||b>5.2?4:3);
+ if(y===11)return B(box(x,z,0,0,4.9,4.9)||p(5.7,.6),p(5.7,.6)?4:3);
+ if(y===12)return B(p(2.7)||wall(x,z,0,0,2.5,2.5,.75)&&!(a<.6),6);
+ if(y===13)return B(box(x,z,0,0,4.3,4.3)&&a+b<8.1,a>3.5||b>3.5?4:3);
+ if(y===14)return B(box(x,z,0,0,2.7,2.7)||p(4,.5),p(4,.5)?4:3);
+ return B(ell(x,z,0,0,.85,.85)||ell(x,z,0,0,1.5,.6)||ell(x,z,0,0,.6,1.5),4);
+}},
+cathedral:{name:'Gothic Cathedral',base:[23,27],height:16,high:[4,5,6,12,13,14,15],labels:['Foundation','Threshold','Lower masonry','Pillars','Window bases','Lancet windows','Window arches','Cornice','Nave roof I','Nave roof II','Nave ridge','Belfries','Tower crowns','Spire base','Spire taper','Finials'],shape(x,z,y){
+ const a=Math.abs(x),tower=(r,t=0)=>[-6.5,6.5].some(cx=>box(x,z,cx,8.5,r,r)&&(!t||!box(x,z,cx,8.5,r-t,r-t)));
+ const nave=box(x,z,0,-1.5,4.7,11),trans=box(x,z,0,-3,9,3);
+ const outline=(nave||trans)&&!(box(x,z,0,-1.5,3.8,10.1)||box(x,z,0,-3,8.1,2.1));
+ const buttress=a>4.1&&a<6.7&&z<6&&z>-12&&Math.abs(mod(z+12,4)-2)<.65;
+ if(y===0)return B(box(x,z,0,-1,10,12)||box(x,z,0,10.5,9.5,2),3);
+ if(y===1)return B(nave||trans||tower(2.75)||box(x,z,0,10,3.5,2),3);
+ if(y<=6){const door=z>7&&a<1.7&&y<5&&(y<3||a<1);let walls=outline&&!door;
+ if(y>=3&&y<=5&&a>3.8&&a<5.1&&Math.abs(mod(z+12,4)-2)<.9)walls=false;
+ const tc=Math.abs(a-6.5),win=(y===4||y===5)&&((tc<.65&&Math.abs(z-8.5)>1.4)||(Math.abs(z-8.5)<.65&&tc>1.4));
+ return B(walls||tower(2.4,1)&&!win||buttress||Math.abs(a-3)<.65&&z<7&&Math.abs(mod(z+12,4)-2)<.65,3)}
+ if(y===7)return B(outline||tower(2.8,.8)||buttress,3);
+ if(y===8)return B(nave||trans||tower(2.3,.8),tower(2.3,.8)?3:6);
+ if(y===9)return B(box(x,z,0,-1.5,3.5,10.8)||box(x,z,0,-3,8.5,2.1)||tower(2.3,.8),tower(2.3,.8)?3:6);
+ if(y===10)return B(box(x,z,0,-1.5,2.4,10.5)||box(x,z,0,-3,8,1.2)||tower(2.3,.8),tower(2.3,.8)?3:6);
+ if(y===11){const tc=Math.abs(a-6.5),op=(tc<.8&&Math.abs(z-8.5)>1.2)||(Math.abs(z-8.5)<.8&&tc>1.2);return B(box(x,z,0,-1.5,.9,10.3)||tower(2.3,.8)&&!op,3)}
+ if(y===12)return B(tower(2.6)||box(x,z,0,-3,1.4,1.4),3);
+ if(y===13)return B(tower(1.9)||box(x,z,0,-3,.8,.8),4);
+ if(y===14)return B(tower(1.1)||box(x,z,0,-3,.4,.4),4);
+ return B(tower(.4),4);
+}},
+citadel:{name:'Floating Citadel',base:[23,23],height:16,high:[0,1,3,4,5,9,12,13,14,15],labels:['Suspended crystal','Island tip','Deep rock','Lower strata','Upper strata','Island crown','Courtyard','Lower walls','Arched entry','Battlements','Keep walls','Keep window','Keep crown','Tower caps','Keep spire','Beacon'],shape(x,z,y){
+ const a=Math.abs(x),b=Math.abs(z),towers=(r,t=0)=>{const d=Math.hypot(Math.min(Math.abs(x-5.6),Math.abs(x+5.6)),Math.min(Math.abs(z-5.6),Math.abs(z+5.6)));return d<r&&(!t||d>r-t)};
+ if(y<6){const radius=[1,2.8,4.8,6.5,8,9.5][y],an=Math.atan2(z,x);return B(Math.hypot(x*.94,z)<radius*(.94+.07*Math.sin(an*5+.7*y)+.045*Math.cos(an*9-y)),y===0?4:y<4?3:y===4?2:1)}
+ const keep=(r,t)=>wall(x,z,0,-1,r,r,t);
+ if(y===6)return B(box(x,z,0,0,7.7,7.7)&&a+b<14.5,box(x,z,0,0,6,6)?5:3);
+ if(y===7||y===8)return B(wall(x,z,0,0,6.5,6.5,.85)&&!(z>0&&a<(y===7?1.7:1))||towers(1.85,.8)||keep(3.2,.8),3);
+ if(y===9)return B(wall(x,z,0,0,6.9,6.9,1.2)&&mod((a>b?z:x)+9,2)<1.05||towers(2.1)||keep(3.2,.8),3);
+ if(y===10)return B(towers(2.1,.7)&&mod(x+z+20,2.4)<1.6||keep(3.2,.8),3);
+ if(y===11)return B(keep(3.2,.8)&&!(a<.8||Math.abs(z+1)<.8),3);
+ if(y===12)return B(box(x,z,0,-1,3.65,3.65),3);
+ if(y===13)return B(wall(x,z,0,-1,3.7,3.7,1.2)&&mod(x+z+20,2)<1.1||ell(x,z,0,-1,2.2,2.2),4);
+ if(y===14)return B(ell(x,z,0,-1,1.45,1.45),4);
+ return B(ell(x,z,0,-1,.65,.65),8);
+}},
+gate:{name:'Lunar Gateway',base:[23,17],height:16,high:[3,4,5,6,7,8,9,10,11,12,13,14],labels:['Obsidian dais','Approach','Anchor feet'],shape(x,z,y){
+ const a=Math.abs(x),b=Math.abs(z);
+ if(y===0)return B(ell(x,z,0,0,10.8,7.5)||box(x,z,0,6.8,3,1.4),3);
+ if(y===1)return B(ell(x,z,0,0,9.7,6)||box(x,z,0,5.9,2.5,1.6),3);
+ if(y===2)return B(box(x,z,0,0,8.3,2.5)||box(x,z,0,3.2,2.5,1.8),3);
+ const r=Math.hypot(x,y+.5-9.05),th=Math.atan2(y+.5-9.05,x);
+ if(y===15&&a<1.15&&b<1.15)return 8;
+ if(r>=4.6&&r<5.15&&b<1.7&&Math.sin(th*12)>.1)return 7;
+ if(r>=6.1&&r<7.85&&Math.cos(th*8)>.83&&b<1.85||r>=6.3&&r<7.2&&b<.9)return 4;
+ return B(r>=5&&r<6.65&&b<1.3||Math.abs(a-8.6)<.9&&b<1.5&&y<8||Math.abs(a-(9.3-(y-3)*.21))<.55&&b<2.3&&y<7,3);
+}},
+starship:{name:'Asterion Starship',base:[27,25],height:10,high:[2,4,5,6,7,8,9],labels:['Landing supports','Ventral keel','Lower hull','Engineering deck','Wing assembly','Main deck','Upper hull','Bridge deck','Command dome','Sensor array'],shape(x,z,y){
+ const a=Math.abs(x),hull=(r,d)=>ell(x,z,0,1,r,d),pods=(r,d)=>ell(x,z,-8,-2,r,d)||ell(x,z,8,-2,r,d),wing=(r,t)=>a<r&&Math.abs(z-(-3-a*.43))<t,neck=r=>box(x,z,0,-3,r,6);
+ if(y===0)return B(box(x,z,-3,3,.8,1.8)||box(x,z,3,3,.8,1.8)||box(x,z,0,-7,1.2,1.4),4);
+ if(y===1)return B(ell(x,z,0,-3,2.5,7)||hull(3,4),3);
+ if(y===2)return B(hull(6.9,8.8)||neck(2.1)||pods(1.35,5.8),3);
+ if(y===3)return B(hull(9.5,10.3)||neck(2.8)||pods(2.1,7.5)||wing(8.5,1.4),pods(2.1,7.5)?4:3);
+ if(y===4)return B(hull(11.8,11)||wing(12,2)||pods(2.2,8.2)||neck(3.4),pods(2.2,8.2)||!hull(10.8,10.2)?4:3);
+ if(y===5)return B(hull(10.6,10.4)||wing(10.8,1.15)||pods(1.9,7.8)||neck(3.1),pods(1.9,7.8)&&z<-5?7:3);
+ if(y===6)return B(hull(7.65,8.3)||pods(1.3,6.8)||box(x,z,0,-7,2.3,3.4),pods(1.3,6.8)?7:3);
+ if(y===7)return B(ell(x,z,0,1.6,4.8,5.3)||box(x,z,0,-6.7,1.6,2.3),3);
+ if(y===8)return B(ell(x,z,0,2.5,2.8,3.1)||box(x,z,0,-7,.85,1.5),7);
+ return B(ell(x,z,0,2.5,1.25,1.5)||box(x,z,0,2.5,.4,2.4),4);
+}}
+};
+function loadPreset(key){
+ const p=presets[key];if(!p)return;
+ base=[...p.base];layers=Array.from({length:p.height},(_,y)=>{const f=p.high.includes(y)?2:1,w=base[0]*f,d=base[1]*f;return {id:'layer_'+y,name:p.labels[y]||'Ring course '+y,rows:Array.from({length:d},(_,z)=>Array.from({length:w},(_,x)=>p.shape((x+.5)/f-base[0]/2,(z+.5)/f-base[1]/2,y)))}});active=layers.length-1;hover=null;isolated=false;ghost=true;showGrid=false;yaw=key==='gate'?.32:-.65;pitch=key==='starship'?.65:key==='gate'?.36:.48;zoom=1;$('model-name').textContent=p.name;$('presets').value='';$('view-label').textContent='Orthographic';sync();status('Preset loaded');
+}
+function brushIds(){return [...brushes.keys()].sort((a,b)=>a-b)}
+function widthDigits(){return Math.max(2,...brushIds().map(id=>String(id).length))}
+function yaml(){
+ const width=widthDigits(),pad=n=>String(n).padStart(width,'0');
+ return 'gridsize: ['+base.join(', ')+']\n\nbrushes:\n  0: null\n'+brushIds().map(id=>'  '+id+': '+JSON.stringify(brushes.get(id))).join('\n')+'\n\nLayers:\n'+layers.map(l=>'  '+l.id+':\n    name: '+JSON.stringify(l.name)+'\n    gridsize: ['+size(l).join(', ')+']\n    content: |\n'+l.rows.map(r=>'      '+r.map(pad).join(':')).join('\n')).join('\n')+'\n';
+}
+function sync(rebuild=true){
+ const s=yaml();$('yaml').value=s;dirtyYaml=false;$('yaml-size').textContent=(s.split('\n').length-1)+' lines';status('Synchronized');
+ if(rebuild){$('bx').value=base[0];$('bz').value=base[1];updateControls();updatePalette()}else updateCounts();requestDraw();
+}
+function color(id){
+ if(id<=8)return quickColors[id-1];return 'hsl('+Math.round((id*137.507764)%360)+' 62% 55%)';
+}
+function shading(id,light){
+ const factors=[1.22,.91,.72],f=factors[light];
+ if(id<=8){const n=parseInt(quickColors[id-1].slice(1),16);return 'rgb('+[n>>16,(n>>8)&255,n&255].map(v=>Math.min(255,Math.round(v*f))).join(',')+')'}
+ return 'hsl('+Math.round((id*137.507764)%360)+' 62% '+Math.round(55*f)+'%)';
+}
+function updatePalette(){
+ const p=$('palette');p.replaceChildren();
+ for(let i=1;i<=8;i++){const b=document.createElement('button');b.className='brush'+(brush===i?' active':'');b.title=i+': '+brushes.get(i);b.setAttribute('aria-pressed',String(brush===i));const sw=document.createElement('span');sw.className='swatch';sw.style.background=color(i);sw.textContent=i;const n=document.createElement('span');n.className='brushname';n.textContent=brushes.get(i);b.append(sw,n);b.onclick=()=>chooseBrush(i);p.append(b)}
+ $('brush-select').replaceChildren();
+ for(const id of brushIds()){const o=document.createElement('option');o.value=id;o.textContent=id+' · '+brushes.get(id);$('brush-select').append(o)}
+ $('brush-select').value=brush;$('brush-name').value=brushes.get(brush);$('brush-preview').style.background=color(brush);$('brush-count').textContent=brushes.size+' registered';
+}
+function chooseBrush(id){if(!brushes.has(id))return;brush=id;setMode('paint');updatePalette();requestDraw(false)}
+$('brush-select').onchange=e=>chooseBrush(Number(e.target.value));
+$('add-brush').onclick=()=>{let id=1;for(const k of brushIds()){if(k===id)id++;else if(k>id)break}brushes.set(id,'brush_'+id);chooseBrush(id);sync();$('brush-name').focus();$('brush-name').select();status('Added brush '+id)};
+$('rename').onclick=()=>{const v=$('brush-name').value.trim();if(!v){status('Brush name cannot be empty');return}brushes.set(brush,v);sync();status('Renamed brush '+brush)};
+$('brush-name').onkeydown=e=>{if(e.key==='Enter')$('rename').click()};
+document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(/^[1-8]$/.test(e.key)){chooseBrush(+e.key);e.preventDefault()}});
+function updateCounts(){$('count').textContent=layers.reduce((n,l)=>n+l.rows.reduce((s,r)=>s+r.filter(Boolean).length,0),0).toLocaleString()+' filled cells'}
+function updateControls(){
+ const [w,d]=size(layers[active]);$('dimensions').textContent=base[0]+' × '+layers.length+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d;$('active-info').textContent='Y'+active+' · '+w+' × '+d;
+ $('subdivide').disabled=w*2>MAX||d*2>MAX;$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
+ $('layers').replaceChildren();for(let i=layers.length-1;i>=0;i--){const o=document.createElement('option');o.value=i;o.textContent='Y'+i+' · '+layers[i].name;$('layers').append(o)}$('layers').value=active;
+ $('ghost').classList.toggle('active',ghost);$('isolate').classList.toggle('active',isolated);$('grid').classList.toggle('active',showGrid);updateCounts();updateCoords();
+}
+function updateCoords(){
+ $('coords').textContent=hover?'X: '+hover.x+' · Y: '+active+' · Z: '+hover.z:'X: — · Y: '+active+' · Z: —';
+ const v=hover?layers[active]?.rows[hover.z]?.[hover.x]:null;$('hover-material').textContent=v? v+' · '+brushes.get(v):v===0?'Empty':'';
+}
+function chooseLayer(i){active=Math.max(0,Math.min(layers.length-1,i));hover=null;showGrid=true;updateControls();requestDraw()}
+function requestDraw(full=true){sceneDirty=sceneDirty||full;if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}
+const sceneBuffer=document.createElement('canvas'),sc=sceneBuffer.getContext('2d');
+function draw(){
+ const r=canvas.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,2);if(!r.width||!r.height||!layers.length)return;
+ const W=r.width,H=r.height,[w,d]=base,h=layers.length,pw=Math.round(W*ratio),ph=Math.round(H*ratio);
+ if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph;sceneBuffer.width=pw;sceneBuffer.height=ph;sceneDirty=true}
+ const co=Math.cos(yaw),si=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+ const scale=Math.min((W-48)/(Math.abs(co)*w+Math.abs(si)*d),(H-100)/Math.max(.1,cp*h+sp*(Math.abs(si)*w+Math.abs(co)*d)))*zoom;
+ view={W,H,w,d,h,co,si,cp,sp,scale};
+ function P(x,y,z){x-=w/2;y-=h/2;z-=d/2;const u=co*x-si*z,v=si*x+co*z;return {x:W/2+u*scale,y:H/2+(v*sp-y*cp)*scale,depth:v*cp+y*sp}}
+ function path(c,p){c.beginPath();p.forEach((v,i)=>i?c.lineTo(v.x,v.y):c.moveTo(v.x,v.y));c.closePath()}
+ function line(c,a,b){c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke()}
+ if(sceneDirty){
+ sc.setTransform(ratio,0,0,ratio,0,0);sc.clearRect(0,0,W,H);
+ sc.strokeStyle='#667483';sc.globalAlpha=.22;sc.lineWidth=.65;
+ for(let x=0;x<=w;x++)line(sc,P(x,0,0),P(x,0,d));for(let z=0;z<=d;z++)line(sc,P(0,0,z),P(w,0,z));sc.globalAlpha=1;
+ const faces=[],visible=y=>y>=0&&y<h&&(!isolated||y===active);
+ function face(coords,y,light,mat){const p=coords.map(v=>P(...v));faces.push({p,y,light,mat,dep:p.reduce((s,q)=>s+q.depth,0)/4})}
+ for(let y=0;y<h;y++){
+ if(!visible(y))continue;const l=layers[y],[gw,gd]=size(l),sx=w/gw,sz=d/gd;
+ const filled=(i,j)=>i>=0&&i<gw&&j>=0&&j<gd&&l.rows[j][i]!==0;
+ for(let j=0;j<gd;j++)for(let i=0;i<gw;i++){
+ if(!filled(i,j))continue;
+ const mat=l.rows[j][i],x=i*sx,z=j*sz,X=(i+1)*sx,Z=(j+1)*sz,Y=y+1;
+ if(co>1e-5&&cp>1e-5&&!filled(i,j+1))face([[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],y,1,mat);
+ if(co<-1e-5&&cp>1e-5&&!filled(i,j-1))face([[x,y,z],[x,Y,z],[X,Y,z],[X,y,z]],y,1,mat);
+ if(si>1e-5&&cp>1e-5&&!filled(i+1,j))face([[X,y,z],[X,Y,z],[X,Y,Z],[X,y,Z]],y,2,mat);
+ if(si<-1e-5&&cp>1e-5&&!filled(i-1,j))face([[x,y,z],[x,y,Z],[x,Y,Z],[x,Y,z]],y,2,mat);
+ if(!visible(y+1)||(ghost&&y===active)){face([[x,Y,z],[X,Y,z],[X,Y,Z],[x,Y,Z]],y,0,mat);continue}
+ const above=layers[y+1],[aw,ad]=size(above),ax=w/aw,az=d/ad,xs=[x,X],zs=[z,Z],eps=1e-8;
+ for(let k=Math.floor(x/ax)+1;k*ax<X-eps;k++)if(k*ax>x+eps)xs.push(k*ax);
+ for(let k=Math.floor(z/az)+1;k*az<Z-eps;k++)if(k*az>z+eps)zs.push(k*az);
+ xs.sort((a,b)=>a-b);zs.sort((a,b)=>a-b);
+ for(let a=0;a<xs.length-1;a++)for(let b=0;b<zs.length-1;b++){const x0=xs[a],x1=xs[a+1],z0=zs[b],z1=zs[b+1],cx=Math.min(aw-1,Math.floor((x0+x1)/2/ax)),cz=Math.min(ad-1,Math.floor((z0+z1)/2/az));if(!above.rows[cz][cx])face([[x0,Y,z0],[x1,Y,z0],[x1,Y,z1],[x0,Y,z1]],y,0,mat)}
+ }}
+ faces.sort((a,b)=>a.dep-b.dep);
+ const cached=new Map();for(const f of faces){const key=f.mat*3+f.light;if(!cached.has(key))cached.set(key,shading(f.mat,f.light));sc.globalAlpha=ghost&&f.y>active?.14:1;sc.fillStyle=cached.get(key);sc.strokeStyle='#11161c88';sc.lineWidth=.45;path(sc,f.p);sc.fill();sc.stroke()}
+ sc.globalAlpha=1;
+ const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
+ if(showGrid){sc.strokeStyle='#72c5b7';sc.globalAlpha=.55;sc.lineWidth=.7;for(let x=0;x<=gw;x++)line(sc,P(x*sx,Y,0),P(x*sx,Y,d));for(let z=0;z<=gd;z++)line(sc,P(0,Y,z*sz),P(w,Y,z*sz));sc.globalAlpha=1;sc.lineWidth=1.4;path(sc,[P(0,Y,0),P(w,Y,0),P(w,Y,d),P(0,Y,d)]);sc.stroke()}
+ sceneDirty=false;
+ }
+ ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,pw,ph);ctx.drawImage(sceneBuffer,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);
+ const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
+ if(hover&&mode!=='orbit'){const {x,z}=hover;if(x>=0&&x<gw&&z>=0&&z<gd){const p=[P(x*sx,Y,z*sz),P((x+1)*sx,Y,z*sz),P((x+1)*sx,Y,(z+1)*sz),P(x*sx,Y,(z+1)*sz)];ctx.globalAlpha=.65;ctx.fillStyle=mode==='erase'||pointer?.button===2?'#f07878':color(brush);path(ctx,p);ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}}
+ const ac=$('axes').getContext('2d');ac.clearRect(0,0,60,60);ac.font='10px sans-serif';ac.textAlign='center';ac.lineWidth=2;for(const [n,x,y,c] of [['X',co,si*sp,'#e47575'],['Z',-si,co*sp,'#78a9e9'],['Y',0,-cp,'#72c38a']]){ac.strokeStyle=ac.fillStyle=c;ac.beginPath();ac.moveTo(30,30);ac.lineTo(30+x*20,30+y*20);ac.stroke();ac.fillText(n,30+x*25,33+y*25)}
+}
+function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2)/v.scale,q=(e.clientY-r.top-v.H/2)/v.scale,dep=(q+(active+1-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
+function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
+function setMode(m){mode=m;for(const v of ['paint','erase','orbit'])$(v).classList.toggle('active',v===m);canvas.style.cursor=m==='orbit'?'grab':'crosshair';requestDraw(false)}
+for(const m of ['paint','erase','orbit'])$(m).onclick=()=>setMode(m);
+canvas.oncontextmenu=e=>e.preventDefault();
+canvas.addEventListener('pointerdown',e=>{if(pointer||![0,1,2].includes(e.button))return;const orbit=e.button===1||e.altKey||mode==='orbit';pointer={id:e.pointerId,x:e.clientX,y:e.clientY,button:e.button,orbit,last:null};canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId);if(orbit){canvas.style.cursor='grabbing';e.preventDefault();hover=null}else{hover=pick(e);paintLine(null,hover,e.button===2||mode==='erase'?0:brush);pointer.last=hover}updateCoords();requestDraw(false)});
+canvas.addEventListener('pointermove',e=>{if(pointer?.id===e.pointerId&&pointer.orbit){yaw+=(e.clientX-pointer.x)*.012;pitch=Math.max(.18,Math.min(Math.PI/2,pitch+(e.clientY-pointer.y)*.009));pointer.x=e.clientX;pointer.y=e.clientY;$('view-label').textContent=pitch>1.56?'Top orthographic':'Orthographic';requestDraw();return}const p=pick(e);if(p?.x===hover?.x&&p?.z===hover?.z)return;hover=p;if(pointer?.id===e.pointerId){paintLine(pointer.last,p,pointer.button===2||mode==='erase'?0:brush);pointer.last=p}updateCoords();requestDraw(false)});
+for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,()=>{pointer=null;canvas.style.cursor=mode==='orbit'?'grab':'crosshair';requestDraw(false)});
+canvas.onpointerleave=()=>{if(!pointer){hover=null;updateCoords();requestDraw(false)}};
+function zoomBy(f){zoom=Math.max(.35,Math.min(5,zoom*f));hover=null;requestDraw()}
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoomBy(Math.exp(-e.deltaY*.001))},{passive:false});
+$('zoom-in').onclick=()=>zoomBy(1.2);$('zoom-out').onclick=()=>zoomBy(1/1.2);
+$('rot-left').onclick=()=>{yaw-=Math.PI/4;hover=null;requestDraw()};$('rot-right').onclick=()=>{yaw+=Math.PI/4;hover=null;requestDraw()};
+$('fit').onclick=()=>{yaw=-.65;pitch=.53;zoom=1;hover=null;$('view-label').textContent='Orthographic';requestDraw()};
+$('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;hover=null;showGrid=true;$('view-label').textContent='Top orthographic';updateControls();requestDraw()};
+$('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
+$('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
+$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}base=v;hover=null;sync();status('Base updated; layer resolutions retained')};
+$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
+$('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);hover=null;showGrid=true;sync()};
+$('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));sync(false)};
+function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
+$('add-layer').onclick=()=>{if(layers.length>=128)return;layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(...base)});active++;hover=null;showGrid=true;sync()};
+$('copy-layer').onclick=()=>{if(layers.length>=128)return;const l=layers[active];layers.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r])});active++;hover=null;showGrid=true;sync()};
+$('delete-layer').onclick=()=>{if(layers.length>1&&confirm('Delete the active layer?')){layers.splice(active,1);active=Math.min(active,layers.length-1);hover=null;sync()}};
+$('new-model').onclick=()=>{if(!confirm('Replace the current model with a blank layer?'))return;layers=[{id:'layer_0',name:'Foundation',rows:rows(...base)}];active=0;hover=null;zoom=1;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync()};
+$('presets').onchange=e=>{const k=e.target.value;if(k&&confirm('Replace the current model with this preset?'))loadPreset(k);e.target.value=''};
+function parseSize(v){const m=v.match(/^\[\s*(\d+)\s*,\s*(\d+)\s*\]$/);if(!m)throw Error('Expected gridsize: [X, Z]');const a=[+m[1],+m[2]];if(a.some(n=>n<1||n>MAX))throw Error('Grid dimensions must be 1–64');return a}
+function scalar(v){v=v.trim();if(v.startsWith('"'))return JSON.parse(v);if(v.startsWith("'")&&v.endsWith("'"))return v.slice(1,-1).replace(/''/g,"'");return v}
+function parseModel(source){
+ let nextBase=[...base],nextBrushes=new Map(),result=[],section='',current=null,reading=false,hasBrushes=false;
+ const seenBrush=new Set(),seenLayers=new Set();
+ for(const raw of source.replace(/^\uFEFF/,'').split(/\r?\n/)){
+ const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('# ')||line.trim()==='---')continue;
+ if(/^gridsize:\s*/.test(line)){nextBase=parseSize(line.slice(9).trim());if(nextBase.some(n=>n>32))throw Error('Base limit is 32');continue}
+ if(/^brushes:\s*$/.test(line)){section='brushes';reading=false;hasBrushes=true;continue}
+ if(/^Layers:\s*$/.test(line)){section='layers';reading=false;continue}
+ if(section==='brushes'){
+ const m=line.match(/^  (\d+):\s*(.+)$/);if(!m)throw Error('Invalid brush definition: '+line.trim());const id=Number(m[1]);
+ if(!Number.isSafeInteger(id)||seenBrush.has(id))throw Error('Invalid or duplicate brush ID '+m[1]);seenBrush.add(id);
+ if(id===0){if(m[2].trim()!=='null')throw Error('Brush 0 must be null');continue}
+ const n=scalar(m[2]);if(typeof n!=='string'||!n.trim()||n==='null')throw Error('Invalid brush name');nextBrushes.set(id,n);continue;
+ }
+ if(section==='layers'&&/^  [A-Za-z0-9_.-]+:\s*$/.test(line)){const id=line.trim().slice(0,-1);if(seenLayers.has(id))throw Error('Duplicate layer '+id);seenLayers.add(id);current={id,name:id,raw:[],declared:null};result.push(current);reading=false;continue}
+ if(current&&/^    name:\s*/.test(line)){current.name=scalar(line.trim().slice(5));reading=false;continue}
+ if(current&&/^    gridsize:\s*/.test(line)){current.declared=parseSize(line.trim().slice(9).trim());reading=false;continue}
+ if(current&&/^    content:\s*\|\s*$/.test(line)){reading=true;continue}
+ if(reading&&/^      \S/.test(line)){current.raw.push(line.trim());continue}
+ throw Error('Unsupported line: '+line.trim());
+ }
+ if(!result.length||result.length>128)throw Error('Use 1–128 layers');
+ if(!hasBrushes)nextBrushes=new Map(brushes);
+ for(let i=1;i<=8;i++)if(!nextBrushes.has(i))nextBrushes.set(i,names[i-1]);
+ const nextLayers=result.map(l=>{
+ if(!l.raw.length)throw Error(l.name+' has no content');
+ const colon=l.raw.some(r=>r.includes(':'));
+ const single=l.declared?.[0]===1||(!l.declared&&nextBase[0]===1);
+ const data=l.raw.map(r=>{
+ if(colon||single&&/^\d+$/.test(r)){
+ const parts=r.split(':');if(parts.some(p=>!/^\d+$/.test(p)))throw Error(l.name+' has invalid colon-separated cells');
+ return parts.map(p=>{const n=Number(p);if(!Number.isSafeInteger(n)||n<0)throw Error('Invalid brush ID '+p);return n});
+ }
+ if(!/^[_#0-9]+$/.test(r))throw Error(l.name+' has invalid legacy cells');
+ return [...r].map(v=>v==='_'?0:v==='#'?3:Number(v));
+ });
+ const w=data[0].length,d=data.length;if(w<1||w>MAX||d>MAX||data.some(r=>r.length!==w))throw Error(l.name+' has inconsistent grid dimensions');
+ if(l.declared&&(l.declared[0]!==w||l.declared[1]!==d))throw Error(l.name+' content does not match gridsize');
+ for(const r of data)for(const id of r)if(id&&!nextBrushes.has(id))throw Error(l.name+' references undefined brush '+id);
+ return {id:l.id,name:String(l.name),rows:data};
+ });
+ return {base:nextBase,brushes:nextBrushes,layers:nextLayers};
+}
+function applyYaml(source,name='Imported model'){
+ try{const p=parseModel(source);base=p.base;brushes=p.brushes;layers=p.layers;active=Math.min(active,layers.length-1);if(!brushes.has(brush))brush=3;hover=null;$('model-name').textContent=name;sync();status('YAML applied');return true}catch(e){status('YAML error: '+e.message);return false}
+}
+$('yaml').oninput=()=>{dirtyYaml=true;status('Unapplied YAML changes')};
+$('yaml-apply').onclick=()=>applyYaml($('yaml').value);
+$('refresh').onclick=()=>{if(!dirtyYaml||confirm('Discard unapplied YAML changes?'))sync()};
+$('import').onclick=()=>$('file-input').click();
+$('file-input').onchange=async e=>{const f=e.target.files[0];if(f){try{const s=await f.text();$('yaml').value=s;dirtyYaml=true;applyYaml(s,f.name.replace(/\.(yaml|yml)$/i,''))}catch(err){status(err.message)}}e.target.value=''};
+$('export').onclick=()=>{if(dirtyYaml&&!applyYaml($('yaml').value))return;const blob=new Blob([yaml()],{type:'text/yaml;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=($('model-name').textContent.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'model')+'.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('YAML exported')};
+new ResizeObserver(()=>requestDraw()).observe(canvas);
+loadPreset('pagoda');
+</script>
+</body></html>

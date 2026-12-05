@@ -1,5 +1,6 @@
 node_modules
 .vitepress/cache
 .vitepress/dist
+public/tools
 *.log
 .DS_Store

@@ -11,6 +11,7 @@ boot_script = "init.lua"            # Lua game boot script inside Scripts VFS (m
 target_fps = 60                     # 0 = uncapped (1..1000 when capped)
 task_target_fps = 60
 task_background_workers = 0         # 0 = auto (CPU cores - 1, capped at 4)
+logic_tick_hz = 20                  # fixed IO signal propagation rate in Hz (1..240)
 
 [window]
 width = 1280
@@ -76,6 +77,10 @@ show_dev_hud = true
 cursor_unlock = "LeftAlt"           # hold to unlock cursor for UI; focusing a text Input keeps it unlocked until blurred/tapped
 cursor_toggle = "Tab"               # manual latch toggle for cursor lock/unlock
 toggle_console = "Grave"            # open/close the in-game Lua Console (` / ~)
+interact = "E"                      # interact with looked-at entity/device
+wire_toggle = "H"                   # StarMade contextual toggle: show/hide wires for looked-at network
+wire_select = "X"                   # select looked-at entity as wiring source (air clears selection)
+wire_connect = "Z"                  # connect/disconnect selected source -> looked-at target
 move_forward = "W"
 move_backward = "S"
 move_left = "A"
@@ -104,3 +109,27 @@ palette_5 = "5"
 palette_6 = "6"
 palette_7 = "7"
 palette_8 = "8"
+
+[brushes]
+# Unlimited voxel material brushes ("block[+resource][+cover][+effect]").
+# Keys 1..8 act as the quick-brush hotbar (indexing slots 1..8); add as many extra entries as needed.
+palette = [
+    "dirt+grass",
+    "dirt",
+    "stone",
+    "stone+copper",
+    "sand",
+    "wood",
+    "water",
+    "lava",
+    "cobble",
+    "gravel",
+    "glass",
+    "leaves",
+    "stone+iron",
+    "stone+gold",
+    "stone+coal",
+    "stone+diamond",
+    "dirt+snow",
+    "dirt+dry_grass",
+]

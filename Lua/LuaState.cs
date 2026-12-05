@@ -340,10 +340,15 @@ public class LuaState : IDisposable
             // Create a shared context table (metatable backed) once
             var shared = EnsureSharedContextTable(main);
 
-            // Whitelist: expose all globals by __index to main.Globals
-            // LuaScriptContainer already sets __index = vm.Globals and injects provided shared context table.
+            // Whitelist: expose all globals by __index to main.Globals (and Global.Globals for non-default namespaces
+            // so isolated prefab/block/entity namespaces can read engine APIs registered via RegisterFunction).
             var container = LuaScriptContainer.FromString("return true", main, shared, name);
             var globals = container.Env;
+            if (!string.Equals(name, DefaultNamespaceName, StringComparison.Ordinal))
+            {
+                var globalEnv = GetNamespace(DefaultNamespaceName).Globals;
+                globals.MetaTable = new Table(main) { ["__index"] = globalEnv };
+            }
 
             var sub = new LuaNamespace(name, main, globals, container);
             _namespaces[name] = sub;
@@ -723,6 +728,22 @@ public class LuaState : IDisposable
             tbl = next;
         }
         tbl.Set(parts[^1], value);
+    }
+
+    /// <summary>Creates a fresh MoonSharp Lua table owned by this LuaState's underlying Script VM.</summary>
+    public Table CreateTable()
+    {
+        var S = ScriptOrThrow();
+        return new Table(S);
+    }
+
+    /// <summary>Invokes a Lua DynValue function safely with arbitrary arguments.</summary>
+    public DynValue CallCallback(DynValue fn, params object?[] args)
+    {
+        if (fn is null || fn.Type != DataType.Function)
+            return DynValue.Nil;
+        var S = ScriptOrThrow();
+        return S.Call(fn, args);
     }
 
     public void Dispose()

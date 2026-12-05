@@ -197,14 +197,56 @@ public sealed class PrefabVoxelEntry
     public string? Cover { get; init; }
 }
 
+public sealed class PrefabBoundsSpec
+{
+    public float[]? Size { get; init; }
+    public float[]? Offset { get; init; }
+}
+
+public sealed class PrefabVisualSpec
+{
+    public string Shape { get; init; } = "box";
+    public int[]? Color { get; init; }
+    public bool Emissive { get; init; }
+    public bool WireframeBorder { get; init; } = true;
+}
+
+public sealed class PrefabIOPortSpec
+{
+    public string Type { get; init; } = "boolean";
+    public string Mode { get; init; } = "single";
+    public object? Default { get; init; }
+    public float[]? Anchor { get; init; }
+}
+
+public sealed class PrefabIOSpec
+{
+    public Dictionary<string, PrefabIOPortSpec> Inputs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, PrefabIOPortSpec> Outputs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 public sealed class PrefabDefinition
 {
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public string Kind { get; init; } = "octree_stamp";
+    public bool Solid { get; init; } = true;
+    public float VoxelScale { get; init; } = 1.0f;
+    public string? Model { get; init; }
+    public bool? EnforceConnectivity { get; init; }
+    public int[]? AnchorCell { get; init; }
+    public int GridRootSize { get; init; } = 16;
+    public List<string> Tags { get; init; } = [];
+    public PrefabBoundsSpec? Bounds { get; init; }
+    public PrefabVisualSpec? Visual { get; init; }
+    public PrefabIOSpec? Io { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
 
+    public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase)
+                               || IsGridPrefab;
+    public bool IsGridPrefab => string.Equals(Kind?.Trim(), "grid", StringComparison.OrdinalIgnoreCase);
+    public bool EffectiveEnforceConnectivity => EnforceConnectivity ?? IsGridPrefab;
     public CompiledScriptBinding? CompiledScript { get; internal set; }
 }
 

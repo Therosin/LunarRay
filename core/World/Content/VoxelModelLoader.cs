@@ -1,0 +1,498 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Globalization;
+using System.Numerics;
+using LunarRay.Assets;
+using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.NamingConventions;
+
+namespace LunarRay.Core.World.Content;
+
+public sealed class VoxelModelLayerYaml
+{
+    public string? Name { get; init; }
+    public int[]? Gridsize { get; init; }
+    public string? Content { get; init; }
+}
+
+public sealed class VoxelModelYaml
+{
+    public int[]? Gridsize { get; init; }
+    public Dictionary<int, string?>? Brushes { get; init; }
+    public Dictionary<string, VoxelModelLayerYaml>? Layers { get; init; }
+}
+
+public sealed class VoxelModelLayer
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required int Width { get; init; }
+    public required int Depth { get; init; }
+    public required int[][] Rows { get; init; }
+}
+
+public sealed class VoxelModelData
+{
+    public required int BaseWidth { get; init; }
+    public required int BaseDepth { get; init; }
+    public required IReadOnlyDictionary<int, string> Brushes { get; init; }
+    public required IReadOnlyList<VoxelModelLayer> Layers { get; init; }
+
+    public int Height => Layers.Count;
+}
+
+public sealed record BuiltVoxelOctree(
+    EditableOctreeWorld World,
+    int RootSize,
+    int BaseDepth,
+    Vector3 ContentMin,
+    Vector3 ContentMax,
+    int FilledCellCount);
+
+/// <summary>
+/// Parses tools/AssetStudio.html multi-resolution layer YAML models and stamps them losslessly
+/// into a local EditableOctreeWorld ready for OctreeMesher + TerrainTextureAtlas rendering,
+/// local raycasting, and in-game sculpting.
+/// </summary>
+public static class VoxelModelLoader
+{
+    private static readonly IDeserializer _yamlDeserializer = new DeserializerBuilder()
+        .WithNamingConvention(NullNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build();
+
+    public static VoxelModelData? LoadFromAssetsVfs(string vfsPath)
+    {
+        if (string.IsNullOrWhiteSpace(vfsPath) || !AssetLoader.Exists(vfsPath))
+            return null;
+
+        string yaml = AssetLoader.ReadAllText(vfsPath);
+        return ParseYaml(yaml);
+    }
+
+    public static VoxelModelData ParseYaml(string yaml)
+    {
+        if (string.IsNullOrWhiteSpace(yaml))
+            throw new FormatException("Voxel model YAML is empty.");
+
+        // AssetStudio uses lowercase 'gridsize'/'brushes' and PascalCase 'Layers'.
+        // Deserialize via raw dictionary so key casing (Layers vs layers) is handled flexibly.
+        var raw = _yamlDeserializer.Deserialize<Dictionary<object, object?>>(yaml)
+            ?? throw new FormatException("Voxel model YAML root must be a mapping.");
+
+        int baseW = 0;
+        int baseD = 0;
+        if (TryGetIgnoreCase(raw, "gridsize", out var gsObj) && TryParseIntPair(gsObj, out int gw, out int gd))
+        {
+            baseW = gw;
+            baseD = gd;
+        }
+
+        var brushes = new Dictionary<int, string>();
+        if (TryGetIgnoreCase(raw, "brushes", out var brushesObj) && brushesObj is IDictionary<object, object?> brushDict)
+        {
+            foreach (var kv in brushDict)
+            {
+                if (!int.TryParse(kv.Key?.ToString()?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id))
+                    continue;
+                if (id <= 0)
+                    continue;
+                string? name = kv.Value?.ToString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name, "null", StringComparison.OrdinalIgnoreCase))
+                    brushes[id] = name;
+            }
+        }
+
+        var layers = new List<VoxelModelLayer>();
+        if (!TryGetIgnoreCase(raw, "Layers", out var layersObj) || layersObj is not IDictionary<object, object?> layersDict)
+            throw new FormatException("Voxel model YAML must contain a 'Layers' mapping.");
+
+        foreach (var kv in layersDict)
+        {
+            string layerId = kv.Key?.ToString()?.Trim() ?? $"layer_{layers.Count}";
+            if (kv.Value is not IDictionary<object, object?> layerMap)
+                continue;
+
+            string layerName = TryGetIgnoreCase(layerMap, "name", out var nObj) && !string.IsNullOrWhiteSpace(nObj?.ToString())
+                ? nObj.ToString()!.Trim()
+                : layerId;
+
+            int declaredW = 0;
+            int declaredD = 0;
+            if (TryGetIgnoreCase(layerMap, "gridsize", out var lgsObj) && TryParseIntPair(lgsObj, out int lw, out int ld))
+            {
+                declaredW = lw;
+                declaredD = ld;
+            }
+
+            if (!TryGetIgnoreCase(layerMap, "content", out var contentObj) || contentObj is null)
+                throw new FormatException($"Layer '{layerName}' is missing 'content'.");
+
+            var rows = ParseLayerContent(contentObj.ToString() ?? string.Empty, declaredW, baseW, layerName);
+            int actualD = rows.Length;
+            int actualW = actualD > 0 ? rows[0].Length : 0;
+            if (actualW <= 0 || actualD <= 0)
+                throw new FormatException($"Layer '{layerName}' has empty content.");
+
+            if (declaredW > 0 && declaredD > 0 && (actualW != declaredW || actualD != declaredD))
+                throw new FormatException($"Layer '{layerName}' content ({actualW}x{actualD}) does not match declared gridsize [{declaredW}, {declaredD}].");
+
+            if (baseW <= 0 || baseD <= 0)
+            {
+                baseW = actualW;
+                baseD = actualD;
+            }
+
+            layers.Add(new VoxelModelLayer
+            {
+                Id = layerId,
+                Name = layerName,
+                Width = actualW,
+                Depth = actualD,
+                Rows = rows,
+            });
+        }
+
+        if (layers.Count == 0)
+            throw new FormatException("Voxel model YAML has no layers.");
+
+        return new VoxelModelData
+        {
+            BaseWidth = baseW,
+            BaseDepth = baseD,
+            Brushes = brushes,
+            Layers = layers,
+        };
+    }
+
+    /// <summary>
+    /// Converts a parsed AssetStudio model into a local EditableOctreeWorld.
+    /// Multi-resolution layers (2x / 4x subdivided in X/Z) are mapped losslessly to stacked
+    /// sub-voxels at deeper octree depths so full detail is preserved.
+    /// </summary>
+    public static BuiltVoxelOctree BuildOctree(VoxelModelData model, BrushRegistry brushes, int minRootSize = 1)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(brushes);
+
+        int maxDim = Math.Max(minRootSize, Math.Max(model.BaseWidth, Math.Max(model.BaseDepth, model.Height)));
+        int rootSize = NextPowerOfTwo(Math.Max(1, maxDim));
+        int baseDepth = BitOperations.Log2((uint)rootSize);
+
+        var world = new EditableOctreeWorld(OctreeCellState.Empty);
+        var resolvedCache = new Dictionary<int, BrushSpec>();
+
+        int filledCount = 0;
+        var minBound = new Vector3(float.PositiveInfinity);
+        var maxBound = new Vector3(float.NegativeInfinity);
+
+        for (int y = 0; y < model.Layers.Count; y++)
+        {
+            var layer = model.Layers[y];
+            int factorX = Math.Max(1, (int)MathF.Round((float)layer.Width / Math.Max(1, model.BaseWidth)));
+            int factorZ = Math.Max(1, (int)MathF.Round((float)layer.Depth / Math.Max(1, model.BaseDepth)));
+            int subFactor = NextPowerOfTwo(Math.Max(factorX, factorZ));
+            int subDepth = baseDepth + BitOperations.Log2((uint)subFactor);
+            float cellSpanX = (float)model.BaseWidth / Math.Max(1, layer.Width);
+            float cellSpanZ = (float)model.BaseDepth / Math.Max(1, layer.Depth);
+            float step = 1f / subFactor;
+
+            for (int iz = 0; iz < layer.Depth; iz++)
+            {
+                var row = layer.Rows[iz];
+                for (int ix = 0; ix < layer.Width; ix++)
+                {
+                    int brushId = row[ix];
+                    if (brushId <= 0)
+                        continue;
+
+                    if (!resolvedCache.TryGetValue(brushId, out var spec))
+                    {
+                        string brushName = model.Brushes.TryGetValue(brushId, out var mapped)
+                            ? mapped
+                            : (brushes.TryGetBySlot(brushId)?.Label ?? "stone");
+                        spec = brushes.Resolve(brushName);
+                        resolvedCache[brushId] = spec;
+                    }
+
+                    float x0 = ix * cellSpanX;
+                    float z0 = iz * cellSpanZ;
+                    float x1 = (ix + 1) * cellSpanX;
+                    float z1 = (iz + 1) * cellSpanZ;
+
+                    // Stamp across the full [x0..x1] x [y..y+1] x [z0..z1] footprint at subDepth
+                    // so coarser layers (e.g. 1x1 inside a 2x2 base grid) and asymmetric X/Z resolutions
+                    // fill their entire horizontal extent without gaps.
+                    int maxSubCoord = rootSize * subFactor;
+                    int startSubX = Math.Clamp((int)MathF.Floor((x0 / step) + 1e-4f), 0, maxSubCoord - 1);
+                    int endSubX = Math.Clamp((int)MathF.Ceiling((x1 / step) - 1e-4f), startSubX + 1, maxSubCoord);
+                    int startSubZ = Math.Clamp((int)MathF.Floor((z0 / step) + 1e-4f), 0, maxSubCoord - 1);
+                    int endSubZ = Math.Clamp((int)MathF.Ceiling((z1 / step) - 1e-4f), startSubZ + 1, maxSubCoord);
+
+                    for (int sz = startSubZ; sz < endSubZ; sz++)
+                    {
+                        float sampleZ = Math.Clamp((sz + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
+                        for (int sx = startSubX; sx < endSubX; sx++)
+                        {
+                            float sampleX = Math.Clamp((sx + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
+                            for (int sy = 0; sy < subFactor; sy++)
+                            {
+                                float sampleY = Math.Clamp(y + ((sy + 0.5f) * step), 0.0001f, rootSize - 0.0001f);
+                                SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
+                                filledCount++;
+                            }
+                        }
+                    }
+
+                    minBound = Vector3.Min(minBound, new Vector3(x0, y, z0));
+                    maxBound = Vector3.Max(maxBound, new Vector3(x1, y + 1f, z1));
+                }
+            }
+        }
+
+        CollapseUniformSubtrees(world.Root);
+
+        if (filledCount == 0)
+        {
+            minBound = Vector3.Zero;
+            maxBound = new Vector3(model.BaseWidth, Math.Max(1, model.Height), model.BaseDepth);
+        }
+
+        return new BuiltVoxelOctree(world, rootSize, baseDepth, minBound, maxBound, filledCount);
+    }
+
+    public static BuiltVoxelOctree BuildFromVoxelEntries(
+        IReadOnlyList<PrefabVoxelEntry> voxels,
+        BrushRegistry brushes,
+        int minRootSize = 1)
+    {
+        ArgumentNullException.ThrowIfNull(voxels);
+        ArgumentNullException.ThrowIfNull(brushes);
+
+        int minX = 0, minY = 0, minZ = 0;
+        int maxX = 1, maxY = 1, maxZ = 1;
+        if (voxels.Count > 0)
+        {
+            minX = voxels.Min(static v => v.X);
+            minY = voxels.Min(static v => v.Y);
+            minZ = voxels.Min(static v => v.Z);
+            maxX = voxels.Max(static v => v.X) + 1;
+            maxY = voxels.Max(static v => v.Y) + 1;
+            maxZ = voxels.Max(static v => v.Z) + 1;
+        }
+
+        int spanX = Math.Max(1, maxX - minX);
+        int spanY = Math.Max(1, maxY - minY);
+        int spanZ = Math.Max(1, maxZ - minZ);
+        int rootSize = NextPowerOfTwo(Math.Max(minRootSize, Math.Max(spanX, Math.Max(spanY, spanZ))));
+        int baseDepth = BitOperations.Log2((uint)rootSize);
+
+        var world = new EditableOctreeWorld(OctreeCellState.Empty);
+        int filled = 0;
+
+        for (int i = 0; i < voxels.Count; i++)
+        {
+            var v = voxels[i];
+            int lx = v.X - minX;
+            int ly = v.Y - minY;
+            int lz = v.Z - minZ;
+
+            var spec = new BrushSpec(
+                SlotId: 0,
+                Label: v.Block,
+                BlockId: string.IsNullOrWhiteSpace(v.Block) ? "stone" : v.Block.Trim(),
+                ResourceId: string.IsNullOrWhiteSpace(v.Resource) ? null : v.Resource.Trim(),
+                CoverId: string.IsNullOrWhiteSpace(v.Cover) ? null : v.Cover.Trim());
+
+            SetVoxelAtDepth(world.Root, rootSize, baseDepth, lx + 0.5f, ly + 0.5f, lz + 0.5f, spec);
+            filled++;
+        }
+
+        CollapseUniformSubtrees(world.Root);
+
+        return new BuiltVoxelOctree(
+            world,
+            rootSize,
+            baseDepth,
+            Vector3.Zero,
+            new Vector3(spanX, spanY, spanZ),
+            filled);
+    }
+
+    public static void SetVoxelAtDepth(
+        EditableOctreeNode root,
+        int rootSize,
+        int targetDepth,
+        float x,
+        float y,
+        float z,
+        BrushSpec? brush)
+    {
+        EditableOctreeNode node = root;
+        float minX = 0f, minY = 0f, minZ = 0f;
+        float size = rootSize;
+
+        for (int d = 0; d < targetDepth; d++)
+        {
+            if (!node.IsInternal)
+                node.Subdivide();
+
+            float half = size * 0.5f;
+            int childIdx = 0;
+            if (x >= minX + half) { childIdx |= 1; minX += half; }
+            if (y >= minY + half) { childIdx |= 2; minY += half; }
+            if (z >= minZ + half) { childIdx |= 4; minZ += half; }
+
+            node = node.GetChildOrThrow((byte)childIdx);
+            size = half;
+        }
+
+        if (brush is null)
+        {
+            node.ForceLeafState(OctreeCellState.Empty);
+        }
+        else
+        {
+            node.ForceLeafState(OctreeCellState.Solid);
+            node.SetLayeredState(brush.BlockId, brush.ResourceId, brush.CoverId, brush.EffectId);
+        }
+    }
+
+    public static void CollapseUniformSubtrees(EditableOctreeNode node)
+    {
+        if (!node.IsInternal)
+            return;
+
+        for (byte i = 0; i < 8; i++)
+            CollapseUniformSubtrees(node.GetChildOrThrow(i));
+
+        // Only merge when all 8 children are undeformed leaves with identical state AND material layers
+        var first = node.GetChildOrThrow(0);
+        if (first.IsInternal || first.HasAnyGeometryDeformation)
+            return;
+
+        for (byte i = 1; i < 8; i++)
+        {
+            var c = node.GetChildOrThrow(i);
+            if (c.IsInternal || c.LeafState != first.LeafState || c.HasAnyGeometryDeformation)
+                return;
+            if (first.LeafState == OctreeCellState.Solid &&
+                (!string.Equals(c.BlockId, first.BlockId, StringComparison.Ordinal) ||
+                 !string.Equals(c.ResourceId, first.ResourceId, StringComparison.Ordinal) ||
+                 !string.Equals(c.CoverId, first.CoverId, StringComparison.Ordinal) ||
+                 !string.Equals(c.EffectId, first.EffectId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+        }
+
+        node.TryMergeUniformChildren();
+    }
+
+    public static int NextPowerOfTwo(int v)
+    {
+        if (v <= 1) return 1;
+        int p = 1;
+        while (p < v && p < (1 << 16))
+            p <<= 1;
+        return p;
+    }
+
+    private static int[][] ParseLayerContent(string content, int declaredW, int baseW, string layerName)
+    {
+        var lines = content.Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (lines.Length == 0)
+            return [];
+
+        bool hasColon = lines.Any(static l => l.Contains(':'));
+        bool singleCol = declaredW == 1 || (declaredW == 0 && baseW == 1);
+        var rows = new int[lines.Length][];
+        int expectedW = -1;
+
+        for (int r = 0; r < lines.Length; r++)
+        {
+            string line = lines[r];
+            int[] parsedRow;
+            if (hasColon || (singleCol && line.All(char.IsDigit)))
+            {
+                var parts = line.Split(':');
+                parsedRow = new int[parts.Length];
+                for (int c = 0; c < parts.Length; c++)
+                {
+                    if (!int.TryParse(parts[c].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) || id < 0)
+                        throw new FormatException($"Layer '{layerName}' row {r} has invalid brush ID '{parts[c]}'.");
+                    parsedRow[c] = id;
+                }
+            }
+            else
+            {
+                parsedRow = new int[line.Length];
+                for (int c = 0; c < line.Length; c++)
+                {
+                    char ch = line[c];
+                    parsedRow[c] = ch switch
+                    {
+                        '_' => 0,
+                        '#' => 3,
+                        >= '0' and <= '9' => ch - '0',
+                        _ => throw new FormatException($"Layer '{layerName}' row {r} has invalid legacy cell '{ch}'."),
+                    };
+                }
+            }
+
+            if (expectedW < 0) expectedW = parsedRow.Length;
+            else if (parsedRow.Length != expectedW)
+                throw new FormatException($"Layer '{layerName}' has inconsistent row width at row {r}.");
+
+            rows[r] = parsedRow;
+        }
+
+        return rows;
+    }
+
+    private static bool TryGetIgnoreCase(IDictionary<object, object?> dict, string key, out object? value)
+    {
+        foreach (var kv in dict)
+        {
+            if (string.Equals(kv.Key?.ToString(), key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = kv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryParseIntPair(object? obj, out int x, out int z)
+    {
+        x = 0;
+        z = 0;
+        if (obj is IList<object> list && list.Count >= 2 &&
+            int.TryParse(list[0]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out x) &&
+            int.TryParse(list[1]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out z))
+        {
+            return x > 0 && z > 0;
+        }
+        return false;
+    }
+}

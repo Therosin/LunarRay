@@ -4,8 +4,8 @@ title: Make worlds with Lua
 
 hero:
   name: LunarRay
-  text: Make worlds with Lua
-  tagline: An octree world engine and game-making kit. Shape terrain in-game, describe blocks and biomes in YAML, then bring it all to life with Lua — no C# required.
+  text: Shape worlds. Build systems. Make games with Lua.
+  tagline: An open-source, Lua-driven 3D octree world engine and game-making toolkit. Sculpt adaptive terrain, author YAML content & voxel prefabs, wire programmable devices, and define your own game in Lua.
   image:
     src: /hero.svg
     alt: A moon rising over blocky terrain
@@ -14,37 +14,38 @@ hero:
       text: Start building
       link: /guide/
     - theme: alt
-      text: Play & controls
-      link: /guide/controls
+      text: Open AssetStudio
+      link: /tools/asset-studio
     - theme: alt
       text: Lua reference
       link: /lua/
 
 features:
   - icon: 🌙
-    title: A world, not a level
-    details: Streamed octree terrain with authored biomes, templates and heightfield stamps. Fly, mine, sculpt and paint — then keep playing what you built.
+    title: Dynamic adaptive worlds
+    details: Streamed octree terrain with procedural biomes, templates and heightfield stamps. Carve, sculpt and paint at multiple detail levels — then keep playing what you built.
     link: /world/biomes
   - icon: 🧱
-    title: Blocks are content
-    details: Blocks, covers, ore veins, surface effects and prefabs are YAML files with textures and behaviour. Drop a file in, restart, it exists.
-    link: /guide/blocks
+    title: Data-driven content & voxel prefabs
+    details: Blocks, covers, resources, effects, scripted entities and multi-resolution AssetStudio voxel prefabs are human-readable YAML. Drop a file in and build.
+    link: /guide/entities
+  - icon: ⚡
+    title: Programmable worlds & IO networks
+    details: Wire devices through typed IO ports, channel pub/sub messaging and isolated, resource-budgeted Lua sandboxes with an in-game Code Terminal.
+    link: /guide/devices
   - icon: 🌱
-    title: Games are scripts
-    details: The player controller, HUD, console and gameplay rules are Lua. Replace them, extend them, or ship your own in a folder.
+    title: Lua-first & built-in tools
+    details: Movement, HUDs, LunarUI windows, commands, brushes and wiring UX are all Lua — paired with an in-game editor and standalone AssetStudio.
     link: /lua/
-  - icon: ⚒️
-    title: Build inside the game
-    details: A Sauerbraten-style editor is always one key away. Carve caves, place materials, cycle covers and effects, undo anything.
-    link: /guide/editor
 ---
 
 ## What is LunarRay?
 
-LunarRay is an **engine you make games with** — not a finished game. It gives you a
-voxel/octree world, a first-person player, streaming terrain, biomes, materials, a
-retained-mode Lua UI, and an in-game editor. You supply the game: its rules, its look,
-its interface, and the Lua that ties them together.
+LunarRay is an **engine you make games with** — not a finished game. **The engine provides
+the capabilities. You define the game.** It gives you adaptive octree worlds, a first-person
+player, streaming terrain, YAML content & voxel prefabs, scripted entities, typed IO
+networks, isolated Lua sandboxes, LunarUI, an in-game editor, and AssetStudio. You supply
+the rules, the look, the interface, and the Lua that ties them together.
 
 ::: tip The short version
 If you can edit a text file and write a little Lua, you can make a game here.
@@ -74,6 +75,9 @@ If you prefer C#, the engine itself is open for contributors.
 | Make my own world with my own rules | [Your first game](/guide/first-game) |
 | Build terrain and structures by hand | [The in-game editor](/guide/editor) |
 | Add new blocks, ore and grass | [Blocks, covers & materials](/guide/blocks) |
+| Build scripted entities & voxel prefabs | [Entities, voxel prefabs & access](/guide/entities) |
+| Wire devices & programmable blocks | [Devices, wiring & programmable blocks](/guide/devices) |
+| Design voxel prefabs in the browser | [AssetStudio](/tools/asset-studio) |
 | Change how the player moves | [Your player controller](/guide/player) |
 | Draw a HUD or an in-game window | [HUDs & in-game windows](/guide/interface) |
 | Understand every setting | [engine.toml reference](/reference/engine-toml) |
