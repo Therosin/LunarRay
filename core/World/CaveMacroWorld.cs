@@ -38,15 +38,43 @@ public static class CaveMacroWorld
 {
     private const int RegionWorldSize = 128;
     private const int SeedGridCellsPerAxis = 4; // 32x32 world blocks per candidate cell
-    private const float MaxRegionOverlapMargin = 16f;
+    // Mathematically derived upper bound for cross-region connectors:
+    // max link distance (84) + midpoint jitter (5) + max segment radius (3.8) + wall perturb pad (2.0) < 96.
+    private const float MaxRegionOverlapMargin = 96f;
+
+    public const int MaxCachedRegions = 512;
+
+    private const float CheeseFreqXZ = 0.028f;
+    private const float CheeseFreqY = 0.042f;
+    private const float FbmOctave2Ratio = 2.03f;
+    private const float FbmWeight0 = 0.68f;
+    private const float FbmWeight1 = 0.32f;
+
+    private const float SpaghettiFreqXZ = 0.036f;
+    private const float SpaghettiFreqY = 0.048f;
+
+    private const float NoodleFreqXZ = 0.068f;
+    private const float NoodleFreqY = 0.075f;
+
+    public static bool EnableConservativeNoiseCulling { get; set; } = true;
 
     private static readonly ConcurrentDictionary<CaveRegionKey, IReadOnlyList<CaveSeedNode>> _seedCache = new();
     private static readonly ConcurrentDictionary<CaveRegionKey, CaveRegionNetwork> _networkCache = new();
+    private static readonly ConcurrentQueue<CaveRegionKey> _seedFifo = new();
+    private static readonly ConcurrentQueue<CaveRegionKey> _networkFifo = new();
+
+    [ThreadStatic]
+    private static HashSet<string>? _threadBiomeSet;
+
+    public static int CachedSeedRegionCount => _seedCache.Count;
+    public static int CachedNetworkRegionCount => _networkCache.Count;
 
     public static void ClearCache()
     {
         _seedCache.Clear();
         _networkCache.Clear();
+        while (_seedFifo.TryDequeue(out _)) { }
+        while (_networkFifo.TryDequeue(out _)) { }
     }
 
     public static bool MayContainCave(
@@ -65,10 +93,10 @@ public static class CaveMacroWorld
         if (maxY <= 1)
             return false;
 
-        // Quick biome eligibility check across the AABB corners + center.
-        float midX = (minX + maxX) * 0.5f;
-        float midZ = (minZ + maxZ) * 0.5f;
-        if (!IsCaveEnabledNear(minX, minZ, maxX, maxZ, midX, midZ, provider, biomeCatalog))
+        // Conservative biome envelope: uses provider spatial bounds when exposed,
+        // otherwise takes the global max across all cave-enabled biomes in the catalog.
+        var envelope = ComputeConservativeCaveEnvelope(minX, minZ, maxX, maxZ, provider, biomeCatalog);
+        if (!envelope.Enabled || envelope.MaxDensity <= 0.001f || maxY < envelope.MinY)
             return false;
 
         // Check if any macro seed/connector AABB overlaps this node.
@@ -106,13 +134,43 @@ public static class CaveMacroWorld
             }
         }
 
-        // Also allow 3D noise caves if the biome uses cheese/spaghetti/noodle noise.
-        var centerBiome = ResolveBiome(provider.GetBiomeAt(midX, midZ), biomeCatalog);
-        var caves = centerBiome.Caves;
-        if (caves.Enabled && caves.Density > 0.01f &&
-            (caves.CheeseStrength > 0.01f || caves.SpaghettiStrength > 0.01f || caves.NoodleStrength > 0.01f))
+        if (envelope.MaxCheese <= 0.01f && envelope.MaxSpaghetti <= 0.01f && envelope.MaxNoodle <= 0.01f)
+            return false;
+
+        if (!EnableConservativeNoiseCulling)
+            return true;
+
+        // Provably conservative noise interval check:
+        // - When the AABB lies within a single lattice cell, Noise3D is multilinear in smoothstep(u,v,w),
+        //   so its exact global min/max over the AABB occurs at the 8 corners (zero false negatives, zero slack).
+        // - When the AABB straddles a lattice boundary, fall back to the Lipschitz bound 1.5*(fx*hx + fy*hy + fz*hz).
+        float maxDensityScale = Math.Clamp(envelope.MaxDensity, 0.05f, 2.0f);
+
+        if (envelope.MaxCheese > 0.01f)
         {
-            return maxY >= caves.MinY;
+            var (_, max0) = Noise3DRange(minX, minY, minZ, maxX, maxY, maxZ, CheeseFreqXZ, CheeseFreqY, CheeseFreqXZ, seed ^ 0x2C1B3C6D);
+            var (_, max1) = Noise3DRange(
+                minX, minY, minZ, maxX, maxY, maxZ,
+                CheeseFreqXZ * FbmOctave2Ratio, CheeseFreqY * FbmOctave2Ratio, CheeseFreqXZ * FbmOctave2Ratio,
+                seed ^ 0x2C1B3C6D ^ 0x27D4EB2D);
+            float maxFbm = (max0 * FbmWeight0) + (max1 * FbmWeight1);
+            float minThreshold = 0.76f - (0.14f * envelope.MaxCheese * maxDensityScale);
+            if (maxFbm > minThreshold)
+                return true;
+        }
+
+        if (envelope.MaxSpaghetti > 0.01f)
+        {
+            float maxBand = 0.045f + (0.045f * envelope.MaxSpaghetti * maxDensityScale);
+            if (IntersectsZeroBand(minX, minY, minZ, maxX, maxY, maxZ, SpaghettiFreqXZ, SpaghettiFreqY, SpaghettiFreqXZ, maxBand, seed ^ 0x517CC1B7, seed ^ 0x6C078965))
+                return true;
+        }
+
+        if (envelope.MaxNoodle > 0.01f)
+        {
+            float maxBand = 0.026f + (0.026f * envelope.MaxNoodle * maxDensityScale);
+            if (IntersectsZeroBand(minX, minY, minZ, maxX, maxY, maxZ, NoodleFreqXZ, NoodleFreqY, NoodleFreqXZ, maxBand, seed ^ 0x41C64E6D, seed ^ 0x1F123BB5))
+                return true;
         }
 
         return false;
@@ -242,7 +300,7 @@ public static class CaveMacroWorld
             // 1. Cheese caves: large irregular chambers via thresholded 3D noise
             if (caves.CheeseStrength > 0.01f)
             {
-                float cheese = Fbm3D(worldX * 0.028f, worldY * 0.042f, worldZ * 0.028f, seed ^ 0x2C1B3C6D);
+                float cheese = Fbm3D(worldX * CheeseFreqXZ, worldY * CheeseFreqY, worldZ * CheeseFreqXZ, seed ^ 0x2C1B3C6D);
                 float threshold = 0.76f - (0.14f * caves.CheeseStrength * densityScale);
                 if (cheese > threshold)
                     carvedByNoise = true;
@@ -251,8 +309,8 @@ public static class CaveMacroWorld
             // 2. Spaghetti caves: intersecting near-zero bands of two 3D noise fields
             if (!carvedByNoise && caves.SpaghettiStrength > 0.01f)
             {
-                float sA = Noise3D(worldX * 0.036f, worldY * 0.048f, worldZ * 0.036f, seed ^ 0x517CC1B7) - 0.5f;
-                float sB = Noise3D(worldX * 0.036f, worldY * 0.048f, worldZ * 0.036f, seed ^ 0x6C078965) - 0.5f;
+                float sA = Noise3D(worldX * SpaghettiFreqXZ, worldY * SpaghettiFreqY, worldZ * SpaghettiFreqXZ, seed ^ 0x517CC1B7) - 0.5f;
+                float sB = Noise3D(worldX * SpaghettiFreqXZ, worldY * SpaghettiFreqY, worldZ * SpaghettiFreqXZ, seed ^ 0x6C078965) - 0.5f;
                 float band = 0.045f + (0.045f * caves.SpaghettiStrength * densityScale);
                 if (MathF.Abs(sA) < band && MathF.Abs(sB) < band)
                     carvedByNoise = true;
@@ -261,8 +319,8 @@ public static class CaveMacroWorld
             // 3. Noodle caves: narrower high-frequency passages
             if (!carvedByNoise && caves.NoodleStrength > 0.01f)
             {
-                float nA = Noise3D(worldX * 0.068f, worldY * 0.075f, worldZ * 0.068f, seed ^ 0x41C64E6D) - 0.5f;
-                float nB = Noise3D(worldX * 0.068f, worldY * 0.075f, worldZ * 0.068f, seed ^ 0x1F123BB5) - 0.5f;
+                float nA = Noise3D(worldX * NoodleFreqXZ, worldY * NoodleFreqY, worldZ * NoodleFreqXZ, seed ^ 0x41C64E6D) - 0.5f;
+                float nB = Noise3D(worldX * NoodleFreqXZ, worldY * NoodleFreqY, worldZ * NoodleFreqXZ, seed ^ 0x1F123BB5) - 0.5f;
                 float band = 0.026f + (0.026f * caves.NoodleStrength * densityScale);
                 if (MathF.Abs(nA) < band && MathF.Abs(nB) < band)
                     carvedByNoise = true;
@@ -294,27 +352,72 @@ public static class CaveMacroWorld
             AquiferTopY: aquiferTopY);
     }
 
-    private static bool IsCaveEnabledNear(
+    private readonly record struct ConservativeCaveEnvelope(
+        bool Enabled,
+        float MinY,
+        float MaxDensity,
+        float MaxCheese,
+        float MaxSpaghetti,
+        float MaxNoodle);
+
+    private static ConservativeCaveEnvelope ComputeConservativeCaveEnvelope(
         int minX,
         int minZ,
         int maxX,
         int maxZ,
-        float midX,
-        float midZ,
         IBiomeProvider provider,
         IReadOnlyDictionary<string, BiomeAssetDefinition> catalog)
     {
-        if (ResolveBiome(provider.GetBiomeAt(midX, midZ), catalog).Caves.Enabled)
-            return true;
-        if (ResolveBiome(provider.GetBiomeAt(minX, minZ), catalog).Caves.Enabled)
-            return true;
-        if (ResolveBiome(provider.GetBiomeAt(maxX, minZ), catalog).Caves.Enabled)
-            return true;
-        if (ResolveBiome(provider.GetBiomeAt(minX, maxZ), catalog).Caves.Enabled)
-            return true;
-        if (ResolveBiome(provider.GetBiomeAt(maxX, maxZ), catalog).Caves.Enabled)
-            return true;
-        return false;
+        HashSet<string>? candidateNames = null;
+        if (provider is IBiomeCaveBoundsProvider boundsProvider)
+        {
+            var set = _threadBiomeSet ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            set.Clear();
+            if (boundsProvider.TryGetBiomesInBounds(minX, minZ, maxX, maxZ, set) && set.Count > 0)
+                candidateNames = set;
+        }
+
+        bool anyEnabled = false;
+        float minY = float.MaxValue;
+        float maxDensity = 0f;
+        float maxCheese = 0f;
+        float maxSpaghetti = 0f;
+        float maxNoodle = 0f;
+
+        if (candidateNames is not null)
+        {
+            foreach (string name in candidateNames)
+            {
+                var c = ResolveBiome(name, catalog).Caves;
+                if (!c.Enabled || c.Density <= 0.001f)
+                    continue;
+                anyEnabled = true;
+                minY = MathF.Min(minY, c.MinY);
+                maxDensity = MathF.Max(maxDensity, c.Density);
+                maxCheese = MathF.Max(maxCheese, c.CheeseStrength);
+                maxSpaghetti = MathF.Max(maxSpaghetti, c.SpaghettiStrength);
+                maxNoodle = MathF.Max(maxNoodle, c.NoodleStrength);
+            }
+        }
+        else
+        {
+            foreach (var kv in catalog)
+            {
+                var c = kv.Value.Caves;
+                if (!c.Enabled || c.Density <= 0.001f)
+                    continue;
+                anyEnabled = true;
+                minY = MathF.Min(minY, c.MinY);
+                maxDensity = MathF.Max(maxDensity, c.Density);
+                maxCheese = MathF.Max(maxCheese, c.CheeseStrength);
+                maxSpaghetti = MathF.Max(maxSpaghetti, c.SpaghettiStrength);
+                maxNoodle = MathF.Max(maxNoodle, c.NoodleStrength);
+            }
+        }
+
+        return anyEnabled
+            ? new ConservativeCaveEnvelope(true, minY, maxDensity, maxCheese, maxSpaghetti, maxNoodle)
+            : default;
     }
 
     private static CaveRegionNetwork GetOrBuildNetwork(
@@ -324,7 +427,16 @@ public static class CaveMacroWorld
         TemplateCatalog templateCatalog,
         StampCatalog? stampCatalog)
     {
-        return _networkCache.GetOrAdd(key, k => BuildRegionNetwork(k, provider, biomeCatalog, templateCatalog, stampCatalog));
+        if (_networkCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var built = BuildRegionNetwork(key, provider, biomeCatalog, templateCatalog, stampCatalog);
+        if (_networkCache.TryAdd(key, built))
+        {
+            _networkFifo.Enqueue(key);
+            TrimCache(_networkCache, _networkFifo);
+        }
+        return _networkCache.GetOrAdd(key, built);
     }
 
     private static IReadOnlyList<CaveSeedNode> GetOrBuildSeeds(
@@ -334,7 +446,24 @@ public static class CaveMacroWorld
         TemplateCatalog templateCatalog,
         StampCatalog? stampCatalog)
     {
-        return _seedCache.GetOrAdd(key, k => GenerateRegionSeeds(k, provider, biomeCatalog, templateCatalog, stampCatalog));
+        if (_seedCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var built = GenerateRegionSeeds(key, provider, biomeCatalog, templateCatalog, stampCatalog);
+        if (_seedCache.TryAdd(key, built))
+        {
+            _seedFifo.Enqueue(key);
+            TrimCache(_seedCache, _seedFifo);
+        }
+        return _seedCache.GetOrAdd(key, built);
+    }
+
+    private static void TrimCache<TValue>(
+        ConcurrentDictionary<CaveRegionKey, TValue> cache,
+        ConcurrentQueue<CaveRegionKey> fifo)
+    {
+        while (cache.Count > MaxCachedRegions && fifo.TryDequeue(out var oldest))
+            cache.TryRemove(oldest, out _);
     }
 
     private static IReadOnlyList<CaveSeedNode> GenerateRegionSeeds(
@@ -559,11 +688,77 @@ public static class CaveMacroWorld
         return Vector3.Distance(p, a + (ab * t));
     }
 
+    private static bool IntersectsZeroBand(
+        int minX, int minY, int minZ,
+        int maxX, int maxY, int maxZ,
+        float fx, float fy, float fz,
+        float maxBand,
+        int seedA,
+        int seedB)
+    {
+        var (minA, maxA) = Noise3DRange(minX, minY, minZ, maxX, maxY, maxZ, fx, fy, fz, seedA);
+        if ((maxA - 0.5f) <= -maxBand || (minA - 0.5f) >= maxBand)
+            return false;
+
+        var (minB, maxB) = Noise3DRange(minX, minY, minZ, maxX, maxY, maxZ, fx, fy, fz, seedB);
+        if ((maxB - 0.5f) <= -maxBand || (minB - 0.5f) >= maxBand)
+            return false;
+
+        return true;
+    }
+
+    private static (float Min, float Max) Noise3DRange(
+        int minX, int minY, int minZ,
+        int maxX, int maxY, int maxZ,
+        float fx, float fy, float fz,
+        int seed)
+    {
+        int ix0 = (int)MathF.Floor(minX * fx);
+        int ix1 = (int)MathF.Floor(maxX * fx);
+        int iy0 = (int)MathF.Floor(minY * fy);
+        int iy1 = (int)MathF.Floor(maxY * fy);
+        int iz0 = (int)MathF.Floor(minZ * fz);
+        int iz1 = (int)MathF.Floor(maxZ * fz);
+
+        if (ix0 == ix1 && iy0 == iy1 && iz0 == iz1)
+        {
+            float x0 = minX * fx, x1 = maxX * fx;
+            float y0 = minY * fy, y1 = maxY * fy;
+            float z0 = minZ * fz, z1 = maxZ * fz;
+
+            float c000 = Noise3D(x0, y0, z0, seed);
+            float c100 = Noise3D(x1, y0, z0, seed);
+            float c010 = Noise3D(x0, y1, z0, seed);
+            float c110 = Noise3D(x1, y1, z0, seed);
+            float c001 = Noise3D(x0, y0, z1, seed);
+            float c101 = Noise3D(x1, y0, z1, seed);
+            float c011 = Noise3D(x0, y1, z1, seed);
+            float c111 = Noise3D(x1, y1, z1, seed);
+
+            float minVal = MathF.Min(MathF.Min(MathF.Min(c000, c100), MathF.Min(c010, c110)),
+                                     MathF.Min(MathF.Min(c001, c101), MathF.Min(c011, c111)));
+            float maxVal = MathF.Max(MathF.Max(MathF.Max(c000, c100), MathF.Max(c010, c110)),
+                                     MathF.Max(MathF.Max(c001, c101), MathF.Max(c011, c111)));
+            return (minVal, maxVal);
+        }
+
+        float cx = (minX + maxX) * 0.5f;
+        float cy = (minY + maxY) * 0.5f;
+        float cz = (minZ + maxZ) * 0.5f;
+        float hx = (maxX - minX) * 0.5f;
+        float hy = (maxY - minY) * 0.5f;
+        float hz = (maxZ - minZ) * 0.5f;
+
+        float center = Noise3D(cx * fx, cy * fy, cz * fz, seed);
+        float lip = 1.5f * ((fx * hx) + (fy * hy) + (fz * hz));
+        return (MathF.Max(0f, center - lip), MathF.Min(1f, center + lip));
+    }
+
     private static float Fbm3D(float x, float y, float z, int seed)
     {
         float n0 = Noise3D(x, y, z, seed);
-        float n1 = Noise3D(x * 2.03f, y * 2.03f, z * 2.03f, seed ^ 0x27D4EB2D);
-        return (n0 * 0.68f) + (n1 * 0.32f);
+        float n1 = Noise3D(x * FbmOctave2Ratio, y * FbmOctave2Ratio, z * FbmOctave2Ratio, seed ^ 0x27D4EB2D);
+        return (n0 * FbmWeight0) + (n1 * FbmWeight1);
     }
 
     private static float Noise3D(float x, float y, float z, int seed)
