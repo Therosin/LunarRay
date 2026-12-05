@@ -105,16 +105,22 @@ public sealed class BuildPreviewRenderer
         }
 
         var grid = gridEntity.VoxelGrid;
-        var cell = new VoxelGridCell(cellX, cellY, cellZ);
-        var localBaseCenter = grid.CellToEntityLocalBaseCenter(cell);
-        var localCenter = localBaseCenter + new Vector3(0f, grid.VoxelScale * 0.5f, 0f);
-        var worldCenter = gridEntity.TransformLocalPoint(localCenter);
+        float yawDeg = gridEntity.GetYaw();
+        float rad = yawDeg * (MathF.PI / 180f);
+
+        // Match VoxelGridComponent.Draw3D's exact SRT order (model offset -> scale -> yaw -> position)
+        // so nonuniformly scaled rotated grids align identically with rendered voxels.
+        var srt = Matrix4x4.CreateTranslation(grid.ModelOriginOffset)
+                * Matrix4x4.CreateScale(gridEntity.Scale * grid.VoxelScale)
+                * Matrix4x4.CreateRotationY(rad)
+                * Matrix4x4.CreateTranslation(gridEntity.Position);
+        var worldCenter = Vector3.Transform(new Vector3(cellX + 0.5f, cellY + 0.5f, cellZ + 0.5f), srt);
         var worldSize = new Vector3(
             grid.VoxelScale * MathF.Abs(gridEntity.Scale.X),
             grid.VoxelScale * MathF.Abs(gridEntity.Scale.Y),
             grid.VoxelScale * MathF.Abs(gridEntity.Scale.Z));
 
-        SetBox(worldCenter, worldSize, gridEntity.GetYaw(), valid, fillColor, wireColor, showForwardArrow, label);
+        SetBox(worldCenter, worldSize, yawDeg, valid, fillColor, wireColor, showForwardArrow, label);
         return true;
     }
 

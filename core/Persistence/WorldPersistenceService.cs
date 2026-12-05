@@ -1180,7 +1180,7 @@ public sealed class WorldPersistenceService
 
         string playersDir = GetPlayersDirectory();
         var exported = _playerData.ExportAll();
-        var activeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeFiles = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var kv in exported)
         {
@@ -1245,8 +1245,9 @@ public sealed class WorldPersistenceService
 
     private static string BuildPlayerDataFileName(string actorId)
     {
-        // Sanitize actorId + append short deterministic FNV-1a suffix to prevent collisions (e.g. "player:a" vs "player_a")
-        string safe = SanitizeFileSegment(actorId.Replace(':', '_'));
+        // Canonical lowercase sanitized actorId + deterministic FNV-1a suffix so case-variant actor IDs
+        // map to a single stable filename on both case-sensitive and case-insensitive filesystems.
+        string safe = SanitizeFileSegment(actorId.Replace(':', '_')).ToLowerInvariant();
         string hash = GameKey.ComputeDeterministicId(actorId)[..8];
         return $"{safe}_{hash}.json";
     }
