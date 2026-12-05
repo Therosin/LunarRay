@@ -94,7 +94,14 @@ public sealed record EngineSettings(
     float ShadowDistance = 110.0f,
     float ShadowStrength = 0.65f,
     int MaxPointLights = 12,
-    float PointLightDistance = 96.0f)
+    float PointLightDistance = 96.0f,
+    // [audio] VFS-backed 2D/3D audio buses
+    bool AudioEnabled = true,
+    float MasterVolume = 0.85f,
+    float SfxVolume = 0.90f,
+    float MusicVolume = 0.60f,
+    float AmbientVolume = 0.70f,
+    float UiVolume = 0.80f)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -307,6 +314,7 @@ public sealed record EngineSettings(
         var world = GetSection(root, "world");
         var storage = GetSection(root, "storage");
         var atmosphere = GetSection(root, "atmosphere");
+        var audio = GetSection(root, "audio");
         var diagnostics = GetSection(root, "diagnostics");
 
         bool debug = ReadBool(root, engine, "debug", Default.Debug);
@@ -398,6 +406,13 @@ public sealed record EngineSettings(
         float shadowStrength = ReadFloat(root, atmosphere, "shadow_strength", Default.ShadowStrength, 0f, 1f);
         int maxPointLights = ReadInt(root, atmosphere, "max_point_lights", Default.MaxPointLights, 0, 16);
         float pointLightDistance = ReadFloat(root, atmosphere, "point_light_distance", Default.PointLightDistance, 8f, 320f);
+
+        bool audioEnabled = ReadBool(root, audio, "enabled", Default.AudioEnabled);
+        float masterVolume = ReadFloat(root, audio, "master_volume", Default.MasterVolume, 0f, 1f);
+        float sfxVolume = ReadFloat(root, audio, "sfx_volume", Default.SfxVolume, 0f, 1f);
+        float musicVolume = ReadFloat(root, audio, "music_volume", Default.MusicVolume, 0f, 1f);
+        float ambientVolume = ReadFloat(root, audio, "ambient_volume", Default.AmbientVolume, 0f, 1f);
+        float uiVolume = ReadFloat(root, audio, "ui_volume", Default.UiVolume, 0f, 1f);
 
         var keybindingsSection = GetSection(root, "keybindings");
         var keyBindings = new Dictionary<string, string>(DefaultKeyBindings, StringComparer.OrdinalIgnoreCase);
@@ -530,7 +545,13 @@ public sealed record EngineSettings(
             ShadowDistance: shadowDistance,
             ShadowStrength: shadowStrength,
             MaxPointLights: maxPointLights,
-            PointLightDistance: pointLightDistance);
+            PointLightDistance: pointLightDistance,
+            AudioEnabled: audioEnabled,
+            MasterVolume: masterVolume,
+            SfxVolume: sfxVolume,
+            MusicVolume: musicVolume,
+            AmbientVolume: ambientVolume,
+            UiVolume: uiVolume);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

@@ -115,6 +115,22 @@ Lighting.Get(id) / GetAll() / Count() / Clear()
 -- entity: ent:SetLight(opts) / ClearLight() / HasLight()
 ```
 
+## Audio
+
+```lua
+Audio.Play(vfsPath, opts?) -> bool         -- opts: { volume?, pitch?, pitchJitter?, bus?, pan? }
+Audio.Play3D(vfsPath, x, y, z, opts?) -> bool -- + { minDistance?, maxDistance? }
+Audio.PlayMusic(vfsPath, opts?) -> bool    -- opts: { volume?, loop?, fade? }
+Audio.StopMusic(fadeSeconds?)
+Audio.PlayAmbient(channelId, vfsPath, opts?) -> bool -- opts: { volume?, fade? }
+Audio.StopAmbient(channelId, fadeSeconds?) -> bool
+Audio.SetBusVolume(bus, vol) / GetBusVolume(bus) -- master | sfx | music | ambient | ui
+Audio.SetMuted(bus, bool) / IsMuted(bus)
+Audio.Preload(vfsPath) -> bool
+Audio.StopAll()
+Audio.GetState() -> table
+```
+
 ## PlayerData
 
 ```lua
@@ -261,6 +277,7 @@ Screen.Draw.Circle(cx, cy, r, color)
 Screen.Draw.CircleLines(cx, cy, r, color)
 Screen.Draw.Text(text, x, y, size, color)
 Screen.Draw.MeasureText(text, size) -> width
+Screen.Draw.PushScissor(x, y, w, h) -> bool / PopScissor()
 Screen.Draw.BeginScissor(x, y, w, h) / BeginScissorMode
 Screen.Draw.EndScissor() / EndScissorMode
 ```

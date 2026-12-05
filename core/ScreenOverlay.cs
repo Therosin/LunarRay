@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text;
+using LunarRay.Core.Rendering;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
@@ -54,6 +55,14 @@ public interface IScreenDrawBackend
     int MeasureText(string text, int fontSize);
     void BeginScissor(int x, int y, int width, int height);
     void EndScissor();
+    bool PushScissor(int x, int y, int width, int height)
+    {
+        BeginScissor(x, y, width, height);
+        return width > 0 && height > 0;
+    }
+    void PopScissor() => EndScissor();
+    void ResetScissors() { }
+    void SetScissorViewport(int width, int height) { }
     (float X, float Y, bool Visible) WorldToScreen(Vector3 worldPos, Camera3D camera);
     ScreenUiInputSnapshot PollUiInput(bool pointerEnabled, bool keyboardEnabled);
 }
@@ -81,6 +90,9 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
 
     private readonly List<string> _keyScratch = new(8);
     private readonly StringBuilder _textScratch = new(32);
+    private readonly ScissorStack _scissors = new();
+
+    public ScissorStack Scissors => _scissors;
 
     private RaylibScreenDrawBackend() { }
 
@@ -131,16 +143,22 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
     }
 
     public void BeginScissor(int x, int y, int width, int height)
-    {
-        if (!Raylib.IsWindowReady()) return;
-        Raylib.BeginScissorMode(x, y, Math.Max(0, width), Math.Max(0, height));
-    }
+        => _scissors.Push(x, y, width, height);
 
     public void EndScissor()
-    {
-        if (!Raylib.IsWindowReady()) return;
-        Raylib.EndScissorMode();
-    }
+        => _scissors.Pop();
+
+    public bool PushScissor(int x, int y, int width, int height)
+        => _scissors.Push(x, y, width, height);
+
+    public void PopScissor()
+        => _scissors.Pop();
+
+    public void ResetScissors()
+        => _scissors.Reset();
+
+    public void SetScissorViewport(int width, int height)
+        => _scissors.SetViewport(width, height);
 
     public (float X, float Y, bool Visible) WorldToScreen(Vector3 worldPos, Camera3D camera)
     {
@@ -308,13 +326,17 @@ public sealed class ScreenOverlay
         lua.RegisterFunction("Screen.Draw.MeasureText", new Func<string, float, int>((text, size) =>
             _backend.MeasureText(text ?? string.Empty, Math.Max(1, (int)MathF.Floor(size)))));
 
-        lua.RegisterFunction("Screen.Draw.BeginScissor", new Action<float, float, float, float>((x, y, w, h) =>
-            _backend.BeginScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
-        lua.RegisterFunction("Screen.Draw.BeginScissorMode", new Action<float, float, float, float>((x, y, w, h) =>
-            _backend.BeginScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+        lua.RegisterFunction("Screen.Draw.PushScissor", new Func<float, float, float, float, bool>((x, y, w, h) =>
+            _backend.PushScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+        lua.RegisterFunction("Screen.Draw.PopScissor", new Action(_backend.PopScissor));
 
-        lua.RegisterFunction("Screen.Draw.EndScissor", new Action(_backend.EndScissor));
-        lua.RegisterFunction("Screen.Draw.EndScissorMode", new Action(_backend.EndScissor));
+        lua.RegisterFunction("Screen.Draw.BeginScissor", new Action<float, float, float, float>((x, y, w, h) =>
+            _backend.PushScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+        lua.RegisterFunction("Screen.Draw.BeginScissorMode", new Action<float, float, float, float>((x, y, w, h) =>
+            _backend.PushScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+
+        lua.RegisterFunction("Screen.Draw.EndScissor", new Action(_backend.PopScissor));
+        lua.RegisterFunction("Screen.Draw.EndScissorMode", new Action(_backend.PopScissor));
 
         // ---- Screen.* viewport, camera projection, cursor & draw hook API ----
         lua.RegisterFunction("Screen.GetWidth", new Func<int>(_backend.GetWidth));
@@ -474,10 +496,17 @@ public sealed class ScreenOverlay
         }
 
         _lastCursorUnlocked = cursorUnlocked;
-
-        RunDrawHooks(afterUI: false);
-        RunLunarUiFrame(cursorUnlocked);
-        RunDrawHooks(afterUI: true);
+        _backend.SetScissorViewport(_backend.GetWidth(), _backend.GetHeight());
+        try
+        {
+            RunDrawHooks(afterUI: false);
+            RunLunarUiFrame(cursorUnlocked);
+            RunDrawHooks(afterUI: true);
+        }
+        finally
+        {
+            _backend.ResetScissors();
+        }
     }
 
     public void ClearAll()

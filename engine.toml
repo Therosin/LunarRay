@@ -52,6 +52,14 @@ shadow_strength = 0.65              # shadow darkening intensity (0.0..1.0)
 max_point_lights = 12               # max simultaneous active local point lights in shader (0..16)
 point_light_distance = 96.0         # max camera distance to evaluate local point lights (8..320)
 
+[audio]
+enabled = true                      # initialize audio device on startup
+master_volume = 0.85                # global audio gain (0.0..1.0)
+sfx_volume = 0.90                   # 2D & 3D sound effects bus (0.0..1.0)
+music_volume = 0.60                 # streaming music bus (0.0..1.0)
+ambient_volume = 0.70               # environmental ambient loop bus (0.0..1.0)
+ui_volume = 0.80                    # interface feedback bus (0.0..1.0)
+
 [performance]
 frustum_culling = true              # skip drawing chunks outside camera view frustum
 fluid_simulation = true             # cellular water/lava spreading physics

@@ -43,6 +43,7 @@ leading `/` or `!`.
 | `time [hours\|dawn\|noon\|dusk\|night\|scale\|pause]` | — | Inspect or change time of day and day/night speed |
 | `shadows [on\|off\|dist\|strength\|size]` | — | Toggle or tune directional shadow map budget |
 | `fog [on\|off\|density\|falloff\|base]` | — | Toggle or tune atmospheric height & distance fog |
+| `audio [vol\|mute\|play\|stop]` | — | Inspect audio buses, adjust volume/mute, or test VFS sound playback |
 
 Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
 on by default:
