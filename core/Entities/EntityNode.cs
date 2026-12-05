@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.Access;
+using LunarRay.Core.IO;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using MoonSharp.Interpreter;
@@ -60,6 +61,8 @@ public sealed class EntityNode : Node3D
     public Vector3 WorldCenter => (_worldBoundsMin + _worldBoundsMax) * 0.5f;
 
     public EntityAccessProfile Access { get; } = new();
+    public EntityIOComponent? IO { get; internal set; }
+    internal IONetworkManager? IONetwork { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
     public IReadOnlyCollection<string> Tags => _tags;

@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using LunarRay.Core.IO;
 using MoonSharp.Interpreter;
 using Raylib_cs;
 
@@ -195,6 +196,69 @@ public sealed class EntityLuaHandle
 
     public string? GetParentGridId()
         => _entity.ParentGrid is not null && _entity.ParentGrid.IsAlive ? _entity.ParentGrid.EntityId : null;
+
+    public bool HasIO() => _entity.IO is not null && _entity.IO.HasAnyPorts;
+
+    public DynValue GetInput(string portName)
+    {
+        var script = _entity.StateTable?.OwnerScript;
+        if (_entity.IO is null || script is null)
+            return DynValue.Nil;
+        return _entity.IO.GetCommittedInput(portName).ToDynValue(script);
+    }
+
+    public DynValue GetInputValues(string portName)
+    {
+        var script = _entity.StateTable?.OwnerScript;
+        if (script is null)
+            return DynValue.Nil;
+
+        var tbl = new Table(script);
+        if (_entity.IO is not null)
+        {
+            var vals = _entity.IO.GetCommittedInputValues(portName);
+            for (int i = 0; i < vals.Count; i++)
+                tbl[i + 1] = vals[i].ToDynValue(script);
+        }
+        return DynValue.NewTable(tbl);
+    }
+
+    public bool SetOutput(string portName, DynValue value)
+    {
+        EnsureValid();
+        if (_entity.IONetwork is null)
+            return false;
+        return _entity.IONetwork.SetOutput(_entity.EntityId, portName, IOValue.FromDynValue(value));
+    }
+
+    public DynValue GetOutput(string portName)
+    {
+        var script = _entity.StateTable?.OwnerScript;
+        if (_entity.IO is null || script is null)
+            return DynValue.Nil;
+        return _entity.IO.GetLatestOutput(portName).ToDynValue(script);
+    }
+
+    public bool Subscribe(string channel)
+    {
+        EnsureValid();
+        return _entity.IONetwork is not null && _entity.IONetwork.Subscribe(_entity.EntityId, channel);
+    }
+
+    public bool Unsubscribe(string channel)
+    {
+        EnsureValid();
+        return _entity.IONetwork is not null && _entity.IONetwork.Unsubscribe(_entity.EntityId, channel);
+    }
+
+    public bool Publish(string channel, DynValue? payload = null, DynValue? opts = null)
+    {
+        EnsureValid();
+        if (_entity.IONetwork is null)
+            return false;
+        var (scope, range, includeSelf) = IONetworkManager.ParsePublishOptions(opts);
+        return _entity.IONetwork.Publish(_entity.EntityId, channel, IOValue.FromDynValue(payload), scope, range, includeSelf);
+    }
 
     public bool Destroy() => _manager.Destroy(_entity.EntityId);
 

@@ -35,6 +35,12 @@ public sealed class EntityScriptContext
     public Table? State { get; }
     public string? Actor { get; }
     public float Dt { get; }
+    public string? Port { get; }
+    public DynValue? Value { get; }
+    public DynValue? OldValue { get; }
+    public string? Channel { get; }
+    public DynValue? Payload { get; }
+    public string? SenderId { get; }
     public bool Cancel { get; set; }
 
     public EntityScriptContext(
@@ -42,13 +48,25 @@ public sealed class EntityScriptContext
         EntityLuaHandle entity,
         Table? state,
         string? actor = null,
-        float dt = 0f)
+        float dt = 0f,
+        string? port = null,
+        DynValue? value = null,
+        DynValue? oldValue = null,
+        string? channel = null,
+        DynValue? payload = null,
+        string? senderId = null)
     {
         EventName = eventName;
         Entity = entity;
         State = state;
         Actor = actor;
         Dt = dt;
+        Port = port;
+        Value = value;
+        OldValue = oldValue;
+        Channel = channel;
+        Payload = payload;
+        SenderId = senderId;
     }
 
     public void Log(string message)
