@@ -1,0 +1,11 @@
+id: gravel
+name: Gravel
+baseMaterial: gravel
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: short
+biomeBlend: true
+textures:
+  all: .local/textures/modern/default_gravel.png

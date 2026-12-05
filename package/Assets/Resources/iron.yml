@@ -1,0 +1,9 @@
+id: iron
+name: Iron Vein
+dropItem: iron_ore
+minYield: 1
+maxYield: 2
+allowedBlocks:
+  - stone
+overlay:
+  all: .local/textures/modern/default_mineral_iron.png

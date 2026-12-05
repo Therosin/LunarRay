@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="moon" x1="7" y1="4" x2="25" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A5B4FC"/>
+      <stop offset="1" stop-color="#4338CA"/>
+    </linearGradient>
+    <mask id="crescent">
+      <rect width="32" height="32" fill="#000"/>
+      <circle cx="15" cy="17" r="11" fill="#fff"/>
+      <circle cx="20.5" cy="12.5" r="9" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="32" height="32" fill="url(#moon)" mask="url(#crescent)"/>
+  <circle cx="25.5" cy="6.5" r="1.5" fill="#FCD34D"/>
+</svg>

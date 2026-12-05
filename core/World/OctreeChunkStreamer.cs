@@ -1,0 +1,2865 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using LunarRay.Assets;
+using LunarRay.Core;
+using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Streaming;
+using LunarRay;
+using Raylib_cs;
+
+namespace LunarRay.Core.World;
+
+/// <summary>
+/// Asynchronous octree chunk streamer, multi-pass renderer (Opaque / Cutout+Foliage / Translucent Fluids),
+/// layered texture compositor host, fluid simulator, and live Sauerbraten editor runtime.
+/// </summary>
+public sealed class OctreeChunkStreamer : Node
+{
+    private const float ChunkWorldSizeMultiplier = 1f;
+
+    // Standalone single-octree rendering (Phase 1-3 / RequestGenerateBiomeTerrainAsync path)
+    private Node? _meshRootNode;
+    private OctreeMesher.MeshResult? _lastMesh;
+    private bool _meshDirty = true;
+    private readonly Dictionary<string, List<Node3D>> _materialMeshNodes = new(StringComparer.Ordinal);
+
+    // Multi-chunk streaming runtime
+    private readonly ConcurrentDictionary<OctreeChunkCoord, EditableOctreeWorld> _chunkWorlds = new();
+    private readonly Dictionary<OctreeChunkCoord, ChunkRenderBucket> _chunkRenderBuckets = new();
+    private readonly ConcurrentQueue<OctreeChunkCoord> _pendingGpuUnloads = new();
+    private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
+    private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
+
+    private IReadOnlyDictionary<string, BiomeAssetDefinition>? _streamBiomeCatalog;
+    private TemplateCatalog? _streamTemplateCatalog;
+    private StampCatalog? _streamStampCatalog;
+    private int _streamWorldSeed = 1337;
+    private int _streamChunkDepth = 4;
+    private bool _multiChunkStreamingEnabled;
+
+    // Shared GPU resources owned strictly by the streamer
+    private readonly TerrainLightingShader _terrainShader = new();
+    private readonly FoliageShader _foliageShader = new();
+    private readonly LayeredTextureCompositor _textureCompositor = new();
+    private readonly TerrainTextureAtlas _terrainAtlas = new();
+    private readonly FluidSimulation _fluidSim = new();
+
+    private Material _atlasMaterial;
+    private bool _atlasMaterialInitialized;
+
+    // Cached streaming state to avoid redundant per-frame Voronoi/WFC column scans
+    private readonly Dictionary<(int ChunkX, int ChunkZ), int> _columnSurfaceChunkYCache = new();
+    private OctreeChunkCoord _lastStreamFocusCoord = new(int.MinValue, int.MinValue, int.MinValue);
+    private int _lastStreamLoadRadius = -1;
+    private bool _streamHasPendingWork = true;
+    private float _streamRescanCooldown;
+
+    private readonly Dictionary<string, Material> _materialCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Material> _foliageMaterialCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Texture2D> _legacyTextureCache = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _texturedMaterials = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Color> _materialVertexColorOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MaterialAssetManifest?> _materialManifestCache = new(StringComparer.OrdinalIgnoreCase);
+
+    // Chunk streaming queues & state machine
+    private readonly OctreeChunkStreamingState _streamingState = new();
+    private readonly ConcurrentQueue<OctreeStreamRequest> _pendingLoads = new();
+    private readonly ConcurrentQueue<OctreeStreamRequest> _pendingUnloads = new();
+    private readonly ConcurrentQueue<ChunkMeshPayload> _meshPayloads = new();
+    private readonly ConcurrentQueue<PendingGenerationResult> _pendingGenerationResults = new();
+
+    // Live edit undo/redo stacks across streamed chunks
+    private readonly Stack<ChunkEditHistoryEntry> _undoStack = new();
+    private readonly Stack<ChunkEditHistoryEntry> _redoStack = new();
+    private const int MaxUndoHistory = 256;
+
+    private readonly Logger _logger = new("OctreeChunkStreamer");
+    private int _generationJobQueued;
+    private bool _debugColorByLeafDepth;
+    private float _elapsedTime;
+
+    public EditableOctreeWorld EditableWorld { get; } = new(OctreeCellState.Empty);
+    public WorldContentRegistry? ContentRegistry { get; set; }
+    public FluidSimulation FluidSim => _fluidSim;
+
+    public int ChunkResolution { get; set; } = 16;
+    public float CellSize { get; set; } = 1f;
+    public int LoadRadius { get; set; } = 10;
+    public int MinStreamChunkY { get; set; } = 0;
+    public int MaxStreamChunkY { get; set; } = 3;
+    public bool ClampVerticalStreaming { get; set; } = true;
+    public Vector3 FocusPosition { get; set; } = Vector3.Zero;
+    public int MaxChunkLoadsPerTick { get; set; } = 12;
+    public int MaxChunkUnloadsPerTick { get; set; } = 8;
+    public int MaxGpuUploadsPerTick { get; set; } = 8;
+    public int MaxGpuUnloadsPerTick { get; set; } = 12;
+    public int MaxBackgroundLoadSchedulesPerTick { get; set; } = 16;
+    public int MaxBackgroundUnloadSchedulesPerTick { get; set; } = 16;
+    public int UnloadHysteresisChunks { get; set; } = 2;
+    public int MaxDirtyRemeshesPerFrame { get; set; } = 4;
+
+    // Rendering & optimization settings (driven by engine.toml [graphics] & [performance])
+    public bool SmoothTerrainNormals { get; set; } = true;
+    public TextureFilter TextureFilterMode { get; set; } = TextureFilter.Anisotropic4X;
+    public bool GenerateMipmaps { get; set; } = true;
+    public bool EnableLightingShader { get; set; } = true;
+    public bool FogEnabled { get; set; } = true;
+    public float FogStartRatio { get; set; } = 0.68f;
+    public float FogEndRatio { get; set; } = 0.98f;
+    public bool EnableFrustumCulling { get; set; } = true;
+    public bool ShowWater { get; set; } = true;
+    public bool FoliageEnabled { get; set; } = true;
+    public int FoliageDistanceChunks { get; set; } = 5;
+    public float FoliageDensity { get; set; } = 1.0f;
+    public bool EnableFluidSimulation { get; set; } = true;
+
+    public float ChunkWorldSize => ChunkResolution * CellSize * ChunkWorldSizeMultiplier;
+    public bool IsMultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
+    public bool IsTerrainShaderActive => EnableLightingShader && _terrainShader.IsReady;
+    public bool HasVoxelWaterEnabled => ShowWater && ContentRegistry is not null && ContentRegistry.TryGetBlock("water", out _);
+
+    public int ActiveChunkCount => _chunkRenderBuckets.Count;
+    public int VisibleChunkCount { get; private set; }
+    public int VisibleTriangleCount { get; private set; }
+    public int VisibleDrawCallCount { get; private set; }
+    public int AtlasTileCount => _terrainAtlas.TileCount;
+    public int LoadedChunkWorldCount => _chunkWorlds.Count;
+    public int PendingLoadCount => _pendingLoads.Count;
+    public int PendingUploadCount => _meshPayloads.Count;
+    public int UndoCount => _undoStack.Count;
+    public int RedoCount => _redoStack.Count;
+
+    public int LoadedVertexCount
+    {
+        get
+        {
+            int total = 0;
+            foreach (var b in _chunkRenderBuckets.Values)
+                total += b.VertexCount;
+            if (total == 0 && _lastMesh is not null)
+                total = _lastMesh.TotalVertexCount;
+            return total;
+        }
+    }
+
+    public int LoadedTriangleCount
+    {
+        get
+        {
+            int total = 0;
+            foreach (var b in _chunkRenderBuckets.Values)
+                total += b.TriangleCount;
+            if (total == 0 && _lastMesh is not null)
+                total = _lastMesh.TotalTriangleCount;
+            return total;
+        }
+    }
+
+    public bool DebugColorByLeafDepth
+    {
+        get => _debugColorByLeafDepth;
+        set
+        {
+            if (_debugColorByLeafDepth == value)
+                return;
+            _debugColorByLeafDepth = value;
+            MarkMeshDirty();
+            MarkAllLoadedChunksDirty();
+        }
+    }
+
+    public IBiomeProvider BiomeProvider { get; set; } = NoOpBiomeProvider.Instance;
+    public string CurrentBiome { get; private set; } = "Plains";
+    public string LastGenerationHash { get; private set; } = string.Empty;
+    public int LastGenerationAppliedCommandCount { get; private set; }
+
+    public void ApplyEngineSettings(EngineSettings settings)
+    {
+        if (settings is null) return;
+        LoadRadius = settings.RenderDistance;
+        SmoothTerrainNormals = settings.SmoothTerrainNormals;
+        TextureFilterMode = settings.TextureFilter;
+        GenerateMipmaps = settings.GenerateMipmaps;
+        EnableLightingShader = settings.EnableLightingShader;
+        FogEnabled = settings.FogEnabled;
+        FogStartRatio = settings.FogStartRatio;
+        FogEndRatio = settings.FogEndRatio;
+        EnableFrustumCulling = settings.FrustumCulling;
+        ShowWater = settings.ShowWater;
+        FoliageEnabled = settings.FoliageEnabled;
+        FoliageDistanceChunks = settings.FoliageDistance;
+        FoliageDensity = settings.FoliageDensity;
+        EnableFluidSimulation = settings.FluidSimulation;
+        MaxChunkLoadsPerTick = settings.ChunkLoadsPerTick;
+        MaxChunkUnloadsPerTick = settings.ChunkUnloadsPerTick;
+        MaxGpuUploadsPerTick = settings.ChunkGpuUploadsPerTick;
+        MaxGpuUnloadsPerTick = settings.ChunkGpuUnloadsPerTick;
+        MaxBackgroundLoadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
+        MaxBackgroundUnloadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
+        UnloadHysteresisChunks = settings.UnloadHysteresisChunks;
+        MaxDirtyRemeshesPerFrame = settings.MaxDirtyRemeshesPerFrame;
+    }
+
+    public void ConfigureStreamingWorld(
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        TemplateCatalog templateCatalog,
+        int worldSeed,
+        int chunkDepth = 4,
+        StampCatalog? stampCatalog = null)
+    {
+        if (biomeCatalog is null || biomeCatalog.Count == 0)
+            return;
+
+        _streamBiomeCatalog = CloneBiomeCatalog(biomeCatalog);
+        _streamTemplateCatalog = templateCatalog ?? new TemplateCatalog();
+        _streamStampCatalog = stampCatalog ?? StampCatalog.Empty;
+        _streamWorldSeed = worldSeed;
+        _streamChunkDepth = Math.Clamp(chunkDepth, 2, 6);
+        ChunkResolution = 1 << _streamChunkDepth;
+        _columnSurfaceChunkYCache.Clear();
+        _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
+        _streamHasPendingWork = true;
+        _multiChunkStreamingEnabled = true;
+        _meshDirty = false;
+    }
+
+    public float SampleTerrainHeightAt(float worldX, float worldZ)
+    {
+        if (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
+        {
+            return BiomeMacroWorld.SampleTerrain(
+                worldX,
+                worldZ,
+                _streamWorldSeed,
+                BiomeProvider,
+                _streamBiomeCatalog,
+                _streamTemplateCatalog,
+                _streamStampCatalog).Height;
+        }
+
+        return OctreeBiomeTerrainGenerator.SeaLevel + 2f;
+    }
+
+    public void UpdateLighting(Vector3 cameraPosition, Vector3 sunDirection, Color fogColor)
+    {
+        if (!Raylib.IsWindowReady())
+            return;
+
+        float viewDist = MathF.Max(ChunkWorldSize * Math.Max(2, LoadRadius), 48f);
+        float fogStart = FogEnabled ? viewDist * FogStartRatio : 100000f;
+        float fogEnd = FogEnabled ? viewDist * FogEndRatio : 200000f;
+
+        if (EnableLightingShader)
+        {
+            if (!_terrainShader.IsReady)
+                _terrainShader.TryInitialize();
+            _terrainShader.UpdateUniforms(cameraPosition, sunDirection, fogColor, fogStart, fogEnd);
+        }
+
+        if (FoliageEnabled)
+        {
+            if (!_foliageShader.IsReady)
+                _foliageShader.TryInitialize();
+            float foliageMaxDist = MathF.Max(ChunkWorldSize * Math.Max(1, FoliageDistanceChunks), 24f);
+            _foliageShader.UpdateUniforms(
+                cameraPosition,
+                sunDirection,
+                fogColor,
+                fogStart,
+                fogEnd,
+                _elapsedTime,
+                fadeStart: foliageMaxDist * 0.65f,
+                fadeEnd: foliageMaxDist * 0.98f);
+        }
+    }
+
+    public void UpdateFrustumVisibility(Camera3D camera, float aspect)
+    {
+        int visibleChunks = 0;
+        int visibleTris = 0;
+
+        float farClip = MathF.Max(ChunkWorldSize * (LoadRadius + 4), 256f);
+        ViewFrustum frustum = EnableFrustumCulling
+            ? ViewFrustum.FromCamera(camera, aspect, nearDist: 0.1f, farDist: farClip)
+            : default;
+
+        float size = ChunkWorldSize;
+        var pad = new Vector3(1.25f);
+        float foliageMaxDistSq = MathF.Pow(ChunkWorldSize * (Math.Max(1, FoliageDistanceChunks) + 0.75f), 2f);
+
+        foreach (var kv in _chunkRenderBuckets)
+        {
+            var bucket = kv.Value;
+            var origin = kv.Key.ToWorldOrigin(size);
+            var min = origin - pad;
+            var max = origin + new Vector3(size) + pad;
+
+            bool vis = !EnableFrustumCulling || frustum.IntersectsAabb(min, max);
+            bucket.IsVisibleThisFrame = vis;
+            if (vis)
+            {
+                var center = origin + new Vector3(size * 0.5f);
+                float dx = center.X - camera.Position.X;
+                float dz = center.Z - camera.Position.Z;
+                bucket.FoliageVisibleThisFrame = FoliageEnabled && ((dx * dx) + (dz * dz) <= foliageMaxDistSq);
+                visibleChunks++;
+                visibleTris += bucket.TriangleCount + (bucket.FoliageVisibleThisFrame ? bucket.FoliageTriangleCount : 0);
+            }
+            else
+            {
+                bucket.FoliageVisibleThisFrame = false;
+            }
+        }
+
+        VisibleChunkCount = visibleChunks;
+        VisibleTriangleCount = visibleTris;
+    }
+
+    public override void Update(float dt)
+    {
+        _elapsedTime += dt;
+        PumpGenerationApply();
+        CurrentBiome = BiomeProvider.GetBiomeAt(FocusPosition.X, FocusPosition.Z);
+
+        if (!_multiChunkStreamingEnabled)
+        {
+            RemeshAndAttach(CellSize);
+        }
+
+        if (EnableFluidSimulation && ContentRegistry is not null)
+        {
+            _fluidSim.Tick(dt, this, ContentRegistry);
+        }
+
+        PumpDirtyChunkRemeshes();
+        EnqueueStreamingRequests(dt);
+        PumpGpuUploads();
+        PumpGpuUnloads();
+        base.Update(dt);
+    }
+
+    protected override void OnDrawInternal(float dt)
+    {
+        int drawCalls = 0;
+
+        if (_multiChunkStreamingEnabled && _chunkRenderBuckets.Count > 0)
+        {
+            bool useAtlas = EnsureAtlasMaterialReady();
+
+            // Pass 1: Opaque terrain & layered blocks (1 batched atlas draw call per chunk!)
+            foreach (var bucket in _chunkRenderBuckets.Values)
+            {
+                if (!bucket.IsVisibleThisFrame) continue;
+                if (useAtlas)
+                    drawCalls += bucket.DrawAtlasOpaque(_atlasMaterial);
+                drawCalls += bucket.DrawOpaque();
+            }
+
+            // Pass 2: Cutout blocks (leaves/glass) & Wind-swaying billboard foliage (double-sided alpha-cutout)
+            Rlgl.DisableBackfaceCulling();
+            foreach (var bucket in _chunkRenderBuckets.Values)
+            {
+                if (!bucket.IsVisibleThisFrame) continue;
+                if (useAtlas)
+                    drawCalls += bucket.DrawAtlasCutout(_atlasMaterial);
+                drawCalls += bucket.DrawCutout();
+                if (bucket.FoliageVisibleThisFrame)
+                    drawCalls += bucket.DrawFoliage();
+            }
+            Rlgl.EnableBackfaceCulling();
+
+            // Pass 3: Translucent voxel fluids (water/lava) blended cleanly over opaque seabed & foliage
+            if (ShowWater)
+            {
+                Rlgl.DisableBackfaceCulling();
+                Rlgl.DisableDepthMask();
+                foreach (var bucket in _chunkRenderBuckets.Values)
+                {
+                    if (!bucket.IsVisibleThisFrame) continue;
+                    if (useAtlas)
+                        drawCalls += bucket.DrawAtlasTranslucent(_atlasMaterial);
+                    drawCalls += bucket.DrawTranslucent();
+                }
+                Rlgl.EnableDepthMask();
+                Rlgl.EnableBackfaceCulling();
+            }
+        }
+
+        VisibleDrawCallCount = drawCalls;
+        base.OnDrawInternal(dt);
+    }
+
+    private unsafe bool EnsureAtlasMaterialReady()
+    {
+        if (!Raylib.IsWindowReady() || _terrainAtlas.TileCount == 0 || !EnableLightingShader || !_terrainShader.IsReady)
+            return false;
+
+        _terrainAtlas.FlushToGpu(GenerateMipmaps, TextureFilterMode);
+        if (!_terrainAtlas.IsReady)
+            return false;
+
+        if (!_atlasMaterialInitialized)
+        {
+            _atlasMaterial = Raylib.LoadMaterialDefault();
+            _atlasMaterialInitialized = true;
+        }
+
+        _atlasMaterial.Shader = _terrainShader.Shader;
+        if (_atlasMaterial.Maps != null)
+        {
+            _atlasMaterial.Maps[(int)MaterialMapIndex.Albedo].Texture = _terrainAtlas.Texture;
+            _atlasMaterial.Maps[(int)MaterialMapIndex.Albedo].Color = Color.White;
+        }
+
+        return true;
+    }
+
+    public void RemeshAndAttach(float cellSize = 1f)
+    {
+        if (!_meshDirty) return;
+        _meshDirty = false;
+
+        if (!Raylib.IsWindowReady())
+            return;
+
+        bool smoothNormals = SmoothTerrainNormals;
+        _lastMesh = OctreeMesher.GenerateMesh(
+            EditableWorld.Root,
+            origin: Vector3.Zero,
+            size: cellSize * ChunkResolution,
+            depth: 0,
+            smoothFacePredicate: face => smoothNormals && face == OctreeFace.Top,
+            contentRegistry: ContentRegistry);
+
+        if (_meshRootNode == null)
+        {
+            _meshRootNode = new Node { Name = "OctreeMeshRoot" };
+            AddChild(_meshRootNode);
+        }
+
+        if (_lastMesh is null)
+            return;
+
+        Func<Vector3, Color>? vertexColorResolver = null;
+        if (DebugColorByLeafDepth)
+        {
+            int maxLeafDepth = Math.Max(1, ComputeMaxLeafDepth(EditableWorld.Root, depth: 0));
+            float worldSize = cellSize * ChunkResolution;
+            vertexColorResolver = p => ResolveDepthDebugColor(EditableWorld.Root, Vector3.Zero, worldSize, p, maxLeafDepth);
+        }
+
+        UploadMeshResultToSingleMap(_lastMesh, _meshRootNode, _materialMeshNodes, "OctreeMesh", vertexColorResolver);
+    }
+
+    public void MarkMeshDirty() => _meshDirty = true;
+
+    public void MarkAllLoadedChunksDirty()
+    {
+        foreach (var coord in _chunkRenderBuckets.Keys)
+            _dirtyChunks.Add(coord);
+    }
+
+    public void MarkChunkDirty(OctreeChunkCoord coord)
+    {
+        if (_chunkWorlds.ContainsKey(coord))
+            _dirtyChunks.Add(coord);
+    }
+
+    public OctreeEditCommandResult ApplyEditCommand(IOctreeEditCommand command)
+    {
+        if (command is null) throw new ArgumentNullException(nameof(command));
+        var result = EditableWorld.Execute(command);
+        if (result.Success)
+            MarkMeshDirty();
+        return result;
+    }
+
+    public string ComputeEditorStateHash()
+        => EditableWorld.ComputeDeterministicStateHash();
+
+    // ==================== Voxel Inspection, Collider Queries & Generic Fluid Simulation Helpers ====================
+
+    public bool IsChunkLoadedAt(Vector3 worldPoint)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return true;
+
+        var coord = OctreeChunkCoord.FromWorldPosition(worldPoint, ChunkWorldSize);
+        return _chunkWorlds.ContainsKey(coord);
+    }
+
+    public bool TryGetLeafAtWorldPoint(Vector3 worldPoint, out EditableOctreeNode? leaf, out Vector3 leafMin, out float leafSize)
+    {
+        leaf = null;
+        leafMin = Vector3.Zero;
+        leafSize = 1f;
+
+        float chunkSize = ChunkWorldSize;
+        var coord = _multiChunkStreamingEnabled
+            ? OctreeChunkCoord.FromWorldPosition(worldPoint, chunkSize)
+            : new OctreeChunkCoord(0, 0, 0);
+
+        if (!TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var origin = coord.ToWorldOrigin(chunkSize);
+        leaf = FindLeafNodeWithBounds(world.Root, origin, chunkSize, worldPoint, out leafMin, out leafSize);
+        return leaf is not null;
+    }
+
+    public bool TryInspectVoxelAt(int wx, int wy, int wz, out bool isSolid, out string? blockId, out byte fluidLevel)
+        => TryInspectVoxelAt(wx, wy, wz, out isSolid, out blockId, out fluidLevel, out _);
+
+    public bool TryInspectVoxelAt(int wx, int wy, int wz, out bool isSolid, out string? blockId, out byte fluidLevel, out string? submergedFluidId)
+    {
+        isSolid = false;
+        blockId = null;
+        fluidLevel = 0;
+        submergedFluidId = null;
+
+        float chunkSize = ChunkWorldSize;
+        var point = new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f);
+        var coord = _multiChunkStreamingEnabled
+            ? OctreeChunkCoord.FromWorldPosition(point, chunkSize)
+            : new OctreeChunkCoord(0, 0, 0);
+
+        if (!TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var origin = coord.ToWorldOrigin(chunkSize);
+        var leaf = FindLeafNodeAtPoint(world.Root, origin, chunkSize, point);
+        if (leaf is null)
+            return false;
+
+        isSolid = leaf.LeafState == OctreeCellState.Solid;
+        blockId = leaf.BlockId;
+        fluidLevel = leaf.FluidLevel;
+        submergedFluidId = leaf.SubmergedFluidId;
+        return true;
+    }
+
+    public bool TrySetFluidVoxelAt(int wx, int wy, int wz, string fluidBlockId, byte fluidLevel)
+    {
+        float chunkSize = ChunkWorldSize;
+        var point = new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f);
+        var coord = _multiChunkStreamingEnabled
+            ? OctreeChunkCoord.FromWorldPosition(point, chunkSize)
+            : new OctreeChunkCoord(0, 0, 0);
+
+        if (!TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var origin = coord.ToWorldOrigin(chunkSize);
+        if (!OctreeRaycaster.TryResolvePathForPoint(origin, chunkSize, point, _streamChunkDepth, out var path))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(10);
+        EnsurePathSubdividedCommands(world, path, commands);
+        commands.Add(new SetLeafStateCommand(path, OctreeCellState.Solid));
+        commands.Add(new SetBlockLayersCommand(path, fluidBlockId, null, null, null, fluidLevel));
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            if (!world.Execute(commands[i]).Success)
+                return false;
+        }
+
+        _editedChunks.Add(coord);
+        MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
+        return true;
+    }
+
+    public bool TrySetSolidBlockAt(int wx, int wy, int wz, string blockId)
+    {
+        float chunkSize = ChunkWorldSize;
+        var point = new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f);
+        var coord = _multiChunkStreamingEnabled
+            ? OctreeChunkCoord.FromWorldPosition(point, chunkSize)
+            : new OctreeChunkCoord(0, 0, 0);
+
+        if (!TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var origin = coord.ToWorldOrigin(chunkSize);
+        if (!OctreeRaycaster.TryResolvePathForPoint(origin, chunkSize, point, _streamChunkDepth, out var path))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(10);
+        EnsurePathSubdividedCommands(world, path, commands);
+        commands.Add(new SetLeafStateCommand(path, OctreeCellState.Solid));
+        commands.Add(new SetBlockLayersCommand(path, blockId, null, null, null, fluidLevel: 0));
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            if (!world.Execute(commands[i]).Success)
+                return false;
+        }
+
+        _editedChunks.Add(coord);
+        MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
+        return true;
+    }
+
+    public bool TryClearVoxelAt(int wx, int wy, int wz)
+    {
+        float chunkSize = ChunkWorldSize;
+        var point = new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f);
+        var coord = _multiChunkStreamingEnabled
+            ? OctreeChunkCoord.FromWorldPosition(point, chunkSize)
+            : new OctreeChunkCoord(0, 0, 0);
+
+        if (!TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var origin = coord.ToWorldOrigin(chunkSize);
+        if (!OctreeRaycaster.TryResolvePathForPoint(origin, chunkSize, point, _streamChunkDepth, out var path))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(10);
+        EnsurePathSubdividedCommands(world, path, commands);
+        commands.Add(new SetLeafStateCommand(path, OctreeCellState.Empty));
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            if (!world.Execute(commands[i]).Success)
+                return false;
+        }
+
+        _editedChunks.Add(coord);
+        MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
+        return true;
+    }
+
+    // ==================== Interactive Raycasting & Sauerbraten Layered Editing ====================
+
+    public bool TryRaycast(
+        Vector3 rayOrigin,
+        Vector3 rayDirection,
+        float maxDistance,
+        out OctreeRaycastHit hit,
+        bool ignoreFluids = false,
+        bool ignoreFlowingFluids = true)
+    {
+        hit = default;
+        float bestDist = maxDistance;
+        bool found = false;
+
+        Func<EditableOctreeNode, bool>? filter = null;
+        if (ContentRegistry is not null && (ignoreFluids || ignoreFlowingFluids))
+        {
+            var reg = ContentRegistry;
+            filter = node =>
+            {
+                if (!reg.TryGetBlock(node.BlockId, out var def) || !def.IsFluid)
+                    return true;
+                if (ignoreFluids)
+                    return false;
+                return node.FluidLevel == 0; // Keep fluid sources selectable/carvable, pass through thin flowing water
+            };
+        }
+
+        if (_multiChunkStreamingEnabled)
+        {
+            float chunkSize = ChunkWorldSize;
+            foreach (var kv in _chunkWorlds)
+            {
+                var coord = kv.Key;
+                var world = kv.Value;
+                var origin = coord.ToWorldOrigin(chunkSize);
+
+                var center = origin + new Vector3(chunkSize * 0.5f);
+                float maxRadius = chunkSize * 0.87f;
+                if (Vector3.DistanceSquared(rayOrigin, center) > (bestDist + maxRadius) * (bestDist + maxRadius))
+                    continue;
+
+                if (OctreeRaycaster.TryRaycastOctree(world.Root, coord, origin, chunkSize, rayOrigin, rayDirection, bestDist, out var candidate, filter)
+                    && candidate.Distance < bestDist)
+                {
+                    bestDist = candidate.Distance;
+                    hit = candidate;
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        return OctreeRaycaster.TryRaycastOctree(
+            EditableWorld.Root,
+            new OctreeChunkCoord(0, 0, 0),
+            Vector3.Zero,
+            ChunkWorldSize,
+            rayOrigin,
+            rayDirection,
+            maxDistance,
+            out hit,
+            filter);
+    }
+
+    public bool TryInspectHitLeaf(OctreeRaycastHit hit, out string? blockId, out string? resourceId, out string? coverId, out string? effectId)
+    {
+        blockId = resourceId = coverId = effectId = null;
+        if (!TryGetChunkWorld(hit.ChunkCoord, out var world))
+            return false;
+
+        if (!world.TryGetNode(hit.Path, out var node, out _) || node is null || node.IsInternal)
+            return false;
+
+        blockId = node.BlockId;
+        resourceId = node.ResourceId;
+        coverId = node.CoverId;
+        effectId = node.EffectId;
+        return true;
+    }
+
+    public bool TryGetGridSelection(OctreeRaycastHit hit, int targetDepth, bool stepOutward, out GridEditSelection selection)
+    {
+        return OctreeRaycaster.TryComputeGridSelection(
+            hit,
+            ChunkWorldSize,
+            targetDepth,
+            stepOutward,
+            _multiChunkStreamingEnabled,
+            out selection);
+    }
+
+    public bool TryCarveAtGrid(OctreeRaycastHit hit, int targetDepth)
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        // Capture existing voxel layers for Lua before/after destroy hooks
+        var leafBefore = FindDeepestLeafAlongPath(world.Root, sel.Path);
+        string? prevBlock = leafBefore?.BlockId;
+        string? prevRes = leafBefore?.ResourceId;
+        string? prevCov = leafBefore?.CoverId;
+        string? prevFx = leafBefore?.EffectId;
+        var worldCenter = sel.CellMin + new Vector3(sel.CellSize * 0.5f);
+
+        if (ContentRegistry is not null && prevBlock is not null)
+        {
+            var preCtx = new ScriptEventContext("on_before_destroy", prevBlock, prevRes, prevCov, prevFx, worldCenter, sel.Face);
+            ContentRegistry.DispatchVoxelEvent("on_before_destroy", preCtx);
+            if (preCtx.Cancel)
+                return false;
+        }
+
+        var commands = new List<IOctreeEditCommand>(10);
+        EnsurePathSubdividedCommands(world, sel.Path, commands);
+        commands.Add(new SetLeafStateCommand(sel.Path, OctreeCellState.Empty));
+        bool ok = ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+        if (!ok)
+            return false;
+
+        if (ContentRegistry is not null && prevBlock is not null)
+        {
+            var postCtx = new ScriptEventContext("on_destroy", prevBlock, prevRes, prevCov, prevFx, worldCenter, sel.Face);
+            ContentRegistry.DispatchVoxelEvent("on_destroy", postCtx);
+        }
+
+        if (EnableFluidSimulation)
+            _fluidSim.ScheduleCellAndNeighbors(worldCenter);
+
+        return true;
+    }
+
+    public bool TryPlaceAtGrid(OctreeRaycastHit hit, int targetDepth, string materialId)
+        => TryPlaceBlockAtGrid(hit, targetDepth, blockId: materialId, resourceId: null, coverId: null, effectId: null);
+
+    public bool TryPlaceBlockAtGrid(
+        OctreeRaycastHit hit,
+        int targetDepth,
+        string blockId,
+        string? resourceId = null,
+        string? coverId = null,
+        string? effectId = null)
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: true, out var sel))
+            return false;
+
+        if (!TryGetOrCreateEditableChunk(sel.ChunkCoord, out var world))
+            return false;
+
+        string block = string.IsNullOrWhiteSpace(blockId) ? "stone" : blockId.Trim();
+        var worldCenter = sel.CellMin + new Vector3(sel.CellSize * 0.5f);
+
+        if (ContentRegistry is not null)
+        {
+            var preCtx = new ScriptEventContext("on_before_place", block, resourceId, coverId, effectId, worldCenter, sel.Face);
+            ContentRegistry.DispatchVoxelEvent("on_before_place", preCtx);
+            if (preCtx.Cancel)
+                return false;
+        }
+
+        var commands = new List<IOctreeEditCommand>(18);
+        EnsurePathSubdividedCommands(world, sel.Path, commands);
+        commands.Add(new SetLeafStateCommand(sel.Path, OctreeCellState.Solid));
+        commands.Add(new SetBlockLayersCommand(sel.Path, block, resourceId, coverId, effectId, fluidLevel: 0));
+
+        bool ok = ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+        if (!ok)
+            return false;
+
+        if (ContentRegistry is not null)
+        {
+            var postCtx = new ScriptEventContext("on_place", block, resourceId, coverId, effectId, worldCenter, sel.Face);
+            ContentRegistry.DispatchVoxelEvent("on_place", postCtx);
+        }
+
+        // Always wake adjacent fluids on placement (placing fluid spreads it; placing solid dams/drains downstream fluid!)
+        if (EnableFluidSimulation)
+            _fluidSim.ScheduleCellAndNeighbors(worldCenter);
+
+        return true;
+    }
+
+    public bool TryCycleCoverAtGrid(OctreeRaycastHit hit, int targetDepth)
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(14);
+        EnsureLeafAtTargetPath(world, sel.Path, "stone", commands, out var existing);
+
+        string?[] cycle = [null, "grass", "snow", "dry_grass"];
+        int idx = 0;
+        if (existing?.CoverId is not null)
+        {
+            for (int i = 1; i < cycle.Length; i++)
+            {
+                if (string.Equals(cycle[i], existing.CoverId, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        string? nextCover = cycle[(idx + 1) % cycle.Length];
+        commands.Add(new SetCoverCommand(sel.Path, nextCover));
+        return ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+    }
+
+    public bool TryCycleEffectAtGrid(OctreeRaycastHit hit, int targetDepth)
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(14);
+        EnsureLeafAtTargetPath(world, sel.Path, "stone", commands, out var existing);
+
+        string?[] cycle = [null, "wet", "crack"];
+        int idx = 0;
+        if (existing?.EffectId is not null)
+        {
+            for (int i = 1; i < cycle.Length; i++)
+            {
+                if (string.Equals(cycle[i], existing.EffectId, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        string? nextFx = cycle[(idx + 1) % cycle.Length];
+        commands.Add(new SetEffectCommand(sel.Path, nextFx));
+        return ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+    }
+
+    public bool TryPushPullFaceAtGrid(OctreeRaycastHit hit, int targetDepth, float delta, string fallbackMaterial = "stone")
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(16);
+        EnsureLeafAtTargetPath(world, sel.Path, fallbackMaterial, commands, out var existingLeaf);
+
+        float currentOffset = existingLeaf?.GetFaceOffset(sel.Face) ?? 0f;
+        float clampedTarget = Math.Clamp(currentOffset + delta, -0.875f, 0.875f);
+        float actualDelta = clampedTarget - currentOffset;
+        if (MathF.Abs(actualDelta) < 1e-4f)
+            return false;
+
+        commands.Add(new PushPullFaceCommand(sel.Path, sel.Face, actualDelta));
+        return ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+    }
+
+    public bool TryPushPullCornerAtGrid(
+        OctreeRaycastHit hit,
+        int targetDepth,
+        OctreeCorner corner,
+        Vector3 delta,
+        string fallbackMaterial = "stone")
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        var commands = new List<IOctreeEditCommand>(16);
+        EnsureLeafAtTargetPath(world, sel.Path, fallbackMaterial, commands, out var existingLeaf);
+
+        var current = existingLeaf?.GetCornerDisplacement(corner) ?? Vector3.Zero;
+        var clamped = new Vector3(
+            Math.Clamp(current.X + delta.X, -0.875f, 0.875f),
+            Math.Clamp(current.Y + delta.Y, -0.875f, 0.875f),
+            Math.Clamp(current.Z + delta.Z, -0.875f, 0.875f));
+        var actualDelta = clamped - current;
+        if (actualDelta.LengthSquared() < 1e-8f)
+            return false;
+
+        commands.Add(new CornerDisplacementCommand(sel.Path, corner, actualDelta));
+        return ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+    }
+
+    public bool TryPaintAtGrid(
+        OctreeRaycastHit hit,
+        int targetDepth,
+        string blockId,
+        bool singleFaceOnly,
+        string? resourceId = null,
+        string? coverId = null)
+    {
+        if (!TryGetGridSelection(hit, targetDepth, stepOutward: false, out var sel))
+            return false;
+
+        if (!TryGetChunkWorld(sel.ChunkCoord, out var world))
+            return false;
+
+        string mat = string.IsNullOrWhiteSpace(blockId) ? "stone" : blockId.Trim();
+        var commands = new List<IOctreeEditCommand>(16);
+        EnsureLeafAtTargetPath(world, sel.Path, mat, commands, out _);
+
+        if (singleFaceOnly)
+        {
+            commands.Add(new SetFaceMaterialCommand(sel.Path, sel.Face, mat));
+        }
+        else
+        {
+            commands.Add(new SetBlockLayersCommand(sel.Path, mat, resourceId, coverId, null, fluidLevel: 0));
+        }
+
+        return ExecuteChunkCommandBatch(sel.ChunkCoord, commands, sel.CellMin, sel.CellSize);
+    }
+
+    public bool TryCarveAtHit(OctreeRaycastHit hit)
+        => ExecuteChunkCommand(hit.ChunkCoord, new SetLeafStateCommand(hit.Path, OctreeCellState.Empty), hit.LeafMin, hit.LeafSize);
+
+    public bool TryPlaceAtHit(OctreeRaycastHit hit, string materialId)
+        => TryPlaceBlockAtGrid(hit, hit.Path.Depth, materialId);
+
+    public bool TrySubdivideAtHit(OctreeRaycastHit hit)
+        => hit.Path.Depth < 6 && ExecuteChunkCommand(hit.ChunkCoord, new SubdivideNodeCommand(hit.Path), hit.LeafMin, hit.LeafSize);
+
+    public bool TryPushPullAtHit(OctreeRaycastHit hit, float delta)
+        => ExecuteChunkCommand(hit.ChunkCoord, new PushPullFaceCommand(hit.Path, hit.Face, delta), hit.LeafMin, hit.LeafSize);
+
+    public bool TryPaintAtHit(OctreeRaycastHit hit, string materialId)
+        => TryPaintAtGrid(hit, hit.Path.Depth, materialId, singleFaceOnly: false);
+
+    public bool UndoEdit()
+    {
+        if (_undoStack.Count == 0)
+            return false;
+
+        var entry = _undoStack.Pop();
+        if (!TryGetChunkWorld(entry.Coord, out var world))
+            return false;
+
+        var redoInverses = new List<IOctreeEditCommand>(entry.Inverses.Count);
+        for (int i = entry.Inverses.Count - 1; i >= 0; i--)
+        {
+            var res = world.Execute(entry.Inverses[i]);
+            if (res.Success && res.Inverse is not null)
+                redoInverses.Add(res.Inverse);
+        }
+
+        _redoStack.Push(new ChunkEditHistoryEntry(entry.Coord, entry.ForwardCommands, redoInverses, entry.EditMin, entry.EditSize));
+        MarkEditedRegionDirty(entry.Coord, entry.EditMin, entry.EditSize);
+        if (EnableFluidSimulation)
+            _fluidSim.ScheduleCellAndNeighbors(entry.EditMin + new Vector3(entry.EditSize * 0.5f));
+        return true;
+    }
+
+    public bool RedoEdit()
+    {
+        if (_redoStack.Count == 0)
+            return false;
+
+        var entry = _redoStack.Pop();
+        if (!TryGetChunkWorld(entry.Coord, out var world))
+            return false;
+
+        var inverses = new List<IOctreeEditCommand>(entry.ForwardCommands.Count);
+        for (int i = 0; i < entry.ForwardCommands.Count; i++)
+        {
+            var res = world.Execute(entry.ForwardCommands[i]);
+            if (res.Success && res.Inverse is not null)
+                inverses.Add(res.Inverse);
+        }
+
+        _undoStack.Push(new ChunkEditHistoryEntry(entry.Coord, entry.ForwardCommands, inverses, entry.EditMin, entry.EditSize));
+        MarkEditedRegionDirty(entry.Coord, entry.EditMin, entry.EditSize);
+        if (EnableFluidSimulation)
+            _fluidSim.ScheduleCellAndNeighbors(entry.EditMin + new Vector3(entry.EditSize * 0.5f));
+        return true;
+    }
+
+    private void EnsureLeafAtTargetPath(
+        EditableOctreeWorld world,
+        OctreeNodePath targetPath,
+        string fallbackBlock,
+        List<IOctreeEditCommand> commands,
+        out EditableOctreeNode? existingLeaf)
+    {
+        existingLeaf = null;
+        EnsurePathSubdividedCommands(world, targetPath, commands);
+
+        if (commands.Count == 0 && world.TryGetNode(targetPath, out var existing, out _) && existing is not null)
+        {
+            if (existing.IsInternal)
+            {
+                string mat = FindFirstLeafBlock(existing) ?? fallbackBlock;
+                commands.Add(new SetLeafStateCommand(targetPath, OctreeCellState.Solid));
+                commands.Add(new SetBlockLayersCommand(targetPath, mat));
+            }
+            else if (existing.LeafState == OctreeCellState.Solid)
+            {
+                existingLeaf = existing;
+            }
+            else
+            {
+                commands.Add(new SetLeafStateCommand(targetPath, OctreeCellState.Solid));
+                commands.Add(new SetBlockLayersCommand(targetPath, fallbackBlock));
+            }
+        }
+        else
+        {
+            var parent = FindDeepestLeafAlongPath(world.Root, targetPath);
+            if (parent is not null && parent.LeafState == OctreeCellState.Solid)
+            {
+                existingLeaf = parent;
+            }
+            else
+            {
+                commands.Add(new SetLeafStateCommand(targetPath, OctreeCellState.Solid));
+                commands.Add(new SetBlockLayersCommand(targetPath, fallbackBlock));
+            }
+        }
+    }
+
+    private static EditableOctreeNode? FindDeepestLeafAlongPath(EditableOctreeNode root, OctreeNodePath path)
+    {
+        var cur = root;
+        var seg = path.Segments;
+        for (int i = 0; i < seg.Length; i++)
+        {
+            if (!cur.IsInternal)
+                return cur;
+            cur = cur.GetChildOrThrow(seg[i]);
+        }
+        return cur.IsInternal ? null : cur;
+    }
+
+    private static string? FindFirstLeafBlock(EditableOctreeNode node)
+    {
+        if (!node.IsInternal)
+        {
+            if (node.LeafState != OctreeCellState.Solid)
+                return null;
+            if (!string.IsNullOrWhiteSpace(node.BlockId))
+                return node.BlockId;
+            for (int f = 0; f < 6; f++)
+            {
+                var m = node.GetFaceMaterial((OctreeFace)f);
+                if (!string.IsNullOrWhiteSpace(m))
+                    return m;
+            }
+            return null;
+        }
+
+        for (byte i = 0; i < 8; i++)
+        {
+            var found = FindFirstLeafBlock(node.GetChildOrThrow(i));
+            if (found is not null)
+                return found;
+        }
+        return null;
+    }
+
+    private bool ExecuteChunkCommand(OctreeChunkCoord coord, IOctreeEditCommand command, Vector3 editMin, float editSize)
+        => ExecuteChunkCommandBatch(coord, [command], editMin, editSize);
+
+    private bool ExecuteChunkCommandBatch(
+        OctreeChunkCoord coord,
+        List<IOctreeEditCommand> commands,
+        Vector3 editMin,
+        float editSize)
+    {
+        if (commands.Count == 0 || !TryGetChunkWorld(coord, out var world))
+            return false;
+
+        var inverses = new List<IOctreeEditCommand>(commands.Count);
+        var applied = new List<IOctreeEditCommand>(commands.Count);
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            var res = world.Execute(commands[i]);
+            if (!res.Success)
+            {
+                for (int r = inverses.Count - 1; r >= 0; r--)
+                    world.Execute(inverses[r]);
+                return false;
+            }
+
+            applied.Add(commands[i]);
+            if (res.Inverse is not null)
+                inverses.Add(res.Inverse);
+        }
+
+        if (_undoStack.Count >= MaxUndoHistory)
+        {
+            var keep = _undoStack.Take(MaxUndoHistory - 1).Reverse().ToArray();
+            _undoStack.Clear();
+            for (int i = 0; i < keep.Length; i++)
+                _undoStack.Push(keep[i]);
+        }
+
+        _undoStack.Push(new ChunkEditHistoryEntry(coord, applied, inverses, editMin, editSize));
+        _redoStack.Clear();
+        _editedChunks.Add(coord);
+        MarkEditedRegionDirty(coord, editMin, editSize);
+        return true;
+    }
+
+    private static void EnsurePathSubdividedCommands(
+        EditableOctreeWorld world,
+        OctreeNodePath targetPath,
+        List<IOctreeEditCommand> commands)
+    {
+        var seg = targetPath.Segments;
+        var cur = world.Root;
+        var prefix = new List<byte>(seg.Length);
+        bool alreadySubdividing = false;
+
+        for (int i = 0; i < seg.Length; i++)
+        {
+            if (alreadySubdividing || !cur.IsInternal)
+            {
+                commands.Add(new SubdivideNodeCommand(new OctreeNodePath(prefix)));
+                alreadySubdividing = true;
+            }
+            else
+            {
+                cur = cur.GetChildOrThrow(seg[i]);
+            }
+
+            prefix.Add(seg[i]);
+        }
+    }
+
+    private bool TryGetChunkWorld(OctreeChunkCoord coord, out EditableOctreeWorld world)
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            world = EditableWorld;
+            return true;
+        }
+
+        return _chunkWorlds.TryGetValue(coord, out world!);
+    }
+
+    private bool TryGetOrCreateEditableChunk(OctreeChunkCoord coord, out EditableOctreeWorld world)
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            world = EditableWorld;
+            return true;
+        }
+
+        world = _chunkWorlds.GetOrAdd(coord, _ => new EditableOctreeWorld(OctreeCellState.Empty));
+        return true;
+    }
+
+    private void MarkEditedRegionDirty(OctreeChunkCoord coord, Vector3 editMin, float editSize)
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            MarkMeshDirty();
+            return;
+        }
+
+        _dirtyChunks.Add(coord);
+
+        float chunkSize = ChunkWorldSize;
+        var origin = coord.ToWorldOrigin(chunkSize);
+        const float eps = 0.05f;
+
+        if (editMin.X <= origin.X + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X - 1, coord.Y, coord.Z));
+        if (editMin.X + editSize >= origin.X + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X + 1, coord.Y, coord.Z));
+        if (editMin.Y <= origin.Y + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y - 1, coord.Z));
+        if (editMin.Y + editSize >= origin.Y + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y + 1, coord.Z));
+        if (editMin.Z <= origin.Z + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z - 1));
+        if (editMin.Z + editSize >= origin.Z + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z + 1));
+    }
+
+    // ==================== Standalone Generation API (Phase 2 compatibility) ====================
+
+    public OctreeBiomeGenerationResult GenerateBiomeTerrain(
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        OctreeBiomeGenerationSettings settings)
+    {
+        var result = OctreeBiomeTerrainGenerator.GenerateIntoWorld(
+            EditableWorld,
+            BiomeProvider,
+            biomeCatalog,
+            settings);
+
+        LastGenerationHash = result.StateHash;
+        LastGenerationAppliedCommandCount = result.AppliedCommandCount;
+        MarkMeshDirty();
+        return result;
+    }
+
+    public bool RequestGenerateBiomeTerrainAsync(
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        OctreeBiomeGenerationSettings settings)
+    {
+        if (biomeCatalog is null || biomeCatalog.Count == 0)
+            return false;
+
+        if (Interlocked.CompareExchange(ref _generationJobQueued, 1, 0) != 0)
+            return false;
+
+        var catalogCopy = CloneBiomeCatalog(biomeCatalog);
+        var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
+        var settingsCopy = new OctreeBiomeGenerationSettings
+        {
+            Seed = settings.Seed,
+            TargetDepth = settings.TargetDepth,
+            OriginX = settings.OriginX,
+            OriginY = settings.OriginY,
+            OriginZ = settings.OriginZ,
+        };
+
+        var provider = BiomeProvider;
+        TaskManager.EnqueueBackground(() =>
+        {
+            try
+            {
+                var tempWorld = new EditableOctreeWorld(OctreeCellState.Empty);
+                var result = OctreeBiomeTerrainGenerator.GenerateIntoWorld(
+                    tempWorld,
+                    provider,
+                    catalogCopy,
+                    settingsCopy,
+                    includeCommands: false,
+                    preloadedTemplates: templates);
+                _pendingGenerationResults.Enqueue(new PendingGenerationResult(
+                    tempWorld.Root.CloneDeep(),
+                    result.StateHash,
+                    result.AppliedCommandCount));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Async biome generation failed: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _generationJobQueued, 0);
+            }
+        });
+
+        return true;
+    }
+
+    public IReadOnlyList<OctreeChunkStreamingState.ChunkRecord> GetStreamingSnapshot()
+        => _streamingState.EnumerateChunks().ToList();
+
+    // ==================== Async Multi-Chunk Streaming Pipeline ====================
+
+    private void EnqueueStreamingRequests(float dt)
+    {
+        float chunkSize = ChunkWorldSize;
+        var focusCoord = OctreeChunkCoord.FromWorldPosition(FocusPosition, chunkSize);
+
+        bool focusMoved = focusCoord != _lastStreamFocusCoord;
+        bool radiusChanged = LoadRadius != _lastStreamLoadRadius;
+        _streamRescanCooldown = MathF.Max(0f, _streamRescanCooldown - dt);
+
+        // Skip redundant O(R^2) ring scans & terrain queries when the camera hasn't changed chunks
+        // and all desired chunks inside the ring are already loaded!
+        if (!focusMoved && !radiusChanged)
+        {
+            if (!_streamHasPendingWork)
+                return;
+
+            if (_streamRescanCooldown > 0f)
+            {
+                ScheduleBackgroundLoads();
+                ScheduleBackgroundUnloads();
+                return;
+            }
+        }
+
+        _lastStreamFocusCoord = focusCoord;
+        _lastStreamLoadRadius = LoadRadius;
+        _streamRescanCooldown = 0.08f;
+
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - LoadRadius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + LoadRadius;
+        bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
+
+        int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
+        int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
+        int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
+
+        var desired = new HashSet<OctreeChunkCoord>();
+        var candidates = new List<(OctreeChunkCoord Coord, int DistSq)>();
+
+        for (int x = -LoadRadius; x <= LoadRadius; x++)
+        {
+            for (int z = -LoadRadius; z <= LoadRadius; z++)
+            {
+                if (_multiChunkStreamingEnabled && (x * x) + (z * z) > (LoadRadius * LoadRadius) + 1)
+                    continue;
+
+                int colMinY = minY;
+                int colMaxY = maxY;
+                if (smartVerticalBand)
+                {
+                    int colChunkX = focusCoord.X + x;
+                    int colChunkZ = focusCoord.Z + z;
+                    int surfaceChunkY = GetCachedColumnSurfaceChunkY(colChunkX, colChunkZ, chunkSize, minY, maxY);
+                    int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
+                    int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
+
+                    // Near the player (within 3 chunks horizontally), include both surface & player vertical band (for digging/flying).
+                    // Further out, stream only the visible terrain/water surface band so tall 256-512 worlds stream blazing fast!
+                    bool nearPlayer = (x * x) + (z * z) <= 9;
+                    colMinY = Math.Clamp(nearPlayer ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
+                    colMaxY = Math.Clamp(nearPlayer ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
+                }
+
+                for (int y = colMinY; y <= colMaxY; y++)
+                {
+                    var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
+                    desired.Add(coord);
+
+                    int dy = y - Math.Clamp(focusCoord.Y, colMinY, colMaxY);
+                    int distSq = (x * x) + (z * z) + (dy * dy * 2);
+                    candidates.Add((coord, distSq));
+                }
+            }
+        }
+
+        candidates.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
+
+        int loadsQueued = 0;
+        bool remainingUnloaded = false;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var coord = candidates[i].Coord;
+            var record = _streamingState.GetOrCreate(coord);
+            if (record.State == ChunkLifecycleState.Unloaded || record.State == ChunkLifecycleState.Failed)
+            {
+                if (loadsQueued < MaxChunkLoadsPerTick)
+                {
+                    if (record.TryTransition(ChunkLifecycleState.QueuedForLoad, "focus in range", out var transition))
+                    {
+                        _pendingLoads.Enqueue(new OctreeStreamRequest(coord, candidates[i].DistSq, transition.Reason));
+                        loadsQueued++;
+                    }
+                }
+                else
+                {
+                    remainingUnloaded = true;
+                    break;
+                }
+            }
+        }
+
+        int unloadRadius = LoadRadius + Math.Max(0, UnloadHysteresisChunks);
+        int unloadsQueued = 0;
+        bool remainingOutOfRange = false;
+        foreach (var record in _streamingState.EnumerateChunks())
+        {
+            if (desired.Contains(record.Coord))
+                continue;
+
+            if (_multiChunkStreamingEnabled)
+            {
+                int dx = record.Coord.X - focusCoord.X;
+                int dz = record.Coord.Z - focusCoord.Z;
+                if ((dx * dx) + (dz * dz) <= (unloadRadius * unloadRadius) + 1
+                    && record.Coord.Y >= minY && record.Coord.Y <= maxY)
+                {
+                    continue;
+                }
+            }
+
+            if (record.State == ChunkLifecycleState.Active || record.State == ChunkLifecycleState.PendingGpuUpload)
+            {
+                if (unloadsQueued < MaxChunkUnloadsPerTick)
+                {
+                    if (record.TryTransition(ChunkLifecycleState.QueuedForUnload, "focus out of range", out var transition))
+                    {
+                        _pendingUnloads.Enqueue(new OctreeStreamRequest(record.Coord, 0, transition.Reason));
+                        unloadsQueued++;
+                    }
+                }
+                else
+                {
+                    remainingOutOfRange = true;
+                    break;
+                }
+            }
+        }
+
+        ScheduleBackgroundLoads();
+        ScheduleBackgroundUnloads();
+
+        _streamHasPendingWork = remainingUnloaded
+            || remainingOutOfRange
+            || !_pendingLoads.IsEmpty
+            || !_pendingUnloads.IsEmpty;
+    }
+
+    private int GetCachedColumnSurfaceChunkY(int chunkX, int chunkZ, float chunkSize, int minY, int maxY)
+    {
+        var colKey = (chunkX, chunkZ);
+        if (_columnSurfaceChunkYCache.TryGetValue(colKey, out int cached))
+            return Math.Clamp(cached, minY, maxY);
+
+        // Cap cache size cleanly for long exploration sessions
+        if (_columnSurfaceChunkYCache.Count > 16384)
+            _columnSurfaceChunkYCache.Clear();
+
+        float colWorldX = (chunkX + 0.5f) * chunkSize;
+        float colWorldZ = (chunkZ + 0.5f) * chunkSize;
+        float surfaceH = SampleTerrainHeightAt(colWorldX, colWorldZ);
+        int surfaceChunkY = Math.Clamp((int)MathF.Floor(surfaceH / chunkSize), minY, maxY);
+        _columnSurfaceChunkYCache[colKey] = surfaceChunkY;
+        return surfaceChunkY;
+    }
+
+    private void ScheduleBackgroundLoads()
+    {
+        int scheduled = 0;
+        int budget = Math.Max(1, MaxBackgroundLoadSchedulesPerTick);
+        while (scheduled < budget && _pendingLoads.TryDequeue(out var request))
+        {
+            var record = _streamingState.GetOrCreate(request.Coord);
+            if (!record.TryTransition(ChunkLifecycleState.Generating, "scheduled generation", out _))
+                continue;
+
+            bool realGen = _multiChunkStreamingEnabled
+                && _streamBiomeCatalog is not null
+                && _streamTemplateCatalog is not null;
+
+            var catalog = _streamBiomeCatalog;
+            var templates = _streamTemplateCatalog;
+            var stamps = _streamStampCatalog;
+            var provider = BiomeProvider;
+            var registry = ContentRegistry;
+            int seed = _streamWorldSeed;
+            int depth = _streamChunkDepth;
+            float chunkSize = ChunkWorldSize;
+            bool smoothNormals = SmoothTerrainNormals;
+            bool genWater = HasVoxelWaterEnabled;
+            bool buildFoliage = FoliageEnabled && registry is not null;
+            float foliageDensity = FoliageDensity;
+
+            TaskManager.EnqueueBackground(() =>
+            {
+                try
+                {
+                    if (!realGen || catalog is null || templates is null)
+                    {
+                        var stubPayload = new ChunkGenerationPayload(request.Coord, DeterministicChunkHash(request.Coord));
+                        record.ApplyGenerationPayload(stubPayload);
+                        record.TryTransition(ChunkLifecycleState.Meshing, "generation complete", out _);
+
+                        var stubMesh = new ChunkMeshPayload(request.Coord, stubPayload.DeterministicHash, 0);
+                        record.ApplyMeshPayload(stubMesh);
+                        record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _);
+                        _meshPayloads.Enqueue(stubMesh);
+                        return;
+                    }
+
+                    var chunkWorld = _chunkWorlds.GetOrAdd(request.Coord, c =>
+                    {
+                        var w = new EditableOctreeWorld(OctreeCellState.Empty);
+                        var origin = c.ToWorldOrigin(chunkSize);
+                        OctreeBiomeTerrainGenerator.GenerateIntoWorld(
+                            w,
+                            provider,
+                            catalog,
+                            new OctreeBiomeGenerationSettings
+                            {
+                                Seed = seed,
+                                TargetDepth = depth,
+                                OriginX = (int)MathF.Round(origin.X),
+                                OriginY = (int)MathF.Round(origin.Y),
+                                OriginZ = (int)MathF.Round(origin.Z),
+                            },
+                            includeCommands: false,
+                            preloadedTemplates: templates,
+                            generateVoxelWater: genWater,
+                            preloadedStamps: stamps);
+                        return w;
+                    });
+
+                    var hash = DeterministicChunkHash(request.Coord);
+                    record.ApplyGenerationPayload(new ChunkGenerationPayload(request.Coord, hash, chunkWorld));
+                    if (!record.TryTransition(ChunkLifecycleState.Meshing, "generation complete", out _))
+                        return;
+
+                    var worldOrigin = request.Coord.ToWorldOrigin(chunkSize);
+                    var weightScratch = new List<BiomeWeight>(4);
+                    var meshResult = OctreeMesher.GenerateMesh(
+                        chunkWorld.Root,
+                        origin: worldOrigin,
+                        size: chunkSize,
+                        depth: 0,
+                        smoothFacePredicate: face => smoothNormals && face == OctreeFace.Top,
+                        contentRegistry: registry,
+                        externalNeighborSampler: p => SampleExternalNeighbor(p, chunkSize, seed, provider, catalog, templates, stamps, registry, genWater),
+                        biomeBlendSampler: (pos, slope) => OctreeBiomeTerrainGenerator.SampleSecondaryBiomeSurface(provider, catalog, pos.X, pos.Y, pos.Z, slope, seed, weightScratch));
+
+                    Dictionary<string, FoliageMeshData>? foliageData = null;
+                    if (buildFoliage && registry is not null && meshResult.FoliageSurfaces.Count > 0)
+                    {
+                        foliageData = ChunkFoliageBuilder.BuildFromSurfaces(
+                            meshResult.FoliageSurfaces,
+                            registry,
+                            seed,
+                            foliageDensity);
+                    }
+
+                    var meshPayload = new ChunkMeshPayload(
+                        request.Coord,
+                        hash,
+                        meshResult.TotalVertexCount,
+                        meshResult,
+                        chunkWorld,
+                        foliageData);
+
+                    record.ApplyMeshPayload(meshPayload);
+                    if (record.TryTransition(ChunkLifecycleState.PendingGpuUpload, "meshing complete", out _))
+                    {
+                        _meshPayloads.Enqueue(meshPayload);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    record.MarkFailure(ex.Message);
+                    _logger.LogError($"Chunk {request.Coord} load failed: {ex.Message}");
+                }
+            });
+            scheduled++;
+        }
+    }
+
+    private OctreeMesher.ExternalNeighborSample SampleExternalNeighbor(
+        Vector3 worldPoint,
+        float chunkSize,
+        int seed,
+        IBiomeProvider provider,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
+        TemplateCatalog templates,
+        StampCatalog? stamps,
+        WorldContentRegistry? registry,
+        bool hasVoxelWater)
+    {
+        var neighborCoord = OctreeChunkCoord.FromWorldPosition(worldPoint, chunkSize);
+        if (_chunkWorlds.TryGetValue(neighborCoord, out var neighborWorld))
+        {
+            var leaf = FindLeafNodeAtPoint(neighborWorld.Root, neighborCoord.ToWorldOrigin(chunkSize), chunkSize, worldPoint);
+            if (leaf is null || leaf.LeafState != OctreeCellState.Solid)
+                return new OctreeMesher.ExternalNeighborSample(false, null);
+
+            bool opaqueFlush = leaf.IsFullOpaqueCube && (registry is null || registry.IsOpaqueBlock(leaf.BlockId));
+            string? topKey = null;
+            if (registry is not null && !string.IsNullOrWhiteSpace(leaf.BlockId) && registry.IsOpaqueBlock(leaf.BlockId))
+                topKey = LayeredTextureCompositor.ComposeKey(leaf.BlockId, leaf.ResourceId, leaf.CoverId, leaf.EffectId, OctreeFace.Top);
+            return new OctreeMesher.ExternalNeighborSample(opaqueFlush, leaf.BlockId, leaf.SubmergedFluidId, topKey);
+        }
+
+        // Unloaded chunk fallback: snap to exact voxel column center used by OctreeBiomeTerrainGenerator
+        float voxelCenterX = MathF.Floor(worldPoint.X) + 0.5f;
+        float voxelCenterZ = MathF.Floor(worldPoint.Z) + 0.5f;
+        float voxelBottomY = MathF.Floor(worldPoint.Y);
+        float voxelTopY = voxelBottomY + 1.0f;
+        float centerHeight = BiomeMacroWorld.SampleTerrain(voxelCenterX, voxelCenterZ, seed, provider, catalog, templates, stamps).Height;
+
+        if (voxelTopY <= centerHeight)
+            return new OctreeMesher.ExternalNeighborSample(true, "stone");
+        if (hasVoxelWater && voxelBottomY < OctreeBiomeTerrainGenerator.SeaLevel)
+        {
+            if (voxelBottomY >= centerHeight)
+                return new OctreeMesher.ExternalNeighborSample(false, "water");
+            if (centerHeight < OctreeBiomeTerrainGenerator.WaterSurfaceY)
+                return new OctreeMesher.ExternalNeighborSample(false, "sand", "water");
+        }
+
+        return new OctreeMesher.ExternalNeighborSample(false, null);
+    }
+
+    private static EditableOctreeNode? FindLeafNodeAtPoint(EditableOctreeNode root, Vector3 origin, float size, Vector3 p)
+        => FindLeafNodeWithBounds(root, origin, size, p, out _, out _);
+
+    private static EditableOctreeNode? FindLeafNodeWithBounds(
+        EditableOctreeNode root,
+        Vector3 origin,
+        float size,
+        Vector3 p,
+        out Vector3 leafMin,
+        out float leafSize)
+    {
+        leafMin = origin;
+        leafSize = size;
+
+        if (p.X < origin.X || p.Y < origin.Y || p.Z < origin.Z ||
+            p.X >= origin.X + size || p.Y >= origin.Y + size || p.Z >= origin.Z + size)
+            return null;
+
+        var node = root;
+        var min = origin;
+        float currentSize = size;
+
+        while (node.IsInternal)
+        {
+            currentSize *= 0.5f;
+            float midX = min.X + currentSize;
+            float midY = min.Y + currentSize;
+            float midZ = min.Z + currentSize;
+
+            byte child = 0;
+            if (p.X >= midX) { child |= 1; min.X = midX; }
+            if (p.Y >= midY) { child |= 2; min.Y = midY; }
+            if (p.Z >= midZ) { child |= 4; min.Z = midZ; }
+            node = node.GetChildOrThrow(child);
+        }
+
+        leafMin = min;
+        leafSize = currentSize;
+        return node;
+    }
+
+    private void ScheduleBackgroundUnloads()
+    {
+        int scheduled = 0;
+        int budget = Math.Max(1, MaxBackgroundUnloadSchedulesPerTick);
+        while (scheduled < budget && _pendingUnloads.TryDequeue(out var request))
+        {
+            var record = _streamingState.GetOrCreate(request.Coord);
+            if (!record.TryTransition(ChunkLifecycleState.Unloading, "scheduled unload", out _))
+                continue;
+
+            record.ClearMeshPayload();
+            _pendingGpuUnloads.Enqueue(request.Coord);
+            record.TryTransition(ChunkLifecycleState.Unloaded, "unload complete", out _);
+            scheduled++;
+        }
+    }
+
+    private void PumpGpuUploads()
+    {
+        int gpuUploads = 0;
+        int emptyTransitions = 0;
+        bool hasGpu = Raylib.IsWindowReady();
+
+        while (gpuUploads < MaxGpuUploadsPerTick && emptyTransitions < 64 && _meshPayloads.TryDequeue(out var payload))
+        {
+            var record = _streamingState.GetOrCreate(payload.Coord);
+            if (record.State != ChunkLifecycleState.PendingGpuUpload)
+                continue;
+
+            bool hasGeometry = payload.MeshData is not null && payload.MeshData.TotalTriangleCount > 0;
+            if (hasGpu && hasGeometry)
+            {
+                UploadChunkMeshToScene(payload.Coord, payload.MeshData!, payload.WorldData, payload.FoliageData);
+                gpuUploads++;
+            }
+            else
+            {
+                emptyTransitions++;
+            }
+
+            record.TryTransition(ChunkLifecycleState.Active, "gpu upload complete", out _);
+        }
+    }
+
+    private void PumpGpuUnloads()
+    {
+        int unloads = 0;
+        int limit = Math.Max(1, MaxGpuUnloadsPerTick);
+        while (unloads < limit && _pendingGpuUnloads.TryDequeue(out var coord))
+        {
+            if (_chunkRenderBuckets.TryGetValue(coord, out var bucket))
+            {
+                bucket.Destroy();
+                _chunkRenderBuckets.Remove(coord);
+            }
+
+            if (!_editedChunks.Contains(coord))
+            {
+                _chunkWorlds.TryRemove(coord, out _);
+                _dirtyChunks.Remove(coord);
+            }
+
+            unloads++;
+        }
+    }
+
+    private void PumpDirtyChunkRemeshes()
+    {
+        if (_dirtyChunks.Count == 0 || !_multiChunkStreamingEnabled)
+            return;
+
+        if (!Raylib.IsWindowReady())
+        {
+            _dirtyChunks.Clear();
+            return;
+        }
+
+        var batch = _dirtyChunks.Take(Math.Max(1, MaxDirtyRemeshesPerFrame)).ToArray();
+        float chunkSize = ChunkWorldSize;
+        bool smoothNormals = SmoothTerrainNormals;
+        var registry = ContentRegistry;
+        bool genWater = HasVoxelWaterEnabled;
+
+        for (int i = 0; i < batch.Length; i++)
+        {
+            var coord = batch[i];
+            _dirtyChunks.Remove(coord);
+
+            if (!_chunkWorlds.TryGetValue(coord, out var world))
+                continue;
+
+            var worldOrigin = coord.ToWorldOrigin(chunkSize);
+            Func<Vector3, OctreeMesher.ExternalNeighborSample>? externalSampler =
+                (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
+                    ? p => SampleExternalNeighbor(p, chunkSize, _streamWorldSeed, BiomeProvider, _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog, registry, genWater)
+                    : null;
+
+            var weightScratch = new List<BiomeWeight>(4);
+            Func<Vector3, float, OctreeBiomeTerrainGenerator.BiomeSurfaceBlendSample>? biomeBlendSampler =
+                _streamBiomeCatalog is not null
+                    ? (pos, slope) => OctreeBiomeTerrainGenerator.SampleSecondaryBiomeSurface(BiomeProvider, _streamBiomeCatalog, pos.X, pos.Y, pos.Z, slope, _streamWorldSeed, weightScratch)
+                    : null;
+
+            var meshResult = OctreeMesher.GenerateMesh(
+                world.Root,
+                origin: worldOrigin,
+                size: chunkSize,
+                depth: 0,
+                smoothFacePredicate: face => smoothNormals && face == OctreeFace.Top,
+                contentRegistry: registry,
+                externalNeighborSampler: externalSampler,
+                biomeBlendSampler: biomeBlendSampler);
+
+            Dictionary<string, FoliageMeshData>? foliageData = null;
+            if (FoliageEnabled && registry is not null && meshResult.FoliageSurfaces.Count > 0)
+            {
+                foliageData = ChunkFoliageBuilder.BuildFromSurfaces(
+                    meshResult.FoliageSurfaces,
+                    registry,
+                    _streamWorldSeed,
+                    FoliageDensity);
+            }
+
+            UploadChunkMeshToScene(coord, meshResult, world, foliageData);
+        }
+    }
+
+    private void UploadChunkMeshToScene(
+        OctreeChunkCoord coord,
+        OctreeMesher.MeshResult meshResult,
+        EditableOctreeWorld? world,
+        Dictionary<string, FoliageMeshData>? foliageData)
+    {
+        if (meshResult.TotalTriangleCount == 0)
+        {
+            if (_chunkRenderBuckets.TryGetValue(coord, out var emptyBucket))
+            {
+                emptyBucket.Destroy();
+                _chunkRenderBuckets.Remove(coord);
+            }
+            return;
+        }
+
+        if (!_chunkRenderBuckets.TryGetValue(coord, out var bucket))
+        {
+            bucket = new ChunkRenderBucket();
+            _chunkRenderBuckets[coord] = bucket;
+        }
+
+        Func<Vector3, Color>? vertexColorResolver = null;
+        if (DebugColorByLeafDepth && world is not null)
+        {
+            int maxLeafDepth = Math.Max(1, ComputeMaxLeafDepth(world.Root, depth: 0));
+            var origin = coord.ToWorldOrigin(ChunkWorldSize);
+            float size = ChunkWorldSize;
+            vertexColorResolver = p => ResolveDepthDebugColor(world.Root, origin, size, p, maxLeafDepth);
+        }
+
+        bucket.ClearGeometry();
+
+        if (EnableLightingShader && !_terrainShader.IsReady)
+            _terrainShader.TryInitialize();
+
+        bool canUseAtlasBatching = EnableLightingShader && _terrainShader.IsReady && ContentRegistry is not null;
+        if (canUseAtlasBatching)
+        {
+            var opaquePassMats = new List<(string Key, int TileId, Color Tint)>();
+            var cutoutPassMats = new List<(string Key, int TileId, Color Tint)>();
+            var translucentPassMats = new List<(string Key, int TileId, Color Tint)>();
+            var fallbackMats = new List<string>();
+
+            foreach (var material in meshResult.VerticesByMaterial.Keys.OrderBy(static m => m, StringComparer.Ordinal))
+            {
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                if (_terrainAtlas.TryGetOrAddTile(material, _textureCompositor, ContentRegistry, out int tileId))
+                {
+                    // Also pre-register any neighbor BlendMaterial keys referenced by this material's boundary vertices
+                    if (meshResult.BlendMaterialsByMaterial.TryGetValue(material, out var blendMats))
+                    {
+                        for (int i = 0; i < blendMats.Count; i++)
+                        {
+                            var bm = blendMats[i];
+                            if (!string.IsNullOrWhiteSpace(bm) && !_terrainAtlas.TryGetTileIndex(bm, out _))
+                                _terrainAtlas.TryGetOrAddTile(bm, _textureCompositor, ContentRegistry, out _);
+                        }
+                    }
+
+                    // Atlas textures already carry their own albedo colors; only apply alpha/overrides cleanly
+                    var tint = ResolveAtlasVertexTint(material, opacity);
+                    if (opacity == VoxelOpacity.Cutout) cutoutPassMats.Add((material, tileId, tint));
+                    else if (opacity == VoxelOpacity.Translucent) translucentPassMats.Add((material, tileId, tint));
+                    else opaquePassMats.Add((material, tileId, tint));
+                }
+                else
+                {
+                    fallbackMats.Add(material);
+                }
+            }
+
+            if (opaquePassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, opaquePassMats, vertexColorResolver, out var opaqueMeshes))
+                bucket.AtlasOpaqueMeshes.AddRange(opaqueMeshes);
+            if (cutoutPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, cutoutPassMats, vertexColorResolver, out var cutoutMeshes))
+                bucket.AtlasCutoutMeshes.AddRange(cutoutMeshes);
+            if (translucentPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, translucentPassMats, null, out var translucentMeshes))
+                bucket.AtlasTranslucentMeshes.AddRange(translucentMeshes);
+
+            for (int f = 0; f < fallbackMats.Count; f++)
+            {
+                var material = fallbackMats[f];
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                var gpuMaterial = GetOrCreateMaterial(material);
+                var tint = ResolveMaterialVertexColor(material, opacity);
+                var resolver = opacity == VoxelOpacity.Translucent ? null : vertexColorResolver;
+                if (!TryBuildRaylibMeshesForMaterial(meshResult, material, tint, resolver, out var meshes) || meshes.Count == 0)
+                    continue;
+                var targetList = opacity switch
+                {
+                    VoxelOpacity.Cutout => bucket.CutoutMeshes,
+                    VoxelOpacity.Translucent => bucket.TranslucentMeshes,
+                    _ => bucket.OpaqueMeshes,
+                };
+                for (int i = 0; i < meshes.Count; i++)
+                    targetList.Add(new RenderableMesh(meshes[i], gpuMaterial));
+            }
+        }
+        else
+        {
+            foreach (var material in meshResult.VerticesByMaterial.Keys.OrderBy(static m => m, StringComparer.Ordinal))
+            {
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                var gpuMaterial = GetOrCreateMaterial(material);
+                var tint = ResolveMaterialVertexColor(material, opacity);
+                var resolver = opacity == VoxelOpacity.Translucent ? null : vertexColorResolver;
+
+                if (!TryBuildRaylibMeshesForMaterial(meshResult, material, tint, resolver, out var meshes) || meshes.Count == 0)
+                    continue;
+
+                var targetList = opacity switch
+                {
+                    VoxelOpacity.Cutout => bucket.CutoutMeshes,
+                    VoxelOpacity.Translucent => bucket.TranslucentMeshes,
+                    _ => bucket.OpaqueMeshes,
+                };
+
+                for (int i = 0; i < meshes.Count; i++)
+                {
+                    targetList.Add(new RenderableMesh(meshes[i], gpuMaterial));
+                }
+            }
+        }
+
+        int foliageTris = 0;
+        if (foliageData is not null && foliageData.Count > 0)
+        {
+            foreach (var kv in foliageData)
+            {
+                if (kv.Value.Indices.Count < 3)
+                    continue;
+
+                if (!TryGetOrCreateFoliageMaterial(kv.Key, out var foliageMat))
+                    continue;
+
+                if (!TryBuildRaylibFoliageMeshes(kv.Value, out var fMeshes))
+                    continue;
+
+                for (int i = 0; i < fMeshes.Count; i++)
+                {
+                    bucket.FoliageMeshes.Add(new RenderableMesh(fMeshes[i], foliageMat));
+                }
+                foliageTris += kv.Value.Indices.Count / 3;
+            }
+        }
+
+        bucket.VertexCount = meshResult.TotalVertexCount;
+        bucket.TriangleCount = meshResult.TotalTriangleCount;
+        bucket.FoliageTriangleCount = foliageTris;
+    }
+
+    private void UploadMeshResultToSingleMap(
+        OctreeMesher.MeshResult meshResult,
+        Node containerNode,
+        Dictionary<string, List<Node3D>> nodeMap,
+        string namePrefix,
+        Func<Vector3, Color>? vertexColorResolver)
+    {
+        var activeMaterials = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var material in meshResult.VerticesByMaterial.Keys.OrderBy(static m => m, StringComparer.Ordinal))
+        {
+            var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+            var gpuMaterial = GetOrCreateMaterial(material);
+            var tint = ResolveMaterialVertexColor(material, opacity);
+            if (!TryBuildRaylibMeshesForMaterial(meshResult, material, tint, vertexColorResolver, out var meshes) || meshes.Count == 0)
+                continue;
+
+            if (!nodeMap.TryGetValue(material, out var nodes))
+            {
+                nodes = new List<Node3D>(meshes.Count);
+                nodeMap[material] = nodes;
+            }
+
+            while (nodes.Count < meshes.Count)
+            {
+                var node = new Node3D { Name = $"{namePrefix}_{material}_{nodes.Count}" };
+                nodes.Add(node);
+                containerNode.AddChild(node);
+            }
+
+            for (int i = 0; i < meshes.Count; i++)
+                nodes[i].AttachDynamicMesh(meshes[i], gpuMaterial);
+
+            for (int i = nodes.Count - 1; i >= meshes.Count; i--)
+            {
+                var staleNode = nodes[i];
+                containerNode.RemoveChild(staleNode);
+                staleNode.Destroy();
+                nodes.RemoveAt(i);
+            }
+
+            activeMaterials.Add(material);
+        }
+
+        var stale = nodeMap.Keys.Where(k => !activeMaterials.Contains(k)).ToArray();
+        for (int i = 0; i < stale.Length; i++)
+        {
+            var key = stale[i];
+            var nodes = nodeMap[key];
+            for (int n = 0; n < nodes.Count; n++)
+            {
+                containerNode.RemoveChild(nodes[n]);
+                nodes[n].Destroy();
+            }
+            nodeMap.Remove(key);
+        }
+    }
+
+    private void PumpGenerationApply()
+    {
+        if (!_pendingGenerationResults.TryDequeue(out var pending))
+            return;
+
+        EditableWorld.Root.OverwriteFrom(pending.RootSnapshot);
+
+        var finalHash = EditableWorld.ComputeDeterministicStateHash();
+        if (!string.Equals(finalHash, pending.ExpectedHash, StringComparison.Ordinal))
+        {
+            _logger.LogWarning($"Async generation hash mismatch: expected={pending.ExpectedHash} actual={finalHash}");
+        }
+
+        LastGenerationHash = finalHash;
+        LastGenerationAppliedCommandCount = pending.AppliedCommandCount;
+        MarkMeshDirty();
+    }
+
+    public void UnloadAllGpuResources()
+    {
+        if (!Raylib.IsWindowReady())
+            return;
+
+        foreach (var bucket in _chunkRenderBuckets.Values)
+            bucket.Destroy();
+        _chunkRenderBuckets.Clear();
+
+        foreach (var list in _materialMeshNodes.Values)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                _meshRootNode?.RemoveChild(list[i]);
+                list[i].Destroy();
+            }
+        }
+        _materialMeshNodes.Clear();
+
+        foreach (var tex in _legacyTextureCache.Values)
+        {
+            if (tex.Id > 0)
+                Raylib.UnloadTexture(tex);
+        }
+        _legacyTextureCache.Clear();
+        _texturedMaterials.Clear();
+
+        _materialCache.Clear();
+        _foliageMaterialCache.Clear();
+        _terrainAtlas.Dispose();
+        _atlasMaterialInitialized = false;
+        _textureCompositor.Dispose();
+        _foliageShader.Dispose();
+        _terrainShader.Dispose();
+    }
+
+    private static string DeterministicChunkHash(OctreeChunkCoord coord)
+        => $"{coord.X}:{coord.Y}:{coord.Z}";
+
+    public void SetMaterialVertexColorOverride(string materialId, Color color)
+    {
+        if (string.IsNullOrWhiteSpace(materialId))
+            return;
+
+        _materialVertexColorOverrides[materialId.Trim()] = color;
+        MarkMeshDirty();
+        MarkAllLoadedChunksDirty();
+    }
+
+    public bool TryGetMaterialVertexColorOverride(string materialId, out Color color)
+    {
+        if (string.IsNullOrWhiteSpace(materialId))
+        {
+            color = default;
+            return false;
+        }
+
+        return _materialVertexColorOverrides.TryGetValue(materialId.Trim(), out color);
+    }
+
+    public void ClearMaterialVertexColorOverride(string materialId)
+    {
+        if (string.IsNullOrWhiteSpace(materialId))
+            return;
+
+        if (_materialVertexColorOverrides.Remove(materialId.Trim()))
+        {
+            MarkMeshDirty();
+            MarkAllLoadedChunksDirty();
+        }
+    }
+
+    // ==================== Raylib Mesh & Material Helpers ====================
+
+    private static bool TryBuildRaylibFoliageMeshes(FoliageMeshData data, out List<Mesh> meshes)
+    {
+        var built = new List<Mesh>();
+        if (data.Vertices.Count == 0 || data.Indices.Count < 3)
+        {
+            meshes = built;
+            return false;
+        }
+
+        int totalIndices = data.Indices.Count;
+        var verts = new List<Vector3>(512);
+        var norms = new List<Vector3>(512);
+        var uvs = new List<Vector2>(512);
+        var inds = new List<ushort>(768);
+        var remap = new Dictionary<int, ushort>(512);
+
+        void Commit()
+        {
+            if (verts.Count == 0 || inds.Count == 0) return;
+            var mesh = new Mesh(verts.Count, inds.Count / 3);
+            mesh.AllocVertices();
+            mesh.AllocNormals();
+            mesh.AllocTexCoords();
+            mesh.AllocColors();
+            mesh.AllocIndices();
+
+            var vSpan = mesh.VerticesAs<float>();
+            var nSpan = mesh.NormalsAs<float>();
+            var tSpan = mesh.TexCoordsAs<float>();
+            var cSpan = mesh.ColorsAs<byte>();
+            var iSpan = mesh.IndicesAs<ushort>();
+
+            for (int i = 0; i < verts.Count; i++)
+            {
+                int vi = i * 3;
+                vSpan[vi + 0] = verts[i].X;
+                vSpan[vi + 1] = verts[i].Y;
+                vSpan[vi + 2] = verts[i].Z;
+                nSpan[vi + 0] = norms[i].X;
+                nSpan[vi + 1] = norms[i].Y;
+                nSpan[vi + 2] = norms[i].Z;
+                int ti = i * 2;
+                tSpan[ti + 0] = uvs[i].X;
+                tSpan[ti + 1] = uvs[i].Y;
+                int ci = i * 4;
+                cSpan[ci + 0] = 255;
+                cSpan[ci + 1] = 255;
+                cSpan[ci + 2] = 255;
+                cSpan[ci + 3] = 255;
+            }
+            for (int i = 0; i < inds.Count; i++)
+                iSpan[i] = inds[i];
+
+            Raylib.UploadMesh(ref mesh, false);
+            built.Add(mesh);
+            verts.Clear(); norms.Clear(); uvs.Clear(); inds.Clear(); remap.Clear();
+        }
+
+        ushort Map(int src)
+        {
+            if (remap.TryGetValue(src, out var m)) return m;
+            m = (ushort)verts.Count;
+            remap[src] = m;
+            verts.Add(data.Vertices[src]);
+            norms.Add(data.Normals[src]);
+            uvs.Add(data.UVs[src]);
+            return m;
+        }
+
+        for (int i = 0; i + 2 < totalIndices; i += 3)
+        {
+            int a = data.Indices[i];
+            int b = data.Indices[i + 1];
+            int c = data.Indices[i + 2];
+            int need = (remap.ContainsKey(a) ? 0 : 1) + (remap.ContainsKey(b) ? 0 : 1) + (remap.ContainsKey(c) ? 0 : 1);
+            if (verts.Count > 0 && verts.Count + need > ushort.MaxValue)
+                Commit();
+            inds.Add(Map(a));
+            inds.Add(Map(b));
+            inds.Add(Map(c));
+        }
+
+        Commit();
+        meshes = built;
+        return built.Count > 0;
+    }
+
+    private static bool TryBuildRaylibMeshesForMaterial(
+        OctreeMesher.MeshResult meshResult,
+        string material,
+        Color tint,
+        Func<Vector3, Color>? vertexColorResolver,
+        out List<Mesh> meshes)
+    {
+        var builtMeshes = new List<Mesh>();
+        if (!meshResult.VerticesByMaterial.TryGetValue(material, out var matVerts) || matVerts.Count == 0)
+        {
+            meshes = builtMeshes;
+            return false;
+        }
+        if (!meshResult.IndicesByMaterial.TryGetValue(material, out var matIndices) || matIndices.Count < 3)
+        {
+            meshes = builtMeshes;
+            return false;
+        }
+
+        meshResult.NormalsByMaterial.TryGetValue(material, out var matNormals);
+        meshResult.UVsByMaterial.TryGetValue(material, out var matUvs);
+
+        var chunkVertices = new List<Vector3>(1024);
+        var chunkNormals = new List<Vector3>(1024);
+        var chunkUvs = new List<Vector2>(1024);
+        var chunkIndices = new List<ushort>(2048);
+        var remap = new Dictionary<int, ushort>(1024);
+
+        bool CommitChunk()
+        {
+            if (chunkVertices.Count == 0 || chunkIndices.Count == 0)
+                return false;
+
+            var mesh = new Mesh(chunkVertices.Count, chunkIndices.Count / 3);
+            mesh.AllocVertices();
+            mesh.AllocNormals();
+            mesh.AllocTexCoords();
+            mesh.AllocColors();
+            mesh.AllocIndices();
+
+            var vertices = mesh.VerticesAs<float>();
+            var normals = mesh.NormalsAs<float>();
+            var texCoords = mesh.TexCoordsAs<float>();
+            var colors = mesh.ColorsAs<byte>();
+            var indices = mesh.IndicesAs<ushort>();
+
+            for (int i = 0; i < chunkVertices.Count; i++)
+            {
+                var p = chunkVertices[i];
+                int vi = i * 3;
+                vertices[vi + 0] = p.X;
+                vertices[vi + 1] = p.Y;
+                vertices[vi + 2] = p.Z;
+
+                var n = chunkNormals[i];
+                normals[vi + 0] = n.X;
+                normals[vi + 1] = n.Y;
+                normals[vi + 2] = n.Z;
+
+                var uv = chunkUvs[i];
+                int ti = i * 2;
+                texCoords[ti + 0] = uv.X;
+                texCoords[ti + 1] = uv.Y;
+
+                int ci = i * 4;
+                var vc = vertexColorResolver?.Invoke(p) ?? tint;
+                colors[ci + 0] = vc.R;
+                colors[ci + 1] = vc.G;
+                colors[ci + 2] = vc.B;
+                colors[ci + 3] = vc.A;
+            }
+
+            for (int i = 0; i < chunkIndices.Count; i++)
+                indices[i] = chunkIndices[i];
+
+            Raylib.UploadMesh(ref mesh, false);
+            builtMeshes.Add(mesh);
+
+            chunkVertices.Clear();
+            chunkNormals.Clear();
+            chunkUvs.Clear();
+            chunkIndices.Clear();
+            remap.Clear();
+            return true;
+        }
+
+        static int CountNewVertices(Dictionary<int, ushort> remapTable, int a, int b, int c)
+        {
+            int added = remapTable.ContainsKey(a) ? 0 : 1;
+            if (!remapTable.ContainsKey(b)) added++;
+            if (!remapTable.ContainsKey(c)) added++;
+            return added;
+        }
+
+        for (int i = 0; i + 2 < matIndices.Count; i += 3)
+        {
+            int ia = matIndices[i + 0];
+            int ib = matIndices[i + 1];
+            int ic = matIndices[i + 2];
+
+            int newVerts = CountNewVertices(remap, ia, ib, ic);
+            if (chunkVertices.Count > 0 && (chunkVertices.Count + newVerts) > ushort.MaxValue)
+                CommitChunk();
+
+            chunkIndices.Add(MapVertex(ia));
+            chunkIndices.Add(MapVertex(ib));
+            chunkIndices.Add(MapVertex(ic));
+        }
+
+        CommitChunk();
+        meshes = builtMeshes;
+        return builtMeshes.Count > 0;
+
+        ushort MapVertex(int sourceIndex)
+        {
+            if (remap.TryGetValue(sourceIndex, out var mapped))
+                return mapped;
+
+            mapped = (ushort)chunkVertices.Count;
+            remap[sourceIndex] = mapped;
+            chunkVertices.Add(matVerts[sourceIndex]);
+            chunkNormals.Add((matNormals != null && sourceIndex < matNormals.Count) ? matNormals[sourceIndex] : Vector3.UnitY);
+            chunkUvs.Add((matUvs != null && sourceIndex < matUvs.Count) ? matUvs[sourceIndex] : Vector2.Zero);
+            return mapped;
+        }
+    }
+
+    private bool TryGetOrCreateFoliageMaterial(string texturePath, out Material material)
+    {
+        if (_foliageMaterialCache.TryGetValue(texturePath, out material))
+            return true;
+
+        material = default;
+        if (!_textureCompositor.TryGetFoliageTexture(texturePath, GenerateMipmaps, TextureFilterMode, out var tex))
+            return false;
+
+        if (!_foliageShader.IsReady)
+            _foliageShader.TryInitialize();
+
+        material = Raylib.LoadMaterialDefault();
+        if (_foliageShader.IsReady)
+            material.Shader = _foliageShader.Shader;
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Albedo, tex);
+        _foliageMaterialCache[texturePath] = material;
+        return true;
+    }
+
+    private Material GetOrCreateMaterial(string materialId)
+    {
+        var key = NormalizeMaterialRenderKey(materialId);
+        if (_materialCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (EnableLightingShader && !_terrainShader.IsReady)
+            _terrainShader.TryInitialize();
+
+        var material = Raylib.LoadMaterialDefault();
+        if (EnableLightingShader && _terrainShader.IsReady)
+            material.Shader = _terrainShader.Shader;
+
+        // Layered orthogonal key -> compose Base + Resource + Cover + Effect dynamically
+        if (key.StartsWith(LayeredTextureCompositor.LayeredKeyPrefix, StringComparison.Ordinal)
+            && ContentRegistry is not null
+            && _textureCompositor.TryGetOrComposeTexture(key, ContentRegistry, GenerateMipmaps, TextureFilterMode, out var layeredTex))
+        {
+            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Albedo, layeredTex);
+            _texturedMaterials.Add(key);
+        }
+        else if (TryGetOrCreateLegacyTexture(key, out var legacyTex))
+        {
+            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Albedo, legacyTex);
+            _texturedMaterials.Add(key);
+        }
+
+        _materialCache[key] = material;
+        return material;
+    }
+
+    private bool TryGetOrCreateLegacyTexture(string materialRenderKey, out Texture2D texture)
+    {
+        if (_legacyTextureCache.TryGetValue(materialRenderKey, out texture))
+            return true;
+
+        if (!TryResolveLegacyTextureAssetPath(materialRenderKey, out var texturePath))
+            return false;
+
+        var bytes = AssetLoader.ReadAllBytes(texturePath);
+        if (bytes.Length == 0)
+            return false;
+
+        var ext = Path.GetExtension(texturePath);
+        var image = Raylib.LoadImageFromMemory(ext, bytes);
+        texture = Raylib.LoadTextureFromImage(image);
+        Raylib.UnloadImage(image);
+
+        if (GenerateMipmaps)
+            Raylib.GenTextureMipmaps(ref texture);
+
+        var filter = (!GenerateMipmaps && TextureFilterMode == TextureFilter.Trilinear)
+            ? TextureFilter.Bilinear
+            : TextureFilterMode;
+        Raylib.SetTextureFilter(texture, filter);
+        Raylib.SetTextureWrap(texture, TextureWrap.Repeat);
+
+        _legacyTextureCache[materialRenderKey] = texture;
+        return true;
+    }
+
+    private bool TryResolveLegacyTextureAssetPath(string materialRenderKey, out string texturePath)
+    {
+        texturePath = string.Empty;
+        if (string.IsNullOrWhiteSpace(materialRenderKey))
+            return false;
+
+        ParseMaterialRenderKey(materialRenderKey, out var materialId, out var requestedVariant);
+        if (!_materialManifestCache.TryGetValue(materialId, out var manifest))
+        {
+            var manifestPath = $"Materials/{materialId}/material.yml";
+            if (AssetLoader.Exists(manifestPath))
+                manifest = AssetLoader.LoadYaml<MaterialAssetManifest>(manifestPath);
+            _materialManifestCache[materialId] = manifest;
+        }
+
+        if (manifest is null)
+            return false;
+
+        var candidates = requestedVariant switch
+        {
+            "top" => new[] { manifest.Top, manifest.Sides, manifest.Bottom },
+            "bottom" => new[] { manifest.Bottom, manifest.Sides, manifest.Top },
+            _ => new[] { manifest.Sides, manifest.Top, manifest.Bottom },
+        };
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            var c = candidates[i];
+            if (!string.IsNullOrWhiteSpace(c) && AssetLoader.Exists(c))
+            {
+                texturePath = c;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeMaterialRenderKey(string materialRenderKey)
+        => string.IsNullOrWhiteSpace(materialRenderKey) ? "default" : materialRenderKey.Trim();
+
+    private static void ParseMaterialRenderKey(string materialRenderKey, out string materialId, out string requestedVariant)
+    {
+        var normalized = NormalizeMaterialRenderKey(materialRenderKey);
+        if (LayeredTextureCompositor.TryParseKey(normalized, out var baseId, out _, out _, out _, out var face))
+        {
+            materialId = baseId;
+            requestedVariant = face == OctreeFace.Top ? "top" : (face == OctreeFace.Bottom ? "bottom" : "sides");
+            return;
+        }
+
+        var parts = normalized.Split(OctreeMesher.MaterialVariantSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        materialId = parts.Length > 0 ? parts[0] : "default";
+        requestedVariant = parts.Length > 1 ? parts[1].ToLowerInvariant() : "sides";
+    }
+
+    private Color ResolveMaterialVertexColor(string materialKey, VoxelOpacity opacity)
+    {
+        ParseMaterialRenderKey(materialKey, out var baseMaterialId, out _);
+
+        byte alpha = 255;
+        if (opacity == VoxelOpacity.Translucent && ContentRegistry is not null && ContentRegistry.TryGetBlock(baseMaterialId, out var blockDef))
+        {
+            alpha = (byte)Math.Clamp((int)MathF.Round(blockDef.Alpha * 255f), 40, 255);
+        }
+
+        if (TryGetMaterialVertexColorOverride(baseMaterialId, out var custom))
+            return new Color(custom.R, custom.G, custom.B, alpha);
+
+        var normalized = NormalizeMaterialRenderKey(materialKey);
+        if (_texturedMaterials.Contains(normalized))
+            return new Color((byte)255, (byte)255, (byte)255, alpha);
+
+        if (string.Equals(baseMaterialId, "grass", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)116, (byte)168, (byte)92, alpha);
+        if (string.Equals(baseMaterialId, "dirt", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)165, (byte)128, (byte)98, alpha);
+        if (string.Equals(baseMaterialId, "stone", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)150, (byte)152, (byte)160, alpha);
+        if (string.Equals(baseMaterialId, "sand", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)224, (byte)206, (byte)158, alpha);
+        if (string.Equals(baseMaterialId, "snow", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)238, (byte)244, (byte)252, alpha);
+        if (string.Equals(baseMaterialId, "water", StringComparison.OrdinalIgnoreCase))
+            return new Color((byte)42, (byte)128, (byte)192, alpha);
+
+        return new Color((byte)188, (byte)190, (byte)194, alpha);
+    }
+
+    private static int ComputeMaxLeafDepth(EditableOctreeNode node, int depth)
+    {
+        if (!node.IsInternal)
+            return depth;
+
+        int max = depth;
+        for (byte i = 0; i < 8; i++)
+        {
+            int childDepth = ComputeMaxLeafDepth(node.GetChildOrThrow(i), depth + 1);
+            if (childDepth > max) max = childDepth;
+        }
+        return max;
+    }
+
+    private static Color ResolveDepthDebugColor(EditableOctreeNode root, Vector3 origin, float size, Vector3 position, int maxLeafDepth)
+    {
+        int depth = SampleLeafDepthAtPoint(root, origin, size, position);
+        float t = maxLeafDepth <= 0 ? 0f : Math.Clamp((float)depth / maxLeafDepth, 0f, 1f);
+        int r = (int)MathF.Round(40f + (215f * t));
+        int g = (int)MathF.Round(220f - (140f * t));
+        int b = (int)MathF.Round(220f - (200f * t));
+        return new Color(r, g, b, 255);
+    }
+
+    private static int SampleLeafDepthAtPoint(EditableOctreeNode root, Vector3 origin, float size, Vector3 p)
+    {
+        if (size <= 0f) return 0;
+
+        float x = Math.Clamp(p.X, origin.X, origin.X + size - 1e-4f);
+        float y = Math.Clamp(p.Y, origin.Y, origin.Y + size - 1e-4f);
+        float z = Math.Clamp(p.Z, origin.Z, origin.Z + size - 1e-4f);
+
+        var node = root;
+        var min = origin;
+        float currentSize = size;
+        int depth = 0;
+
+        while (node.IsInternal)
+        {
+            currentSize *= 0.5f;
+            float midX = min.X + currentSize;
+            float midY = min.Y + currentSize;
+            float midZ = min.Z + currentSize;
+
+            byte child = 0;
+            if (x >= midX) { child |= 1; min.X = midX; }
+            if (y >= midY) { child |= 2; min.Y = midY; }
+            if (z >= midZ) { child |= 4; min.Z = midZ; }
+
+            node = node.GetChildOrThrow(child);
+            depth++;
+        }
+
+        return depth;
+    }
+
+    private static Dictionary<string, BiomeAssetDefinition> CloneBiomeCatalog(IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog)
+    {
+        return biomeCatalog.ToDictionary(
+            static kv => kv.Key,
+            static kv => new BiomeAssetDefinition
+            {
+                Name = kv.Value.Name,
+                Category = kv.Value.Category,
+                Material = kv.Value.Material,
+                RelativeToSeaLevel = kv.Value.RelativeToSeaLevel,
+                Terrain = kv.Value.Terrain is null ? new BiomeTerrainProfile() : new BiomeTerrainProfile
+                {
+                    BaseHeight = kv.Value.Terrain.BaseHeight,
+                    Relief = kv.Value.Terrain.Relief,
+                    Frequency = kv.Value.Terrain.Frequency,
+                    Octaves = kv.Value.Terrain.Octaves,
+                    Persistence = kv.Value.Terrain.Persistence,
+                    Lacunarity = kv.Value.Terrain.Lacunarity,
+                    RidgeStrength = kv.Value.Terrain.RidgeStrength,
+                    TerraceSteps = kv.Value.Terrain.TerraceSteps,
+                    FeatureWidth = kv.Value.Terrain.FeatureWidth,
+                    Roughness = kv.Value.Terrain.Roughness,
+                    RidgeSharpness = kv.Value.Terrain.RidgeSharpness,
+                    Terraces = kv.Value.Terrain.Terraces,
+                },
+                MacroGridSize = kv.Value.MacroGridSize,
+                BiomeRegionWorldSize = kv.Value.BiomeRegionWorldSize,
+                MacroSmoothPasses = kv.Value.MacroSmoothPasses,
+                MacroWarpStrength = kv.Value.MacroWarpStrength,
+                TemplateScatterCount = kv.Value.TemplateScatterCount,
+                TemplateCategories = kv.Value.TemplateCategories?.ToList() ?? [],
+                Templates = kv.Value.Templates?.ToList() ?? [],
+                StampCategories = kv.Value.StampCategories?.ToList() ?? [],
+                Stamps = kv.Value.Stamps?.ToList() ?? [],
+                SymbolHeights = kv.Value.SymbolHeights is null
+                    ? new Dictionary<string, float>(StringComparer.Ordinal)
+                    : new Dictionary<string, float>(kv.Value.SymbolHeights, StringComparer.Ordinal),
+                Rules = kv.Value.Rules?.Select(static r => new BiomeRuleDefinition
+                {
+                    Type = r.Type,
+                    Height = r.Height,
+                    Amplitude = r.Amplitude,
+                    Frequency = r.Frequency,
+                    Width = r.Width,
+                    Depth = r.Depth,
+                }).ToList() ?? [],
+                SurfaceLayers = kv.Value.SurfaceLayers?.Select(static l => new BiomeSurfaceLayerDefinition
+                {
+                    Block = l.Block,
+                    Cover = l.Cover,
+                    MinHeight = l.MinHeight,
+                    MaxHeight = l.MaxHeight,
+                    MinSlope = l.MinSlope,
+                    MaxSlope = l.MaxSlope,
+                    NoiseJitter = l.NoiseJitter,
+                    NoiseMin = l.NoiseMin,
+                    NoiseMax = l.NoiseMax,
+                    NoiseScale = l.NoiseScale,
+                    AllowOres = l.AllowOres,
+                    StrataBlocks = l.StrataBlocks?.ToList() ?? [],
+                }).ToList() ?? [],
+            },
+            StringComparer.Ordinal);
+    }
+
+    private readonly record struct RenderableMesh(Mesh Mesh, Material Material);
+
+    private Color ResolveAtlasVertexTint(string materialKey, VoxelOpacity opacity)
+    {
+        ParseMaterialRenderKey(materialKey, out var baseMaterialId, out _);
+        byte alpha = 255;
+        if (opacity == VoxelOpacity.Translucent && ContentRegistry is not null && ContentRegistry.TryGetBlock(baseMaterialId, out var blockDef))
+            alpha = (byte)Math.Clamp((int)MathF.Round(blockDef.Alpha * 255f), 40, 255);
+
+        if (TryGetMaterialVertexColorOverride(baseMaterialId, out var custom))
+            return new Color(custom.R, custom.G, custom.B, alpha);
+
+        return new Color((byte)255, (byte)255, (byte)255, alpha);
+    }
+
+    private bool TryBuildBatchedAtlasMeshes(
+        OctreeMesher.MeshResult meshResult,
+        List<(string Key, int TileId, Color Tint)> entries,
+        Func<Vector3, Color>? vertexColorResolver,
+        out List<Mesh> meshes)
+    {
+        var built = new List<Mesh>(1);
+        const int maxVertsPerMesh = 65000;
+
+        var verts = new List<Vector3>(2048);
+        var norms = new List<Vector3>(2048);
+        var uvs = new List<Vector2>(2048);
+        var cols = new List<Color>(2048);
+        var tangents = new List<Vector4>(2048);
+        var inds = new List<ushort>(3072);
+
+        void Commit()
+        {
+            if (verts.Count == 0 || inds.Count < 3)
+                return;
+
+            var mesh = new Mesh(verts.Count, inds.Count / 3);
+            mesh.AllocVertices();
+            mesh.AllocNormals();
+            mesh.AllocTexCoords();
+            mesh.AllocColors();
+            mesh.AllocTangents();
+            mesh.AllocIndices();
+
+            var vSpan = mesh.VerticesAs<float>();
+            var nSpan = mesh.NormalsAs<float>();
+            var tSpan = mesh.TexCoordsAs<float>();
+            var cSpan = mesh.ColorsAs<byte>();
+            var tanSpan = mesh.TangentsAs<float>();
+            var iSpan = mesh.IndicesAs<ushort>();
+
+            for (int i = 0; i < verts.Count; i++)
+            {
+                int vi = i * 3;
+                vSpan[vi + 0] = verts[i].X;
+                vSpan[vi + 1] = verts[i].Y;
+                vSpan[vi + 2] = verts[i].Z;
+
+                nSpan[vi + 0] = norms[i].X;
+                nSpan[vi + 1] = norms[i].Y;
+                nSpan[vi + 2] = norms[i].Z;
+
+                int ti = i * 2;
+                tSpan[ti + 0] = uvs[i].X;
+                tSpan[ti + 1] = uvs[i].Y;
+
+                int ci = i * 4;
+                var c = cols[i];
+                cSpan[ci + 0] = c.R;
+                cSpan[ci + 1] = c.G;
+                cSpan[ci + 2] = c.B;
+                cSpan[ci + 3] = c.A;
+
+                var tan = tangents[i];
+                tanSpan[ci + 0] = tan.X;
+                tanSpan[ci + 1] = tan.Y;
+                tanSpan[ci + 2] = tan.Z;
+                tanSpan[ci + 3] = tan.W;
+            }
+
+            for (int i = 0; i < inds.Count; i++)
+                iSpan[i] = inds[i];
+
+            Raylib.UploadMesh(ref mesh, false);
+            built.Add(mesh);
+
+            verts.Clear();
+            norms.Clear();
+            uvs.Clear();
+            cols.Clear();
+            tangents.Clear();
+            inds.Clear();
+        }
+
+        for (int e = 0; e < entries.Count; e++)
+        {
+            var (matKey, tileA, tint) = entries[e];
+            var srcVerts = meshResult.VerticesByMaterial[matKey];
+            var srcNorms = meshResult.NormalsByMaterial[matKey];
+            var srcUvs = meshResult.UVsByMaterial[matKey];
+            var srcInds = meshResult.IndicesByMaterial[matKey];
+            meshResult.BlendMaterialsByMaterial.TryGetValue(matKey, out var srcBlendMats);
+            meshResult.BlendWeightsByMaterial.TryGetValue(matKey, out var srcBlendWeights);
+
+            if (srcVerts.Count == 0 || srcInds.Count < 3)
+                continue;
+
+            var remap = new Dictionary<int, ushort>(srcVerts.Count);
+            for (int i = 0; i + 2 < srcInds.Count; i += 3)
+            {
+                if (verts.Count + 3 >= maxVertsPerMesh)
+                {
+                    Commit();
+                    remap.Clear();
+                }
+
+                for (int k = 0; k < 3; k++)
+                {
+                    int srcIdx = srcInds[i + k];
+                    if (!remap.TryGetValue(srcIdx, out ushort dstIdx))
+                    {
+                        dstIdx = (ushort)verts.Count;
+                        remap[srcIdx] = dstIdx;
+
+                        var p = srcVerts[srcIdx];
+                        verts.Add(p);
+                        norms.Add(srcNorms[srcIdx]);
+                        uvs.Add(srcUvs[srcIdx]);
+
+                        var c = vertexColorResolver is not null ? vertexColorResolver(p) : tint;
+                        if (tint.A < 255)
+                            c = new Color(c.R, c.G, c.B, tint.A);
+                        cols.Add(c);
+
+                        int tileB = tileA;
+                        float bw = 0f;
+                        if (srcBlendMats is not null && srcBlendWeights is not null && srcIdx < srcBlendMats.Count)
+                        {
+                            string? bm = srcBlendMats[srcIdx];
+                            float w = srcBlendWeights[srcIdx];
+                            if (!string.IsNullOrWhiteSpace(bm) && _terrainAtlas.TryGetTileIndex(bm, out int resolvedB))
+                            {
+                                tileB = resolvedB;
+                                bw = w;
+                            }
+                        }
+
+                        tangents.Add(new Vector4(tileA, tileB, bw, TerrainLightingShader.AtlasModeFlag));
+                    }
+
+                    inds.Add(dstIdx);
+                }
+            }
+        }
+
+        Commit();
+        meshes = built;
+        return built.Count > 0;
+    }
+
+    private sealed class ChunkRenderBucket
+    {
+        public List<Mesh> AtlasOpaqueMeshes { get; } = new();
+        public List<Mesh> AtlasCutoutMeshes { get; } = new();
+        public List<Mesh> AtlasTranslucentMeshes { get; } = new();
+        public List<RenderableMesh> OpaqueMeshes { get; } = new();
+        public List<RenderableMesh> CutoutMeshes { get; } = new();
+        public List<RenderableMesh> TranslucentMeshes { get; } = new();
+        public List<RenderableMesh> FoliageMeshes { get; } = new();
+        public bool IsVisibleThisFrame { get; set; } = true;
+        public bool FoliageVisibleThisFrame { get; set; }
+        public int VertexCount { get; set; }
+        public int TriangleCount { get; set; }
+        public int FoliageTriangleCount { get; set; }
+
+        public int DrawAtlasOpaque(Material atlasMat) => DrawAtlasList(AtlasOpaqueMeshes, atlasMat);
+        public int DrawAtlasCutout(Material atlasMat) => DrawAtlasList(AtlasCutoutMeshes, atlasMat);
+        public int DrawAtlasTranslucent(Material atlasMat) => DrawAtlasList(AtlasTranslucentMeshes, atlasMat);
+        public int DrawOpaque() => DrawList(OpaqueMeshes);
+        public int DrawCutout() => DrawList(CutoutMeshes);
+        public int DrawTranslucent() => DrawList(TranslucentMeshes);
+        public int DrawFoliage() => DrawList(FoliageMeshes);
+
+        private static int DrawAtlasList(List<Mesh> list, Material mat)
+        {
+            for (int i = 0; i < list.Count; i++)
+                Raylib.DrawMesh(list[i], mat, Matrix4x4.Identity);
+            return list.Count;
+        }
+
+        private static int DrawList(List<RenderableMesh> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+                Raylib.DrawMesh(list[i].Mesh, list[i].Material, Matrix4x4.Identity);
+            return list.Count;
+        }
+
+        public void ClearGeometry()
+        {
+            UnloadMeshes(AtlasOpaqueMeshes);
+            UnloadMeshes(AtlasCutoutMeshes);
+            UnloadMeshes(AtlasTranslucentMeshes);
+            UnloadList(OpaqueMeshes);
+            UnloadList(CutoutMeshes);
+            UnloadList(TranslucentMeshes);
+            UnloadList(FoliageMeshes);
+        }
+
+        public void Destroy() => ClearGeometry();
+
+        private static void UnloadMeshes(List<Mesh> list)
+        {
+            if (Raylib.IsWindowReady())
+            {
+                for (int i = 0; i < list.Count; i++)
+                    Raylib.UnloadMesh(list[i]);
+            }
+            list.Clear();
+        }
+
+        private static void UnloadList(List<RenderableMesh> list)
+        {
+            if (Raylib.IsWindowReady())
+            {
+                for (int i = 0; i < list.Count; i++)
+                    Raylib.UnloadMesh(list[i].Mesh);
+            }
+            list.Clear();
+        }
+    }
+
+    private sealed record ChunkEditHistoryEntry(
+        OctreeChunkCoord Coord,
+        List<IOctreeEditCommand> ForwardCommands,
+        List<IOctreeEditCommand> Inverses,
+        Vector3 EditMin,
+        float EditSize);
+
+    private sealed record PendingGenerationResult(
+        EditableOctreeNode RootSnapshot,
+        string ExpectedHash,
+        int AppliedCommandCount);
+
+    private sealed class MaterialAssetManifest
+    {
+        public string? Type { get; set; }
+        public string? Top { get; set; }
+        public string? Sides { get; set; }
+        public string? Bottom { get; set; }
+    }
+}

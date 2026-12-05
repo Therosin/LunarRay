@@ -1,0 +1,721 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Text;
+using LunarRay.Lua;
+using MoonSharp.Interpreter;
+using Raylib_cs;
+
+namespace LunarRay.Core;
+
+public readonly record struct ScreenUiInputSnapshot(
+    float MouseX,
+    float MouseY,
+    bool Down,
+    bool Pressed,
+    bool Released,
+    float Wheel,
+    IReadOnlyList<string> Keys,
+    string Text);
+
+/// <summary>
+/// Abstraction over Raylib 2D screen drawing and UI input polling so <see cref="ScreenOverlay"/>
+/// and <c>lib.LunarUI</c> can run live on GPU and be verified headlessly in unit tests.
+/// </summary>
+public interface IScreenDrawBackend
+{
+    int GetWidth();
+    int GetHeight();
+    void DrawRect(float x, float y, float width, float height, Color color);
+    void DrawRectLines(float x, float y, float width, float height, float thickness, Color color);
+    void DrawLine(float x1, float y1, float x2, float y2, float thickness, Color color);
+    void DrawCircle(float cx, float cy, float radius, Color color);
+    void DrawCircleLines(float cx, float cy, float radius, Color color);
+    void DrawText(string text, int x, int y, int fontSize, Color color);
+    int MeasureText(string text, int fontSize);
+    void BeginScissor(int x, int y, int width, int height);
+    void EndScissor();
+    (float X, float Y, bool Visible) WorldToScreen(Vector3 worldPos, Camera3D camera);
+    ScreenUiInputSnapshot PollUiInput(bool pointerEnabled, bool keyboardEnabled);
+}
+
+public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
+{
+    public static RaylibScreenDrawBackend Instance { get; } = new();
+
+    private static readonly (KeyboardKey Key, string Name, bool AllowRepeat)[] UiKeys =
+    [
+        (KeyboardKey.Left, "Left", true),
+        (KeyboardKey.Right, "Right", true),
+        (KeyboardKey.Up, "Up", true),
+        (KeyboardKey.Down, "Down", true),
+        (KeyboardKey.Home, "Home", false),
+        (KeyboardKey.End, "End", false),
+        (KeyboardKey.Backspace, "Backspace", true),
+        (KeyboardKey.Delete, "Delete", true),
+        (KeyboardKey.Enter, "Enter", false),
+        (KeyboardKey.KpEnter, "Enter", false),
+        (KeyboardKey.Escape, "Escape", false),
+        (KeyboardKey.Space, "Space", false),
+        (KeyboardKey.Tab, "Tab", false),
+    ];
+
+    private readonly List<string> _keyScratch = new(8);
+    private readonly StringBuilder _textScratch = new(32);
+
+    private RaylibScreenDrawBackend() { }
+
+    public int GetWidth() => Raylib.IsWindowReady() ? Raylib.GetScreenWidth() : 1280;
+    public int GetHeight() => Raylib.IsWindowReady() ? Raylib.GetScreenHeight() : 720;
+
+    public void DrawRect(float x, float y, float width, float height, Color color)
+    {
+        if (!Raylib.IsWindowReady() || width <= 0f || height <= 0f) return;
+        Raylib.DrawRectangleRec(new Rectangle(x, y, width, height), color);
+    }
+
+    public void DrawRectLines(float x, float y, float width, float height, float thickness, Color color)
+    {
+        if (!Raylib.IsWindowReady() || width <= 0f || height <= 0f || thickness <= 0f) return;
+        Raylib.DrawRectangleLinesEx(new Rectangle(x, y, width, height), thickness, color);
+    }
+
+    public void DrawLine(float x1, float y1, float x2, float y2, float thickness, Color color)
+    {
+        if (!Raylib.IsWindowReady()) return;
+        Raylib.DrawLineEx(new Vector2(x1, y1), new Vector2(x2, y2), MathF.Max(1f, thickness), color);
+    }
+
+    public void DrawCircle(float cx, float cy, float radius, Color color)
+    {
+        if (!Raylib.IsWindowReady() || radius <= 0f) return;
+        Raylib.DrawCircleV(new Vector2(cx, cy), radius, color);
+    }
+
+    public void DrawCircleLines(float cx, float cy, float radius, Color color)
+    {
+        if (!Raylib.IsWindowReady() || radius <= 0f) return;
+        Raylib.DrawCircleLines((int)MathF.Round(cx), (int)MathF.Round(cy), radius, color);
+    }
+
+    public void DrawText(string text, int x, int y, int fontSize, Color color)
+    {
+        if (!Raylib.IsWindowReady() || string.IsNullOrEmpty(text)) return;
+        Raylib.DrawText(text, x, y, Math.Max(1, fontSize), color);
+    }
+
+    public int MeasureText(string text, int fontSize)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        if (!Raylib.IsWindowReady()) return text.Length * Math.Max(1, (int)MathF.Round(fontSize * 0.55f));
+        return Raylib.MeasureText(text, Math.Max(1, fontSize));
+    }
+
+    public void BeginScissor(int x, int y, int width, int height)
+    {
+        if (!Raylib.IsWindowReady()) return;
+        Raylib.BeginScissorMode(x, y, Math.Max(0, width), Math.Max(0, height));
+    }
+
+    public void EndScissor()
+    {
+        if (!Raylib.IsWindowReady()) return;
+        Raylib.EndScissorMode();
+    }
+
+    public (float X, float Y, bool Visible) WorldToScreen(Vector3 worldPos, Camera3D camera)
+    {
+        if (!Raylib.IsWindowReady())
+            return (0f, 0f, false);
+
+        var forward = Vector3.Normalize(camera.Target - camera.Position);
+        bool inFront = Vector3.Dot(worldPos - camera.Position, forward) > 0.05f;
+        var projected = Raylib.GetWorldToScreen(worldPos, camera);
+        return (projected.X, projected.Y, inFront);
+    }
+
+    public ScreenUiInputSnapshot PollUiInput(bool pointerEnabled, bool keyboardEnabled)
+    {
+        _keyScratch.Clear();
+        _textScratch.Clear();
+
+        if (!Raylib.IsWindowReady())
+            return new ScreenUiInputSnapshot(-99999f, -99999f, false, false, false, 0f, Array.Empty<string>(), string.Empty);
+
+        float mx = -99999f;
+        float my = -99999f;
+        bool down = false;
+        bool pressed = false;
+        bool released = false;
+        float wheel = 0f;
+
+        if (pointerEnabled)
+        {
+            var pos = Raylib.GetMousePosition();
+            mx = pos.X;
+            my = pos.Y;
+            down = Raylib.IsMouseButtonDown(MouseButton.Left);
+            pressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
+            released = Raylib.IsMouseButtonReleased(MouseButton.Left);
+            wheel = Raylib.GetMouseWheelMove();
+        }
+
+        if (keyboardEnabled)
+        {
+            for (int i = 0; i < UiKeys.Length; i++)
+            {
+                var (key, name, allowRepeat) = UiKeys[i];
+                if (Raylib.IsKeyPressed(key) || (allowRepeat && Raylib.IsKeyPressedRepeat(key)))
+                    _keyScratch.Add(name);
+            }
+
+            // Drain Raylib Unicode character queue for smooth text typing
+            int cp = Raylib.GetCharPressed();
+            while (cp > 0)
+            {
+                if (cp >= 32 && cp <= 0x10FFFF)
+                    _textScratch.Append(char.ConvertFromUtf32(cp));
+                cp = Raylib.GetCharPressed();
+            }
+        }
+        else
+        {
+            // Keep Raylib's char queue drained so stale keys never burst into an Input when focused later
+            while (Raylib.GetCharPressed() > 0) { }
+        }
+
+        return new ScreenUiInputSnapshot(
+            mx, my, down, pressed, released, wheel,
+            _keyScratch.Count > 0 ? _keyScratch.ToArray() : Array.Empty<string>(),
+            _textScratch.Length > 0 ? _textScratch.ToString() : string.Empty);
+    }
+}
+
+/// <summary>
+/// Topmost 2D screen overlay layer sitting above the 3D scene graph.
+/// Provides raw <c>Screen.Draw.*</c> immediate-mode primitives for debug/custom HUD drawing
+/// AND owns the lifecycle, input routing, and rendering of retained <c>lib.LunarUI</c> root panels.
+/// </summary>
+public sealed class ScreenOverlay
+{
+    private static readonly Logger _logger = new("ScreenOverlay");
+
+    private sealed class DrawHook
+    {
+        internal Closure Callback = null!;
+        internal bool AfterUI;
+    }
+
+    private readonly IScreenDrawBackend _backend;
+    private readonly TokenRegistry _tokenRegistry;
+    private readonly List<DrawHook> _drawHooks = new();
+    private readonly List<DynValue> _uiRoots = new();
+    private readonly LeaseToken _legacyCursorToken;
+    private IDisposable? _legacyCursorClaim;
+    private IDisposable? _textInputClaim;
+
+    private LuaState? _lua;
+    private Closure? _uiFrameFn;
+    private Closure? _uiSetFocusFn;
+    private Closure? _uiCancelPointerFn;
+    private bool _uiInitFailed;
+    private bool _suppressCharInputThisFrame;
+    private Camera3D _lastCamera;
+    private bool _hasCamera;
+    private bool _lastCursorUnlocked;
+
+    public TokenGate CursorGate { get; } = new("Screen.Cursor");
+    public LeaseToken TextInputToken { get; }
+    public bool ConsumedPointer { get; private set; }
+    public bool ConsumedKeyboard { get; private set; }
+    public bool ConsumedTextInput { get; private set; }
+    public bool LuaCursorUnlockRequested => CursorGate.IsActive;
+    public int RootCount => _uiRoots.Count;
+
+    public ScreenOverlay(IScreenDrawBackend? backend = null, TokenRegistry? tokenRegistry = null)
+    {
+        _backend = backend ?? RaylibScreenDrawBackend.Instance;
+        _tokenRegistry = tokenRegistry ?? Tokens.Default;
+        TextInputToken = _tokenRegistry.GetOrCreate("ui_text_input", "Focused LunarUI text input");
+        _legacyCursorToken = _tokenRegistry.GetOrCreate("screen_cursor", "Explicit Screen.SetCursorUnlocked lease");
+        CursorGate.BindToken(TextInputToken);
+        CursorGate.BindToken(_legacyCursorToken);
+    }
+
+    public void BindLua(LuaState lua)
+    {
+        _lua = lua ?? throw new ArgumentNullException(nameof(lua));
+        var script = lua.Global.Script;
+        CursorGate.BindLua(lua, "Screen.Cursor", _tokenRegistry);
+
+        // ---- Screen.Draw.* immediate-mode 2D primitives ----
+        lua.RegisterFunction("Screen.Draw.Rect", new Action<float, float, float, float, DynValue>((x, y, w, h, c) =>
+            _backend.DrawRect(x, y, w, h, ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.RectangleRec", new Action<DynValue, DynValue>((rectDv, c) =>
+        {
+            if (TryParseRect(rectDv, out float x, out float y, out float w, out float h))
+                _backend.DrawRect(x, y, w, h, ParseColor(c));
+        }));
+
+        lua.RegisterFunction("Screen.Draw.RectLines", new Action<float, float, float, float, float, DynValue>((x, y, w, h, thick, c) =>
+            _backend.DrawRectLines(x, y, w, h, thick, ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.RectangleLinesEx", new Action<DynValue, float, DynValue>((rectDv, thick, c) =>
+        {
+            if (TryParseRect(rectDv, out float x, out float y, out float w, out float h))
+                _backend.DrawRectLines(x, y, w, h, thick, ParseColor(c));
+        }));
+
+        lua.RegisterFunction("Screen.Draw.Line", new Action<float, float, float, float, float, DynValue>((x1, y1, x2, y2, thick, c) =>
+            _backend.DrawLine(x1, y1, x2, y2, thick, ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.Circle", new Action<float, float, float, DynValue>((cx, cy, r, c) =>
+            _backend.DrawCircle(cx, cy, r, ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.CircleLines", new Action<float, float, float, DynValue>((cx, cy, r, c) =>
+            _backend.DrawCircleLines(cx, cy, r, ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.Text", new Action<string, float, float, float, DynValue>((text, x, y, size, c) =>
+            _backend.DrawText(text ?? string.Empty, (int)MathF.Floor(x), (int)MathF.Floor(y), Math.Max(1, (int)MathF.Floor(size)), ParseColor(c))));
+
+        lua.RegisterFunction("Screen.Draw.MeasureText", new Func<string, float, int>((text, size) =>
+            _backend.MeasureText(text ?? string.Empty, Math.Max(1, (int)MathF.Floor(size)))));
+
+        lua.RegisterFunction("Screen.Draw.BeginScissor", new Action<float, float, float, float>((x, y, w, h) =>
+            _backend.BeginScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+        lua.RegisterFunction("Screen.Draw.BeginScissorMode", new Action<float, float, float, float>((x, y, w, h) =>
+            _backend.BeginScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));
+
+        lua.RegisterFunction("Screen.Draw.EndScissor", new Action(_backend.EndScissor));
+        lua.RegisterFunction("Screen.Draw.EndScissorMode", new Action(_backend.EndScissor));
+
+        // ---- Screen.* viewport, camera projection, cursor & draw hook API ----
+        lua.RegisterFunction("Screen.GetWidth", new Func<int>(_backend.GetWidth));
+        lua.RegisterFunction("Screen.GetHeight", new Func<int>(_backend.GetHeight));
+        lua.RegisterFunction("Screen.GetSize", new Func<DynValue>(() =>
+            DynValue.NewTuple(DynValue.NewNumber(_backend.GetWidth()), DynValue.NewNumber(_backend.GetHeight()))));
+
+        lua.RegisterFunction("Screen.WorldToScreen", new Func<float, float, float, DynValue>((wx, wy, wz) =>
+        {
+            if (!_hasCamera)
+                return DynValue.NewTuple(DynValue.NewNumber(0), DynValue.NewNumber(0), DynValue.False);
+            var (sx, sy, vis) = _backend.WorldToScreen(new Vector3(wx, wy, wz), _lastCamera);
+            return DynValue.NewTuple(DynValue.NewNumber(sx), DynValue.NewNumber(sy), DynValue.NewBoolean(vis));
+        }));
+
+        lua.RegisterFunction("Screen.OnDraw", new Func<DynValue, bool?, DynValue>((fn, afterUI) =>
+        {
+            if (fn is null || fn.Type != DataType.Function)
+                throw new ScriptRuntimeException("Screen.OnDraw expects a function callback.");
+
+            var hook = new DrawHook { Callback = fn.Function, AfterUI = afterUI ?? false };
+            _drawHooks.Add(hook);
+            return DynValue.NewCallback((_, _) =>
+            {
+                _drawHooks.Remove(hook);
+                return DynValue.Nil;
+            });
+        }));
+
+        lua.RegisterFunction("Screen.SetCursorUnlocked", new Action<bool>(SetLegacyCursorUnlocked));
+        lua.RegisterFunction("Screen.IsCursorUnlocked", new Func<bool>(() => CursorGate.IsActive || _lastCursorUnlocked));
+        lua.RegisterFunction("Screen.IsPointerOverUI", new Func<bool>(() => ConsumedPointer));
+        lua.RegisterFunction("Screen.IsKeyboardCaptured", new Func<bool>(() => ConsumedKeyboard));
+        lua.RegisterFunction("Screen.IsTextInputActive", new Func<bool>(() => ConsumedTextInput));
+
+        // ---- Retained LunarUI root management ----
+        lua.RegisterFunction("Screen.AddRoot", new Func<DynValue, DynValue>(root =>
+        {
+            if (root is null || root.Type != DataType.Table)
+                throw new ScriptRuntimeException("Screen.AddRoot expects a LunarUIPanel table.");
+
+            if (!ContainsRoot(root))
+                _uiRoots.Add(root);
+            return root;
+        }));
+
+        lua.RegisterFunction("Screen.RemoveRoot", new Func<DynValue, bool>(root =>
+        {
+            if (root is null || root.Type != DataType.Table)
+                return false;
+            return RemoveRoot(root);
+        }));
+
+        lua.RegisterFunction("Screen.ClearRoots", new Action(() =>
+        {
+            _uiRoots.Clear();
+            ClearFocus();
+        }));
+
+        lua.RegisterFunction("Screen.ClearFocus", new Action(ClearFocus));
+        lua.RegisterFunction("Screen.Focus", new Action<DynValue>(Focus));
+        lua.RegisterFunction("Screen.RootCount", new Func<int>(() => _uiRoots.Count));
+    }
+
+    /// <summary>Focuses a specific LunarUI element (e.g. Console Input on open), auto-unlocking cursor if it captures text input.</summary>
+    public void Focus(DynValue element)
+    {
+        if (element is null || element.IsNil())
+        {
+            ClearFocus();
+            return;
+        }
+
+        if (!EnsureUiContextReady() || _uiSetFocusFn is null)
+            return;
+
+        try
+        {
+            _uiSetFocusFn.Call(element);
+            ConsumedKeyboard = true;
+            ConsumedTextInput = element.Type == DataType.Table && element.Table.Get("capturesTextInput").CastToBool();
+            SyncTextInputToken(ConsumedTextInput);
+            // Suppress stray toggle-key character (e.g. '`') on the exact frame an Input is focused
+            _suppressCharInputThisFrame = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Failed to focus LunarUI element: {ex.Message}");
+        }
+    }
+
+    /// <summary>Clears active LunarUI focus (e.g. when re-locking cursor or closing a modal).</summary>
+    public void ClearFocus()
+    {
+        if (_uiSetFocusFn is not null)
+        {
+            try
+            {
+                _uiSetFocusFn.Call(DynValue.Nil);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to clear LunarUI focus: {ex.Message}");
+            }
+        }
+
+        ConsumedKeyboard = false;
+        ConsumedTextInput = false;
+        SyncTextInputToken(false);
+    }
+
+    /// <summary>Cancels any active pointer capture/hover cleanly (e.g. when cursor re-locks mid-drag) without moving coordinates.</summary>
+    public void CancelPointer()
+    {
+        if (_uiCancelPointerFn is not null)
+        {
+            try
+            {
+                _uiCancelPointerFn.Call();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to cancel LunarUI pointer state: {ex.Message}");
+            }
+        }
+
+        ConsumedPointer = false;
+    }
+
+    /// <summary>
+    /// Executes the topmost 2D overlay pass: raw pre-UI draw hooks, retained LunarUI layout/input/render,
+    /// and post-UI draw hooks. Call inside Raylib BeginDrawing()/EndDrawing() after 3D & engine HUD.
+    /// </summary>
+    public void RenderFrame(bool cursorUnlocked, Camera3D? camera = null)
+    {
+        if (camera.HasValue)
+        {
+            _lastCamera = camera.Value;
+            _hasCamera = true;
+        }
+
+        // On unlocked -> locked transition, cancel active drags/hovers cleanly BEFORE polling
+        // so dragged windows never jump to off-screen coordinates, and clear non-text button focus.
+        if (_lastCursorUnlocked && !cursorUnlocked)
+        {
+            CancelPointer();
+            if (!ConsumedTextInput)
+                ClearFocus();
+        }
+
+        _lastCursorUnlocked = cursorUnlocked;
+
+        RunDrawHooks(afterUI: false);
+        RunLunarUiFrame(cursorUnlocked);
+        RunDrawHooks(afterUI: true);
+    }
+
+    public void ClearAll()
+    {
+        _drawHooks.Clear();
+        _uiRoots.Clear();
+        _uiFrameFn = null;
+        _uiSetFocusFn = null;
+        _uiCancelPointerFn = null;
+        _uiInitFailed = false;
+        _suppressCharInputThisFrame = false;
+        _legacyCursorClaim?.Dispose();
+        _legacyCursorClaim = null;
+        _textInputClaim?.Dispose();
+        _textInputClaim = null;
+        CursorGate.Clear();
+        ConsumedPointer = false;
+        ConsumedKeyboard = false;
+        ConsumedTextInput = false;
+    }
+
+    private void SetLegacyCursorUnlocked(bool unlocked)
+    {
+        if (unlocked)
+            _legacyCursorClaim ??= _legacyCursorToken.Acquire("Screen", "SetCursorUnlocked");
+        else
+        {
+            _legacyCursorClaim?.Dispose();
+            _legacyCursorClaim = null;
+        }
+    }
+
+    private void SyncTextInputToken(bool active)
+    {
+        if (active)
+            _textInputClaim ??= TextInputToken.Acquire("ScreenOverlay", "FocusedInput");
+        else if (_textInputClaim is not null)
+        {
+            _textInputClaim.Dispose();
+            _textInputClaim = null;
+        }
+    }
+
+    private void RunDrawHooks(bool afterUI)
+    {
+        if (_drawHooks.Count == 0)
+            return;
+
+        var snapshot = _drawHooks.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            if (snapshot[i].AfterUI != afterUI)
+                continue;
+            try
+            {
+                snapshot[i].Callback.Call();
+            }
+            catch (ScriptRuntimeException ex)
+            {
+                _logger.LogError($"Screen.OnDraw Lua error: {ex.DecoratedMessage}");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Screen.OnDraw exception: {ex.Message}");
+            }
+        }
+    }
+
+    private void RunLunarUiFrame(bool cursorUnlocked)
+    {
+        if (_lua is null || _uiRoots.Count == 0)
+        {
+            ConsumedPointer = false;
+            ConsumedKeyboard = false;
+            ConsumedTextInput = false;
+            return;
+        }
+
+        if (!EnsureUiContextReady())
+            return;
+
+        var script = _lua.Global.Script;
+
+        // Prune destroyed roots automatically
+        var rootsTable = new Table(script);
+        int outIdx = 1;
+        for (int i = _uiRoots.Count - 1; i >= 0; i--)
+        {
+            var r = _uiRoots[i];
+            if (r.Type != DataType.Table || r.Table.Get("destroyed").Boolean)
+                _uiRoots.RemoveAt(i);
+        }
+        for (int i = 0; i < _uiRoots.Count; i++)
+            rootsTable[outIdx++] = _uiRoots[i];
+
+        if (_uiRoots.Count == 0)
+        {
+            ConsumedPointer = false;
+            ConsumedKeyboard = false;
+            ConsumedTextInput = false;
+            return;
+        }
+
+        var viewport = new Table(script)
+        {
+            ["x"] = 0,
+            ["y"] = 0,
+            ["width"] = _backend.GetWidth(),
+            ["height"] = _backend.GetHeight(),
+        };
+
+        bool pollKeyboard = cursorUnlocked || ConsumedTextInput;
+        var polled = _backend.PollUiInput(pointerEnabled: cursorUnlocked, keyboardEnabled: pollKeyboard);
+        bool suppressText = _suppressCharInputThisFrame;
+        _suppressCharInputThisFrame = false;
+
+        var keysTable = new Table(script);
+        for (int i = 0; i < polled.Keys.Count; i++)
+            keysTable[i + 1] = polled.Keys[i];
+
+        var inputTable = new Table(script)
+        {
+            ["pointerActive"] = cursorUnlocked,
+            ["x"] = polled.MouseX,
+            ["y"] = polled.MouseY,
+            ["down"] = polled.Down,
+            ["pressed"] = polled.Pressed,
+            ["released"] = polled.Released,
+            ["wheel"] = polled.Wheel,
+            ["keys"] = keysTable,
+            ["text"] = suppressText ? string.Empty : polled.Text,
+        };
+
+        try
+        {
+            var consumed = _uiFrameFn!.Call(rootsTable, viewport, inputTable);
+            if (consumed.Type == DataType.Table)
+            {
+                ConsumedPointer = consumed.Table.Get("pointer").CastToBool();
+                ConsumedKeyboard = consumed.Table.Get("keyboard").CastToBool();
+                ConsumedTextInput = consumed.Table.Get("textInput").CastToBool();
+                SyncTextInputToken(ConsumedTextInput);
+            }
+        }
+        catch (ScriptRuntimeException ex)
+        {
+            string stack = ex.CallStack is { Count: > 0 }
+                ? string.Join(" <- ", ex.CallStack.Select(static f => $"{f.Name ?? "?"}@{f.Location}"))
+                : string.Empty;
+            _logger.LogError($"LunarUI frame error: {ex.DecoratedMessage} | {stack}");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"LunarUI frame exception: {ex.Message}");
+        }
+    }
+
+    private bool EnsureUiContextReady()
+    {
+        if (_uiFrameFn is not null)
+            return true;
+        if (_uiInitFailed || _lua is null)
+            return false;
+
+        try
+        {
+            var bridge = _lua.Global.DoString(@"
+                local UI = require('lib.LunarUI')
+                local ctx = UI.Context({ screen = Screen })
+                return {
+                    frame = function(roots, viewport, input) return ctx:Frame(roots, viewport, input) end,
+                    setFocus = function(el) ctx:SetFocus(el) end,
+                    cancelPointer = function() ctx:CancelPointer() end,
+                }
+            ", "ScreenOverlay:InitLunarUI");
+
+            if (bridge.Type == DataType.Table)
+            {
+                _uiFrameFn = bridge.Table.Get("frame").Function;
+                _uiSetFocusFn = bridge.Table.Get("setFocus").Function;
+                _uiCancelPointerFn = bridge.Table.Get("cancelPointer").Function;
+                if (_uiFrameFn is not null)
+                    return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Failed to initialize lib.LunarUI context: {ex.Message}");
+        }
+
+        _uiInitFailed = true;
+        return false;
+    }
+
+    private bool ContainsRoot(DynValue root)
+    {
+        for (int i = 0; i < _uiRoots.Count; i++)
+        {
+            if (ReferenceEquals(_uiRoots[i].Table, root.Table))
+                return true;
+        }
+        return false;
+    }
+
+    private bool RemoveRoot(DynValue root)
+    {
+        for (int i = 0; i < _uiRoots.Count; i++)
+        {
+            if (ReferenceEquals(_uiRoots[i].Table, root.Table))
+            {
+                _uiRoots.RemoveAt(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryParseRect(DynValue dv, out float x, out float y, out float w, out float h)
+    {
+        x = y = w = h = 0f;
+        if (dv is null || dv.IsNil()) return false;
+        if (dv.Type == DataType.Table)
+        {
+            var t = dv.Table;
+            x = (float)(t.Get("x").CastToNumber() ?? t.Get(1).CastToNumber() ?? 0.0);
+            y = (float)(t.Get("y").CastToNumber() ?? t.Get(2).CastToNumber() ?? 0.0);
+            w = (float)(t.Get("width").CastToNumber() ?? t.Get("w").CastToNumber() ?? t.Get(3).CastToNumber() ?? 0.0);
+            h = (float)(t.Get("height").CastToNumber() ?? t.Get("h").CastToNumber() ?? t.Get(4).CastToNumber() ?? 0.0);
+            return true;
+        }
+        if (dv.Type == DataType.UserData && dv.UserData.Object is Rectangle rect)
+        {
+            x = rect.X; y = rect.Y; w = rect.Width; h = rect.Height;
+            return true;
+        }
+        return false;
+    }
+
+    private static Color ParseColor(DynValue? dv)
+    {
+        if (dv is null || dv.IsNil())
+            return Color.White;
+        if (dv.Type == DataType.UserData && dv.UserData.Object is Color c)
+            return c;
+        if (dv.Type == DataType.Table)
+        {
+            var t = dv.Table;
+            int r = (int)Math.Clamp(t.Get("r").CastToNumber() ?? t.Get(1).CastToNumber() ?? 255.0, 0.0, 255.0);
+            int g = (int)Math.Clamp(t.Get("g").CastToNumber() ?? t.Get(2).CastToNumber() ?? 255.0, 0.0, 255.0);
+            int b = (int)Math.Clamp(t.Get("b").CastToNumber() ?? t.Get(3).CastToNumber() ?? 255.0, 0.0, 255.0);
+            int a = (int)Math.Clamp(t.Get("a").CastToNumber() ?? t.Get(4).CastToNumber() ?? 255.0, 0.0, 255.0);
+            return new Color(r, g, b, a);
+        }
+        return Color.White;
+    }
+}

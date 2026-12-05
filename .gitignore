@@ -1,0 +1,41 @@
+# Project local folders
+.local/
+
+# Runtime distribution
+# Ignore compiled runtime files but retain game content.
+/package/*
+!/package/Assets/
+!/package/Scripts/
+!/package/data/
+/package/data/*
+!/package/data/.gitkeep
+
+# Secrets and local environment configuration
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Local editor configuration
+.vscode/
+.vs/
+
+# C# and .NET build & test outputs
+[Bb]in/
+[Oo]bj/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.log
+*.tmp
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Bun / documentation dependencies
+node_modules/
+# VitePress
+docs/.vitepress/cache/
+docs/.vitepress/dist/

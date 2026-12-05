@@ -1,0 +1,106 @@
+# LunarRay Engine Configuration
+# Player-facing window, graphics, performance, controls, and world settings.
+
+[engine]
+debug = false
+log_level = "info"                  # info | warning | error | debug
+scene_preset = "singleplayer"       # singleplayer | headless
+boot_script = "init.lua"            # Lua game boot script inside Scripts VFS (may override world/game config)
+
+[runtime]
+target_fps = 60                     # 0 = uncapped (1..1000 when capped)
+task_target_fps = 60
+task_background_workers = 0         # 0 = auto (CPU cores - 1, capped at 4)
+
+[window]
+width = 1280
+height = 720
+title = "LunarRay - Octree World Engine"
+fullscreen = false
+borderless = false
+vsync = true
+resizable = true
+high_dpi = true
+msaa4x = true
+
+[graphics]
+render_distance = 10                # horizontal chunk radius (2..24; 10 = 160 units)
+fov = 65.0                          # vertical field of view in degrees (40..110)
+fog_enabled = true
+fog_start_ratio = 0.68              # fraction of render distance where fog starts (0.1..0.95)
+fog_end_ratio = 0.98                # fraction of render distance where fog peaks (0.2..1.5)
+smooth_terrain_normals = true       # true = smooth shaded hills, false = crisp low-poly facets
+texture_filter = "anisotropic_4x"   # point | bilinear | trilinear | anisotropic_4x | anisotropic_8x | anisotropic_16x
+mipmaps = true
+lighting_shader = true              # directional sun + hemisphere ambient + fog shader
+show_water = true
+foliage_enabled = true              # wind-swaying grass & flower billboards on grass covers
+foliage_distance = 5                # chunk radius for foliage rendering (1..12)
+foliage_density = 1.0               # foliage scatter density multiplier (0.1..2.5)
+
+[performance]
+frustum_culling = true              # skip drawing chunks outside camera view frustum
+fluid_simulation = true             # cellular water/lava spreading physics
+chunk_loads_per_tick = 12           # max new chunks queued per frame (1..32)
+chunk_unloads_per_tick = 8          # max distant chunks queued for unload per frame (1..32)
+chunk_gpu_uploads_per_tick = 8      # max non-empty chunk meshes uploaded to GPU per frame (1..32)
+chunk_gpu_unloads_per_tick = 12     # max unloaded chunk GPU buffers freed per frame (1..64)
+chunk_background_schedules_per_tick = 16  # max worker generation/meshing jobs per frame (1..64)
+unload_hysteresis_chunks = 2        # extra chunk margin beyond render_distance before unloading (0..6)
+max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1..16)
+
+[controls]
+mouse_sensitivity = 0.0024          # radians per pixel (0.0004..0.02)
+invert_y = false
+walk_speed = 6.5                    # ground movement speed in world units/sec (1..30)
+jump_height = 1.45                  # jump apex height in world units (0.3..8)
+gravity = 24.0                      # downward acceleration in units/sec^2 (4..60)
+step_height = 1.05                  # forgiving auto-step-up height over uneven voxel terrain (0.1..1.5)
+fly_speed = 14.0                    # world units/sec in Edit/Fly mode (2..100)
+sprint_multiplier = 3.0             # Shift speed multiplier (1..10)
+edit_reach = 64.0                   # max raycast distance in Edit Mode (8..256)
+default_edit_grid_depth = 4         # initial Sauerbraten grid depth (2=4.0 .. 7=0.125)
+player_script = "Core/Player.lua"   # Lua controller script inside Scripts VFS
+
+[world]
+seed = 1337
+world_height = 256                  # max world height in blocks (min 128, max 512; sea level defaults to 1/3 height)
+biome_region_size = 256             # macro biome scale in world units (64..1024)
+organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
+
+[diagnostics]
+capture_cursor_on_start = true
+show_dev_hud = true
+
+[keybindings]
+cursor_unlock = "LeftAlt"           # hold to unlock cursor for UI; focusing a text Input keeps it unlocked until blurred/tapped
+cursor_toggle = "Tab"               # manual latch toggle for cursor lock/unlock
+toggle_console = "Grave"            # open/close the in-game Lua Console (` / ~)
+move_forward = "W"
+move_backward = "S"
+move_left = "A"
+move_right = "D"
+jump = "Space"
+crouch = "C"
+sprint = "LeftShift"
+toggle_fly = "V"
+toggle_edit = "B"
+toggle_hud = "F1"
+toggle_wireframe = "F2"
+toggle_depth_view = "F3"
+view_dist_down = "["
+view_dist_up = "]"
+edit_undo = "Ctrl+Z"
+edit_redo = "Ctrl+Y"
+edit_subdivide = "G"
+edit_paint = "T"
+edit_face_mode = "F"
+edit_corner_mode = "R"
+palette_1 = "1"
+palette_2 = "2"
+palette_3 = "3"
+palette_4 = "4"
+palette_5 = "5"
+palette_6 = "6"
+palette_7 = "7"
+palette_8 = "8"

@@ -1,0 +1,18 @@
+id: dirt
+name: Dirt
+baseMaterial: dirt
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: short
+biomeBlend: true
+textures:
+  all: .local/textures/modern/default_dirt.png
+script:
+  source: |
+    function on_destroy(ctx)
+      ctx:Log("Dirt broken at " .. string.format("(%.1f, %.1f, %.1f)", ctx.WorldX, ctx.WorldY, ctx.WorldZ))
+    end
+  events:
+    on_destroy: on_destroy

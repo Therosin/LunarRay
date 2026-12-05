@@ -1,0 +1,48 @@
+name: Plains
+category: Temperate
+material: grass
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 4
+macroWarpStrength: 8.5
+templateScatterCount: 5
+templateCategories:
+  - Temperate
+templates:
+  - Broad Valley
+  - Highland Strip
+symbolHeights:
+  ".": -3
+  "0": 2
+  "1": 5
+  "2": 9
+  "3": 14
+  "4": 20
+terrain:
+  baseHeight: 5
+  relief: 4.0
+  featureWidth: 78
+  roughness: 0.52
+  ridgeSharpness: 0.08
+  octaves: 4
+  lacunarity: 2.05
+  terraces: 0
+rules:
+  - type: valley_floor
+    height: 6
+    amplitude: 2.2
+surfaceLayers:
+  - block: stone
+    minSlope: 1.35
+    allowOres: true
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.72
+    noiseScale: 10
+  - block: sand
+    maxHeight: 1.5
+    maxSlope: 1.15
+  - block: dirt
+    cover: grass
+    minHeight: 1.5

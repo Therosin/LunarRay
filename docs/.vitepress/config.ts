@@ -1,0 +1,180 @@
+import { defineConfig } from 'vitepress'
+
+// GitHub Pages serves project sites under /<repo>/. Override with DOCS_BASE when
+// the repository name differs, or set DOCS_BASE=/ for a user/organisation site.
+const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1]
+const base = process.env.DOCS_BASE ?? (repoName ? `/${repoName}/` : '/')
+
+export default defineConfig({
+  title: 'LunarRay',
+  titleTemplate: ':title · LunarRay',
+  description:
+    'LunarRay is a Lua-powered octree world engine. Build a game out of blocks, biomes and scripts — no C# required.',
+  base,
+  cleanUrls: true,
+  lastUpdated: true,
+  srcExclude: ['README.md'],
+
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
+    ['meta', { name: 'theme-color', content: '#4F46E5' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:title', content: 'LunarRay — make worlds with Lua' }],
+    ['meta', {
+      property: 'og:description',
+      content: 'A Lua-powered octree world engine. Build a game out of blocks, biomes and scripts.'
+    }]
+  ],
+
+  markdown: {
+    theme: { light: 'github-light', dark: 'github-dark' },
+    lineNumbers: false
+  },
+
+  themeConfig: {
+    logo: {
+      light: '/logo-light.svg',
+      dark: '/logo-dark.svg'
+    },
+    siteTitle: 'LunarRay',
+
+    search: {
+      provider: 'local'
+    },
+
+    outline: {
+      level: [2, 3],
+      label: 'On this page'
+    },
+
+    editLink: {
+      pattern: 'https://github.com/therosin/LunarRay/edit/main/docs/:path',
+      text: 'Edit this page'
+    },
+
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/therosin' }
+    ],
+
+    footer: {
+      message: 'LunarRay · a Lua-powered octree world engine',
+      copyright: 'GPL-3.0 · made with moonlight'
+    },
+
+    nav: [
+      { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
+      { text: 'World', link: '/world/', activeMatch: '^/world/' },
+      { text: 'Lua', link: '/lua/', activeMatch: '^/lua/' },
+      { text: 'Reference', link: '/reference/', activeMatch: '^/reference/' },
+      { text: 'Engine', link: '/engine/', activeMatch: '^/engine/' }
+    ],
+
+    sidebar: {
+      '/guide/': [
+        {
+          text: 'Start Here',
+          items: [
+            { text: 'What is LunarRay?', link: '/guide/' },
+            { text: 'Install & run', link: '/guide/install' },
+            { text: 'Your first game', link: '/guide/first-game' },
+            { text: 'Play & controls', link: '/guide/controls' }
+          ]
+        },
+        {
+          text: 'Shape the World',
+          items: [
+            { text: 'The in-game editor', link: '/guide/editor' },
+            { text: 'Blocks, covers & materials', link: '/guide/blocks' },
+            { text: 'Resources, effects & prefabs', link: '/guide/content' },
+            { text: 'Biomes, templates & stamps', link: '/world/biomes' }
+          ]
+        },
+        {
+          text: 'Make It Move',
+          items: [
+            { text: 'Your player controller', link: '/guide/player' },
+            { text: 'HUDs & in-game windows', link: '/guide/interface' },
+            { text: 'The console & commands', link: '/guide/console' }
+          ]
+        },
+        {
+          text: 'Keep Going',
+          items: [
+            { text: 'Recipes', link: '/guide/recipes' },
+            { text: 'Troubleshooting', link: '/guide/troubleshooting' }
+          ]
+        }
+      ],
+
+      '/world/': [
+        {
+          text: 'World',
+          items: [
+            { text: 'Overview', link: '/world/' },
+            { text: 'Biomes', link: '/world/biomes' },
+            { text: 'Templates', link: '/world/templates' },
+            { text: 'Stamps', link: '/world/stamps' },
+            { text: 'Blocks', link: '/guide/blocks' },
+            { text: 'Resources, covers & effects', link: '/guide/content' }
+          ]
+        }
+      ],
+
+      '/lua/': [
+        {
+          text: 'Lua',
+          items: [
+            { text: 'Overview', link: '/lua/' },
+            { text: 'Boot & lifecycle', link: '/lua/lifecycle' },
+            { text: 'World', link: '/lua/world' },
+            { text: 'Player', link: '/lua/player' },
+            { text: 'Input', link: '/lua/input' },
+            { text: 'Screen & LunarUI', link: '/lua/screen' },
+            { text: 'State, tokens & conditions', link: '/lua/state' },
+            { text: 'Timers', link: '/lua/tasks' },
+            { text: 'Files & assets', link: '/lua/files' },
+            { text: 'Block events', link: '/lua/block-events' },
+            { text: 'Commands', link: '/lua/commands' }
+          ]
+        }
+      ],
+
+      '/reference/': [
+        {
+          text: 'Reference',
+          items: [
+            { text: 'Overview', link: '/reference/' },
+            { text: 'engine.toml', link: '/reference/engine-toml' },
+            { text: 'Keybindings', link: '/reference/keybindings' },
+            { text: 'Lua API index', link: '/reference/lua-api' },
+            { text: 'File layout', link: '/reference/layout' },
+            { text: 'Glossary', link: '/reference/glossary' }
+          ]
+        }
+      ],
+
+      '/engine/': [
+        {
+          text: 'Engine (contributors)',
+          items: [
+            { text: 'Overview', link: '/engine/' },
+            { text: 'Architecture', link: '/engine/architecture' },
+            { text: 'Octree world', link: '/engine/octree' },
+            { text: 'Chunk streaming', link: '/engine/streaming' },
+            { text: 'Meshing & rendering', link: '/engine/rendering' },
+            { text: 'Lua runtime', link: '/engine/lua-runtime' },
+            { text: 'Editor commands', link: '/engine/editor' },
+            { text: 'Content pipeline', link: '/engine/content-pipeline' },
+            { text: 'Validation', link: '/engine/validation' },
+            { text: 'Contributing', link: '/engine/contributing' }
+          ]
+        }
+      ]
+    },
+
+    docFooter: {
+      prev: 'Previous',
+      next: 'Next'
+    }
+  }
+})

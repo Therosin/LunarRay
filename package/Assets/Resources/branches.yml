@@ -1,0 +1,9 @@
+id: branches
+name: Branches
+dropItem: stick
+minYield: 1
+maxYield: 3
+allowedBlocks:
+  - leaves
+  - wood
+# No visual overlay: branches are pure gameplay content inside tree blocks

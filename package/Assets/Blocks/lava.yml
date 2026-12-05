@@ -1,0 +1,17 @@
+id: lava
+name: Lava
+baseMaterial: lava
+opacity: translucent
+collision: fluid
+canHostCover: false
+canContainResource: false
+alpha: 0.92
+textures:
+  all: .local/textures/modern/default_lava.png
+fluid:
+  maxLevel: 7
+  spreadRange: 3
+  viscosity: 4
+  renewable: false
+  damagePerSec: 8
+  flowingTexture: .local/textures/modern/default_lava_flowing_animated.png

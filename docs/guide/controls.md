@@ -1,0 +1,82 @@
+---
+title: Play & controls
+description: Default movement, editing, cursor and diagnostic controls in LunarRay.
+---
+
+# Play & controls
+
+All of these are defaults from `engine.toml`. Any action can be rebound in the
+`[keybindings]` section; see [Keybindings](/reference/keybindings).
+
+## On foot
+
+| Input | Action |
+|---|---|
+| <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> | Move |
+| Mouse | Look |
+| <kbd>Space</kbd> | Jump / swim up |
+| <kbd>C</kbd> or <kbd>Ctrl</kbd> | Crouch / dive |
+| <kbd>Shift</kbd> | Sprint |
+| <kbd>V</kbd> | Toggle fly mode |
+| <kbd>[</kbd> / <kbd>]</kbd> | Decrease / increase render distance |
+| <kbd>&#96;</kbd> (grave) | Open / close the console |
+
+Movement is a **Lua script**. The engine only supplies collision sweeps and fluid
+sensors. That means the "feel" above is editable in `Scripts/Core/Player.lua` — see
+[Your player controller](/guide/player).
+
+## The cursor
+
+The game locks the cursor for mouse-look. UI and editing need it free.
+
+| Input | Behaviour |
+|---|---|
+| Hold <kbd>Alt</kbd> | Temporarily unlock the cursor |
+| <kbd>Tab</kbd> | Toggle a manual cursor latch |
+| Focus a text field | Keeps the cursor unlocked while typing |
+| <kbd>Esc</kbd> in a LunarUI window | Close that window |
+
+The cursor state is coordinated through **lease tokens**, so the console, a text input
+and Alt can overlap without fighting each other. See [Tokens](/lua/state#tokens).
+
+## Editing
+
+Press <kbd>B</kbd> to toggle **edit mode**. The HUD changes colour and shows a grid
+selection. Full walkthrough: [The in-game editor](/guide/editor).
+
+| Input | Action |
+|---|---|
+| Scroll up / down | Carve / place |
+| <kbd>Ctrl</kbd> + scroll | Change grid detail (depth 2–7) |
+| Hold <kbd>F</kbd> + scroll | Push / pull the targeted face |
+| Hold <kbd>R</kbd> + scroll | Push / pull the nearest corner |
+| Left click | Paint the targeted face only |
+| Right click | Paint the whole block (with resource + cover) |
+| <kbd>T</kbd> | Cycle cover on the targeted block |
+| <kbd>G</kbd> | Cycle surface effect on the targeted block (despite the key's name) |
+| <kbd>1</kbd>–<kbd>8</kbd> | Pick a palette entry |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
+
+## Diagnostics
+
+| Input | Action |
+|---|---|
+| <kbd>F1</kbd> | Toggle the developer HUD |
+| <kbd>F2</kbd> | Toggle wireframe rendering |
+| <kbd>F3</kbd> | Colour chunks by octree leaf depth |
+
+## Console essentials
+
+Open with <kbd>&#96;</kbd>, type a command, press <kbd>Enter</kbd>.
+
+```text
+help                 list every command
+pos                  position, biome, ground height, state
+dist 16              set render distance
+fly                  toggle flight
+tp 120 80 -40        teleport
+lua World.GetActiveChunkCount()
+reload               hot-reload console commands
+```
+
+See [The console & commands](/guide/console) for the full set and how to add your own.

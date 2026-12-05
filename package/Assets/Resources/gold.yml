@@ -1,0 +1,9 @@
+id: gold
+name: Gold Vein
+dropItem: gold_ore
+minYield: 1
+maxYield: 1
+allowedBlocks:
+  - stone
+overlay:
+  all: .local/textures/modern/default_mineral_gold.png

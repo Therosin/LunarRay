@@ -1,0 +1,303 @@
+---
+title: Biomes
+description: Author a biome — categories, macro symbols, terrain shaping, landform rules and surface layers.
+---
+
+# Biomes
+
+A biome is one YAML file in `Assets/World/Biomes/`. At startup the engine loads every
+`.yml`/`.yaml` there and, unless `init.lua` pins a list, uses **all of them**.
+
+```lua
+world = {
+  -- omit or empty = auto-discover every biome file
+  -- biomes = { "Plains", "Highlands" },
+  biome_region_size = 256,
+  organic_biomes = true,
+}
+```
+
+## A complete biome
+
+```yaml
+name: Plains
+category: Temperate
+material: grass
+relativeToSeaLevel: true
+
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 4
+macroWarpStrength: 8.5
+templateScatterCount: 5
+
+templateCategories:
+  - Temperate
+templates:
+  - Broad Valley
+  - Highland Strip
+
+symbolHeights:
+  ".": -3
+  "0": 2
+  "1": 5
+  "2": 9
+  "3": 14
+  "4": 20
+
+terrain:
+  baseHeight: 5
+  relief: 4.0
+  featureWidth: 78
+  roughness: 0.52
+  ridgeSharpness: 0.08
+  octaves: 4
+  lacunarity: 2.05
+  terraces: 0
+
+rules:
+  - type: valley_floor
+    height: 6
+    amplitude: 2.2
+
+surfaceLayers:
+  - block: stone
+    minSlope: 1.35
+    allowOres: true
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.72
+    noiseScale: 10
+  - block: sand
+    maxHeight: 1.5
+    maxSlope: 1.15
+  - block: dirt
+    cover: grass
+    minHeight: 1.5
+```
+
+## Identity and scale
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique biome id; referenced by `init.lua` and the provider |
+| `category` | Template filter group (matched by `templateCategories`) |
+| `material` | Default render material: a folder under `Assets/Materials/` |
+| `relativeToSeaLevel` | `true` adds sea level to all authored heights |
+| `macroGridSize` | Symbol grid cells per region (power of two, 32–512) |
+| `biomeRegionWorldSize` | World units covered by one macro region |
+| `macroSmoothPasses` | Symbol-smoothing passes before sampling |
+| `macroWarpStrength` | Organic distortion of the region's structure |
+| `templateScatterCount` | Number of template placements attempted per region |
+
+## Symbols and heights
+
+The macro grid stores **symbols**, not numbers. A symbol can be:
+
+- `.` — water/ocean marker by convention,
+- a digit or number (`0`…`4`),
+- any custom string used by a template.
+
+`symbolHeights` maps a symbol to a height in blocks:
+
+```yaml
+symbolHeights:
+  ".": -3     # below sea level
+  "0": 2
+  "1": 5
+  "2": 9
+  "3": 14
+  "4": 20
+```
+
+With `relativeToSeaLevel: true`, add sea level to every value. Unknown symbols fall
+back to `terrain.baseHeight` (and numeric symbols scale by `terrain.relief`).
+
+::: tip Symbol heights drive the shape
+If a biome feels flat, widen the spread between `symbolHeights`. If mountains look
+terraced, add more distinct numbers or smooth the macro grid.
+:::
+
+## Templates
+
+Templates are 32×32 authored fragments. A biome can select them by **category** (all
+matching templates, weighted) and/or by explicit **name**:
+
+```yaml
+templateCategories:
+  - Temperate
+templates:
+  - Broad Valley
+  - Highland Strip
+```
+
+The explicit list is optional; categories are the usual path. Templates are placed with
+rotation and mirroring and can force ocean cells. See [Templates](/world/templates).
+
+## Stamps
+
+Heightfield stamps can be selected by category or name:
+
+```yaml
+stampCategories:
+  - Canyon
+stamps:
+  - Canyon Fork
+  - Tabletop Mesa
+```
+
+Stamps add large-scale features independent of the symbol grid. See [Stamps](/world/stamps).
+
+## Terrain profile
+
+The terrain profile fills unfilled macro cells and adds continuous detail.
+
+| Field | Range / default | Effect |
+|---|---|---|
+| `baseHeight` | number | Baseline surface height |
+| `relief` | number | Vertical range of generated variation |
+| `featureWidth` | blocks | Horizontal size of features (larger = broader) |
+| `roughness` | 0..1 | Noise persistence; higher = busier |
+| `ridgeSharpness` | 0..1 | Ridge emphasis; higher = sharper peaks |
+| `octaves` | int | Noise octaves |
+| `lacunarity` | float | Frequency multiplier per octave |
+| `terraces` | int | 0 = off; positive = stepped plateaus |
+
+Plain-English aliases are intentional: `featureWidth`, `roughness`, `ridgeSharpness`
+and `terraces` override the lower-level `frequency`, `persistence`, `ridgeStrength`
+and `terraceSteps` when present.
+
+## Landform rules
+
+Rules are applied after stamps and micro-detail, in order.
+
+```yaml
+rules:
+  - type: valley_floor
+    height: 6
+    amplitude: 2.2
+  - type: canyon_cut
+    height: 18
+    width: 115
+    depth: 26
+  - type: clamp_min
+    height: 1.5
+```
+
+| `type` | Uses | Effect |
+|---|---|---|
+| `clamp_min` | `height` | Raise anything below the line |
+| `clamp_max` | `height` | Lower anything above the line |
+| `noise_offset` / `wave` | `height`, `amplitude`, `frequency` | Add smooth noise displacement |
+| `plateau` / `mesa_plateau` | `height`, `amplitude` | Flatten peaks above a line |
+| `valley_floor` | `height`, `amplitude` | Lift low ground toward a floor |
+| `canyon_cut` | `height`, `width`, `depth`, `amplitude` | Carve winding flat-bottomed canyons |
+
+Heights in rules are offset by sea level when `relativeToSeaLevel` is true.
+
+## Surface layers
+
+Order matters: the **first matching layer wins**. Layers are evaluated top to bottom.
+
+```yaml
+surfaceLayers:
+  - block: stone
+    cover: snow
+    minHeight: 50
+    maxSlope: 1.25
+    noiseJitter: 4.5
+    allowOres: true
+
+  - block: stone
+    minSlope: 1.25
+    allowOres: true
+
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.72
+    noiseScale: 10
+
+  - block: sand
+    maxHeight: 1.5
+    maxSlope: 1.10
+
+  - block: dirt
+    cover: grass
+    minHeight: 1.5
+```
+
+| Field | Meaning |
+|---|---|
+| `block` | Block id from `Assets/Blocks/` |
+| `cover` | Optional cover id |
+| `minHeight`, `maxHeight` | Elevation band, relative to sea level when enabled |
+| `minSlope`, `maxSlope` | Slope band (higher = steeper) |
+| `noiseMin`, `noiseMax` | Smooth noise gate for patchy layers |
+| `noiseScale` | Noise feature size |
+| `noiseJitter` | Extra scatter on the band edges (snow lines, etc.) |
+| `allowOres` | Let resources generate inside this layer |
+| `strataBlocks` | Ordered repetition for cliff strata (e.g. sand/gravel/stone bands) |
+
+A layer that matches no condition does nothing; always finish with a catch-all (usually
+dirt + grass) so no cell is left unassigned.
+
+### Slope intuition
+
+Slope is measured from the terrain derivative. As a rough guide:
+
+- `< 0.7` — gentle ground
+- `0.7 – 1.0` — rolling hills
+- `> 1.2` — cliffs and steep faces
+
+Stone/snow layers are usually gated on high slope, sand on low elevation, and grass on
+the middle band.
+
+## Category conventions
+
+Categories are arbitrary strings, but the bundled content uses:
+
+| Category | Used by |
+|---|---|
+| `Temperate` | Plains, Highlands |
+| `Foothills` | Foothills |
+| `Canyon` | Canyonlands |
+| `Alpine` | Mountains, alpine stamps |
+| `Coastal` | Islands-related templates |
+
+`templateCategories` and `stampCategories` must match the `category` in those files.
+
+## Adding a biome
+
+1. Copy `Plains.yml` to `MyBiome.yml`.
+2. Rename `name` and set `material`.
+3. Choose `templateCategories` (or explicit `templates`).
+4. Set `symbolHeights` with the spread you want.
+5. Tune `terrain` and `rules`.
+6. Write `surfaceLayers` from highest/steepest to the catch-all.
+7. Restart. Omit `world.biomes` in `init.lua` to auto-discover it, or add its name.
+
+::: tip Preview without walking
+The engine has an offline preview CLI used for asset iteration:
+
+```sh
+dotnet run --project LunarRay.csproj -- --preview-biome Plains --seed 1337 --size 512 --res 512
+```
+
+Output PNGs land in `previews/` by default; `--out` changes the folder. The same CLI
+supports `--preview-template`, `--preview-stamp` and `--preview-world`.
+:::
+
+## Advanced reference
+
+The following fields are still accepted for finer control and are what
+`BiomeTerrainProfile` reads directly:
+
+| YAML key | Default | Maps to |
+|---|---|---|
+| `frequency` | 0.02 | Feature frequency (unless `featureWidth` is set) |
+| `persistence` | 0.5 | Noise persistence (unless `roughness` is set) |
+| `ridgeStrength` | 0 | Ridge strength (unless `ridgeSharpness` is set) |
+| `terraceSteps` | 0 | Terrace steps (unless `terraces` is set) |
+
+Biome `rules` are applied to the composed height, not to individual symbols. That is
+why a `canyon_cut` can cut through a stamp and a template at the same time.

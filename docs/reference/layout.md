@@ -1,0 +1,88 @@
+---
+title: File layout
+description: Where scripts, assets, settings and documentation live.
+---
+
+# File layout
+
+```text
+LunarRay/
+├─ Program.cs                 entry point, main loop, editor input
+├─ engine.toml                configuration
+├─ LunarRay.csproj            .NET 9 project
+├─ LunarRay.sln
+├─ core/                      engine gameplay/engine classes
+│  ├─ World/                  octree, streaming, generation, meshing
+│  ├─ Node.cs, SceneNodes.cs  scene tree
+│  └─ ScreenOverlay.cs        UI host + Screen bindings
+├─ Lua/                       LuaState, namespaces, main-thread queue
+├─ FileSystem/                VFS + FS bindings
+├─ Assets/                    AssetLoader + YAML/JSON/TOML bindings
+├─ package/                   runnable build
+│  ├─ LunarRay.exe
+│  ├─ engine.toml
+│  ├─ Scripts/                ← edit your game here
+│  ├─ Assets/                 ← edit your content here
+│  └─ data/                   ← FS root at runtime
+├─ docs/                      this VitePress site
+├─ plans/                     design notes
+└─ LunarRay.Tests/            xUnit test project
+```
+
+## `package/Scripts`
+
+| Path | Purpose |
+|---|---|
+| `init.lua` | Boot script: overrides + `on_world_ready` |
+| `Core/Player.lua` | Default movement controller |
+| `Core/Command/init.lua` | Command descriptor |
+| `Core/Command/Manager.lua` | Registry and dispatcher |
+| `Commands/*.lua` | Self-registering console commands |
+| `GUI/Console/init.lua` | Console window |
+| `GUI/Components/ActionBar.lua` | Reusable toolbar |
+| `lib/LunarUI.lua` | Retained UI library |
+| `lib/ParseArgs.lua` | Argument parsing |
+| `lib/Predicates.lua` | Boolean combinators |
+| `lib/Inspect.lua` | Table pretty-printer |
+| `test.lua` | Example startup script |
+
+## `package/Assets`
+
+| Path | Contents |
+|---|---|
+| `Blocks/*.yml` | Block types |
+| `Covers/*.yml` | Surface covers + foliage |
+| `Resources/*.yml` | Ore/resource overlays |
+| `Effects/*.yml` | Surface effects |
+| `Prefabs/*.yml` | Authored voxel structures |
+| `Materials/<id>/material.yml` | Render material manifests |
+| `World/Biomes/*.yml` | Biome rules |
+| `World/Templates/*.yaml` | 32×32 symbol fragments |
+| `World/Stamps/*.yml` + PNGs | Heightfield features |
+| `.local/textures/...` | Bundled texture pack |
+
+## `package/data`
+
+The `FS` root. Written at runtime for saves, settings and logs. Safe to delete; the
+engine recreates folders on demand.
+
+## `docs/`
+
+The site you are reading. `docs/package.json` builds it with VitePress:
+
+```sh
+cd docs && bun install && bun run dev
+```
+
+## Where to make a change
+
+| I want to… | Edit |
+|---|---|
+| Rebind keys | `package/engine.toml` |
+| Change the world seed/height | `package/Scripts/init.lua` (or `engine.toml`) |
+| Change movement | `package/Scripts/Core/Player.lua` |
+| Add a block | `package/Assets/Blocks/*.yml` |
+| Add a biome | `package/Assets/World/Biomes/*.yml` |
+| Add a console command | `package/Scripts/Commands/*.lua` |
+| Change the HUD | `package/Scripts/` + `Screen.OnDraw` |
+| Change engine internals | `core/`, `Lua/`, `FileSystem/`, `Program.cs` |

@@ -1,0 +1,11 @@
+id: glass
+name: Glass
+baseMaterial: glass
+opacity: cutout
+collision: solid
+canHostCover: false
+canContainResource: false
+feather: none
+biomeBlend: false
+textures:
+  all: .local/textures/modern/default_glass.png

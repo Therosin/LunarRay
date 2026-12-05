@@ -1,0 +1,9 @@
+id: diamond
+name: Diamond Deposit
+dropItem: diamond
+minYield: 1
+maxYield: 1
+allowedBlocks:
+  - stone
+overlay:
+  all: .local/textures/modern/default_mineral_diamond.png

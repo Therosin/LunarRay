@@ -1,0 +1,11 @@
+id: leaves
+name: Leaves
+baseMaterial: leaves
+opacity: cutout
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: none
+biomeBlend: false
+textures:
+  all: .local/textures/modern/default_leaves.png

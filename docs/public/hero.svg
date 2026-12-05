@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 320" role="img" aria-label="A moon rising over blocky terrain">
+  <defs>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#818CF8" stop-opacity="0.38"/>
+      <stop offset="0.55" stop-color="#818CF8" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#818CF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="disc" cx="0.38" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#FDFEFF"/>
+      <stop offset="0.55" stop-color="#E0E7FF"/>
+      <stop offset="1" stop-color="#A5B4FC"/>
+    </radialGradient>
+    <linearGradient id="ridgeA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6366F1" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#312E81" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="ridgeB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#818CF8" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#4338CA" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="ridgeC" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#C7D2FE"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <mask id="crescentShade">
+      <rect width="420" height="320" fill="#fff"/>
+      <circle cx="292" cy="82" r="62" fill="#000"/>
+    </mask>
+  </defs>
+
+  <ellipse cx="210" cy="150" rx="190" ry="150" fill="url(#halo)"/>
+
+  <!-- moon rays -->
+  <g stroke="#A5B4FC" stroke-opacity="0.35" stroke-width="1.2" stroke-linecap="round">
+    <line x1="210" y1="6" x2="210" y2="26"/>
+    <line x1="136" y1="26" x2="148" y2="43"/>
+    <line x1="284" y1="26" x2="272" y2="43"/>
+    <line x1="92" y1="82" x2="112" y2="82"/>
+    <line x1="328" y1="82" x2="308" y2="82"/>
+    <line x1="118" y1="140" x2="136" y2="128"/>
+    <line x1="302" y1="140" x2="284" y2="128"/>
+  </g>
+
+  <!-- moon -->
+  <circle cx="210" cy="100" r="64" fill="url(#disc)"/>
+  <g fill="#C7D2FE" opacity="0.55">
+    <circle cx="186" cy="78" r="9"/>
+    <circle cx="228" cy="118" r="12"/>
+    <circle cx="176" cy="118" r="5"/>
+    <circle cx="238" cy="72" r="4"/>
+    <circle cx="206" cy="138" r="6"/>
+  </g>
+  <circle cx="210" cy="100" r="64" fill="#312E81" opacity="0.22" mask="url(#crescentShade)"/>
+
+  <!-- stars -->
+  <g fill="#EEF2FF">
+    <circle cx="62" cy="52" r="1.7" opacity="0.9"/>
+    <circle cx="342" cy="42" r="1.4" opacity="0.8"/>
+    <circle cx="382" cy="110" r="1.1" opacity="0.7"/>
+    <circle cx="42" cy="130" r="1.1" opacity="0.7"/>
+    <circle cx="112" cy="30" r="1" opacity="0.8"/>
+    <circle cx="316" cy="150" r="1" opacity="0.6"/>
+  </g>
+  <g fill="#FCD34D" opacity="0.9">
+    <path d="M352 74l2.2 5.4 5.4 2.2-5.4 2.2-2.2 5.4-2.2-5.4-5.4-2.2 5.4-2.2z"/>
+    <circle cx="66" cy="86" r="1.6"/>
+  </g>
+
+  <!-- blocky terrain, back to front -->
+  <path fill="url(#ridgeC)" opacity="0.45"
+        d="M0 234h34v-14h30v-12h26v10h28v-16h34v12h30v-20h30v14h36v-10h32v18h28v-12h34v16h40v24H0z"/>
+  <path fill="url(#ridgeB)"
+        d="M0 258h28v-16h26v-14h30v18h24v-20h34v14h28v-22h36v18h26v-12h34v20h30v-16h32v22h28v-14h34v32H0z"/>
+  <path fill="url(#ridgeA)"
+        d="M0 292h40v-18h32v-16h36v16h30v-22h34v18h36v-12h30v20h32v-16h36v18h30v-14h34v26h20v-8h20v22H0z"/>
+
+  <!-- water/ground line -->
+  <rect x="0" y="292" width="420" height="28" fill="#312E81" opacity="0.28"/>
+  <g stroke="#A5B4FC" stroke-opacity="0.3" stroke-width="1">
+    <line x1="18" y1="302" x2="76" y2="302"/>
+    <line x1="104" y1="308" x2="150" y2="308"/>
+    <line x1="244" y1="304" x2="300" y2="304"/>
+    <line x1="330" y1="312" x2="392" y2="312"/>
+  </g>
+
+  <!-- floating voxel -->
+  <g transform="translate(334 206)">
+    <path d="M0 10l18-10 18 10-18 10z" fill="#C7D2FE"/>
+    <path d="M0 10v16l18 10V26z" fill="#6366F1"/>
+    <path d="M36 10v16l-18 10V26z" fill="#4338CA"/>
+  </g>
+</svg>

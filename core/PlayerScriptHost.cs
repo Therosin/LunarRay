@@ -1,0 +1,246 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Numerics;
+using LunarRay.Core.World;
+using LunarRay.FileSystem;
+using LunarRay.Lua;
+using MoonSharp.Interpreter;
+
+namespace LunarRay.Core;
+
+/// <summary>
+/// Frame input snapshot passed from the engine host into scripts/player.lua: on_update(player, input, dt).
+/// </summary>
+[MoonSharpUserData]
+public sealed class PlayerInputSnapshot
+{
+    public float forward { get; set; }
+    public float strafe { get; set; }
+    public bool jump_down { get; set; }
+    public bool jump_pressed { get; set; }
+    public bool crouch_down { get; set; }
+    public bool sprint_down { get; set; }
+    public bool fly_toggle_pressed { get; set; }
+    public float mouse_dx { get; set; }
+    public float mouse_dy { get; set; }
+    public float mouse_sensitivity { get; set; } = 0.0024f;
+    public bool invert_y { get; set; }
+    public bool captured { get; set; }
+    public bool edit_mode { get; set; }
+}
+
+/// <summary>
+/// Lua-facing handle for a PlayerNode entity.
+/// Exposes fast engine collision/fluid primitives while letting Lua own all gameplay movement logic.
+/// </summary>
+[MoonSharpUserData]
+public sealed class PlayerScriptContext
+{
+    private static readonly Logger _logger = new("PlayerLua");
+    private readonly PlayerNode _player;
+
+    public PlayerScriptContext(PlayerNode player)
+    {
+        _player = player ?? throw new ArgumentNullException(nameof(player));
+    }
+
+    public string id => _player.PlayerId;
+
+    // Position (feet)
+    public float x { get => _player.Position.X; set => _player.Position = new Vector3(value, _player.Position.Y, _player.Position.Z); }
+    public float y { get => _player.Position.Y; set => _player.Position = new Vector3(_player.Position.X, value, _player.Position.Z); }
+    public float z { get => _player.Position.Z; set => _player.Position = new Vector3(_player.Position.X, _player.Position.Y, value); }
+
+    // Velocity
+    public float vx { get => _player.Velocity.X; set => _player.Velocity = new Vector3(value, _player.Velocity.Y, _player.Velocity.Z); }
+    public float vy { get => _player.Velocity.Y; set => _player.Velocity = new Vector3(_player.Velocity.X, value, _player.Velocity.Z); }
+    public float vz { get => _player.Velocity.Z; set => _player.Velocity = new Vector3(_player.Velocity.X, _player.Velocity.Y, value); }
+
+    // Look angles (radians)
+    public float yaw { get => _player.Yaw; set => _player.Yaw = value; }
+    public float pitch { get => _player.Pitch; set => _player.Pitch = Math.Clamp(value, -1.52f, 1.52f); }
+
+    // Collider & camera dimensions
+    public float radius { get => _player.Radius; set => _player.Radius = Math.Clamp(value, 0.12f, 1.5f); }
+    public float height { get => _player.Height; set => _player.Height = Math.Clamp(value, 0.5f, 4.0f); }
+    public float eye_height { get => _player.TargetEyeHeight; set => _player.TargetEyeHeight = Math.Clamp(value, 0.3f, 3.8f); }
+
+    // Engine settings defaults (overridable by Lua!)
+    public float walk_speed { get => _player.WalkSpeed; set => _player.WalkSpeed = Math.Clamp(value, 0.5f, 50f); }
+    public float sprint_multiplier { get => _player.SprintMultiplier; set => _player.SprintMultiplier = Math.Clamp(value, 1f, 10f); }
+    public float fly_speed { get => _player.FlySpeed; set => _player.FlySpeed = Math.Clamp(value, 1f, 120f); }
+    public float jump_height { get => _player.JumpHeight; set => _player.JumpHeight = Math.Clamp(value, 0.2f, 12f); }
+    public float gravity { get => _player.Gravity; set => _player.Gravity = Math.Clamp(value, 1f, 100f); }
+    public float step_height { get => _player.StepHeight; set => _player.StepHeight = Math.Clamp(value, 0f, 1.5f); }
+
+    // Physics & fluid sensors (updated by engine collider)
+    public bool is_grounded => _player.IsGrounded;
+    public bool is_in_fluid => _player.IsInFluid;
+    public bool is_head_in_fluid => _player.IsHeadInFluid;
+    public float submersion => _player.SubmersionDepth;
+    public string fluid_id => _player.FluidBlockId ?? string.Empty;
+    public int fluid_viscosity => _player.FluidViscosity;
+    public float fluid_damage => _player.FluidDamagePerSec;
+    public bool hit_wall => _player.HitWall;
+    public bool hit_ceiling => _player.HitCeiling;
+
+    // Gameplay state flags (driven by Lua)
+    public bool is_flying { get => _player.IsFlying; set => _player.IsFlying = value; }
+    public bool is_crouching { get => _player.IsCrouching; set => _player.IsCrouching = value; }
+    public bool is_sprinting { get => _player.IsSprinting; set => _player.IsSprinting = value; }
+    public string mode_label { get => _player.ModeLabel; set => _player.ModeLabel = string.IsNullOrWhiteSpace(value) ? "Explore" : value; }
+
+    /// <summary>
+    /// Executes engine octree collision sweep with sloped-surface traversal and auto step-up.
+    /// </summary>
+    public bool move_and_slide(float dt, float? customStepHeight = null)
+        => _player.MoveAndSlide(dt, customStepHeight ?? _player.StepHeight);
+
+    /// <summary>
+    /// Moves freely without terrain collision (used for Edit Mode and Fly Mode) while updating fluid sensors.
+    /// </summary>
+    public void move_noclip(float dx, float dy, float dz)
+        => _player.MoveNoClip(new Vector3(dx, dy, dz));
+
+    public float sample_ground_y(float wx, float wz)
+        => _player.SampleGroundY(wx, wz);
+
+    public void snap_to_ground()
+        => _player.SnapToGround();
+
+    public void log(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+            _logger.LogInfo($"[{_player.PlayerId}] {message}");
+    }
+}
+
+/// <summary>
+/// Compiles and hosts an external Lua entity script (e.g. scripts/player.lua) inside an isolated LuaNamespace.
+/// </summary>
+public sealed class PlayerScriptHost
+{
+    private static readonly Logger _logger = new("PlayerScriptHost");
+
+    private readonly LuaState _lua;
+    private readonly string _namespaceName;
+    private bool _hasOnInit;
+    private bool _hasOnUpdate;
+
+    public string ScriptPath { get; }
+    public bool IsLoaded => _hasOnUpdate || _hasOnInit;
+
+    private PlayerScriptHost(LuaState lua, string namespaceName, string scriptPath, bool hasOnInit, bool hasOnUpdate)
+    {
+        _lua = lua;
+        _namespaceName = namespaceName;
+        ScriptPath = scriptPath;
+        _hasOnInit = hasOnInit;
+        _hasOnUpdate = hasOnUpdate;
+    }
+
+    public static PlayerScriptHost? TryLoadFromVfs(LuaState lua, string playerId, string scriptPath = "Core/Player.lua")
+    {
+        if (lua is null || string.IsNullOrWhiteSpace(scriptPath))
+            return null;
+
+        var scriptsVfs = LuaFSBinder.UseVFS("scripts");
+        if (scriptsVfs is null || !scriptsVfs.Exists(scriptPath))
+        {
+            _logger.LogWarning($"Player script '{scriptPath}' not found in 'scripts' VFS.");
+            return null;
+        }
+
+        string code = scriptsVfs.ReadAllText(scriptPath);
+        return TryLoadFromSource(lua, playerId, code, $"scripts/{scriptPath}");
+    }
+
+    public static PlayerScriptHost? TryLoadFromSource(LuaState lua, string playerId, string sourceCode, string label = "player.lua")
+    {
+        if (lua is null || string.IsNullOrWhiteSpace(sourceCode))
+            return null;
+
+        try
+        {
+            lua.RegisterType<PlayerScriptContext>();
+            lua.RegisterType<PlayerInputSnapshot>();
+
+            string nsName = Sanitize($"entity_{playerId}");
+            var ns = lua.GetNamespace(nsName);
+            ns.DoString(sourceCode, label);
+
+            bool hasInit = ns.IsFunction("on_init");
+            bool hasUpdate = ns.IsFunction("on_update");
+            if (!hasInit && !hasUpdate)
+            {
+                _logger.LogWarning($"Player script '{label}' defines neither 'on_init' nor 'on_update'.");
+                return null;
+            }
+
+            _logger.LogInfo($"Loaded player script '{label}' into namespace '{nsName}'.");
+            return new PlayerScriptHost(lua, nsName, label, hasInit, hasUpdate);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Failed to load player script '{label}': {ex.Message}");
+            return null;
+        }
+    }
+
+    public void InvokeInit(PlayerScriptContext ctx)
+    {
+        if (!_hasOnInit)
+            return;
+
+        try
+        {
+            _lua.CallFunction("on_init", _namespaceName, ctx);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Player script on_init failed: {ex.Message}");
+            _hasOnInit = false;
+        }
+    }
+
+    public bool InvokeUpdate(PlayerScriptContext ctx, PlayerInputSnapshot input, float dt)
+    {
+        if (!_hasOnUpdate)
+            return false;
+
+        try
+        {
+            _lua.CallFunction("on_update", _namespaceName, ctx, input, dt);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Player script on_update failed: {ex.Message}");
+            _hasOnUpdate = false;
+            return false;
+        }
+    }
+
+    private static string Sanitize(string key)
+    {
+        var chars = key.Select(static c => char.IsLetterOrDigit(c) || c == '_' ? c : '_').ToArray();
+        return new string(chars);
+    }
+}

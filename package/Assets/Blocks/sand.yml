@@ -1,0 +1,11 @@
+id: sand
+name: Sand
+baseMaterial: sand
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: medium
+biomeBlend: true
+textures:
+  all: .local/textures/modern/default_sand.png

@@ -1,0 +1,62 @@
+name: Mountains
+category: Alpine
+material: grass
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 1
+macroWarpStrength: 6.0
+templateScatterCount: 6
+templateCategories:
+  - Alpine
+templates:
+  - Alpine Range
+  - Mountain Pass
+  - Rising Ridgeline
+stampCategories:
+  - Alpine
+stamps:
+  - Alpine Peak
+  - Volcano Caldera
+symbolHeights:
+  ".": 8
+  "0": 20
+  "1": 36
+  "2": 54
+  "3": 70
+  "4": 86
+terrain:
+  baseHeight: 42
+  relief: 18.0
+  featureWidth: 96
+  roughness: 0.72
+  ridgeSharpness: 0.85
+  octaves: 5
+  lacunarity: 2.15
+  terraces: 0
+rules: []
+surfaceLayers:
+  - block: stone
+    cover: snow
+    minHeight: 46
+    maxSlope: 1.30
+    noiseJitter: 5.0
+    allowOres: true
+  - block: stone
+    minSlope: 1.15
+    allowOres: true
+  - block: stone
+    minHeight: 34
+    maxHeight: 50
+    noiseJitter: 4.0
+    allowOres: true
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.70
+    noiseScale: 10
+  - block: sand
+    maxHeight: 1.5
+    maxSlope: 1.10
+  - block: dirt
+    cover: grass
+    minHeight: 1.5

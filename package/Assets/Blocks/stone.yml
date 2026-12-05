@@ -1,0 +1,11 @@
+id: stone
+name: Stone
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: short
+biomeBlend: false
+textures:
+  all: .local/textures/modern/default_stone.png

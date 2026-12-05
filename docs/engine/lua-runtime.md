@@ -1,0 +1,153 @@
+---
+title: Lua runtime
+description: Namespaces, environments, main-thread enforcement, node script binding and binding guidelines.
+---
+
+# Lua runtime
+
+LunarRay uses a single **main-thread Lua VM** (`LuaState`) with **per-script /
+per-system environments** (`LuaScriptContainer`, exposed as namespaces).
+
+## Runtime model
+
+- `LuaMainThread` is the safety gate for all Lua work.
+- `LuaState` owns one MoonSharp `Script` and manages namespaces (`LuaNamespace`).
+- Each namespace is backed by a `LuaScriptContainer.Env` table (`_ENV`-style isolation)
+  with `__index -> vm.Globals`.
+- A shared `context` table is injected through the container, so namespaces can exchange
+  runtime state safely.
+- `require()` is VFS-aware: it resolves against the `scripts` mount first, then the
+  configured filesystem module paths, and executes the module inside the global
+  namespace so it can see engine bindings.
+
+```csharp
+var ns = lua.GetNamespace("my_system");
+ns.DoString("count = 1");
+lua.RegisterFunction("MyApi.Ping", () => { /* ... */ }, "my_system");
+```
+
+Dotted names create intermediate tables on demand. Two namespaces can share a name and
+see the same values; different names are isolated except through VM globals and the
+injected context.
+
+## Main-thread rules
+
+- Lua must execute on the marked main thread (`LuaMainThread.MarkMainThread()`).
+- Background systems must not call Lua directly.
+- Background work posts callbacks with `LuaMainThread.Post(...)`.
+- The loop drains queued work every frame with `LuaMainThread.RunQueued()` before node
+  update.
+
+```csharp
+LuaMainThread.Post(() => ns.CallFunction("on_data", payload));
+```
+
+`TaskManager.BindLua` follows exactly this pattern: timers run on the scheduler, then
+post the Lua call.
+
+## Script containers
+
+`LuaScriptContainer` wraps `(name, vm, env)` and provides dotted get/set/call:
+
+```csharp
+var c = LuaScriptContainer.FromString(code, vm, sharedCtx, "inline");
+c.SetValue("this", node);
+c.CallFunction("ready", node);
+```
+
+`FromFile` / `FromString` create an `_ENV` table whose `__index` is `vm.Globals`,
+optionally restricted by a whitelist. This is how content scripts can use engine globals
+but not leak their locals into other scripts.
+
+## Namespace API
+
+`LuaState`:
+
+| Member | Purpose |
+|---|---|
+| `Global` | Default namespace |
+| `GetNamespace(name)` / `TryGetNamespace` | Acquire a namespace |
+| `UseNamespace(name, out ns)` | Scoped helper |
+| `LoadFile(path, ns)` / `Execute(code, ns)` | Run code |
+| `RegisterFunction(name, delegate, ns?)` | Bind a callable |
+| `RegisterType<T>()` | Expose a CLR type as userdata |
+| `IsFunction` / `IsMethod` / `CallMethod` / `CallFunction` | Dispatch |
+| `TryGetValue` / `GetValue` / `SetValue` | Dotted state access |
+| `LoadScriptFromVfs` / `ReloadScriptFromVfs` / `LoadScriptFolderFromVfs` | Script.* implementation |
+| `Dispose` | Tear down subscriptions and the VM |
+
+`LuaNamespace` exposes `DoString`, `DoFile`, `GetValue`, `SetValue`, `IsFunction`,
+`CallMethod`, and typed variants.
+
+## Node lifecycle binding
+
+`Node.AttachLuaScript<T>(state, scriptPathOrCode, isFile, namespaceName)` wires Lua
+callbacks by name:
+
+| Hook | Signature |
+|---|---|
+| `ready` | `(this)` |
+| `update` | `(this, dt)` |
+| `fixed_update` | `(this, dt)` |
+| `late_update` | `(this, dt)` |
+| `draw` | `(this, dt)` |
+| `on_enable` | `(this)` |
+| `on_disable` | `(this)` |
+| `exit_tree` | `(this)` |
+| `shutdown` | `(this)` |
+
+The node binds `this` into the namespace and caches whether each function exists at
+attach time, so dispatch is cheap. Scene nodes (`Node`, `Node3D`) are
+`[MoonSharpUserData]`; their properties and lifecycle methods are visible to scripts.
+
+The **player controller is different**: `PlayerScriptHost` compiles a script into its own
+namespace and calls `on_init(player)` once and `on_update(player, input, dt)` per frame.
+See [Player API](/lua/player).
+
+## Async / task integration
+
+`Tasks.*` run timers on the scheduler thread and marshal calls back through
+`LuaMainThread.Post`. Use the same pattern for any threaded subsystem:
+
+1. Do heavy work off-thread.
+2. Post Lua-facing callbacks/data application to the main thread.
+3. Apply scene/Lua mutations only during the main-thread drain/update.
+
+`TaskManager.EnqueueBackground(Action)` exists for deterministic generation/meshing work
+and must not touch GPU or Lua state.
+
+## Binding guidelines for moddability
+
+- Bind stable, namespaced APIs (`World.*`, `Assets.*`, `FS.*`, `Tasks.*`).
+- Prefer data DTOs or `[MoonSharpUserData]` types over exposing raw internals.
+- Keep mod-facing contracts versioned and additive.
+- Keep deterministic gameplay logic in C# core where it must not be broken; use Lua for
+  orchestration, rules, content behaviour and tooling.
+- Return values that Lua can consume: primitives, tables, handles with methods.
+- Catch exceptions at the boundary; a bad handler must not crash the frame.
+
+## Sandbox
+
+`LuaState` creates the VM with:
+
+```csharp
+CoreModules.Preset_SoftSandbox | CoreModules.LoadMethods
+```
+
+`print` goes to `DebugPrint`; `load` is available; file/OS access is not. Expose files
+through `FS` and `Assets` instead.
+
+## Debugging
+
+- `engine.toml`: `debug = true`, `log_level = "debug"`.
+- `Log.OnMessage(fn)` mirrors engine logs into Lua (the console uses it).
+- MoonSharp exceptions carry a decorated message with the script name and line.
+- Lua errors in timers are swallowed by `Tasks` (see [Timers](/lua/tasks)) — wrap
+  development code in `pcall` when in doubt.
+
+## Related design notes
+
+World-generation architecture and its progress notes live in:
+
+- `plans/World_Generation_Implementation.md`
+- `plans/world_generation_refactor_progress.md`

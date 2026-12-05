@@ -1,0 +1,206 @@
+---
+title: Your player controller
+description: Replace or tune the Lua script that owns movement, jumping, swimming and flight.
+---
+
+# Your player controller
+
+The player is an engine entity with collision and fluid sensors. **All movement logic
+lives in Lua.** That makes the controller fully editable without rebuilding anything.
+
+```toml
+# engine.toml
+[controls]
+player_script = "Core/Player.lua"   # path inside Scripts/
+```
+
+…or override it per game in `init.lua`:
+
+```lua
+return { game = { player_script = "MyGame/player.lua" } }
+```
+
+## The two hooks
+
+```lua
+function on_init(player)
+  -- runs once, after the player exists
+end
+
+function on_update(player, input, dt)
+  -- runs every frame on the main thread
+end
+```
+
+`dt` is seconds since the last frame. Do not poll Raylib directly from Lua — use the
+`input` snapshot, or the `Input` action API for extra bindings.
+
+## The player object
+
+| Property | Direction | Meaning |
+|---|---|---|
+| `x`, `y`, `z` | read/write | Feet position |
+| `vx`, `vy`, `vz` | read/write | Velocity |
+| `yaw`, `pitch` | read/write | Look angles (radians) |
+| `radius` | read/write | Collision radius (0.12–1.5) |
+| `height` | read/write | Collision height (0.5–4.0) |
+| `eye_height` | read/write | Camera height above feet |
+| `walk_speed` | read/write | Base speed |
+| `sprint_multiplier` | read/write | Sprint factor |
+| `fly_speed` | read/write | Flight speed |
+| `jump_height` | read/write | Jump apex |
+| `gravity` | read/write | Downward acceleration |
+| `step_height` | read/write | Auto-step-up height |
+| `is_grounded` | read | Touching ground |
+| `is_in_fluid` | read | Feet in fluid |
+| `is_head_in_fluid` | read | Eyes in fluid |
+| `submersion` | read | 0..1 depth |
+| `fluid_id` | read | `"water"`, `"lava"`, … |
+| `fluid_viscosity` | read | Fluid resistance |
+| `fluid_damage` | read | Damage/sec of current fluid |
+| `hit_wall`, `hit_ceiling` | read | Last collision sweep results |
+| `is_flying`, `is_crouching`, `is_sprinting` | read/write | State flags |
+| `mode_label` | read/write | HUD text |
+
+Methods:
+
+| Method | Purpose |
+|---|---|
+| `player:move_and_slide(dt, step_height?)` | Sweep velocity against the octree, with slope traversal and auto-step |
+| `player:move_noclip(dx, dy, dz)` | Move without collision (fly/edit) and refresh fluid sensors |
+| `player:sample_ground_y(x, z)` | Terrain surface height at a point |
+| `player:snap_to_ground()` | Teleport onto the surface |
+| `player:log(message)` | Write to the engine log / console |
+
+## The input snapshot
+
+| Field | Type | Meaning |
+|---|---|---|
+| `forward` | -1..1 | W/S |
+| `strafe` | -1..1 | D/A |
+| `jump_down` | bool | Space held |
+| `jump_pressed` | bool | Space pressed this frame |
+| `crouch_down` | bool | Crouch/dive held |
+| `sprint_down` | bool | Sprint held |
+| `fly_toggle_pressed` | bool | Fly key pressed |
+| `mouse_dx`, `mouse_dy` | px | Mouse delta this frame |
+| `mouse_sensitivity` | number | From `engine.toml` |
+| `invert_y` | bool | From `engine.toml` |
+| `captured` | bool | Cursor is locked and gameplay input is live |
+| `edit_mode` | bool | The editor is active |
+
+::: tip Respect `captured` and `edit_mode`
+When `captured` is false (a UI window is open), ignore look input. When `edit_mode`
+is true, the default controller switches to free flight. Your controller should do the
+same or the editor becomes unusable.
+:::
+
+## A minimal controller
+
+This is a complete, playable controller. It is intentionally floaty and forgiving.
+
+```lua
+-- Scripts/MyGame/player.lua
+
+function on_init(player)
+  player.radius = 0.34
+  player.height = 1.75
+  player.eye_height = 1.56
+  player.walk_speed = 7.0
+  player.jump_height = 1.6
+  player.gravity = 20.0
+  player.mode_label = "Moonwalking"
+  player:log("Moon controller online")
+end
+
+function on_update(player, input, dt)
+  -- Look
+  if input.captured then
+    player.yaw = player.yaw + input.mouse_dx * input.mouse_sensitivity
+    local sign = input.invert_y and 1.0 or -1.0
+    player.pitch = math.max(-1.52, math.min(1.52,
+      player.pitch + input.mouse_dy * input.mouse_sensitivity * sign))
+  end
+
+  -- Edit mode and explicit fly both use noclip flight
+  if input.edit_mode or player.is_flying then
+    local speed = player.fly_speed
+    if input.sprint_down then speed = speed * player.sprint_multiplier end
+
+    local yaw = player.yaw
+    local fx, fz = math.cos(yaw), math.sin(yaw)
+    local rx, rz = -fz, fx
+
+    local mx = fx * input.forward + rx * input.strafe
+    local mz = fz * input.forward + rz * input.strafe
+    local my = 0.0
+    if input.jump_down then my = my + 1.0 end
+    if input.crouch_down then my = my - 1.0 end
+
+    local len = math.sqrt(mx * mx + my * my + mz * mz)
+    if len > 0.0001 then
+      local k = speed * dt / len
+      player:move_noclip(mx * k, my * k, mz * k)
+    end
+    player.mode_label = "Flying"
+    return
+  end
+
+  -- Ground / air movement
+  local wish_x = math.cos(player.yaw) * input.forward
+  local wish_z = math.sin(player.yaw) * input.forward
+  local right_x = -math.sin(player.yaw) * input.strafe
+  local right_z = math.cos(player.yaw) * input.strafe
+
+  local ax = (wish_x + right_x) * player.walk_speed
+  local az = (wish_z + right_z) * player.walk_speed
+
+  -- Snappy on the ground, limited in the air
+  local accel = player.is_grounded and 12.0 or 3.0
+  player.vx = player.vx + (ax - player.vx) * math.min(1.0, accel * dt)
+  player.vz = player.vz + (az - player.vz) * math.min(1.0, accel * dt)
+
+  if player.is_grounded and input.jump_pressed then
+    player.vy = math.sqrt(2 * player.gravity * player.jump_height)
+  end
+  player.vy = math.max(-40.0, player.vy - player.gravity * dt)
+
+  player:move_and_slide(dt, player.step_height)
+
+  player.mode_label = player.is_grounded and "Walking" or "Falling"
+end
+```
+
+## Fluids
+
+The player exposes fluid state, so swimming can be a design choice:
+
+```lua
+function on_update(player, input, dt)
+  if player.is_in_fluid then
+    local drag = 1.0 / (1.0 + (player.fluid_viscosity - 1) * 0.5)
+    if input.jump_down then
+      player.vy = player.vy + (4.0 - player.vy) * math.min(1, 6 * dt)
+    else
+      player.vy = player.vy + (-2.5 * drag - player.vy) * math.min(1, 4 * dt)
+    end
+    player:move_and_slide(dt, player.step_height)
+    player.mode_label = "Swimming"
+    return
+  end
+  -- ... ground logic
+end
+```
+
+## Tuning tips
+
+- **Jump height** — `vy = sqrt(2 * gravity * jump_height)` is the physically correct
+  launch speed. Reusing it means `jump_height` in `engine.toml` keeps working.
+- **Coyote time / jump buffering** — the default controller keeps a small timer for
+  both. Copy those few lines if you want forgiving platforming.
+- **`move_and_slide` handles slopes** — add horizontal velocity first, then call it.
+  Do not move `x/y/z` directly on the ground.
+- **`move_noclip` does not collide** — use it only for flying, editing or cutscenes.
+- **State** — keep per-controller state in locals/upvalues. `on_init` runs once.
+
+Next: [HUDs & in-game windows](/guide/interface).

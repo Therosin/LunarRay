@@ -1,0 +1,16 @@
+id: copper
+name: Copper Vein
+dropItem: copper_ore
+minYield: 1
+maxYield: 2
+allowedBlocks:
+  - stone
+overlay:
+  all: .local/textures/modern/default_mineral_copper.png
+script:
+  source: |
+    function on_destroy(ctx)
+      ctx:Log("Harvested copper vein from " .. tostring(ctx.BlockId))
+    end
+  events:
+    on_destroy: on_destroy

@@ -1,0 +1,50 @@
+name: Highlands
+category: Temperate
+material: grass
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 3
+macroWarpStrength: 8.5
+templateScatterCount: 6
+templateCategories:
+  - Temperate
+templates:
+  - Highland Strip
+symbolHeights:
+  ".": -1
+  "0": 6
+  "1": 12
+  "2": 19
+  "3": 26
+  "4": 34
+terrain:
+  baseHeight: 14
+  relief: 8.5
+  featureWidth: 90
+  roughness: 0.63
+  ridgeSharpness: 0.50
+  octaves: 4
+  lacunarity: 2.1
+  terraces: 0
+rules: []
+surfaceLayers:
+  - block: stone
+    cover: snow
+    minHeight: 50
+    maxSlope: 1.25
+    noiseJitter: 4.5
+    allowOres: true
+  - block: stone
+    minSlope: 1.25
+    allowOres: true
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.72
+    noiseScale: 10
+  - block: sand
+    maxHeight: 1.5
+    maxSlope: 1.10
+  - block: dirt
+    cover: grass
+    minHeight: 1.5

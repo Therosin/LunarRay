@@ -1,0 +1,18 @@
+name: Alpine Peak
+description: Sharp pyramidal alpine mountain horn with radiating knife-edge aretes.
+category: Alpine
+stamp:
+  source: World/Stamps/alpine_peak.png
+  operation: add
+  strength: 1.0
+  amplitude: 46.0
+  worldSize: 155
+  cellSpacing: 185
+  spawnChance: 0.68
+  edgeFade: 0.16
+  warpStrength: 0.11
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.85, 1.25]
+  weight: 1.4

@@ -1,0 +1,18 @@
+name: Volcano Caldera
+description: Concave volcanic cone with radial ridges, raised crater rim, and sunken central caldera.
+category: Volcanic
+stamp:
+  source: World/Stamps/volcano_caldera.png
+  operation: add
+  strength: 1.0
+  amplitude: 56.0
+  worldSize: 170
+  cellSpacing: 340
+  spawnChance: 0.42
+  edgeFade: 0.15
+  warpStrength: 0.08
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.30]
+  verticalScale: [0.85, 1.20]
+  weight: 1.0

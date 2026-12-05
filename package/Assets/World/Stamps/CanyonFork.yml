@@ -1,0 +1,18 @@
+name: Canyon Fork
+description: Meandering branching canyon cut with steep terraced walls and flat canyon floor.
+category: Canyon
+stamp:
+  source: World/Stamps/canyon_fork.png
+  operation: subtract
+  strength: 1.0
+  amplitude: 34.0
+  worldSize: 160
+  cellSpacing: 200
+  spawnChance: 0.72
+  edgeFade: 0.14
+  warpStrength: 0.12
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.85, 1.25]
+  weight: 1.5

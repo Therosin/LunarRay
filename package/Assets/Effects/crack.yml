@@ -1,0 +1,6 @@
+id: crack
+name: Cracked Surface
+overlay:
+  all: .local/textures/modern/crack_anylength.png
+  spriteFrame: 8
+  frameHeight: 32

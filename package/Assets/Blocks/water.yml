@@ -1,0 +1,17 @@
+id: water
+name: Water
+baseMaterial: water
+opacity: translucent
+collision: fluid
+canHostCover: false
+canContainResource: false
+alpha: 0.72
+textures:
+  all: .local/textures/modern/default_water.png
+fluid:
+  maxLevel: 7
+  spreadRange: 7
+  viscosity: 1
+  renewable: true
+  damagePerSec: 0
+  flowingTexture: .local/textures/modern/default_water_flowing_animated.png

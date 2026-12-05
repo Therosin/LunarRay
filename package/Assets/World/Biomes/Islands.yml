@@ -1,0 +1,44 @@
+name: Islands
+category: Coastal
+material: grass
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 3
+macroWarpStrength: 9.0
+templateScatterCount: 5
+templateCategories:
+  - Arctic
+templates:
+  - Coastal Arctic
+symbolHeights:
+  ".": -5
+  "0": -2
+  "1": 2
+  "2": 7
+  "3": 12
+  "4": 18
+terrain:
+  baseHeight: 0
+  relief: 5.5
+  featureWidth: 66
+  roughness: 0.65
+  ridgeSharpness: 0.25
+  octaves: 4
+  lacunarity: 2.0
+  terraces: 0
+rules: []
+surfaceLayers:
+  - block: stone
+    minSlope: 1.30
+    allowOres: true
+  - block: gravel
+    maxHeight: -1.5
+    noiseMin: 0.70
+    noiseScale: 10
+  - block: sand
+    maxHeight: 1.8
+    maxSlope: 1.15
+  - block: dirt
+    cover: grass
+    minHeight: 1.8

@@ -1,0 +1,18 @@
+name: Tabletop Mesa
+description: Wide flat-topped mesa plateau with steep terraced cliff walls and talus apron.
+category: Canyon
+stamp:
+  source: World/Stamps/tabletop_mesa.png
+  operation: add
+  strength: 0.95
+  amplitude: 28.0
+  worldSize: 115
+  cellSpacing: 195
+  spawnChance: 0.58
+  edgeFade: 0.14
+  warpStrength: 0.09
+  rotation: random
+  mirror: true
+  horizontalScale: [0.80, 1.35]
+  verticalScale: [0.85, 1.25]
+  weight: 1.2

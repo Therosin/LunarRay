@@ -1,0 +1,49 @@
+id: grass
+name: Grass Cover
+feather: medium
+biomeBlend: true
+overlay:
+  top: .local/textures/modern/default_grass.png
+  sides: .local/textures/modern/default_grass_side.png
+foliageDensity: 0.42
+foliage:
+  - texture: .local/textures/modern/default_grass_1.png
+    weight: 2.2
+    minScale: 0.55
+    maxScale: 0.85
+  - texture: .local/textures/modern/default_grass_2.png
+    weight: 3.0
+    minScale: 0.65
+    maxScale: 0.95
+  - texture: .local/textures/modern/default_grass_3.png
+    weight: 3.5
+    minScale: 0.70
+    maxScale: 1.00
+  - texture: .local/textures/modern/default_grass_4.png
+    weight: 2.4
+    minScale: 0.75
+    maxScale: 1.10
+  - texture: .local/textures/modern/default_grass_5.png
+    weight: 1.4
+    minScale: 0.80
+    maxScale: 1.15
+  - texture: .local/textures/modern/flowers_dandelion_yellow.png
+    weight: 0.35
+    minScale: 0.55
+    maxScale: 0.80
+  - texture: .local/textures/modern/flowers_dandelion_white.png
+    weight: 0.30
+    minScale: 0.55
+    maxScale: 0.80
+  - texture: .local/textures/modern/flowers_rose.png
+    weight: 0.20
+    minScale: 0.60
+    maxScale: 0.85
+  - texture: .local/textures/modern/flowers_tulip.png
+    weight: 0.18
+    minScale: 0.60
+    maxScale: 0.85
+  - texture: .local/textures/modern/flowers_viola.png
+    weight: 0.22
+    minScale: 0.55
+    maxScale: 0.80

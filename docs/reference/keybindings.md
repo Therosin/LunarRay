@@ -1,0 +1,118 @@
+---
+title: Keybindings
+description: Default actions and the chord grammar used by engine.toml, Input and the editor.
+---
+
+# Keybindings
+
+All actions live in `[keybindings]`. Defaults:
+
+## Movement
+
+| Action | Default | Function |
+|---|---|---|
+| `move_forward` | `W` | Walk forward |
+| `move_backward` | `S` | Walk backward |
+| `move_left` | `A` | Strafe left |
+| `move_right` | `D` | Strafe right |
+| `jump` | `Space` | Jump / swim up |
+| `crouch` | `C` | Crouch / dive |
+| `sprint` | `LeftShift` | Sprint |
+| `toggle_fly` | `V` | Toggle flight |
+
+## Cursor and console
+
+| Action | Default | Function |
+|---|---|---|
+| `cursor_unlock` | `LeftAlt` | Hold to free the cursor |
+| `cursor_toggle` | `Tab` | Toggle the cursor latch |
+| `toggle_console` | `Grave` | Open/close the console |
+
+## Editor
+
+| Action | Default | Function |
+|---|---|---|
+| `toggle_edit` | `B` | Enter/leave edit mode |
+| `edit_undo` | `Ctrl+Z` | Undo |
+| `edit_redo` | `Ctrl+Y` | Redo |
+| `edit_subdivide` | `G` | Cycle surface effect (default game) |
+| `edit_paint` | `T` | Cycle cover |
+| `edit_face_mode` | `F` | Hold: push/pull face |
+| `edit_corner_mode` | `R` | Hold: push/pull corner |
+| `palette_1` … `palette_8` | `1` … `8` | Palette slots |
+
+## Diagnostics
+
+| Action | Default | Function |
+|---|---|---|
+| `toggle_hud` | `F1` | Developer HUD |
+| `toggle_wireframe` | `F2` | Wireframe |
+| `toggle_depth_view` | `F3` | Colour by octree depth |
+| `view_dist_down` | `[` | Decrease render distance |
+| `view_dist_up` | `]` | Increase render distance |
+
+## Chord grammar
+
+```text
+W                 single key
+Space             named key
+F1                function key
+Grave             named key (the ` key)
+Ctrl+Z            modifier + key
+Ctrl+Shift+M      several modifiers
+Shift+MouseLeft   modifier + mouse
+MouseMiddle       mouse button
+```
+
+Modifiers: `Ctrl` (or `Control`), `Shift`, `Alt`.
+Keys: Raylib `KeyboardKey` names, case-insensitive, plus single characters
+(`1`, `[`, `]`, `-`, `=`, `,`, `.`, `/`, `\`, `;`, `'`, `` ` ``).
+Mouse: `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseSide`, `MouseExtra` (and
+`Mouse0..Mouse5` aliases).
+
+## Adding actions
+
+Any name is valid. To make it usable from Lua:
+
+```toml
+[keybindings]
+sonar = "Q"
+```
+
+```lua
+Input.RegisterPressAction("sonar", function()
+  print("ping")
+  return true
+end)
+```
+
+Or bind entirely from Lua:
+
+```lua
+Input.RegisterBinding("sonar", "Q")
+Input.BindKeyPress("F5", function() print("F5") end)
+```
+
+## Priority and claiming
+
+Press/hold/release handlers have priorities. Higher runs first. Returning `true` claims
+the input and skips lower-priority handlers. This is how the console can own a key while
+a UI is focused.
+
+## Rebinding at runtime
+
+```lua
+Input.RegisterBinding("jump", "E")
+Input.UnregisterBinding("jump")
+```
+
+`RegisterBinding` replaces the chord for that action. `engine.toml` is the persistent
+home for bindings; runtime changes last for the session.
+
+## Conflict notes
+
+- The editor uses mouse wheel and clicks directly while edit mode is active and the
+  pointer is not over UI (`Screen.IsPointerOverUI()`).
+- `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
+- When gameplay input is suppressed by a UI token, movement and editor actions stop, but
+  `toggle_console` is still delivered so the console can be closed while typing.

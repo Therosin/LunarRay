@@ -1,0 +1,13 @@
+id: wood
+name: Timber Wood
+baseMaterial: wood
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: none
+biomeBlend: false
+textures:
+  top: .local/textures/modern/default_tree_top.png
+  bottom: .local/textures/modern/default_tree_top.png
+  sides: .local/textures/modern/default_wood.png

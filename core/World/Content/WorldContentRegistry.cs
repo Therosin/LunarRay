@@ -1,0 +1,472 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using LunarRay.Assets;
+using LunarRay.Lua;
+
+namespace LunarRay.Core.World.Content;
+
+public enum VoxelOpacity
+{
+    Opaque = 0,
+    Cutout = 1,
+    Translucent = 2,
+}
+
+public enum VoxelCollision
+{
+    Solid = 0,
+    Fluid = 1,
+    None = 2,
+}
+
+public enum SurfaceFeatherMode
+{
+    None = 0,
+    Short = 1,
+    Medium = 2,
+}
+
+public sealed class FaceTextureSet
+{
+    public string? All { get; init; }
+    public string? Top { get; init; }
+    public string? Sides { get; init; }
+    public string? Bottom { get; init; }
+    public int SpriteFrame { get; init; } = -1;
+    public int FrameHeight { get; init; } = 32;
+
+    public string? ResolveForFace(OctreeFace face)
+    {
+        return face switch
+        {
+            OctreeFace.Top => FirstNonEmpty(Top, All),
+            OctreeFace.Bottom => FirstNonEmpty(Bottom, All),
+            _ => FirstNonEmpty(Sides, All),
+        };
+    }
+
+    private static string? FirstNonEmpty(string? primary, string? fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(primary))
+            return primary.Trim();
+        if (!string.IsNullOrWhiteSpace(fallback))
+            return fallback.Trim();
+        return null;
+    }
+}
+
+public sealed class FoliageScatterEntry
+{
+    public string Texture { get; init; } = string.Empty;
+    public float Weight { get; init; } = 1f;
+    public float MinScale { get; init; } = 0.65f;
+    public float MaxScale { get; init; } = 1.05f;
+}
+
+public sealed class FluidProperties
+{
+    public int MaxLevel { get; init; } = 7;
+    public int SpreadRange { get; init; } = 7;
+    public int Viscosity { get; init; } = 1;
+    public bool Renewable { get; init; } = true;
+    public float DamagePerSec { get; init; }
+    public string? FlowingTexture { get; init; }
+}
+
+public sealed class BlockDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string BaseMaterial { get; init; } = string.Empty;
+    public FaceTextureSet? Textures { get; init; }
+    public string Opacity { get; init; } = "opaque";
+    public string Collision { get; init; } = "solid";
+    public bool CanHostCover { get; init; } = true;
+    public bool CanContainResource { get; init; }
+    public float Alpha { get; init; } = 1f;
+    public string Feather { get; init; } = "short";
+    public bool BiomeBlend { get; init; } = true;
+    public FluidProperties? Fluid { get; init; }
+    public ScriptSpec? Script { get; init; }
+
+    public VoxelOpacity ParsedOpacity => ParseOpacity(Opacity);
+    public VoxelCollision ParsedCollision => ParseCollision(Collision);
+    public SurfaceFeatherMode ParsedFeather => ParseFeather(Feather, SurfaceFeatherMode.Short);
+    public bool IsFluid => Fluid is not null || ParsedCollision == VoxelCollision.Fluid;
+    public CompiledScriptBinding? CompiledScript { get; internal set; }
+
+    public string? ResolveBaseTexture(OctreeFace face)
+        => Textures?.ResolveForFace(face);
+
+    public static SurfaceFeatherMode ParseFeather(string? value, SurfaceFeatherMode fallback) => value?.Trim().ToLowerInvariant() switch
+    {
+        "none" or "off" or "sharp" or "0" => SurfaceFeatherMode.None,
+        "short" or "narrow" or "1" => SurfaceFeatherMode.Short,
+        "medium" or "med" or "wide" or "2" => SurfaceFeatherMode.Medium,
+        _ => fallback,
+    };
+
+    private static VoxelOpacity ParseOpacity(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "cutout" or "alpha" or "alphatest" => VoxelOpacity.Cutout,
+        "translucent" or "transparent" or "fluid" => VoxelOpacity.Translucent,
+        _ => VoxelOpacity.Opaque,
+    };
+
+    private static VoxelCollision ParseCollision(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "fluid" or "swim" or "liquid" => VoxelCollision.Fluid,
+        "none" or "passable" => VoxelCollision.None,
+        _ => VoxelCollision.Solid,
+    };
+}
+
+public sealed class ResourceDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public FaceTextureSet? Overlay { get; init; }
+    public List<string> AllowedBlocks { get; init; } = [];
+    public string DropItem { get; init; } = string.Empty;
+    public int MinYield { get; init; } = 1;
+    public int MaxYield { get; init; } = 1;
+    public ScriptSpec? Script { get; init; }
+
+    public CompiledScriptBinding? CompiledScript { get; internal set; }
+
+    public string? ResolveOverlayTexture(OctreeFace face)
+        => Overlay?.ResolveForFace(face);
+}
+
+public sealed class CoverDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public FaceTextureSet? Overlay { get; init; }
+    public float FoliageDensity { get; init; }
+    public List<FoliageScatterEntry> Foliage { get; init; } = [];
+    public string Feather { get; init; } = "medium";
+    public bool BiomeBlend { get; init; } = true;
+    public ScriptSpec? Script { get; init; }
+
+    public SurfaceFeatherMode ParsedFeather => BlockDefinition.ParseFeather(Feather, SurfaceFeatherMode.Medium);
+    public CompiledScriptBinding? CompiledScript { get; internal set; }
+
+    public string? ResolveOverlayTexture(OctreeFace face)
+        => Overlay?.ResolveForFace(face);
+}
+
+public sealed class EffectDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public FaceTextureSet? Overlay { get; init; }
+    public float DarkenFactor { get; init; } = 1f;
+    public ScriptSpec? Script { get; init; }
+
+    public CompiledScriptBinding? CompiledScript { get; internal set; }
+
+    public string? ResolveOverlayTexture(OctreeFace face)
+        => Overlay?.ResolveForFace(face);
+}
+
+public sealed class PrefabVoxelEntry
+{
+    public int X { get; init; }
+    public int Y { get; init; }
+    public int Z { get; init; }
+    public string Block { get; init; } = "stone";
+    public string? Resource { get; init; }
+    public string? Cover { get; init; }
+}
+
+public sealed class PrefabDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string Kind { get; init; } = "octree_stamp";
+    public List<PrefabVoxelEntry> Voxels { get; init; } = [];
+    public ScriptSpec? Script { get; init; }
+
+    public CompiledScriptBinding? CompiledScript { get; internal set; }
+}
+
+/// <summary>
+/// Central orthogonal registry for Blocks, Resources, Covers, Effects, and Prefabs loaded from Assets VFS.
+/// </summary>
+public sealed class WorldContentRegistry
+{
+    private readonly Dictionary<string, BlockDefinition> _blocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ResourceDefinition> _resources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CoverDefinition> _covers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, EffectDefinition> _effects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PrefabDefinition> _prefabs = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyDictionary<string, BlockDefinition> Blocks => _blocks;
+    public IReadOnlyDictionary<string, ResourceDefinition> Resources => _resources;
+    public IReadOnlyDictionary<string, CoverDefinition> Covers => _covers;
+    public IReadOnlyDictionary<string, EffectDefinition> Effects => _effects;
+    public IReadOnlyDictionary<string, PrefabDefinition> Prefabs => _prefabs;
+
+    public static WorldContentRegistry LoadFromAssetsVfs(LuaState? lua = null)
+    {
+        var registry = new WorldContentRegistry();
+        registry.LoadFolder("Blocks", registry._blocks, static d => d.Id, lua, "block");
+        registry.LoadFolder("Resources", registry._resources, static d => d.Id, lua, "resource");
+        registry.LoadFolder("Covers", registry._covers, static d => d.Id, lua, "cover");
+        registry.LoadFolder("Effects", registry._effects, static d => d.Id, lua, "effect");
+        registry.LoadFolder("Prefabs", registry._prefabs, static d => d.Id, lua, "prefab");
+        return registry;
+    }
+
+    public bool TryGetBlock(string? id, out BlockDefinition def)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _blocks.TryGetValue(id.Trim(), out def!))
+            return true;
+        def = null!;
+        return false;
+    }
+
+    public bool TryGetResource(string? id, out ResourceDefinition def)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _resources.TryGetValue(id.Trim(), out def!))
+            return true;
+        def = null!;
+        return false;
+    }
+
+    public bool TryGetCover(string? id, out CoverDefinition def)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _covers.TryGetValue(id.Trim(), out def!))
+            return true;
+        def = null!;
+        return false;
+    }
+
+    public bool TryGetEffect(string? id, out EffectDefinition def)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _effects.TryGetValue(id.Trim(), out def!))
+            return true;
+        def = null!;
+        return false;
+    }
+
+    public bool TryGetPrefab(string? id, out PrefabDefinition def)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _prefabs.TryGetValue(id.Trim(), out def!))
+            return true;
+        def = null!;
+        return false;
+    }
+
+    public VoxelOpacity ResolveOpacity(string? blockId)
+        => TryGetBlock(blockId, out var b) ? b.ParsedOpacity : VoxelOpacity.Opaque;
+
+    public SurfaceFeatherMode ResolveSurfaceFeather(string? blockId, string? resourceId, string? coverId)
+    {
+        // Exposed ore veins always stay crisp
+        if (!string.IsNullOrWhiteSpace(resourceId))
+            return SurfaceFeatherMode.None;
+        if (!string.IsNullOrWhiteSpace(coverId) && TryGetCover(coverId, out var cover))
+            return cover.ParsedFeather;
+        if (!string.IsNullOrWhiteSpace(blockId) && TryGetBlock(blockId, out var block))
+            return block.ParsedFeather;
+        return SurfaceFeatherMode.Short;
+    }
+
+    public bool AllowsBiomeBlend(string? blockId, string? resourceId, string? coverId)
+    {
+        if (!string.IsNullOrWhiteSpace(resourceId))
+            return false;
+        if (!string.IsNullOrWhiteSpace(coverId) && TryGetCover(coverId, out var cover))
+            return cover.BiomeBlend;
+        if (!string.IsNullOrWhiteSpace(blockId) && TryGetBlock(blockId, out var block))
+            return block.BiomeBlend;
+        return false;
+    }
+
+    public SurfaceFeatherMode ResolveSurfaceFeatherFromMaterialKey(string? materialKey)
+    {
+        if (string.IsNullOrWhiteSpace(materialKey))
+            return SurfaceFeatherMode.None;
+        if (LayeredTextureCompositor.TryParseKey(materialKey, out var blockId, out var resourceId, out var coverId, out _, out _))
+            return ResolveSurfaceFeather(blockId, resourceId, coverId);
+        return ResolveSurfaceFeather(materialKey, null, null);
+    }
+
+    public bool AllowsBiomeBlendFromMaterialKey(string? materialKey)
+    {
+        if (string.IsNullOrWhiteSpace(materialKey))
+            return false;
+        if (LayeredTextureCompositor.TryParseKey(materialKey, out var blockId, out var resourceId, out var coverId, out _, out _))
+            return AllowsBiomeBlend(blockId, resourceId, coverId);
+        return AllowsBiomeBlend(materialKey, null, null);
+    }
+
+    public bool IsOpaqueBlock(string? blockId)
+        => ResolveOpacity(blockId) == VoxelOpacity.Opaque;
+
+    public bool IsTranslucentBlock(string? blockId)
+        => ResolveOpacity(blockId) == VoxelOpacity.Translucent;
+
+    /// <summary>
+    /// Dispatches a lifecycle event across Block -> Resource -> Cover -> Effect in order.
+    /// Stops early if a handler sets ctx.Cancel = true.
+    /// </summary>
+    public bool DispatchVoxelEvent(string eventName, ScriptEventContext context)
+    {
+        if (context is null || string.IsNullOrWhiteSpace(eventName))
+            return false;
+
+        bool invokedAny = false;
+
+        if (TryGetBlock(context.BlockId, out var block) && block.CompiledScript is not null)
+        {
+            invokedAny |= block.CompiledScript.TryInvoke(eventName, context);
+            if (context.Cancel) return invokedAny;
+        }
+
+        if (TryGetResource(context.ResourceId, out var res) && res.CompiledScript is not null)
+        {
+            invokedAny |= res.CompiledScript.TryInvoke(eventName, context);
+            if (context.Cancel) return invokedAny;
+        }
+
+        if (TryGetCover(context.CoverId, out var cov) && cov.CompiledScript is not null)
+        {
+            invokedAny |= cov.CompiledScript.TryInvoke(eventName, context);
+            if (context.Cancel) return invokedAny;
+        }
+
+        if (TryGetEffect(context.EffectId, out var fx) && fx.CompiledScript is not null)
+        {
+            invokedAny |= fx.CompiledScript.TryInvoke(eventName, context);
+        }
+
+        return invokedAny;
+    }
+
+    public void RegisterBlock(BlockDefinition def, LuaState? lua = null)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        string key = def.Id.Trim();
+        _blocks[key] = def;
+        if (lua is not null && def.Script is not null)
+            def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"block_{key}", def.Script);
+    }
+
+    public void RegisterResource(ResourceDefinition def, LuaState? lua = null)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        string key = def.Id.Trim();
+        _resources[key] = def;
+        if (lua is not null && def.Script is not null)
+            def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"resource_{key}", def.Script);
+    }
+
+    public void RegisterCover(CoverDefinition def, LuaState? lua = null)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        string key = def.Id.Trim();
+        _covers[key] = def;
+        if (lua is not null && def.Script is not null)
+            def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"cover_{key}", def.Script);
+    }
+
+    public void RegisterEffect(EffectDefinition def, LuaState? lua = null)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        string key = def.Id.Trim();
+        _effects[key] = def;
+        if (lua is not null && def.Script is not null)
+            def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"effect_{key}", def.Script);
+    }
+
+    public void RegisterPrefab(PrefabDefinition def, LuaState? lua = null)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        string key = def.Id.Trim();
+        _prefabs[key] = def;
+        if (lua is not null && def.Script is not null)
+            def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"prefab_{key}", def.Script);
+    }
+
+    private void LoadFolder<T>(
+        string folder,
+        Dictionary<string, T> target,
+        Func<T, string> getId,
+        LuaState? lua,
+        string scriptPrefix) where T : class
+    {
+        var files = AssetLoader.List(folder)
+            .Where(static f => f.EndsWith(".yml", StringComparison.OrdinalIgnoreCase)
+                             || f.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static f => f, StringComparer.Ordinal)
+            .ToArray();
+
+        for (int i = 0; i < files.Length; i++)
+        {
+            var file = files[i];
+            T? loaded;
+            try
+            {
+                loaded = AssetLoader.LoadYaml<T>(file);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (loaded is null)
+                continue;
+
+            string id = getId(loaded);
+            if (string.IsNullOrWhiteSpace(id))
+                id = Path.GetFileNameWithoutExtension(file);
+            id = id.Trim();
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+
+            target[id] = loaded;
+
+            if (lua is not null)
+            {
+                switch (loaded)
+                {
+                    case BlockDefinition b when b.Script is not null:
+                        b.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"{scriptPrefix}_{id}", b.Script);
+                        break;
+                    case ResourceDefinition r when r.Script is not null:
+                        r.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"{scriptPrefix}_{id}", r.Script);
+                        break;
+                    case CoverDefinition c when c.Script is not null:
+                        c.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"{scriptPrefix}_{id}", c.Script);
+                        break;
+                    case EffectDefinition e when e.Script is not null:
+                        e.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"{scriptPrefix}_{id}", e.Script);
+                        break;
+                    case PrefabDefinition p when p.Script is not null:
+                        p.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"{scriptPrefix}_{id}", p.Script);
+                        break;
+                }
+            }
+        }
+    }
+}

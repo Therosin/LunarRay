@@ -1,0 +1,235 @@
+---
+title: Lua API index
+description: Every bound namespace and call on one page, with links to the detailed reference.
+---
+
+# Lua API index
+
+A lookup sheet. Detailed pages: [Lua](/lua/), [World](/lua/world), [Player](/lua/player),
+[Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),
+[Files](/lua/files), [Events](/lua/block-events), [Commands](/lua/commands).
+
+## Globals
+
+```lua
+print(...)                  -- log info (also the console)
+LogWarning(message)
+LogError(message)
+LogDebug(message)
+require(module)             -- scripts VFS
+```
+
+## Log
+
+```lua
+Log.OnMessage(fn(level, source, message)) -> unsubscribe
+```
+
+## Script
+
+```lua
+Script.LoadScript(path) -> value
+Script.ReloadScript(path) -> value
+Script.LoadScriptFolder(path, recursive?) -> { count, loaded, errors }
+```
+
+## FS — writable `data/`
+
+```lua
+FS.Exists(path)
+FS.ReadAllText(path)        FS.ReadAllBytes(path)
+FS.WriteAllText(path, text) FS.WriteAllBytes(path, bytes)
+FS.AppendAllText(path, text)
+FS.Delete(path)             FS.EnsureDir(path)
+FS.List(prefix?)            FS.GetFileInfo(path)
+FS.SetRoot(path)
+FS.MountVFS(name, { folderPath?, zipPath?, zips?, mode? }) -> bool
+FS.UseVFS(name) -> vfs?
+-- vfs: Exists, ReadAllText, ReadAllBytes, GetFileInfo, EnumerateFiles, List
+```
+
+## Assets — read-only `Assets/`
+
+```lua
+Assets.List(prefix?)
+Assets.ReadAllText(path)
+Assets.LoadYaml(path) / LoadJson(path) / LoadToml(path)
+Assets.LoadYamlInto(path, globalName) / LoadJsonInto / LoadTomlInto
+Assets.ToLua(value)
+Assets.SetVFS(name)
+```
+
+## World
+
+```lua
+World.Biomes.GetAt(x, z) -> biomeName
+World.GetTerrainHeight(x, z) -> y
+World.GetHeight() -> int
+World.GetSeaLevel() -> number
+World.GetActiveChunkCount() -> int
+World.GetTriangleCount() -> int
+World.GetDrawCallCount() -> int
+World.GetAtlasTileCount() -> int
+World.GetRenderDistance() -> int
+World.SetRenderDistance(radius)          -- 2..24
+World.SetMaterialTint(material, r, g, b)
+World.ClearMaterialTint(material)
+```
+
+## Player
+
+```lua
+-- fields: x y z vx vy vz yaw pitch radius height eye_height
+--         walk_speed sprint_multiplier fly_speed jump_height gravity step_height
+--         is_grounded hit_wall hit_ceiling is_in_fluid is_head_in_fluid
+--         submersion fluid_id fluid_viscosity fluid_damage
+--         is_flying is_crouching is_sprinting mode_label id
+Player:move_and_slide(dt, step?)
+Player:move_noclip(dx, dy, dz)
+Player:sample_ground_y(x, z)
+Player:snap_to_ground()
+Player:log(message)
+```
+
+## Input / KeyBindingManager
+
+```lua
+Input.RegisterBinding(action, chord) -> bool
+Input.UnregisterBinding(action) -> bool
+Input.IsDown(actionOrChord) -> bool
+Input.WasPressed(actionOrChord) -> bool      -- alias IsPressed
+Input.WasReleased(actionOrChord) -> bool
+Input.GetMouseWheel() -> number
+Input.HandledAny() -> bool
+Input.GetRawKeyState(chord) -> table
+
+Input.RegisterPressAction(action, fn, priority?) -> unsubscribe
+Input.RegisterHoldAction(action, fn, priority?) -> unsubscribe
+Input.RegisterReleaseAction(action, fn, priority?) -> unsubscribe
+Input.RegisterAction(action, fn, priority?) -> unsubscribe
+Input.UnregisterPressAction(action)
+Input.UnregisterHoldAction(action)
+Input.UnregisterReleaseAction(action)
+Input.UnregisterAll()
+
+Input.BindKeyPress(chord, fn) -> action
+Input.BindKeyHold(chord, fn) -> action
+Input.BindKeyRelease(chord, fn) -> action
+
+Input.Suppress.BindToken(tokenOrName) / UnbindToken / IsActive / GetActiveTokens / OnChanged
+```
+
+Every call above also exists as `KeyBindingManager.*`.
+
+## Screen
+
+```lua
+Screen.GetWidth() / GetHeight()
+Screen.GetSize() -> w, h
+Screen.WorldToScreen(x, y, z) -> sx, sy, visible
+Screen.OnDraw(fn, afterUI?) -> unsubscribe
+Screen.SetCursorUnlocked(bool)
+Screen.IsCursorUnlocked() / IsPointerOverUI() / IsKeyboardCaptured() / IsTextInputActive()
+Screen.AddRoot(root) / RemoveRoot(root) / ClearRoots()
+Screen.Focus(element) / ClearFocus()
+Screen.RootCount()
+
+Screen.Cursor.BindToken / UnbindToken / IsActive / GetActiveTokens / OnChanged
+
+Screen.Draw.Rect(x, y, w, h, color)
+Screen.Draw.RectangleRec(rect, color)
+Screen.Draw.RectLines(x, y, w, h, thickness, color)
+Screen.Draw.RectangleLinesEx(rect, thickness, color)
+Screen.Draw.Line(x1, y1, x2, y2, thickness, color)
+Screen.Draw.Circle(cx, cy, r, color)
+Screen.Draw.CircleLines(cx, cy, r, color)
+Screen.Draw.Text(text, x, y, size, color)
+Screen.Draw.MeasureText(text, size) -> width
+Screen.Draw.BeginScissor(x, y, w, h) / BeginScissorMode
+Screen.Draw.EndScissor() / EndScissorMode
+```
+
+## Tasks
+
+```lua
+Tasks.set_timeout(fn, ms) -> id
+Tasks.set_interval(fn, ms) -> id
+Tasks.on_frame(fn(dt)) -> id
+Tasks.cancel(id)
+```
+
+## Conditions
+
+```lua
+Conditions.Observe(name, predicate)
+Conditions.On(event, fn) -> unsubscribe
+Conditions.Once(event, fn) -> unsubscribe
+Conditions.Remove(name) / Clear()
+Conditions.Is(name) / Has(name) / Changed(name) / Reset(name)
+Conditions.EvaluateNow(name) -> bool
+Conditions.HandlerCount(event) -> int
+Conditions.Snapshot() -> table
+Conditions.Count() -> int
+Conditions.GetInterval() / SetInterval(ms)
+Conditions.Create(intervalMs?) -> observer
+-- observer: Observe, On, Once, Remove, Is, Has, Changed, Reset, Clear,
+--           EvaluateNow, HandlerCount, Snapshot, Advance, IntervalMs, Count, Dispose
+```
+
+## GameKeys
+
+```lua
+GameKeys.Create(name, initialValue?, opts?) -> key
+GameKeys.Get(name) / GetById(id) -> key?
+GameKeys.Has(name) -> bool
+GameKeys.List() -> array
+
+key:GetId() / GetName() / GetDescription() / GetState()
+key:IsNormal() / IsBurned() / IsConsumed() / IsReserved()
+key:GetValue()
+key:SetValue(value) -> true | false, error
+key:Burn(callback?) -> true, result? | false, error
+key:Consume(callback?) -> true, payload | false, error
+key:OnChanged(fn(new, old, key)) / OnBurned(fn(value, key)) / OnConsumed(fn(key))
+```
+
+## Tokens
+
+```lua
+Tokens.Create(name, opts?) -> token
+Tokens.Get(name) -> token?
+Tokens.Has(name) -> bool
+Tokens.List() -> array
+
+token.name / token.description
+token:IsActive() / GetCount()
+token:Acquire(opts?) -> release
+token:Use(fn, ...) -> result
+token:ReleaseAll()
+token:GetClaims() -> array
+token:OnAcquire(fn) / OnRelease(fn) / OnChanged(fn(active, count))
+```
+
+## Content script context
+
+```lua
+ctx.EventName, ctx.BlockId, ctx.ResourceId, ctx.CoverId, ctx.EffectId
+ctx.WorldX, ctx.WorldY, ctx.WorldZ, ctx.Face
+ctx.Cancel = true
+ctx:Log(message)
+```
+
+## Bundled Lua libraries
+
+```lua
+require("lib.LunarUI")      -- UI, Color, Theme, Element, Panel, Label, Button,
+                            -- Toggle, Slider, Input, TextBox, Window
+require("lib.ParseArgs")    -- parseArgs(str) -> ArgParser
+require("lib.Predicates")   -- all, any, never, state, ...
+require("lib.Inspect")      -- Inspect(value) -> string
+require("Core.Command")     -- Command { ... }
+require("Core.Command.Manager")
+require("GUI.Console")
+```
+
+See [LunarUI](/lua/screen#lunalui) and [Commands](/lua/commands).

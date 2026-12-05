@@ -1,0 +1,63 @@
+name: Canyonlands
+category: Canyon
+material: sand
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 1
+macroWarpStrength: 4.5
+templateScatterCount: 6
+templateCategories:
+  - Canyon
+templates:
+  - Canyon Gorge
+  - Mesa Basin
+stampCategories:
+  - Canyon
+stamps:
+  - Canyon Fork
+  - Tabletop Mesa
+  - Butte Pillar
+symbolHeights:
+  ".": 2
+  "0": 6
+  "1": 16
+  "2": 28
+  "3": 40
+  "4": 54
+terrain:
+  baseHeight: 28
+  relief: 6.5
+  featureWidth: 72
+  roughness: 0.45
+  ridgeSharpness: 0.25
+  octaves: 4
+  lacunarity: 2.0
+  terraces: 5
+rules:
+  - type: canyon_cut
+    height: 18
+    width: 115
+    depth: 26
+  - type: mesa_plateau
+    height: 44
+    amplitude: 3.5
+  - type: clamp_min
+    height: 1.5
+surfaceLayers:
+  - block: stone
+    minSlope: 0.92
+    strataBlocks: [sand, sand, gravel, stone, stone, stone]
+    allowOres: true
+  - block: dirt
+    cover: dry_grass
+    minHeight: 14
+    maxSlope: 0.75
+    noiseMin: 0.48
+    noiseScale: 22
+  - block: gravel
+    maxHeight: 14
+    maxSlope: 0.85
+    noiseMin: 0.68
+    noiseScale: 18
+  - block: sand

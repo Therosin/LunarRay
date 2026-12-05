@@ -1,0 +1,65 @@
+name: Coastal Arctic
+description: Coastal areas of an arctic world, with cold temperatures and icy landscapes.
+category: Arctic
+
+options:
+  size: 32
+  weight: 1.0
+
+generator:
+  ## template-specific parameters for the world generator
+  ## these parameters can be used to customize the world generation process for this template,
+  ## these effect WFC and the terrain generator, but not the biome generator
+
+  # ensures marked with '.' (sea) in the template grid are preserved by WFC and not replaced with land
+  force_ocean_generation: true
+
+  # define template-specific generator overrides here
+  # - type: generator_type
+  #   parameter1: value1
+  #   parameter2: value2
+  overrides:
+    ## These are just examples, replace with actual generator types and parameters as needed
+    # - type: terrain_height
+    #   minHeight: 10
+    #   maxHeight: 30
+    # - type: terrain_relief
+    #   minRelief: 5
+    #   maxRelief: 15
+    - type: tree_density
+      minDensity: 0.1
+      maxDensity: 0.3
+
+template_grid: |
+  . . . . . . . . . . . . . . . . . . . . . . . . 0 0 1 2 3 3 3 3
+  0 0 0 . . . . . . . . . . . . 0 0 0 0 0 . . . . 0 0 1 2 3 3 3 3
+  0 0 0 . . . . . . . . . . . 0 0 0 0 0 0 0 . . . 0 0 1 2 2 3 3 3
+  1 0 0 . . . . . . . . . 0 0 0 0 0 0 0 0 0 0 . . 0 0 1 1 2 3 3 3
+  1 0 0 . . . . . . . . 0 0 0 0 0 0 0 0 0 0 0 0 . 0 0 0 1 2 2 2 3
+  1 0 0 . . . . . . . 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 2 2
+  0 0 0 . . . . . . 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1
+  0 0 0 . . . . . 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  . . . . . . . 0 0 0 0 0 0 0 0 0 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0
+  . . . . . . . 0 0 0 0 0 0 0 1 1 1 2 1 1 0 0 0 0 0 0 0 . . . . .
+  . . . . . . 0 0 0 0 0 0 0 1 1 2 2 2 2 1 1 0 0 0 0 0 0 . . . . .
+  . . . . . . 0 0 0 0 0 0 0 1 2 2 3 3 2 2 1 0 0 0 0 0 0 0 0 0 . .
+  . . . . . . 0 0 0 0 0 0 1 1 2 3 3 3 3 2 1 0 0 0 0 0 0 0 0 0 0 0
+  . . . . . 0 0 0 0 0 0 0 1 2 2 3 3 3 3 2 1 1 0 0 0 0 0 0 0 0 0 0
+  . . . . 0 0 0 0 0 0 0 0 1 2 3 3 3 3 3 2 2 1 0 0 0 0 0 0 0 0 0 0
+  . . . 0 0 0 0 0 0 0 0 1 1 2 3 3 4 4 3 3 2 1 1 0 0 0 0 0 0 0 0 0
+  . . 0 0 0 0 0 0 0 0 0 1 2 2 3 3 4 4 4 3 2 2 1 1 1 0 0 0 0 0 0 0
+  . 0 0 0 0 0 0 0 0 0 1 1 2 3 3 4 4 4 4 3 3 2 2 2 1 1 1 1 0 0 0 0
+  . 0 0 0 0 0 0 0 0 1 1 2 2 3 3 4 4 4 4 4 3 3 3 2 2 2 2 1 1 1 1 1
+  0 0 0 0 0 0 0 1 1 1 2 2 2 3 3 4 4 4 4 4 4 4 3 3 3 3 2 2 2 2 1 1
+  0 0 0 0 0 0 0 1 2 2 2 2 2 3 3 4 4 4 4 4 4 4 4 3 3 3 2 2 2 2 1 1
+  0 0 0 0 0 0 1 1 2 2 2 2 2 2 3 3 4 4 4 4 4 4 4 3 3 2 2 2 1 1 1 1
+  0 0 0 0 0 0 1 2 2 2 2 2 2 2 2 3 3 3 3 4 4 4 3 3 2 2 1 1 1 0 0 0
+  0 0 0 0 0 1 1 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 2 2 1 1 0 0 0 0 0
+  0 0 0 0 0 1 2 2 2 1 1 1 1 1 1 1 1 2 2 3 3 3 2 2 1 1 0 0 0 0 0 .
+  0 0 0 1 1 1 2 2 1 1 0 0 0 0 0 0 1 1 2 2 2 2 2 1 1 0 0 0 0 . . .
+  1 1 1 1 2 2 2 1 1 0 0 0 0 0 0 0 0 1 1 2 2 1 1 1 0 0 0 0 . . . .
+  2 2 2 2 2 2 2 1 0 0 0 0 . . 0 0 0 0 1 2 1 1 0 0 0 0 0 . . . . .
+  2 2 2 2 2 2 2 1 0 0 0 . . . . 0 0 0 1 1 1 0 0 0 0 0 . . . . . .
+  2 2 2 2 2 2 2 1 0 0 . . . . . . 0 0 0 1 0 0 0 0 . . . . . . . .
+  2 2 2 2 2 2 2 1 0 0 . . . . . . 0 0 0 0 0 0 0 . . . . . . . . .
+  2 2 2 2 2 2 2 1 0 0 . . . . . . . 0 0 0 0 0 . . . . . . . . . .

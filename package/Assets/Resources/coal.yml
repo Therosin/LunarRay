@@ -1,0 +1,9 @@
+id: coal
+name: Coal Deposit
+dropItem: coal_lump
+minYield: 1
+maxYield: 3
+allowedBlocks:
+  - stone
+overlay:
+  all: .local/textures/modern/default_mineral_coal.png

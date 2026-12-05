@@ -1,0 +1,25 @@
+id: dry_grass
+name: Dry Grass Cover
+feather: medium
+biomeBlend: true
+overlay:
+  top: .local/textures/modern/default_dry_grass.png
+  sides: .local/textures/modern/default_dry_grass_side.png
+foliageDensity: 0.28
+foliage:
+  - texture: .local/textures/modern/default_dry_grass_2.png
+    weight: 3.0
+    minScale: 0.65
+    maxScale: 0.95
+  - texture: .local/textures/modern/default_dry_grass_3.png
+    weight: 3.2
+    minScale: 0.70
+    maxScale: 1.00
+  - texture: .local/textures/modern/default_dry_grass_4.png
+    weight: 2.2
+    minScale: 0.75
+    maxScale: 1.05
+  - texture: .local/textures/modern/default_dry_shrub.png
+    weight: 0.35
+    minScale: 0.65
+    maxScale: 0.95

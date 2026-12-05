@@ -1,0 +1,18 @@
+name: Butte Pillar
+description: Isolated flat-topped rock pillar and talus spire rising above canyon plains.
+category: Canyon
+stamp:
+  source: World/Stamps/butte_pillar.png
+  operation: add
+  strength: 1.0
+  amplitude: 32.0
+  worldSize: 58
+  cellSpacing: 135
+  spawnChance: 0.52
+  edgeFade: 0.12
+  warpStrength: 0.08
+  rotation: random
+  mirror: true
+  horizontalScale: [0.75, 1.25]
+  verticalScale: [0.80, 1.25]
+  weight: 1.0

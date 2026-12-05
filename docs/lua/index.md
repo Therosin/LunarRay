@@ -1,0 +1,77 @@
+---
+title: Lua overview
+description: How scripts are hosted, what they can see, and the conventions the API follows.
+---
+
+# Lua overview
+
+LunarRay hosts one Lua 5.2 VM on the main thread (MoonSharp). Your game gets a set of
+namespaces (`World`, `Player`, `Screen`, …) plus normal Lua with a soft sandbox.
+
+::: tip Two things to internalise
+1. **Lua runs on the main thread.** Heavy work belongs in C# or background tasks; callbacks
+   are marshalled back to the main thread.
+2. **Each script has its own environment.** Block scripts and modules do not leak locals
+   into each other, but engine globals are visible everywhere.
+:::
+
+## Execution model
+
+| Rule | Detail |
+|---|---|
+| One VM | All namespaces share a MoonSharp `Script` instance |
+| Isolated environments | Each node/content script and namespace gets an `_ENV` table |
+| Globals visible | `World`, `Player`, `Input`, `Screen`, `Tasks`, … resolve through the globals table |
+| Main thread | Movement, world edits, UI and input must happen on the main thread |
+| Timers | `Tasks.*` fire on worker timing, then post to the main thread |
+| Sandbox | `Preset_SoftSandbox` + `load`; no `io`, no raw `os` file access |
+
+Use `FS.*` for files and `Assets.*` for packaged data rather than Lua's own file APIs.
+
+## What is available
+
+| Namespace | Purpose | Reference |
+|---|---|---|
+| globals | `print`, `require`, `LogWarning/Error/Debug` | [Files & assets](/lua/files) |
+| `Script` | load and hot-reload scripts | [Lifecycle](/lua/lifecycle) |
+| `Log` | subscribe to engine log messages | [Files & assets](/lua/files) |
+| `FS`, `Assets` | disk and packaged-asset access | [Files & assets](/lua/files) |
+| `World` | terrain, biomes, streaming stats, tints | [World](/lua/world) |
+| `Player` | the local player handle | [Player](/lua/player) |
+| `Input`, `KeyBindingManager` | actions, chords, gates | [Input](/lua/input) |
+| `Screen` | draw, project, cursor, LunarUI roots | [Screen & LunarUI](/lua/screen) |
+| `Tasks` | timers and per-frame callbacks | [Timers](/lua/tasks) |
+| `GameKeys`, `Tokens`, `Conditions` | persistent state, leases, edge detection | [State](/lua/state) |
+| `lib.LunarUI`, `lib.ParseArgs`, `lib.Predicates` | bundled Lua libraries | [Screen](/lua/screen), [Commands](/lua/commands) |
+
+## Conventions
+
+- Namespaces use **dots**: `World.GetTerrainHeight`.
+- Handle methods use **colons**: `player:move_and_slide(dt)`, `key:Consume()`,
+  `token:Acquire()`.
+- Booleans are true booleans. Numbers are Lua numbers (doubles).
+- Colors are `{ r, g, b, a }` with 0–255 components.
+- Errors in timers and event handlers are caught and logged; they do not crash the game.
+- `nil` means missing. `World.Biomes.GetAt` always returns a biome name for a generated
+  world.
+
+## The four places your code runs
+
+| Where | File | Typical use |
+|---|---|---|
+| Boot | `Scripts/init.lua` | Overrides, load modules, build UI |
+| Player | `Scripts/Core/Player.lua` (or your own) | Movement, physics feel |
+| Content event | block/cover/resource/effect scripts | React to placement/destruction |
+| On demand | console `lua`, commands, timers | Tools, debugging, gameplay |
+
+## A first minute in the console
+
+```lua
+print(World.Biomes.GetAt(Player.x, Player.z))
+print(World.GetTerrainHeight(Player.x, Player.z))
+Player.is_flying = true
+Player.mode_label = "Console says hello"
+Screen.GetWidth(), Screen.GetHeight()
+```
+
+Next: [boot & lifecycle](/lua/lifecycle).
