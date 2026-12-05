@@ -1,4 +1,13 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
+import { syncTools } from '../scripts/sync-tools.mjs'
+
+// Always bundle tools/ from the repository root into docs/public/tools/ as a single source of truth.
+syncTools()
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const repoToolsDir = path.resolve(__dirname, '../../tools')
 
 // GitHub Pages serves project sites under /<repo>/. Override with DOCS_BASE when
 // the repository name differs, or set DOCS_BASE=/ for a user/organisation site.
@@ -14,6 +23,30 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ['README.md'],
+
+  vite: {
+    plugins: [
+      {
+        name: 'lunarray-sync-tools',
+        buildStart() {
+          syncTools()
+        },
+        configureServer(server) {
+          syncTools()
+          server.watcher.add(repoToolsDir)
+          const onToolChange = (changedPath: string) => {
+            if (path.resolve(changedPath).startsWith(repoToolsDir)) {
+              syncTools()
+              server.ws.send({ type: 'full-reload' })
+            }
+          }
+          server.watcher.on('change', onToolChange)
+          server.watcher.on('add', onToolChange)
+          server.watcher.on('unlink', onToolChange)
+        }
+      }
+    ]
+  },
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
@@ -65,6 +98,7 @@ export default defineConfig({
       { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
       { text: 'World', link: '/world/', activeMatch: '^/world/' },
       { text: 'Lua', link: '/lua/', activeMatch: '^/lua/' },
+      { text: 'Tools', link: '/tools/asset-studio', activeMatch: '^/tools/' },
       { text: 'Reference', link: '/reference/', activeMatch: '^/reference/' },
       { text: 'Engine', link: '/engine/', activeMatch: '^/engine/' }
     ],
@@ -135,6 +169,16 @@ export default defineConfig({
             { text: 'Files & assets', link: '/lua/files' },
             { text: 'Block events', link: '/lua/block-events' },
             { text: 'Commands', link: '/lua/commands' }
+          ]
+        }
+      ],
+
+      '/tools/': [
+        {
+          text: 'Tools',
+          items: [
+            { text: 'Overview', link: '/tools/' },
+            { text: 'AssetStudio', link: '/tools/asset-studio' }
           ]
         }
       ],
