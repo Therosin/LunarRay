@@ -241,7 +241,20 @@ window:Add(ActionBar.Create({
 
 - `Screen.OnDraw` runs every frame. Keep allocations out of the hot path.
 - Precompute strings only when values change; cache the last frame's text.
-- LunarUI does layout every frame too, but only for visible roots.
+- **Retained LunarUI layout is not free.** `Context:Frame` runs two full layout passes
+  (measure + arrange) but LunarUI now skips them unless something changed: `SetStyle`,
+  `SetText`, `SetVisible`, `Add`/`Remove` and root/viewport changes bump
+  `UI._layoutVersion` automatically. A static HUD therefore costs a render pass, not a
+  re-layout every frame.
+- Only *layout-affecting* style keys (`width`, `height`, `padding`, `margin`, `gap`,
+  `flexGrow`, `left`, `fontSize`, …) trigger `UI.InvalidateLayout()`. Colour, border and
+  `zIndex` changes are render-only.
+- **If you write `element.style` directly, call `UI.InvalidateLayout()` afterwards** —
+  direct table writes bypass change tracking and leave stale bounds.
+- Update widgets only when their data changes (e.g. on a hotbar/inventory event). Calling
+  `SetStyle`/`SetText` every frame with new values re-lays out the tree and can cost tens of
+  milliseconds in MoonSharp — the single biggest UI frame cost.
+- Hide closed windows with `SetVisible(false)`; invisible roots are skipped entirely.
 - Avoid adding/removing roots per frame.
 
 Next: [the console & commands](/guide/console).
