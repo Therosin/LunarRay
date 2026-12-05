@@ -76,6 +76,7 @@ show_dev_hud = true
 cursor_unlock = "LeftAlt"           # hold to unlock cursor for UI; focusing a text Input keeps it unlocked until blurred/tapped
 cursor_toggle = "Tab"               # manual latch toggle for cursor lock/unlock
 toggle_console = "Grave"            # open/close the in-game Lua Console (` / ~)
+interact = "E"                      # interact with looked-at entity/device
 move_forward = "W"
 move_backward = "S"
 move_left = "A"

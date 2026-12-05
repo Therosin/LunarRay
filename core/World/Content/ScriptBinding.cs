@@ -184,6 +184,9 @@ public sealed class CompiledScriptBinding
         => !string.IsNullOrWhiteSpace(eventName) && _eventHandlers.ContainsKey(eventName);
 
     public bool TryInvoke(string eventName, ScriptEventContext context)
+        => TryInvoke(eventName, (object)context);
+
+    public bool TryInvoke(string eventName, object context)
     {
         if (context is null || string.IsNullOrWhiteSpace(eventName))
             return false;

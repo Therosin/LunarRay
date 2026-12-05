@@ -79,6 +79,7 @@ public sealed record EngineSettings(
             ["cursor_unlock"] = "LeftAlt",
             ["cursor_toggle"] = "Tab",
             ["toggle_console"] = "Grave",
+            ["interact"] = "E",
             ["move_forward"] = "W",
             ["move_backward"] = "S",
             ["move_left"] = "A",
