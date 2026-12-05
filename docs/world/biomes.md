@@ -298,6 +298,8 @@ world load or seed change. Materials keep vertex AO and double-sided alpha testi
 From Lua, inspect or harvest them with `World.Props.*` — see the
 [World API](../lua/world.md#biome-props). `World.Props.ConvertToEntity(propId)` replaces a
 procedural prop with a live editable voxel entity at the same transform and records the delta.
+Conversion entities carry a `prop_delta:<id>` tag, so if the delta file write fails the next
+load re-applies the removal from the entity itself instead of regenerating the prop.
 
 ## Category conventions
 

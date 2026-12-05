@@ -56,6 +56,9 @@ public readonly record struct BiomePropRaycastHit(
 /// </summary>
 public sealed class BiomePropManager : IDisposable
 {
+    /// <summary>Tag placed on entities created by <see cref="ConvertToEntity"/>; persistence reconciles removals from it.</summary>
+    public const string ConversionTagPrefix = "prop_delta:";
+
     private static readonly Logger _logger = new("BiomePropManager");
 
     private sealed class PropPrototype : IDisposable
@@ -303,6 +306,13 @@ public sealed class BiomePropManager : IDisposable
             enforceConnectivity: true,
             ownerId: ownerId,
             customName: prop.RuleId);
+
+        if (entity is not null)
+        {
+            // The tag is the recovery journal entry: if the delta file write fails, loading the
+            // entity re-records the removal, so the prop can never regenerate under its replacement.
+            entity.AddTag(ConversionTagPrefix + prop.Id);
+        }
 
         _removedPropIds.Add(prop.Id);
         return entity;

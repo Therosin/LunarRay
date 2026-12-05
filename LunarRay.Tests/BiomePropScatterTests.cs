@@ -19,6 +19,8 @@
 
 using LunarRay.Assets;
 using LunarRay.Core;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
 using LunarRay.Core.Persistence;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
@@ -258,6 +260,49 @@ public sealed class BiomePropScatterTests
             Assert.IsFalse(loaded, "Unreadable prop deltas must abort the load.");
             StringAssert.Contains(loadError, "prop_deltas.json");
             Assert.IsTrue(File.Exists(persistence.GetPropDeltasPath()), "The unreadable delta file must be preserved for recovery.");
+        }
+        finally
+        {
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void PropConversion_EntityTagRestoresDeltaWhenFileMissing()
+    {
+        string dataDir = Path.Combine(Path.GetTempPath(), $"lunar_props_convert_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dataDir);
+        try
+        {
+            var streamer = CreateStreamer();
+            var persistence = new WorldPersistenceService(dataDir, "convert_recovery");
+            var registry = streamer.ContentRegistry!;
+            var entities = new EntityManager(
+                registry,
+                new AccessManager(),
+                brushes: BrushRegistry.FromSettings(EngineSettings.Default, registry));
+            var props = new BiomePropManager(streamer, registry, null, entities, EngineSettings.Default);
+            persistence.BindRuntime(streamer, entities, null, null, null, null, null, null, null, null, null, null, props);
+
+            var populated = FindPopulatedColumn(props, out _, out _);
+            Assert.IsNotEmpty(populated);
+            string propId = populated[0].Id;
+            var entity = props.ConvertToEntity(propId);
+            Assert.IsNotNull(entity, "Converting a procedural prop must spawn an editable entity.");
+            Assert.IsTrue(entity.HasTag(BiomePropManager.ConversionTagPrefix + propId));
+
+            Assert.IsTrue(persistence.SaveWorld(out var saveError), saveError);
+
+            // Simulate a failed delta write: the replacement entity persists, the delta file does not.
+            File.Delete(persistence.GetPropDeltasPath());
+            Assert.IsFalse(File.Exists(persistence.GetPropDeltasPath()));
+
+            var restored = new BiomePropManager(streamer, registry, null, entities, EngineSettings.Default);
+            persistence.BindRuntime(streamer, entities, null, null, null, null, null, null, null, null, null, null, restored);
+            Assert.IsTrue(persistence.LoadWorld("convert_recovery", out var loadError, reloadChunks: false), loadError);
+
+            Assert.IsTrue(restored.IsRemoved(propId), "Entity conversion tags must restore the missing prop delta on load.");
+            CollectionAssert.Contains(restored.ExportRemovedPropIds(), propId);
         }
         finally
         {

@@ -638,6 +638,29 @@ public sealed class WorldPersistenceService
         return ids.Count;
     }
 
+    /// <summary>
+    /// Entities converted from procedural props carry a <c>prop_delta:&lt;id&gt;</c> tag. Re-applying
+    /// those removals on load keeps entities.json and prop_deltas.json recoverable as one logical
+    /// commit even if the delta file write failed after the entity write.
+    /// </summary>
+    private void ReconcilePropConversionTags()
+    {
+        if (_props is null || _entities is null)
+            return;
+
+        foreach (var ent in _entities.GetAll())
+        {
+            foreach (var tag in ent.Tags)
+            {
+                if (!tag.StartsWith(BiomePropManager.ConversionTagPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string propId = tag[BiomePropManager.ConversionTagPrefix.Length..];
+                if (!string.IsNullOrWhiteSpace(propId))
+                    _props.RemoveProp(propId);
+            }
+        }
+    }
+
     private bool LoadPropDeltasInternal()
     {
         if (_props is null)
@@ -725,6 +748,7 @@ public sealed class WorldPersistenceService
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)
             var customLoadData = LoadEntitiesInternal();
+            ReconcilePropConversionTags();
 
             // Restore IO dynamic ports, outputs, wires, subscriptions, silenced channels
             LoadIOInternal();
