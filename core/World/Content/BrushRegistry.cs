@@ -48,6 +48,7 @@ public sealed class BrushRegistry
     private readonly Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
 
     public int Count => _ordered.Count;
+    internal long Revision { get; private set; }
     public IReadOnlyList<BrushSpec> All => _ordered;
 
     public BrushRegistry(WorldContentRegistry? contentRegistry = null)
@@ -69,6 +70,7 @@ public sealed class BrushRegistry
         _ordered.Clear();
         _byLabel.Clear();
         _aliases.Clear();
+        Revision++;
 
         foreach (var kv in settings.EffectiveBrushAliases)
         {
@@ -117,6 +119,7 @@ public sealed class BrushRegistry
             return existing;
 
         var parsed = ParseSpec(specText, slotId: _ordered.Count + 1, overrideLabel: label);
+        Revision++;
         if (_byLabel.TryGetValue(label, out var prev))
         {
             int idx = _ordered.FindIndex(b => string.Equals(b.Label, prev.Label, StringComparison.OrdinalIgnoreCase));

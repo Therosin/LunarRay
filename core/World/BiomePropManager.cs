@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using System.Runtime.InteropServices;
 using LunarRay.Assets;
 using LunarRay.Core.Entities;
 using LunarRay.Core.World.Content;
@@ -68,6 +69,7 @@ public sealed class BiomePropManager : IDisposable
         public required Vector3 LocalMin { get; init; }
         public required Vector3 LocalMax { get; init; }
         public List<OctreeChunkStreamer.VoxelGpuMeshEntry> GpuMeshes { get; } = [];
+        public List<Matrix4x4> VisibleTransforms { get; } = [];
         public bool GpuBuilt { get; set; }
         public bool HasCutout { get; set; }
         public bool HasTranslucent { get; set; }
@@ -99,28 +101,47 @@ public sealed class BiomePropManager : IDisposable
     private readonly Dictionary<string, PropPrototype> _prototypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(int X, int Z), List<BiomePropInstance>> _chunkProps = new();
     private readonly HashSet<string> _removedPropIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<(BiomePropInstance Prop, PropPrototype Proto, Matrix4x4 Transform)> _visibleScratch = new(128);
+    private readonly List<(PropPrototype Prototype, Matrix4x4 Transform)> _translucentProps = [];
+    private readonly List<PropPrototype> _visiblePrototypes = [];
 
     private int _cachedSeed = int.MinValue;
+    private long _cachedEpoch = -1;
+    private readonly List<(int X, int Z)> _columnOffsets = [];
+    private (int X, int Z) _columnFocus;
+    private int _columnRadius;
+    private int _nextColumn;
+    private const int NewColumnsPerFrame = 12;
     private bool _enabled = true;
     private float _renderDistance = 96.0f;
 
     public bool Enabled
     {
         get => _enabled;
-        set => _enabled = value;
+        set
+        {
+            if (_enabled == value) return;
+            _enabled = value;
+            ShadowRevision++;
+        }
     }
 
     public float RenderDistance
     {
         get => _renderDistance;
-        set => _renderDistance = float.IsFinite(value) ? Math.Clamp(value, 24f, 320f) : 96f;
+        set
+        {
+            float distance = float.IsFinite(value) ? Math.Clamp(value, 24f, 320f) : 96f;
+            if (_renderDistance == distance) return;
+            _renderDistance = distance;
+            ShadowRevision++;
+        }
     }
 
     public int RemovedCount => _removedPropIds.Count;
     public int CachedChunkColumnCount => _chunkProps.Count;
     public int VisiblePropCount { get; private set; }
     public int LastDrawCalls { get; private set; }
+    internal long ShadowRevision { get; private set; }
 
     public BiomePropManager(
         OctreeChunkStreamer? streamer,
@@ -147,14 +168,18 @@ public sealed class BiomePropManager : IDisposable
     {
         if (string.IsNullOrWhiteSpace(propId))
             return false;
-        return _removedPropIds.Add(propId.Trim());
+        if (!_removedPropIds.Add(propId.Trim())) return false;
+        ShadowRevision++;
+        return true;
     }
 
     public bool RestoreProp(string propId)
     {
         if (string.IsNullOrWhiteSpace(propId))
             return false;
-        return _removedPropIds.Remove(propId.Trim());
+        if (!_removedPropIds.Remove(propId.Trim())) return false;
+        ShadowRevision++;
+        return true;
     }
 
     public List<string> ExportRemovedPropIds()
@@ -163,6 +188,7 @@ public sealed class BiomePropManager : IDisposable
     public void RestoreRemovedPropIds(IEnumerable<string>? ids)
     {
         _removedPropIds.Clear();
+        ShadowRevision++;
         if (ids is null) return;
         foreach (var id in ids)
         {
@@ -175,6 +201,9 @@ public sealed class BiomePropManager : IDisposable
     {
         _chunkProps.Clear();
         _cachedSeed = int.MinValue;
+        _cachedEpoch = -1;
+        _nextColumn = 0;
+        ShadowRevision++;
     }
 
     /// <summary>
@@ -186,10 +215,13 @@ public sealed class BiomePropManager : IDisposable
         if (_streamer is null || _streamer.StreamBiomeCatalog is null || _streamer.StreamBiomeCatalog.Count == 0)
             return [];
 
-        if (_cachedSeed != _streamer.StreamWorldSeed)
+        if (_cachedSeed != _streamer.StreamWorldSeed || _cachedEpoch != _streamer.StreamEpoch)
         {
             _chunkProps.Clear();
+            _nextColumn = 0;
             _cachedSeed = _streamer.StreamWorldSeed;
+            _cachedEpoch = _streamer.StreamEpoch;
+            ShadowRevision++;
         }
 
         var key = (chunkX, chunkZ);
@@ -198,6 +230,7 @@ public sealed class BiomePropManager : IDisposable
 
         var list = GenerateChunkColumnProps(chunkX, chunkZ);
         _chunkProps[key] = list;
+        if (list.Count > 0) ShadowRevision++;
         return list;
     }
 
@@ -314,7 +347,7 @@ public sealed class BiomePropManager : IDisposable
             entity.AddTag(ConversionTagPrefix + prop.Id);
         }
 
-        _removedPropIds.Add(prop.Id);
+        RemoveProp(prop.Id);
         return entity;
     }
 
@@ -351,6 +384,15 @@ public sealed class BiomePropManager : IDisposable
     /// Updates nearby chunk-column caches, prunes far columns, and renders visible procedural props
     /// through Opaque → Cutout (double-sided 0.45 cutoff) → Translucent passes using shared GPU prototypes.
     /// </summary>
+    public void PrepareFrame(Vector3 center)
+    {
+        if (!_enabled || _streamer?.StreamBiomeCatalog is not { Count: > 0 })
+            return;
+
+        EnsureNearbyColumns(center, _renderDistance);
+        PruneDistantColumns(center, _renderDistance + (_streamer.ChunkWorldSize * 3f));
+    }
+
     public void Draw3D(Camera3D camera, float aspect)
     {
         VisiblePropCount = 0;
@@ -359,15 +401,11 @@ public sealed class BiomePropManager : IDisposable
         if (!_enabled || _streamer is null || !Raylib.IsWindowReady())
             return;
 
-        EnsureNearbyColumns(camera.Position, _renderDistance);
-        PruneDistantColumns(camera.Position, _renderDistance + (_streamer.ChunkWorldSize * 3f));
-
         float maxDistSq = _renderDistance * _renderDistance;
         var frustum = ViewFrustum.FromCamera(camera, aspect, 0.1f, _renderDistance + 32f);
 
-        _visibleScratch.Clear();
+        ClearVisibleProps();
         bool hasCutout = false;
-        bool hasTranslucent = false;
 
         foreach (var list in _chunkProps.Values)
         {
@@ -386,14 +424,14 @@ public sealed class BiomePropManager : IDisposable
                     continue;
 
                 var transform = BuildPropTransform(proto, p);
-                _visibleScratch.Add((p, proto, transform));
+                AddVisibleTransform(proto, transform);
+                VisiblePropCount++;
                 if (proto.HasCutout) hasCutout = true;
-                if (proto.HasTranslucent) hasTranslucent = true;
+                if (proto.HasTranslucent) _translucentProps.Add((proto, transform));
             }
         }
 
-        VisiblePropCount = _visibleScratch.Count;
-        if (_visibleScratch.Count == 0)
+        if (VisiblePropCount == 0)
             return;
 
         bool hasAtlas = _streamer.TryGetAtlasMaterial(out var atlasMaterial);
@@ -401,9 +439,23 @@ public sealed class BiomePropManager : IDisposable
 
         void DrawPass(VoxelOpacity targetOpacity)
         {
-            for (int i = 0; i < _visibleScratch.Count; i++)
+            if (targetOpacity != VoxelOpacity.Translucent)
             {
-                var (_, proto, transform) = _visibleScratch[i];
+                foreach (var proto in _visiblePrototypes)
+                {
+                    foreach (var entry in proto.GpuMeshes)
+                    {
+                        if (entry.Opacity != targetOpacity || (entry.UsesAtlas && !hasAtlas)) continue;
+                        var material = entry.UsesAtlas ? atlasMaterial : entry.Material;
+                        bool canInstance = _streamer.TryGetInstancedMaterial(material, out var instancedMaterial);
+                        drawCalls += DrawBatch(entry.Mesh, material, instancedMaterial, canInstance, proto.VisibleTransforms);
+                    }
+                }
+                return;
+            }
+
+            foreach (var (proto, transform) in _translucentProps)
+            {
                 var meshes = proto.GpuMeshes;
                 for (int m = 0; m < meshes.Count; m++)
                 {
@@ -427,30 +479,30 @@ public sealed class BiomePropManager : IDisposable
         }
 
         // Pass 1: Opaque trunks & boulders
-        _streamer.SetTerrainAlphaCutoff(0.0f);
+        _streamer.SetPropAlphaCutoff(0.0f);
         DrawPass(VoxelOpacity.Opaque);
 
         // Pass 2: Cutout leaf canopies (double-sided crisp alpha test)
         if (hasCutout)
         {
             Rlgl.DisableBackfaceCulling();
-            _streamer.SetTerrainAlphaCutoff(0.45f);
+            _streamer.SetPropAlphaCutoff(0.45f);
             DrawPass(VoxelOpacity.Cutout);
             Rlgl.EnableBackfaceCulling();
         }
 
         // Pass 3: Translucent prop voxels if any
-        if (hasTranslucent)
+        if (_translucentProps.Count > 0)
         {
             Rlgl.DisableBackfaceCulling();
             Rlgl.DisableDepthMask();
-            _streamer.SetTerrainAlphaCutoff(0.02f);
+            _streamer.SetPropAlphaCutoff(0.02f);
             DrawPass(VoxelOpacity.Translucent);
             Rlgl.EnableDepthMask();
             Rlgl.EnableBackfaceCulling();
         }
 
-        _streamer.SetTerrainAlphaCutoff(0.0f);
+        _streamer.SetPropAlphaCutoff(0.0f);
         LastDrawCalls = drawCalls;
     }
 
@@ -464,10 +516,9 @@ public sealed class BiomePropManager : IDisposable
             return 0;
 
         float effectiveDist = MathF.Min(shadowDistance, _renderDistance);
-        EnsureNearbyColumns(shadowCenter, effectiveDist);
         float maxDistSq = (effectiveDist + 16f) * (effectiveDist + 16f);
 
-        _visibleScratch.Clear();
+        ClearVisibleProps();
         bool hasCutout = false;
 
         foreach (var list in _chunkProps.Values)
@@ -479,32 +530,33 @@ public sealed class BiomePropManager : IDisposable
                     continue;
                 if (Vector3.DistanceSquared(p.Position, shadowCenter) > maxDistSq)
                     continue;
+                if (!shadowMap.IntersectsLightVolume(p.WorldBoundsMin, p.WorldBoundsMax))
+                    continue;
 
                 var proto = GetOrBuildPrototype(p.ModelPath, ensureGpu: true);
                 if (proto is null || proto.GpuMeshes.Count == 0)
                     continue;
 
-                _visibleScratch.Add((p, proto, BuildPropTransform(proto, p)));
+                AddVisibleTransform(proto, BuildPropTransform(proto, p));
                 if (proto.HasCutout) hasCutout = true;
             }
         }
 
-        if (_visibleScratch.Count == 0)
+        if (_visiblePrototypes.Count == 0)
             return 0;
 
         int drawCalls = 0;
         var opaqueMat = shadowMap.OpaqueDepthMaterial;
-        shadowMap.SetAlphaCutoff(0.0f);
+        shadowMap.SetPropAlphaCutoff(0.0f);
 
-        for (int i = 0; i < _visibleScratch.Count; i++)
+        foreach (var proto in _visiblePrototypes)
         {
-            var (_, proto, transform) = _visibleScratch[i];
             for (int m = 0; m < proto.GpuMeshes.Count; m++)
             {
                 if (proto.GpuMeshes[m].Opacity == VoxelOpacity.Opaque)
                 {
-                    Raylib.DrawMesh(proto.GpuMeshes[m].Mesh, opaqueMat, transform);
-                    drawCalls++;
+                    bool canInstance = shadowMap.TryGetInstancedDepthMaterial(opaqueMat, out var instancedMaterial);
+                    drawCalls += DrawBatch(proto.GpuMeshes[m].Mesh, opaqueMat, instancedMaterial, canInstance, proto.VisibleTransforms);
                 }
             }
         }
@@ -517,10 +569,9 @@ public sealed class BiomePropManager : IDisposable
                 : default;
 
             Rlgl.DisableBackfaceCulling();
-            shadowMap.SetAlphaCutoff(0.45f);
-            for (int i = 0; i < _visibleScratch.Count; i++)
+            shadowMap.SetPropAlphaCutoff(0.45f);
+            foreach (var proto in _visiblePrototypes)
             {
-                var (_, proto, transform) = _visibleScratch[i];
                 if (!proto.HasCutout) continue;
                 for (int m = 0; m < proto.GpuMeshes.Count; m++)
                 {
@@ -530,15 +581,45 @@ public sealed class BiomePropManager : IDisposable
                         ? atlasTex
                         : (entry.Material.Maps != null ? entry.Material.Maps[(int)MaterialMapIndex.Albedo].Texture : default);
                     var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(tex);
-                    Raylib.DrawMesh(entry.Mesh, cutoutMat, transform);
-                    drawCalls++;
+                    bool canInstance = shadowMap.TryGetInstancedDepthMaterial(cutoutMat, out var instancedMaterial);
+                    drawCalls += DrawBatch(entry.Mesh, cutoutMat, instancedMaterial, canInstance, proto.VisibleTransforms);
                 }
             }
             Rlgl.EnableBackfaceCulling();
-            shadowMap.SetAlphaCutoff(0.0f);
+            shadowMap.SetPropAlphaCutoff(0.0f);
         }
 
         return drawCalls;
+    }
+
+    private void ClearVisibleProps()
+    {
+        foreach (var prototype in _visiblePrototypes)
+            prototype.VisibleTransforms.Clear();
+        _visiblePrototypes.Clear();
+        _translucentProps.Clear();
+    }
+
+    private void AddVisibleTransform(PropPrototype prototype, Matrix4x4 transform)
+    {
+        if (prototype.VisibleTransforms.Count == 0)
+            _visiblePrototypes.Add(prototype);
+        prototype.VisibleTransforms.Add(transform);
+    }
+
+    private static unsafe int DrawBatch(Mesh mesh, Material material, Material instancedMaterial,
+        bool canInstance, List<Matrix4x4> transforms)
+    {
+        if (canInstance && transforms.Count > 1)
+        {
+            fixed (Matrix4x4* matrices = CollectionsMarshal.AsSpan(transforms))
+                Raylib.DrawMeshInstanced(mesh, instancedMaterial, matrices, transforms.Count);
+            return 1;
+        }
+
+        foreach (var transform in transforms)
+            Raylib.DrawMesh(mesh, material, transform);
+        return transforms.Count;
     }
 
     public void BindLua(LuaState lua)
@@ -625,12 +706,11 @@ public sealed class BiomePropManager : IDisposable
                 float wx = originX + margin + (u * span);
                 float wz = originZ + margin + (v * span);
 
-                _streamer.SampleTerrainSurfaceAt(wx, wz, out float surfaceY, out float slope, out string localBiome);
+                string localBiome = _streamer.BiomeProvider.GetBiomeAt(wx, wz);
                 if (!string.Equals(localBiome, biome.Name, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (slope > rule.MaxSlope)
-                    continue;
 
+                float surfaceY = _streamer.SampleTerrainHeightAt(wx, wz);
                 float evalHeight = biome.RelativeToSeaLevel
                     ? surfaceY - OctreeBiomeTerrainGenerator.SeaLevel
                     : surfaceY;
@@ -649,6 +729,8 @@ public sealed class BiomePropManager : IDisposable
                     }
                 }
                 if (tooClose)
+                    continue;
+                if (_streamer.SampleTerrainSlopeAt(wx, wz) > rule.MaxSlope)
                     continue;
 
                 float yawDeg = rule.RandomYaw ? Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 2) * 360f : 0f;
@@ -757,18 +839,39 @@ public sealed class BiomePropManager : IDisposable
     private void EnsureNearbyColumns(Vector3 center, float distance)
     {
         if (_streamer is null) return;
+        if (_cachedSeed != _streamer.StreamWorldSeed || _cachedEpoch != _streamer.StreamEpoch)
+        {
+            InvalidateChunkCache();
+            _cachedSeed = _streamer.StreamWorldSeed;
+            _cachedEpoch = _streamer.StreamEpoch;
+        }
         float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
         int radiusChunks = Math.Clamp((int)MathF.Ceiling(distance / chunkSize), 1, 24);
-        int centerCx = (int)MathF.Floor(center.X / chunkSize);
-        int centerCz = (int)MathF.Floor(center.Z / chunkSize);
-
-        for (int cx = centerCx - radiusChunks; cx <= centerCx + radiusChunks; cx++)
+        var focus = ((int)MathF.Floor(center.X / chunkSize), (int)MathF.Floor(center.Z / chunkSize));
+        if (_columnRadius != radiusChunks)
         {
-            for (int cz = centerCz - radiusChunks; cz <= centerCz + radiusChunks; cz++)
-            {
-                if (!_chunkProps.ContainsKey((cx, cz)))
-                    GetPropsInChunk(cx, cz);
-            }
+            _columnRadius = radiusChunks;
+            _columnOffsets.Clear();
+            for (int z = -radiusChunks; z <= radiusChunks; z++)
+            for (int x = -radiusChunks; x <= radiusChunks; x++)
+                _columnOffsets.Add((x, z));
+            _columnOffsets.Sort(static (a, b) => ((a.X * a.X) + (a.Z * a.Z)).CompareTo((b.X * b.X) + (b.Z * b.Z)));
+            _nextColumn = 0;
+        }
+        if (_columnFocus != focus)
+        {
+            _columnFocus = focus;
+            _nextColumn = 0;
+        }
+
+        int generated = 0;
+        while (_nextColumn < _columnOffsets.Count && generated < NewColumnsPerFrame)
+        {
+            var (x, z) = _columnOffsets[_nextColumn++];
+            var key = (_columnFocus.X + x, _columnFocus.Z + z);
+            if (_chunkProps.ContainsKey(key)) continue;
+            GetPropsInChunk(key.Item1, key.Item2);
+            generated++;
         }
     }
 
@@ -796,8 +899,11 @@ public sealed class BiomePropManager : IDisposable
 
         if (stale is not null)
         {
-            for (int i = 0; i < stale.Count; i++)
-                _chunkProps.Remove(stale[i]);
+            foreach (var key in stale)
+            {
+                if (_chunkProps[key].Count > 0) ShadowRevision++;
+                _chunkProps.Remove(key);
+            }
         }
     }
 

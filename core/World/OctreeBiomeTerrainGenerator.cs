@@ -59,7 +59,44 @@ public static class OctreeBiomeTerrainGenerator
     /// <summary>
     /// Pre-sampled 2D height & biome column cache for a single octree volume.
     /// </summary>
-    private sealed class ColumnSampleCache
+    internal sealed class TerrainColumnCache
+    {
+        private const int Capacity = 512;
+        private readonly Dictionary<(int X, int Z, int Size), Lazy<ColumnSampleCache>> _columns = new();
+        private readonly Queue<(int X, int Z, int Size)> _insertionOrder = new();
+
+        public ColumnSampleCache GetOrAdd(int x, int z, int size, Func<ColumnSampleCache> create)
+        {
+            Lazy<ColumnSampleCache>? column;
+            var key = (x, z, size);
+            lock (_columns)
+            {
+                if (!_columns.TryGetValue(key, out column))
+                {
+                    if (_columns.Count == Capacity)
+                        _columns.Remove(_insertionOrder.Dequeue());
+                    column = new Lazy<ColumnSampleCache>(create);
+                    _columns.Add(key, column);
+                    _insertionOrder.Enqueue(key);
+                }
+            }
+            try
+            {
+                return column.Value;
+            }
+            catch
+            {
+                lock (_columns)
+                {
+                    if (_columns.TryGetValue(key, out var failed) && failed == column)
+                        _columns[key] = new Lazy<ColumnSampleCache>(create);
+                }
+                throw;
+            }
+        }
+    }
+
+    internal sealed class ColumnSampleCache
     {
         public readonly int OriginX;
         public readonly int OriginZ;
@@ -210,6 +247,19 @@ public static class OctreeBiomeTerrainGenerator
         TemplateCatalog? preloadedTemplates = null,
         bool generateVoxelWater = false,
         StampCatalog? preloadedStamps = null)
+        => GenerateIntoWorld(world, biomeProvider, biomeCatalog, settings, includeCommands,
+            preloadedTemplates, generateVoxelWater, preloadedStamps, null);
+
+    internal static OctreeBiomeGenerationResult GenerateIntoWorld(
+        EditableOctreeWorld world,
+        IBiomeProvider biomeProvider,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        OctreeBiomeGenerationSettings settings,
+        bool includeCommands,
+        TemplateCatalog? preloadedTemplates,
+        bool generateVoxelWater,
+        StampCatalog? preloadedStamps,
+        TerrainColumnCache? sharedColumns)
     {
         if (world is null) throw new ArgumentNullException(nameof(world));
         if (biomeProvider is null) throw new ArgumentNullException(nameof(biomeProvider));
@@ -222,7 +272,7 @@ public static class OctreeBiomeTerrainGenerator
         int maxDepth = Math.Clamp(settings.TargetDepth, 1, 7);
         int worldSize = 1 << maxDepth;
 
-        var cache = new ColumnSampleCache(
+        ColumnSampleCache CreateColumn() => new(
             settings.OriginX,
             settings.OriginZ,
             worldSize,
@@ -231,6 +281,7 @@ public static class OctreeBiomeTerrainGenerator
             biomeCatalog,
             templateCatalog,
             stampCatalog);
+        var cache = sharedColumns?.GetOrAdd(settings.OriginX, settings.OriginZ, worldSize, CreateColumn) ?? CreateColumn();
 
         List<IOctreeEditCommand>? commands = includeCommands ? new List<IOctreeEditCommand>(4096) : null;
         if (commands is not null)
@@ -260,7 +311,7 @@ public static class OctreeBiomeTerrainGenerator
             cache: cache,
             generateVoxelWater: generateVoxelWater);
 
-        world.Root.OverwriteFrom(generated.Node);
+        world.Root.AdoptGeneratedTree(generated.Node);
         int appliedCount = commands?.Count ?? generated.CommandEquivalentCount;
         IReadOnlyList<IOctreeEditCommand> commandOutput = commands is null
             ? Array.Empty<IOctreeEditCommand>()
@@ -403,8 +454,7 @@ public static class OctreeBiomeTerrainGenerator
             return new GeneratedNodeResult(solid, count);
         }
 
-        var node = new EditableOctreeNode(OctreeCellState.Empty);
-        node.Subdivide();
+        var children = new EditableOctreeNode[8];
         int totalCount = 1;
         int childSize = size / 2;
         for (byte child = 0; child < 8; child++)
@@ -424,11 +474,11 @@ public static class OctreeBiomeTerrainGenerator
                 cache,
                 generateVoxelWater);
 
-            node.GetChildOrThrow(child).OverwriteFrom(childResult.Node);
+            children[child] = childResult.Node;
             totalCount += childResult.CommandEquivalentCount;
         }
 
-        return new GeneratedNodeResult(node, totalCount);
+        return new GeneratedNodeResult(EditableOctreeNode.CreateGeneratedBranch(children), totalCount);
     }
 
     private static void AddTopCornerDisplacements(

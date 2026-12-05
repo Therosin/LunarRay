@@ -248,8 +248,11 @@ void main()
         try
         {
             _shader = Raylib.LoadShaderFromMemory(VertexShaderGlsl330, FragmentShaderGlsl330);
-            if (_shader.Id == 0)
+            if (_shader.Id == 0 || _shader.Id == Rlgl.GetShaderIdDefault())
+            {
+                _shader = default;
                 return false;
+            }
 
             _locViewPos = Raylib.GetShaderLocation(_shader, "viewPos");
             _locSunDir = Raylib.GetShaderLocation(_shader, "sunDir");

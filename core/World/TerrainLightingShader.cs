@@ -44,9 +44,15 @@ in vec3 vertexNormal;
 in vec4 vertexColor;
 in vec4 vertexTangent; // x = tileA, y = tileB, z = blendWeight [0..0.55], w = 2.0 when atlas-batched
 
+#ifdef INSTANCED
+layout(location = 8) in mat4 instanceTransform;
+uniform mat4 matView;
+uniform mat4 matProjection;
+#else
 uniform mat4 mvp;
 uniform mat4 matModel;
 uniform mat4 matNormal;
+#endif
 
 out vec2 fragTexCoord;
 out vec4 fragColor;
@@ -61,10 +67,16 @@ void main()
     fragColor = vertexColor;
     fragTiles = vertexTangent.xy;
     fragBlendMeta = vertexTangent.zw;
+    #ifdef INSTANCED
+    vec4 worldPos = instanceTransform * vec4(vertexPosition, 1.0);
+    fragNormal = normalize(mat3(instanceTransform) * vertexNormal);
+    gl_Position = (matProjection * (matView * instanceTransform)) * vec4(vertexPosition, 1.0);
+    #else
     vec4 worldPos = matModel * vec4(vertexPosition, 1.0);
-    fragPosition = worldPos.xyz;
     fragNormal = normalize(vec3(matNormal * vec4(vertexNormal, 0.0)));
     gl_Position = mvp * vec4(vertexPosition, 1.0);
+    #endif
+    fragPosition = worldPos.xyz;
 }
 ";
 
@@ -105,6 +117,8 @@ uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform vec3 shadowCenter;
 uniform float shadowDistance;
+uniform int terrainShadowTaps;
+uniform int terrainMacroVariation;
 
 uniform int uLightCount;
 uniform vec4 uLightPosRadius[16];
@@ -175,6 +189,17 @@ float computeShadow(vec3 worldPos, vec3 N, vec3 L, float ndotl)
     float bias = max(0.0018 * slope, 0.00075);
     float currentDepth = proj.z - bias;
     float occ = 0.0;
+    if (terrainShadowTaps == 4)
+    {
+        for (int x = 0; x < 2; x++)
+        for (int y = 0; y < 2; y++)
+        {
+            vec2 offset = vec2(float(x), float(y)) - vec2(0.5);
+            float mapDepth = texture(shadowMap, proj.xy + offset * shadowTexelSize).r;
+            occ += (currentDepth > mapDepth) ? 1.0 : 0.0;
+        }
+        return 1.0 - (occ * 0.25 * shadowStrength * edgeFade);
+    }
     for (int x = -1; x <= 1; x++)
     {
         for (int y = -1; y <= 1; y++)
@@ -201,7 +226,9 @@ void main()
         {
             vec4 colB = sampleAtlas(tileB, fragTexCoord);
 
-            float n = valueNoise2D(fragPosition.xz * 0.16) * 0.35
+            float n = 0.5;
+            if (terrainMacroVariation != 0)
+                n = valueNoise2D(fragPosition.xz * 0.16) * 0.35
                     + valueNoise2D(fragPosition.xz * 0.55) * 0.40
                     + valueNoise2D(fragPosition.xz * 1.85) * 0.25;
             float nSign = (tileA < tileB) ? 1.0 : -1.0;
@@ -228,7 +255,9 @@ void main()
     vec3 L = normalize(sunDir);
 
     // Subtle multi-scale world-space macro variation to break tile repetition across wide landforms
-    float macro = valueNoise2D(fragPosition.xz * 0.065) * 0.60
+    float macro = 0.5;
+    if (terrainMacroVariation != 0)
+        macro = valueNoise2D(fragPosition.xz * 0.065) * 0.60
                 + valueNoise2D(fragPosition.xz * 0.24) * 0.40;
     float slopeContrast = mix(0.94, 1.02, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
     vec3 albedo = baseColor.rgb * mix(0.93, 1.07, macro) * slopeContrast;
@@ -294,6 +323,26 @@ void main()
 
     private Shader _shader;
     private bool _loaded;
+    private readonly bool _instanced;
+    private bool _instancingAttempted;
+    private int _shadowTaps = 4;
+    private bool _macroVariation = true;
+    private float _alphaCutoff = float.NaN;
+
+    public TerrainLightingShader(bool instanced = false) => _instanced = instanced;
+
+    internal void ConfigureQuality(int shadowTaps, bool macroVariation)
+    {
+        _shadowTaps = shadowTaps;
+        _macroVariation = macroVariation;
+        if (IsReady) UpdateQualityUniforms();
+    }
+
+    private void UpdateQualityUniforms()
+    {
+        Raylib.SetShaderValue(_shader, Raylib.GetShaderLocation(_shader, "terrainShadowTaps"), _shadowTaps, ShaderUniformDataType.Int);
+        Raylib.SetShaderValue(_shader, Raylib.GetShaderLocation(_shader, "terrainMacroVariation"), _macroVariation ? 1 : 0, ShaderUniformDataType.Int);
+    }
 
     private int _locViewPos = -1;
     private int _locSunDir = -1;
@@ -331,14 +380,29 @@ void main()
         if (_loaded)
             return IsReady;
 
-        if (!Raylib.IsWindowReady())
+        if (!Raylib.IsWindowReady() || (_instanced && _instancingAttempted))
             return false;
+        _instancingAttempted = _instanced;
 
         try
         {
-            _shader = Raylib.LoadShaderFromMemory(VertexShaderGlsl330, FragmentShaderGlsl330);
-            if (_shader.Id == 0)
+            string vertexSource = _instanced
+                ? VertexShaderGlsl330.Replace("#version 330", "#version 330\n#define INSTANCED")
+                : VertexShaderGlsl330;
+            _shader = Raylib.LoadShaderFromMemory(vertexSource, FragmentShaderGlsl330);
+            if (_shader.Id == 0 || _shader.Id == Rlgl.GetShaderIdDefault())
                 return false;
+            if (_instanced)
+            {
+                int location = Raylib.GetShaderLocationAttrib(_shader, "instanceTransform");
+                if (location < 0)
+                {
+                    Raylib.UnloadShader(_shader);
+                    _shader = default;
+                    return false;
+                }
+                _shader.Locs[(int)ShaderLocationIndex.MatrixModel] = location;
+            }
 
             int tangentLoc = Raylib.GetShaderLocationAttrib(_shader, "vertexTangent");
             if (tangentLoc >= 0 && _shader.Locs != null)
@@ -373,6 +437,7 @@ void main()
             _locLightColorIntensity = Raylib.GetShaderLocation(_shader, "uLightColorIntensity");
 
             _loaded = true;
+            UpdateQualityUniforms();
             SetAlphaCutoff(0.0f);
             return true;
         }
@@ -385,9 +450,10 @@ void main()
 
     public void SetAlphaCutoff(float cutoff)
     {
-        if (!IsReady || _locAlphaCutoff < 0)
+        if (!IsReady || _locAlphaCutoff < 0 || _alphaCutoff == cutoff)
             return;
         Raylib.SetShaderValue(_shader, _locAlphaCutoff, cutoff, ShaderUniformDataType.Float);
+        _alphaCutoff = cutoff;
     }
 
     public void UpdateUniforms(Vector3 viewPosition, Vector3 sunDirection, Color fogColor, float fogStart, float fogEnd)
@@ -474,5 +540,7 @@ void main()
         }
         _shader = default;
         _loaded = false;
+        _instancingAttempted = false;
+        _alphaCutoff = float.NaN;
     }
 }

@@ -178,6 +178,15 @@ public sealed class EditableOctreeNode
     }
 
     public void OverwriteFrom(EditableOctreeNode source)
+        => OverwriteFrom(source, takeChildren: false);
+
+    internal void AdoptGeneratedTree(EditableOctreeNode source)
+        => OverwriteFrom(source, takeChildren: true);
+
+    internal static EditableOctreeNode CreateGeneratedBranch(EditableOctreeNode[] children)
+        => new(OctreeCellState.Empty) { Kind = OctreeNodeKind.Internal, _children = children };
+
+    private void OverwriteFrom(EditableOctreeNode source, bool takeChildren)
     {
         Kind = source.Kind;
         Array.Copy(source._faceOffsets, _faceOffsets, _faceOffsets.Length);
@@ -190,9 +199,9 @@ public sealed class EditableOctreeNode
         FluidLevel = source.FluidLevel;
         SubmergedFluidId = source.SubmergedFluidId;
 
-        if (source._children is null)
+        if (source._children is null || takeChildren)
         {
-            _children = null;
+            _children = source._children;
             return;
         }
 

@@ -26,7 +26,10 @@ public sealed class OctreeChunkStreamingState
     private readonly ConcurrentDictionary<OctreeChunkCoord, ChunkRecord> _chunks = new();
 
     public IEnumerable<ChunkRecord> EnumerateChunks()
-        => _chunks.Values.OrderBy(static c => c.Coord.X).ThenBy(static c => c.Coord.Y).ThenBy(static c => c.Coord.Z);
+        => OrderByCoordinate(_chunks.Values);
+
+    internal static IEnumerable<ChunkRecord> OrderByCoordinate(IEnumerable<ChunkRecord> records)
+        => records.OrderBy(static c => c.Coord.X).ThenBy(static c => c.Coord.Y).ThenBy(static c => c.Coord.Z);
 
     public bool TryGetChunk(OctreeChunkCoord coord, out ChunkRecord record)
         => _chunks.TryGetValue(coord, out record!);
@@ -114,7 +117,14 @@ public sealed class OctreeChunkStreamingState
         public void ClearMeshPayload()
         {
             lock (_lock)
+                MeshPayload = null;
+        }
+
+        internal void ClearPayloads()
+        {
+            lock (_lock)
             {
+                GenerationPayload = null;
                 MeshPayload = null;
             }
         }

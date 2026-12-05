@@ -18,6 +18,8 @@
  */
 
 using System.Numerics;
+using LunarRay.Assets;
+using LunarRay.FileSystem;
 using LunarRay.Core.Access;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
@@ -63,12 +65,20 @@ public sealed class EntityManager
     private OctreeChunkStreamer? _renderStreamer;
 
     private readonly Dictionary<string, EntityNode> _entities = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PrefabModel> _prefabModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<PrefabDefinition, VoxelGridComponent.SharedPrefabMesh> _inlinePrefabMeshes = new();
+    private long _prefabBrushRevision = -1;
     private readonly Dictionary<string, EntityLuaHandle> _handles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<EntityNode> _updatingEntities = [];
     private readonly HashSet<EntityNode> _dirtyConnectivityGrids = [];
     private readonly Dictionary<(int X, int Y, int Z), HashSet<EntityNode>> _spatialGrid = new();
     private readonly Dictionary<EntityNode, ((int X, int Y, int Z) Min, (int X, int Y, int Z) Max)> _entityCells = new();
     private readonly List<EntityNode> _tickScratch = [];
+
+    private sealed record PrefabModel(VirtualFileSystem FileSystem, VfsFileInfo Info, VoxelModelData Data)
+    {
+        public Dictionary<int, VoxelGridComponent.SharedPrefabMesh> Meshes { get; } = [];
+    }
 
     private long _nextEntityNumber;
 
@@ -103,13 +113,19 @@ public sealed class EntityManager
     public void SetBrushRegistry(BrushRegistry brushes)
     {
         _brushes = brushes ?? throw new ArgumentNullException(nameof(brushes));
+        _prefabModels.Clear();
+        _inlinePrefabMeshes.Clear();
     }
 
     public void SetRenderStreamer(OctreeChunkStreamer? streamer)
     {
+        if (_renderStreamer == streamer) return;
         _renderStreamer = streamer;
         foreach (var ent in _entities.Values)
+        {
+            ent.VoxelGrid?.UnloadGpuMeshes();
             ent.RenderStreamer = streamer;
+        }
     }
 
     public EntityNode Spawn(
@@ -564,6 +580,7 @@ public sealed class EntityManager
     }
 
     public IReadOnlyList<EntityNode> GetAll() => _entities.Values.ToArray();
+    internal Dictionary<string, EntityNode>.ValueCollection RenderEntities => _entities.Values;
 
     public IReadOnlyList<EntityNode> FindByPrefab(string prefabId)
     {
@@ -1245,6 +1262,12 @@ public sealed class EntityManager
 
     private void AttachPrefabVoxelGrid(EntityNode entity, PrefabDefinition prefab)
     {
+        if (_prefabBrushRevision != _brushes.Revision)
+        {
+            _prefabBrushRevision = _brushes.Revision;
+            _prefabModels.Clear();
+            _inlinePrefabMeshes.Clear();
+        }
         float voxelScale = prefab.VoxelScale > 0.001f ? prefab.VoxelScale : 1.0f;
         VoxelGridCell? explicitAnchor = prefab.AnchorCell is { Length: >= 3 } ac
             ? new VoxelGridCell(ac[0], ac[1], ac[2])
@@ -1252,12 +1275,22 @@ public sealed class EntityManager
 
         if (!string.IsNullOrWhiteSpace(prefab.Model))
         {
-            var modelData = VoxelModelLoader.LoadFromAssetsVfs(prefab.Model.Trim());
-            if (modelData is not null)
+            string path = prefab.Model.Trim();
+            var fileSystem = AssetLoader.MountedFileSystem;
+            var fileInfo = fileSystem?.GetFileInfo(path);
+            if (fileSystem is not null && fileInfo is not null)
             {
+                if (!_prefabModels.TryGetValue(path, out var model) || model.FileSystem != fileSystem || model.Info != fileInfo)
+                {
+                    model = new PrefabModel(fileSystem, fileInfo, VoxelModelLoader.ParseYaml(fileSystem.ReadAllText(path)));
+                    _prefabModels[path] = model;
+                }
                 int minRoot = prefab.IsGridPrefab ? Math.Max(1, prefab.GridRootSize) : 1;
-                var built = VoxelModelLoader.BuildOctree(modelData, _brushes, minRoot);
+                var built = VoxelModelLoader.BuildOctree(model.Data, _brushes, minRoot);
+                if (!model.Meshes.TryGetValue(minRoot, out var sharedMesh))
+                    model.Meshes.Add(minRoot, sharedMesh = new VoxelGridComponent.SharedPrefabMesh());
                 entity.VoxelGrid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale, prefab.EffectiveEnforceConnectivity, explicitAnchor);
+                entity.VoxelGrid.UseSharedPrefabMesh(sharedMesh);
                 entity.SyncBoundsFromVoxelGrid();
                 return;
             }
@@ -1268,6 +1301,9 @@ public sealed class EntityManager
             int minRoot = prefab.IsGridPrefab ? Math.Max(1, prefab.GridRootSize) : 1;
             var built = VoxelModelLoader.BuildFromVoxelEntries(prefab.Voxels, _brushes, minRoot);
             entity.VoxelGrid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale, prefab.EffectiveEnforceConnectivity, explicitAnchor);
+            if (!_inlinePrefabMeshes.TryGetValue(prefab, out var sharedMesh))
+                _inlinePrefabMeshes.Add(prefab, sharedMesh = new VoxelGridComponent.SharedPrefabMesh());
+            entity.VoxelGrid.UseSharedPrefabMesh(sharedMesh);
             entity.SyncBoundsFromVoxelGrid();
             return;
         }

@@ -27,6 +27,7 @@ public static class AssetLoader
     private static bool _initialized;
 
     private static VirtualFileSystem? VFS => LuaFSBinder.GetMountedVFS(_vfsName);
+    internal static VirtualFileSystem? MountedFileSystem => VFS;
 
     public static void SetVFS(string name)
     {

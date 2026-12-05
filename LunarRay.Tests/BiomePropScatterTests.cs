@@ -132,6 +132,21 @@ public sealed class BiomePropScatterTests
     }
 
     [TestMethod]
+    public void PrepareFrame_GeneratesNearbyColumnsOverMultipleFrames()
+    {
+        var streamer = CreateStreamer();
+        using var props = new BiomePropManager(streamer, streamer.ContentRegistry) { RenderDistance = 24f };
+
+        props.PrepareFrame(new(8f, 0f, 8f));
+        Assert.IsGreaterThan(0, props.CachedChunkColumnCount);
+        Assert.IsLessThan(25, props.CachedChunkColumnCount);
+
+        for (int frame = 0; frame < 10; frame++)
+            props.PrepareFrame(new(8f, 0f, 8f));
+        Assert.AreEqual(25, props.CachedChunkColumnCount);
+    }
+
+    [TestMethod]
     public void PropPrefabs_BuildCutoutCanopyMeshes()
     {
         LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestPaths.FindAssetsPath()));

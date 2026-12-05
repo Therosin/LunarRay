@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -230,6 +231,7 @@ internal static class Program
         TaskManager.Start(targetFps: engineSettings.TaskTargetFps, backgroundWorkers: engineSettings.TaskBackgroundWorkers);
 
         float autosaveTimer = 0f;
+        double? lastAutosaveMs = null;
         while (!Raylib.WindowShouldClose())
         {
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
@@ -240,7 +242,10 @@ internal static class Program
                 if (autosaveTimer >= engineSettings.AutosaveIntervalSeconds)
                 {
                     autosaveTimer = 0f;
+                    long saveStart = Stopwatch.GetTimestamp();
                     persistence.SaveWorld(out _);
+                    lastAutosaveMs = Stopwatch.GetElapsedTime(saveStart).TotalMilliseconds;
+                    _logger.LogInfo($"Autosave took {lastAutosaveMs:F1} ms.");
                 }
             }
 
@@ -436,10 +441,15 @@ internal static class Program
             atmosphere.Update(dt);
             audioManager.Update(dt, camera.Position, camera.Target - camera.Position, camera.Up);
             var atmo = atmosphere.Evaluate();
+            biomeProps.PrepareFrame(camera.Position);
+            long shadowStart = showHud ? Stopwatch.GetTimestamp() : 0;
             shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager, biomeProps);
+            double shadowCpuMs = showHud ? Stopwatch.GetElapsedTime(shadowStart).TotalMilliseconds : 0;
             streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
 
             // --- Render ---
+            long colorStart = showHud ? Stopwatch.GetTimestamp() : 0;
+            if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
             Raylib.BeginDrawing();
             Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
 
@@ -469,6 +479,7 @@ internal static class Program
             buildPreview.Draw3D();
 
             Raylib.EndMode3D();
+            double colorCpuMs = showHud ? Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds : 0;
 
             // Subtle underwater / submerged-fluid full-screen tint when eyes dip beneath a fluid surface
             if (player.IsHeadInFluid)
@@ -505,7 +516,13 @@ internal static class Program
                     fDown,
                     rDown,
                     wireframeMode,
-                    cameraCaptured);
+                    cameraCaptured,
+                    biomeProps.LastDrawCalls,
+                    shadowMap.LastDrawCalls,
+                    shadowMap.ReusedLastFrame,
+                    shadowCpuMs,
+                    colorCpuMs,
+                    lastAutosaveMs);
             }
 
             // --- Topmost Lua Screen Overlay (raw Screen.Draw.* + retained lib.LunarUI tree) ---
@@ -631,12 +648,18 @@ internal static class Program
         bool fDown,
         bool rDown,
         bool wireframeMode,
-        bool cursorCaptured)
+        bool cursorCaptured,
+        int propDraws,
+        int shadowDraws,
+        bool shadowReused,
+        double shadowCpuMs,
+        double colorCpuMs,
+        double? lastAutosaveMs)
     {
         float gridSize = streamer is not null ? streamer.ChunkWorldSize / (1 << editGridDepth) : 1f;
 
-        Raylib.DrawRectangle(10, 10, 540, 152, new Color(14, 20, 30, 180));
-        Raylib.DrawRectangleLines(10, 10, 540, 152, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
+        Raylib.DrawRectangle(10, 10, 540, 190, new Color(14, 20, 30, 180));
+        Raylib.DrawRectangleLines(10, 10, 540, 190, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
 
         int fps = Raylib.GetFPS();
         string biome = streamer?.CurrentBiome ?? "?";
@@ -688,6 +711,11 @@ internal static class Program
 
         string flags = $"Cursor[Alt/Tab]: {(cursorCaptured ? "Locked" : "Free")} | Wire[F2]: {(wireframeMode ? "ON" : "OFF")} | Depth[F3]: {(streamer?.DebugColorByLeafDepth == true ? "ON" : "OFF")}";
         Raylib.DrawText(flags, 20, 138, 14, new Color(180, 190, 205, 255));
+        Raylib.DrawText($"3D draws (terrain/props/grids/shadow)  {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " (cached)" : "")}",
+            20, 158, 14, new Color(180, 232, 195, 255));
+        string saveTime = lastAutosaveMs is { } ms ? $" | Last autosave {ms:F1} ms" : string.Empty;
+        Raylib.DrawText($"CPU shadow {shadowCpuMs:F1} ms | 3D color {colorCpuMs:F1} ms{saveTime}",
+            20, 178, 14, new Color(180, 190, 205, 255));
 
         int h = Raylib.GetScreenHeight();
         string footer = editMode
