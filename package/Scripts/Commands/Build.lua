@@ -1,0 +1,71 @@
+--[[
+ Copyright (C) 2026 Theros <https://github.com/therosin>
+
+ This file is part of LunarRay.
+
+ LunarRay is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+--]]
+
+-- Commands/Build.lua
+-- Console commands for the Placeables Catalog, persisted Inventory, and GridBuilder mode.
+
+local Command = require("Core.Command")
+local CommandManager = require("Core.Command.Manager")
+local Catalog = require("Build.Catalog")
+local GridBuilder = require("Build.GridBuilder")
+local Inventory = require("lib.Inventory")
+
+local CatalogCommand = Command {
+    name = "catalog",
+    summary = "List registered buildable/placeable catalog entries (optionally filtered by category)",
+    usage = "catalog [category]",
+    run = function(ctx, args)
+        Catalog.RegisterDefaultPack()
+        local cat = args and args[1]
+        local items = Catalog.List(cat)
+        ctx:Print(string.format("Catalog (%d entries%s):", #items, cat and (" in " .. cat) or ""))
+        for _, e in ipairs(items) do
+            ctx:Print(string.format("  %-20s [%s] (%s) - %s", e.id, e.category, e.kind, e.name))
+        end
+    end,
+}
+
+local GiveCommand = Command {
+    name = "give",
+    summary = "Add an item to a player's persisted inventory: give <itemId> [qty] [actorId]",
+    usage = "give <itemId> [qty] [actorId]",
+    cheat = true,
+    run = function(ctx, args)
+        local itemId = args and args[1]
+        if not itemId or itemId == "" then
+            ctx:Warn("Usage: give <itemId> [qty] [actorId]")
+            return
+        end
+        local qty = math.max(1, math.floor(tonumber(args[2]) or 1))
+        local actor = (args[3] and args[3] ~= "") and args[3] or "player:Player01"
+        local total = Inventory.Add(actor, itemId, qty)
+        ctx:Print(string.format("Gave %dx '%s' to %s (now %d).", qty, itemId, actor, total))
+    end,
+}
+
+local BuildModeCommand = Command {
+    name = "buildmode",
+    summary = "Switch GridBuilder between creative (free placement) and survival (inventory costs)",
+    usage = "buildmode [creative|survival]",
+    run = function(ctx, args)
+        local mode = args and args[1] and args[1]:lower()
+        if mode == "creative" or mode == "free" then
+            GridBuilder.SetCreativeMode(true)
+        elseif mode == "survival" or mode == "cost" then
+            GridBuilder.SetCreativeMode(false)
+        end
+        ctx:Print("GridBuilder mode: " .. (GridBuilder.IsCreativeMode() and "creative" or "survival"))
+    end,
+}
+
+CommandManager.Register(CatalogCommand)
+CommandManager.Register(GiveCommand)
+CommandManager.Register(BuildModeCommand)

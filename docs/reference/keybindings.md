@@ -39,7 +39,17 @@ All actions live in `[keybindings]`. Defaults:
 | `edit_paint` | `T` | Cycle cover |
 | `edit_face_mode` | `F` | Hold: push/pull face |
 | `edit_corner_mode` | `R` | Hold: push/pull corner |
-| `palette_1` … `palette_8` | `1` … `8` | Palette slots |
+| `palette_1` … `palette_8` | `1` … `8` | Palette slots (sculpt mode) / hotbar slots 1–8 |
+| `palette_9` | `9` | Hotbar slot 9 |
+
+## Building & inventory
+
+| Action | Default | Function |
+|---|---|---|
+| `toggle_inventory` | `I` | Open/close Build Library, Inventory & Character window |
+| `build_rotate` | `Q` | Rotate active build preview 90° |
+| `build_place` | `MouseLeft` | Place active hotbar buildable / equip item |
+| `build_remove` | `MouseRight` | Remove targeted grid voxel or deconstruct entity |
 
 ## Devices & wiring
 

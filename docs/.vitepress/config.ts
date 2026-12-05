@@ -127,6 +127,7 @@ export default defineConfig({
         {
           text: 'Make It Move',
           items: [
+            { text: 'Grid Builder, Placeables & Hotbar', link: '/guide/building' },
             { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
             { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
             { text: 'Your player controller', link: '/guide/player' },
@@ -167,6 +168,7 @@ export default defineConfig({
             { text: 'Entities, Brushes & Access', link: '/lua/entities' },
             { text: 'IO Network & Messaging', link: '/lua/io' },
             { text: 'Sandbox', link: '/lua/sandbox' },
+            { text: 'PlayerData & 3D Preview', link: '/lua/playerdata' },
             { text: 'Player', link: '/lua/player' },
             { text: 'Input', link: '/lua/input' },
             { text: 'Screen & LunarUI', link: '/lua/screen' },

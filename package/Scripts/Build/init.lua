@@ -1,0 +1,175 @@
+--[[
+ Copyright (C) 2026 Theros <https://github.com/therosin>
+
+ This file is part of LunarRay.
+
+ LunarRay is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+--]]
+
+-- Build/init.lua
+-- Opt-in Grid Builder, Placeables Catalog, Persisted Inventory/Stats/Hotbar, and HUD/Catalog windows.
+-- Game authors opt in by calling require("Build").Init() inside Scripts/init.lua,
+-- or omit it to build their own building/inventory/HUD layer on top of PlayerData.* and World.Preview.*.
+
+local Catalog = require("Build.Catalog")
+local GridBuilder = require("Build.GridBuilder")
+local Hotbar = require("lib.Hotbar")
+local Inventory = require("lib.Inventory")
+local Stats = require("lib.Stats")
+local HotbarUI = require("GUI.Hotbar")
+local BuildCatalogUI = require("GUI.BuildCatalog")
+
+local Build = {
+    _initialized = false,
+    _unsubs = {},
+    _frameTaskId = nil,
+    Catalog = Catalog,
+    GridBuilder = GridBuilder,
+    Hotbar = Hotbar,
+    Inventory = Inventory,
+    Stats = Stats,
+    HotbarUI = HotbarUI,
+    BuildCatalogUI = BuildCatalogUI,
+}
+
+local DEFAULT_HOTBAR = {
+    "grid_stone",
+    "grid_wood",
+    "grid_glass",
+    "switch",
+    "lamp",
+    "auto_door",
+    "logic_and",
+    "programmable_block",
+    "tool_deconstruct",
+}
+
+local DEFAULT_STATS = {
+    hp = 100,
+    max_hp = 100,
+    armor = 0,
+    build_speed = 100,
+}
+
+function Build.Init(opts)
+    if Build._initialized then
+        return Build
+    end
+    Build._initialized = true
+
+    opts = opts or {}
+    local actorId = opts.actorId or "player:Player01"
+    GridBuilder._actorId = actorId
+    if opts.reach then GridBuilder._reach = tonumber(opts.reach) or 12.0 end
+    if opts.creativeMode ~= nil then GridBuilder.SetCreativeMode(opts.creativeMode == true) end
+
+    if opts.registerDefaults ~= false then
+        Catalog.RegisterDefaultPack()
+    end
+
+    Stats.EnsureDefaults(actorId, opts.defaultStats or DEFAULT_STATS)
+    Hotbar.EnsureDefaults(actorId, opts.defaultHotbar or DEFAULT_HOTBAR)
+
+    -- Give starter example gear into persisted inventory once if player has no gear yet
+    if Inventory.Count(actorId, "suit_lunar") == 0 and not Inventory.GetEquipped(actorId, "armor") then
+        Inventory.Add(actorId, "suit_lunar", 1)
+    end
+    if Inventory.Count(actorId, "tool_plasma_wrench") == 0 and not Inventory.GetEquipped(actorId, "mainhand") then
+        Inventory.Add(actorId, "tool_plasma_wrench", 1)
+    end
+
+    if opts.showHotbar ~= false then
+        HotbarUI.Init(actorId)
+    end
+
+    if Input and Input.RegisterPressAction then
+        -- Hotbar quick-slot keys 1..9 (active only when NOT in Sauerbraten sculpt edit mode)
+        for i = 1, Hotbar.SLOT_COUNT do
+            local slotIdx = i
+            table.insert(Build._unsubs, Input.RegisterPressAction("palette_" .. slotIdx, function()
+                if World and World.IsEditMode and World.IsEditMode() then
+                    return false
+                end
+                Hotbar.Select(actorId, slotIdx)
+                return true
+            end))
+        end
+
+        table.insert(Build._unsubs, Input.RegisterPressAction("build_rotate", function()
+            if World and World.IsEditMode and World.IsEditMode() then
+                return false
+            end
+            GridBuilder.Rotate(90)
+            return true
+        end))
+
+        table.insert(Build._unsubs, Input.RegisterPressAction("build_place", function()
+            if World and World.IsEditMode and World.IsEditMode() then
+                return false
+            end
+            if Screen and (Screen.IsCursorUnlocked() or Screen.IsPointerOverUI()) then
+                return false
+            end
+            local ok = GridBuilder.PrimaryAction(actorId)
+            return ok == true
+        end))
+
+        table.insert(Build._unsubs, Input.RegisterPressAction("build_remove", function()
+            if World and World.IsEditMode and World.IsEditMode() then
+                return false
+            end
+            if Screen and (Screen.IsCursorUnlocked() or Screen.IsPointerOverUI()) then
+                return false
+            end
+            local ok = GridBuilder.SecondaryAction(actorId)
+            return ok == true
+        end))
+
+        table.insert(Build._unsubs, Input.RegisterPressAction("toggle_inventory", function()
+            BuildCatalogUI.Toggle(actorId)
+            return true
+        end, 50))
+    end
+
+    if Tasks and Tasks.on_frame then
+        Build._frameTaskId = Tasks.on_frame(function()
+            local inEdit = World and World.IsEditMode and World.IsEditMode()
+            HotbarUI.SetVisible(not inEdit)
+
+            if not inEdit and Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
+                local wheel = Input.GetMouseWheel()
+                if wheel and wheel ~= 0 then
+                    Hotbar.Cycle(actorId, wheel > 0 and -1 or 1)
+                end
+            end
+
+            GridBuilder.UpdatePreview(actorId)
+        end)
+    end
+
+    return Build
+end
+
+function Build.Shutdown()
+    for _, unsub in ipairs(Build._unsubs) do
+        if type(unsub) == "function" then
+            pcall(unsub)
+        end
+    end
+    Build._unsubs = {}
+    if Build._frameTaskId and Tasks and Tasks.cancel then
+        pcall(Tasks.cancel, Build._frameTaskId)
+        Build._frameTaskId = nil
+    end
+    if World and World.Preview then
+        World.Preview.Clear()
+    end
+    BuildCatalogUI.Close()
+    HotbarUI.Destroy()
+    Build._initialized = false
+end
+
+return Build
