@@ -233,4 +233,35 @@ public sealed class BiomePropScatterTests
             Directory.Delete(dataDir, recursive: true);
         }
     }
+
+    [TestMethod]
+    public void PropDeltas_UnreadableFileFailsLoadInsteadOfClearing()
+    {
+        string dataDir = Path.Combine(Path.GetTempPath(), $"lunar_props_corrupt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dataDir);
+        try
+        {
+            var streamer = CreateStreamer();
+            var persistence = new WorldPersistenceService(dataDir, "corrupt_props");
+            var props = new BiomePropManager(streamer, streamer.ContentRegistry, null, null, EngineSettings.Default);
+            persistence.BindRuntime(streamer, null, null, null, null, null, null, null, null, null, null, null, props);
+
+            var populated = FindPopulatedColumn(props, out _, out _);
+            Assert.IsNotEmpty(populated);
+            Assert.IsTrue(props.RemoveProp(populated[0].Id));
+            Assert.IsTrue(persistence.SaveWorld(out var saveError), saveError);
+
+            // Corrupt the delta file: loading must fail, never silently drop harvested props.
+            File.WriteAllText(persistence.GetPropDeltasPath(), "{ not valid json");
+            bool loaded = persistence.LoadWorld("corrupt_props", out var loadError, reloadChunks: false);
+
+            Assert.IsFalse(loaded, "Unreadable prop deltas must abort the load.");
+            StringAssert.Contains(loadError, "prop_deltas.json");
+            Assert.IsTrue(File.Exists(persistence.GetPropDeltasPath()), "The unreadable delta file must be preserved for recovery.");
+        }
+        finally
+        {
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
 }

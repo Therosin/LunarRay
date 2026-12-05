@@ -263,8 +263,19 @@ public sealed class OctreeChunkStreamer : Node
 
     public float SampleTerrainHeightAt(float worldX, float worldZ)
     {
-        SampleTerrainSurfaceAt(worldX, worldZ, out float height, out _, out _);
-        return height;
+        if (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
+        {
+            return BiomeMacroWorld.SampleTerrain(
+                worldX,
+                worldZ,
+                _streamWorldSeed,
+                BiomeProvider,
+                _streamBiomeCatalog,
+                _streamTemplateCatalog,
+                _streamStampCatalog).Height;
+        }
+
+        return OctreeBiomeTerrainGenerator.SeaLevel + 2f;
     }
 
     public void SampleTerrainSurfaceAt(float worldX, float worldZ, out float height, out float slope, out string biomeName)

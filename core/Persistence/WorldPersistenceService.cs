@@ -638,27 +638,30 @@ public sealed class WorldPersistenceService
         return ids.Count;
     }
 
-    private void LoadPropDeltasInternal()
+    private bool LoadPropDeltasInternal()
     {
         if (_props is null)
-            return;
+            return true;
 
         string path = GetPropDeltasPath();
         if (!File.Exists(path))
         {
             _props.RestoreRemovedPropIds(null);
-            return;
+            return true;
         }
 
         try
         {
             var doc = JsonSerializer.Deserialize<SavedPropDeltas>(File.ReadAllText(path), JsonOpts);
             _props.RestoreRemovedPropIds(doc?.RemovedPropIds);
+            return true;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning($"Failed to load prop deltas '{path}': {ex.Message}");
-            _props.RestoreRemovedPropIds(null);
+            // Never treat an unreadable delta file as "no removals": a later autosave would
+            // delete it and harvested props would regenerate over their conversion entities.
+            _logger.LogError($"Failed to load prop deltas '{path}': {ex.Message}");
+            return false;
         }
     }
 
@@ -680,7 +683,11 @@ public sealed class WorldPersistenceService
 
             // Reset cached procedural props and restore this world's delta-only prop edits
             _props?.InvalidateChunkCache();
-            LoadPropDeltasInternal();
+            if (!LoadPropDeltasInternal())
+            {
+                error = $"prop_deltas.json for world '{WorldId}' could not be read; load aborted to avoid losing harvested-prop deltas.";
+                return false;
+            }
 
             // Restore GameKeys
             if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
@@ -877,6 +884,27 @@ public sealed class WorldPersistenceService
         if (_entities is null)
             return 0;
 
+        // Run on_save callbacks first: they may spawn replacements (e.g. World.Props.ConvertToEntity),
+        // and the entity snapshot below must include anything created before deltas are written.
+        var onSaveData = new Dictionary<string, SerializedIOValue?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ent in _entities.GetAll().ToArray())
+        {
+            SerializedIOValue? data = null;
+            var onSaveRes = _entities.InvokeOnSave(ent);
+            if (!onSaveRes.IsNil())
+            {
+                try
+                {
+                    data = SerializedIOValue.FromIOValue(IOValue.FromDynValue(onSaveRes));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning($"Entity '{ent.EntityId}' on_save returned non-serializable value: {ex.Message}");
+                }
+            }
+            onSaveData[ent.EntityId] = data;
+        }
+
         var all = _entities.GetAll().OrderBy(static e => e.EntityId, StringComparer.OrdinalIgnoreCase).ToArray();
         string gridsDir = Path.Combine(ActiveWorldDirectory, "grids");
         var activeGridFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -914,19 +942,7 @@ public sealed class WorldPersistenceService
                     serializedState = null;
             }
 
-            SerializedIOValue? customSaveData = null;
-            var onSaveRes = _entities.InvokeOnSave(ent);
-            if (!onSaveRes.IsNil())
-            {
-                try
-                {
-                    customSaveData = SerializedIOValue.FromIOValue(IOValue.FromDynValue(onSaveRes));
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning($"Entity '{ent.EntityId}' on_save returned non-serializable value: {ex.Message}");
-                }
-            }
+            SerializedIOValue? customSaveData = onSaveData.GetValueOrDefault(ent.EntityId);
 
             file.Entities.Add(new SavedEntityEntry
             {

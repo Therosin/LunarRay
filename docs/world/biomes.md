@@ -255,9 +255,11 @@ the middle band.
 ## Props
 
 Optional `props:` rules scatter deterministic, chunk-seeded voxel models (trees, boulders,
-cairns) across the biome surface. Placement depends only on the world seed and chunk column,
-so it is identical across sessions and untouched props are **never persisted** — only
-harvested/removed IDs land in `prop_deltas.json`.
+cairns) across the biome surface. Placement repeats across sessions only while the world
+seed, **rule order/ids**, biome definition and terrain inputs stay unchanged — inserting or
+reordering rules changes the per-rule hash stream, so harvested-prop IDs from older saves
+may no longer match. Untouched props are **never persisted**; only harvested/removed IDs
+land in `prop_deltas.json`.
 
 ```yaml
 props:
@@ -287,9 +289,11 @@ props:
 | `randomYaw` | `true` | Randomize Y rotation per instance |
 
 Placed props render through the Opaque → Cutout → Translucent passes using shared GPU
-prototypes, cast shadows inside `shadow_distance`, and auto-skip when the local terrain
-biome or slope no longer matches the rule. Materials keep vertex AO and double-sided
-alpha testing, so `opacity: cutout` leaf blocks (e.g. `leaves`) read as crisp foliage.
+prototypes, cast shadows inside `shadow_distance`, and are matched against the local
+terrain biome/slope **at generation time**. Scatter results are cached per chunk column,
+so editing terrain later does not remove an already-generated prop; the cache refreshes on
+world load or seed change. Materials keep vertex AO and double-sided alpha testing, so
+`opacity: cutout` leaf blocks (e.g. `leaves`) read as crisp foliage.
 
 From Lua, inspect or harvest them with `World.Props.*` — see the
 [World API](../lua/world.md#biome-props). `World.Props.ConvertToEntity(propId)` replaces a

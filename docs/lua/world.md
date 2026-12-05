@@ -61,7 +61,8 @@ frame. See [the day/night recipe](/guide/recipes#a-day-night-tint).
 ## Biome props
 
 Procedural trees, boulders and other biome props are placed deterministically per chunk
-column. They are not entities: inspect, harvest or replace them through `World.Props`.
+column while the seed, `props:` rule order and terrain inputs are unchanged. They are not
+entities: inspect, harvest or replace them through `World.Props`.
 
 | Call | Returns | Notes |
 |---|---|---|

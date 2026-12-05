@@ -236,20 +236,35 @@ public sealed class BiomePropManager : IDisposable
             return false;
 
         var dir = Vector3.Normalize(direction);
-        var center = origin + (dir * (maxDistance * 0.5f));
-        float queryRad = (maxDistance * 0.5f) + 12f;
-        var candidates = QueryRadius(center, queryRad, includeRemoved: false);
+        float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
+        // Sweep chunk columns covering the whole ray segment plus one chunk of horizontal margin,
+        // then test each prop's world AABB. A position-centred sphere would miss tall/scaled props.
+        var end = origin + (dir * maxDistance);
+        float expand = chunkSize;
+        int minCx = (int)MathF.Floor((MathF.Min(origin.X, end.X) - expand) / chunkSize);
+        int maxCx = (int)MathF.Floor((MathF.Max(origin.X, end.X) + expand) / chunkSize);
+        int minCz = (int)MathF.Floor((MathF.Min(origin.Z, end.Z) - expand) / chunkSize);
+        int maxCz = (int)MathF.Floor((MathF.Max(origin.Z, end.Z) + expand) / chunkSize);
 
         float bestT = maxDistance;
         BiomePropInstance? best = null;
 
-        for (int i = 0; i < candidates.Count; i++)
+        for (int cx = minCx; cx <= maxCx; cx++)
         {
-            var p = candidates[i];
-            if (RayIntersectsAabb(origin, dir, p.WorldBoundsMin, p.WorldBoundsMax, out float t) && t >= 0f && t < bestT)
+            for (int cz = minCz; cz <= maxCz; cz++)
             {
-                bestT = t;
-                best = p;
+                var props = GetPropsInChunk(cx, cz);
+                for (int i = 0; i < props.Count; i++)
+                {
+                    var p = props[i];
+                    if (_removedPropIds.Contains(p.Id))
+                        continue;
+                    if (RayIntersectsAabb(origin, dir, p.WorldBoundsMin, p.WorldBoundsMax, out float t) && t >= 0f && t < bestT)
+                    {
+                        bestT = t;
+                        best = p;
+                    }
+                }
             }
         }
 
@@ -753,20 +768,20 @@ public sealed class BiomePropManager : IDisposable
             return;
 
         float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
-        float maxDistSq = pruneDistance * pruneDistance;
+        int pruneChunks = Math.Max(1, (int)MathF.Ceiling(pruneDistance / chunkSize));
+        int centerCx = (int)MathF.Floor(center.X / chunkSize);
+        int centerCz = (int)MathF.Floor(center.Z / chunkSize);
         List<(int, int)>? stale = null;
 
         foreach (var key in _chunkProps.Keys)
         {
-            float cx = (key.X + 0.5f) * chunkSize;
-            float cz = (key.Z + 0.5f) * chunkSize;
-            float dx = cx - center.X;
-            float dz = cz - center.Z;
-            if ((dx * dx) + (dz * dz) > maxDistSq)
-            {
-                stale ??= [];
-                stale.Add(key);
-            }
+            // Chebyshev distance keeps the retained square compatible with EnsureNearbyColumns'
+            // generated square, so corner columns are not regenerated every frame.
+            if (Math.Max(Math.Abs(key.X - centerCx), Math.Abs(key.Z - centerCz)) <= pruneChunks)
+                continue;
+
+            stale ??= [];
+            stale.Add(key);
         }
 
         if (stale is not null)
