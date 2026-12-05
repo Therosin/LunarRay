@@ -37,6 +37,9 @@ leading `/` or `!`.
 | `save` | — | Save the active world (edited chunks, entities, grids, IO, sandboxes, GameKeys) |
 | `load [worldId\|list]` | — | Reload the active world, switch worlds, or list saved worlds |
 | `newgame [worldId]` | — | Reset a world cleanly and materialize `Assets/InitialData/` if packaged |
+| `catalog [category]` | — | List registered Lua placeables/buildables |
+| `give <itemId> [qty] [actorId]` | — | Add items to persisted actor inventory |
+| `buildmode [creative\|survival]` | — | Switch GridBuilder between free placement and inventory costs |
 
 Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
 on by default:
