@@ -203,11 +203,9 @@ internal static class Program
             camera.Target = restoredEye + player.GetLookDirection();
         }
 
-        // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
+        // Invoke scripts/init.lua on_world_ready()
         if (bootConfig.LoadedFromInitLua)
             bootConfig.InvokeOnWorldReady();
-        else
-            RunStartupLuaScript(lua);
 
         var playerInput = new PlayerInputSnapshot();
         IDisposable? altCursorClaim = null;
@@ -682,27 +680,6 @@ internal static class Program
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
-    }
-
-    private static void RunStartupLuaScript(LuaState state)
-    {
-        try
-        {
-            var scriptsVfs = LuaFSBinder.UseVFS("scripts");
-            if (scriptsVfs is not null && scriptsVfs.Exists("test.lua"))
-            {
-                var source = scriptsVfs.ReadAllText("test.lua");
-                if (!string.IsNullOrWhiteSpace(source))
-                {
-                    state.Global.DoString(source, "Scripts/test.lua");
-                    _logger.LogInfo("Executed startup Lua script 'Scripts/test.lua'.");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning($"Startup Lua script failed: {ex.Message}");
-        }
     }
 
     private static bool TryHandleValidationCli(string[] args, EngineSettings engineSettings)
