@@ -49,6 +49,16 @@ public sealed class SavedWorldMetadata
     public SavedAtmosphereState? Atmosphere { get; set; }
 }
 
+/// <summary>
+/// Delta-only persistence for procedurally scattered biome props: only harvested/removed prop IDs
+/// are stored, so untouched forests serialize no file at all.
+/// </summary>
+public sealed class SavedPropDeltas
+{
+    public int FormatVersion { get; set; } = 1;
+    public List<string> RemovedPropIds { get; set; } = [];
+}
+
 public sealed class SavedPlayerState
 {
     public float X { get; set; }
@@ -166,6 +176,7 @@ public sealed class WorldPersistenceService
     private PlayerDataStore? _playerData;
     private AtmosphereManager? _atmosphere;
     private PointLightManager? _pointLights;
+    private BiomePropManager? _props;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
     private WorldStartupOptions? _defaultWorldOptions;
@@ -235,6 +246,9 @@ public sealed class WorldPersistenceService
     public string GetSandboxesPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "sandboxes.json");
 
+    public string GetPropDeltasPath(string? worldId = null)
+        => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "prop_deltas.json");
+
     public string GetGameKeysPath()
         => Path.Combine(DataDirectory, "game_keys.json");
 
@@ -253,7 +267,8 @@ public sealed class WorldPersistenceService
         WorldStartupOptions? worldOptions = null,
         PlayerDataStore? playerData = null,
         AtmosphereManager? atmosphere = null,
-        PointLightManager? pointLights = null)
+        PointLightManager? pointLights = null,
+        BiomePropManager? props = null)
     {
         _streamer = streamer;
         _entities = entities;
@@ -266,6 +281,7 @@ public sealed class WorldPersistenceService
         _playerData = playerData;
         _atmosphere = atmosphere;
         _pointLights = pointLights;
+        _props = props;
         _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
@@ -570,6 +586,9 @@ public sealed class WorldPersistenceService
             // 3. Save entities + voxel grids
             int savedEntities = SaveEntitiesInternal();
 
+            // 3b. Save delta-only biome prop edits (harvested/removed procedural props)
+            int savedProps = SavePropDeltasInternal();
+
             // 4. Save IO ports, latched outputs, wires, subscriptions, silenced channels
             int savedWires = SaveIOInternal();
 
@@ -582,7 +601,7 @@ public sealed class WorldPersistenceService
             // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
             return true;
         }
         catch (Exception ex)
@@ -596,13 +615,96 @@ public sealed class WorldPersistenceService
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)
         => LoadWorldCore(worldId, out error, reloadChunks, isNewGame: false);
 
+    /// <summary>
+    /// Persists only harvested/removed procedural prop IDs. Deletes the file entirely when no deltas exist
+    /// so untouched forests cost zero bytes on disk.
+    /// </summary>
+    private int SavePropDeltasInternal()
+    {
+        if (_props is null)
+            return 0;
+
+        var ids = _props.ExportRemovedPropIds();
+        string path = GetPropDeltasPath();
+        if (ids.Count == 0)
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+            return 0;
+        }
+
+        var doc = new SavedPropDeltas { RemovedPropIds = ids };
+        OctreeBinaryCodec.WriteTextAtomic(path, JsonSerializer.Serialize(doc, JsonOpts));
+        return ids.Count;
+    }
+
+    /// <summary>
+    /// Entities converted from procedural props carry a <c>prop_delta:&lt;id&gt;</c> tag. Re-applying
+    /// those removals on load keeps entities.json and prop_deltas.json recoverable as one logical
+    /// commit even if the delta file write failed after the entity write.
+    /// </summary>
+    private void ReconcilePropConversionTags()
+    {
+        if (_props is null || _entities is null)
+            return;
+
+        foreach (var ent in _entities.GetAll())
+        {
+            foreach (var tag in ent.Tags)
+            {
+                if (!tag.StartsWith(BiomePropManager.ConversionTagPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string propId = tag[BiomePropManager.ConversionTagPrefix.Length..];
+                if (!string.IsNullOrWhiteSpace(propId))
+                    _props.RemoveProp(propId);
+            }
+        }
+    }
+
+    private bool TryReadPropDeltas(string worldId, out List<string> removedIds, out string? error)
+    {
+        removedIds = [];
+        error = null;
+        if (_props is null)
+            return true;
+
+        string path = GetPropDeltasPath(worldId);
+        if (!File.Exists(path))
+            return true;
+
+        try
+        {
+            var doc = JsonSerializer.Deserialize<SavedPropDeltas>(File.ReadAllText(path), JsonOpts);
+            if (doc?.RemovedPropIds is { Count: > 0 })
+                removedIds = doc.RemovedPropIds.Where(static id => !string.IsNullOrWhiteSpace(id)).ToList();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // Never treat an unreadable delta file as "no removals": a later autosave would
+            // delete it and harvested props would regenerate over their conversion entities.
+            _logger.LogError($"Failed to load prop deltas '{path}': {ex.Message}");
+            error = $"prop_deltas.json for world '{worldId}' could not be read; load aborted to avoid losing harvested-prop deltas.";
+            return false;
+        }
+    }
+
     private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
         error = null;
         try
         {
-            if (!string.IsNullOrWhiteSpace(worldId))
-                WorldId = SanitizeWorldId(worldId);
+            string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
+
+            // Validate prop deltas before clearing or mutating any runtime state, so a failed
+            // read leaves the previous world (and WorldId) intact for autosave.
+            if (!TryReadPropDeltas(targetWorldId, out var propDeltas, out var deltaError))
+            {
+                error = deltaError;
+                return false;
+            }
+
+            WorldId = targetWorldId;
 
             // Clear transient runtime state cleanly before restoring
             _wireOverlay?.Clear();
@@ -611,6 +713,10 @@ public sealed class WorldPersistenceService
             _entities?.ClearAll();
             _pointLights?.Clear();
             _playerData?.ClearAll();
+
+            // Reset cached procedural props and apply this world's validated delta-only prop edits
+            _props?.InvalidateChunkCache();
+            _props?.RestoreRemovedPropIds(propDeltas);
 
             // Restore GameKeys
             if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
@@ -648,6 +754,7 @@ public sealed class WorldPersistenceService
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)
             var customLoadData = LoadEntitiesInternal();
+            ReconcilePropConversionTags();
 
             // Restore IO dynamic ports, outputs, wires, subscriptions, silenced channels
             LoadIOInternal();
@@ -807,6 +914,27 @@ public sealed class WorldPersistenceService
         if (_entities is null)
             return 0;
 
+        // Run on_save callbacks first: they may spawn replacements (e.g. World.Props.ConvertToEntity),
+        // and the entity snapshot below must include anything created before deltas are written.
+        var onSaveData = new Dictionary<string, SerializedIOValue?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ent in _entities.GetAll().ToArray())
+        {
+            SerializedIOValue? data = null;
+            var onSaveRes = _entities.InvokeOnSave(ent);
+            if (!onSaveRes.IsNil())
+            {
+                try
+                {
+                    data = SerializedIOValue.FromIOValue(IOValue.FromDynValue(onSaveRes));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning($"Entity '{ent.EntityId}' on_save returned non-serializable value: {ex.Message}");
+                }
+            }
+            onSaveData[ent.EntityId] = data;
+        }
+
         var all = _entities.GetAll().OrderBy(static e => e.EntityId, StringComparer.OrdinalIgnoreCase).ToArray();
         string gridsDir = Path.Combine(ActiveWorldDirectory, "grids");
         var activeGridFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -844,19 +972,7 @@ public sealed class WorldPersistenceService
                     serializedState = null;
             }
 
-            SerializedIOValue? customSaveData = null;
-            var onSaveRes = _entities.InvokeOnSave(ent);
-            if (!onSaveRes.IsNil())
-            {
-                try
-                {
-                    customSaveData = SerializedIOValue.FromIOValue(IOValue.FromDynValue(onSaveRes));
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning($"Entity '{ent.EntityId}' on_save returned non-serializable value: {ex.Message}");
-                }
-            }
+            SerializedIOValue? customSaveData = onSaveData.GetValueOrDefault(ent.EntityId);
 
             file.Entities.Add(new SavedEntityEntry
             {

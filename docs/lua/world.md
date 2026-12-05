@@ -58,6 +58,45 @@ Material ids are base materials such as `grass`, `dirt`, `stone`, `sand`, `snow`
 Because this touches vertex colours, tint on a timer (e.g. every 250 ms), not every
 frame. See [the day/night recipe](/guide/recipes#a-day-night-tint).
 
+## Biome props
+
+Procedural trees, boulders and other biome props are placed deterministically per chunk
+column while the seed, `props:` rule order and terrain inputs are unchanged. They are not
+entities: inspect, harvest or replace them through `World.Props`.
+
+| Call | Returns | Notes |
+|---|---|---|
+| `World.Props.IsEnabled()` / `SetEnabled(bool)` | bool / — | Toggle prop rendering |
+| `World.Props.GetRenderDistance()` / `SetRenderDistance(units)` | number / — | Clamped to 24–320 |
+| `World.Props.GetRemovedCount()` | int | Harvested/removed props recorded as deltas |
+| `World.Props.GetActiveChunkCount()` | int | Cached chunk columns with props |
+| `World.Props.GetVisibleCount()` | int | Props drawn in the last frame |
+| `World.Props.GetInChunk(cx, cz)` | table | Props in one chunk column |
+| `World.Props.QueryRadius(x, y, z, radius)` | table | Props within a world-space sphere |
+| `World.Props.Raycast(ox, oy, oz, dx, dy, dz, maxDist?)` | table? | First prop AABB hit (`distance`, `hitX/Y/Z`) |
+| `World.Props.Remove(propId)` | bool | Mark a prop harvested/removed (persisted delta) |
+| `World.Props.Restore(propId)` | bool | Undo a removal delta |
+| `World.Props.ConvertToEntity(propId, ownerId?)` | entity? | Replace the prop with an editable voxel entity |
+
+Prop tables carry `id`, `ruleId`, `model`, `chunkX`, `chunkZ`, `x`, `y`, `z`, `yaw`,
+`voxelScale`, `scale` and `removed`.
+
+```lua
+local hit = World.Props.Raycast(Player.x, Player.y + 1.6, Player.z, 0, 0, -1, 12)
+if hit then print(("prop %s at %.1f"):format(hit.ruleId, hit.distance)) end
+
+local nearby = World.Props.QueryRadius(Player.x, Player.y, Player.z, 24)
+for _, prop in ipairs(nearby) do
+  if prop.ruleId == "oak_tree" then
+    World.Props.ConvertToEntity(prop.id) -- becomes a real, editable entity
+    break
+  end
+end
+```
+
+Only deltas are saved (`prop_deltas.json`); untouched prop scatter regenerates identically
+from the world seed on every load.
+
 ## Streaming statistics
 
 ```lua

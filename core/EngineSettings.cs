@@ -38,6 +38,8 @@ public sealed record EngineSettings(
     bool FoliageEnabled,
     int FoliageDistance,
     float FoliageDensity,
+    bool PropsEnabled,
+    float PropDistance,
     // [performance]
     bool FrustumCulling,
     bool FluidSimulation,
@@ -264,6 +266,8 @@ public sealed record EngineSettings(
         FoliageEnabled: true,
         FoliageDistance: 5,
         FoliageDensity: 1.0f,
+        PropsEnabled: true,
+        PropDistance: 96f,
         FrustumCulling: true,
         FluidSimulation: true,
         ChunkLoadsPerTick: 12,
@@ -356,6 +360,8 @@ public sealed record EngineSettings(
         bool foliageEnabled = ReadBool(root, graphics, "foliage_enabled", Default.FoliageEnabled);
         int foliageDistance = ReadInt(root, graphics, "foliage_distance", Default.FoliageDistance, 1, 12);
         float foliageDensity = ReadFloat(root, graphics, "foliage_density", Default.FoliageDensity, 0.1f, 2.5f);
+        bool propsEnabled = ReadBool(root, graphics, "props_enabled", Default.PropsEnabled);
+        float propDistance = ReadFloat(root, graphics, "prop_distance", Default.PropDistance, 24f, 320f);
 
         bool frustumCulling = ReadBool(root, performance, "frustum_culling", Default.FrustumCulling);
         bool fluidSimulation = ReadBool(root, performance, "fluid_simulation", Default.FluidSimulation);
@@ -498,6 +504,8 @@ public sealed record EngineSettings(
             FoliageEnabled: foliageEnabled,
             FoliageDistance: foliageDistance,
             FoliageDensity: foliageDensity,
+            PropsEnabled: propsEnabled,
+            PropDistance: propDistance,
             FrustumCulling: frustumCulling,
             FluidSimulation: fluidSimulation,
             ChunkLoadsPerTick: chunkLoadsPerTick,

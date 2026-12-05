@@ -67,6 +67,7 @@ public static class BiomeAssetCatalog
                     : new Dictionary<string, float>(loaded.SymbolHeights, StringComparer.Ordinal),
                 Rules = loaded.Rules ?? [],
                 SurfaceLayers = loaded.SurfaceLayers ?? [],
+                Props = loaded.Props ?? [],
             };
         }
 

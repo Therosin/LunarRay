@@ -34,6 +34,10 @@ UI.Theme={ text=rgba(235,238,245), muted=rgba(155,167,185), panel=rgba(26,32,43,
     border=rgba(72,84,104), control=rgba(44,54,70), hover=rgba(58,72,92),
     active=rgba(37,104,155), accent=rgba(80,166,227), input=rgba(15,20,28) }
 local T=UI.Theme
+UI._layoutVersion=0
+-- Bumped by every mutator that can change intrinsic sizes or the tree shape.
+-- Scripts that mutate element.style directly must call UI.InvalidateLayout().
+function UI.InvalidateLayout() UI._layoutVersion=UI._layoutVersion+1 end
 
 -- Callable class tables. Override a hook and call YourClass.super.Hook(self, ...) explicitly.
 local function class(name,base)
@@ -68,9 +72,34 @@ function Element:Init(o)
     for _,child in ipairs(o.children or {}) do self:Add(child) end
 end
 function Element:IsA(c) local mt=getmetatable(self); while mt do if mt==c then return true end; mt=mt.super end; return false end
-function Element:SetStyle(s) for k,v in pairs(s) do self.style[k]=v end; return self end
-function Element:SetVisible(v) self.visible=v; return self end
-function Element:SetEnabled(v) self.enabled=v; return self end
+-- Only these style keys can change intrinsic sizes / arrangement. Colour, border, zIndex,
+-- overflow and similar render-only keys never force a layout pass.
+local layoutStyleKeys = {
+    width=true,height=true,minWidth=true,minHeight=true,maxWidth=true,maxHeight=true,
+    padding=true,margin=true,gap=true,lineGap=true,direction=true,
+    alignItems=true,justifyContent=true,alignContent=true,alignSelf=true,
+    flexGrow=true,flexShrink=true,flexBasis=true,wrap=true,position=true,
+    left=true,top=true,right=true,bottom=true,fontSize=true,
+}
+function Element:SetStyle(s)
+    local layoutChanged=false
+    for k,v in pairs(s) do
+        if self.style[k]~=v then
+            self.style[k]=v
+            if layoutStyleKeys[k] then layoutChanged=true end
+        end
+    end
+    if layoutChanged then UI.InvalidateLayout() end
+    return self
+end
+function Element:SetVisible(v)
+    if self.visible~=v then self.visible=v; UI.InvalidateLayout() end
+    return self
+end
+function Element:SetEnabled(v)
+    if self.enabled~=v then self.enabled=v; UI.InvalidateLayout() end
+    return self
+end
 function Element:SetPosition(x,y) return self:SetStyle({left=x,top=y}) end
 function Element:SetSize(w,h) return self:SetStyle({width=w,height=h}) end
 function Element:Get(name)
@@ -92,13 +121,13 @@ function Element:Add(child)
     assert(not child.parent and not child.destroyed and not self.destroyed,'hierarchy changed during removal')
     if child.name then assert(not self:Get(child.name),'duplicate child name') end
     self.children[#self.children+1]=child
-    child.parent=self; child:Emit('Added',{parent=self}); return child
+    child.parent=self; UI.InvalidateLayout(); child:Emit('Added',{parent=self}); return child
 end
 function Element:Remove(child)
     if type(child)=='string' then child=self:Get(child) end
     if not child or child.parent~=self then return nil end
     for i,v in ipairs(self.children) do if v==child then table.remove(self.children,i); break end end
-    child.parent=nil; child:Emit('Removed',{parent=self}); return child
+    child.parent=nil; UI.InvalidateLayout(); child:Emit('Removed',{parent=self}); return child
 end
 function Element:Clear(destroy)
     for _,child in ipairs(array(self.children)) do
@@ -485,8 +514,34 @@ function Context:Render(roots,viewport)
     self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
 end
 function Context:Frame(roots,viewport,input)
-    self:Layout(roots,viewport); local consumed=self:Update(roots,viewport,input)
-    self:Layout(roots,viewport); self:Render(roots,viewport); return consumed
+    -- Layout is the expensive retained pass: only run it when styles, text, tree shape,
+    -- root count, or the viewport actually changed. Static HUDs then cost render-only.
+    local w,h,count=viewport.width,viewport.height,#roots
+    local vx,vy=viewport.x or 0,viewport.y or 0
+    local first,last=roots[1],roots[count]
+    local function stale()
+        return self._layoutVer~=UI._layoutVersion or self._layoutW~=w
+            or self._layoutH~=h or self._layoutX~=vx or self._layoutY~=vy
+            or self._layoutCount~=count
+            or self._layoutFirst~=first or self._layoutLast~=last
+    end
+    if stale() then
+        self:Layout(roots,viewport)
+        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+        self._layoutX,self._layoutY=vx,vy
+        self._layoutCount=count
+        self._layoutFirst,self._layoutLast=first,last
+    end
+    local consumed=self:Update(roots,viewport,input)
+    if stale() then
+        self:Layout(roots,viewport)
+        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+        self._layoutX,self._layoutY=vx,vy
+        self._layoutCount=count
+        self._layoutFirst,self._layoutLast=first,last
+    end
+    self:Render(roots,viewport)
+    return consumed
 end
 UI.Context=Context
 
@@ -513,7 +568,11 @@ function Label:Init(o)
     o=controlOptions(o,{},true); if o.pointerEvents==nil then o.pointerEvents=false end
     Panel.Init(self,o); self.text=o.text or ''; self.align=o.align or 'start'
 end
-function Label:SetText(v) self.text=tostring(v or ''); return self end
+function Label:SetText(v)
+    v=tostring(v or '')
+    if self.text~=v then self.text=v; UI.InvalidateLayout() end
+    return self
+end
 Label.MeasureContent=textMeasure
 function Label:Draw(ctx) Panel.Draw(self,ctx); ctx:Text(self.text,self.contentBounds,self.style,self.align) end
 

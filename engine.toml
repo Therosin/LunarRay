@@ -38,6 +38,8 @@ show_water = true
 foliage_enabled = true              # wind-swaying grass & flower billboards on grass covers
 foliage_distance = 5                # chunk radius for foliage rendering (1..12)
 foliage_density = 1.0               # foliage scatter density multiplier (0.1..2.5)
+props_enabled = true                 # deterministic biome prop scatter (trees, boulders, cairns)
+prop_distance = 96.0                 # prop render radius in world units (24..320)
 
 [atmosphere]
 time_of_day = 10.0                  # starting hour in 0..24 (6=sunrise, 12=noon, 18=sunset, 0=midnight)

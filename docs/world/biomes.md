@@ -252,6 +252,55 @@ Slope is measured from the terrain derivative. As a rough guide:
 Stone/snow layers are usually gated on high slope, sand on low elevation, and grass on
 the middle band.
 
+## Props
+
+Optional `props:` rules scatter deterministic, chunk-seeded voxel models (trees, boulders,
+cairns) across the biome surface. Placement repeats across sessions only while the world
+seed, **rule order/ids**, biome definition and terrain inputs stay unchanged — inserting or
+reordering rules changes the per-rule hash stream, so harvested-prop IDs from older saves
+may no longer match. Untouched props are **never persisted**; only harvested/removed IDs
+land in `prop_deltas.json`.
+
+```yaml
+props:
+  - id: oak_tree
+    model: Prefabs/Props/oak_tree.yml
+    density: 0.45
+    minHeight: 2.0
+    maxHeight: 36.0
+    maxSlope: 0.55
+    voxelScale: 0.85
+    scaleMin: 0.85
+    scaleMax: 1.25
+    minSpacing: 8.0
+    randomYaw: true
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | `prop_<index>` | Stable rule id used in deterministic prop IDs |
+| `model` | — | VFS path to an AssetStudio `.yml` model |
+| `density` | `0.25` | Average props per chunk column (`0–6`) |
+| `minHeight`, `maxHeight` | `1.8`, `140` | Elevation band, relative to sea level when `relativeToSeaLevel` is set |
+| `maxSlope` | `0.65` | Reject steeper ground |
+| `voxelScale` | `0.72` | Base voxel scale for the placed model |
+| `scaleMin`, `scaleMax` | `0.85`, `1.25` | Extra per-instance uniform scale range |
+| `minSpacing` | `6.5` | Minimum horizontal spacing between props in the same column |
+| `randomYaw` | `true` | Randomize Y rotation per instance |
+
+Placed props render through the Opaque → Cutout → Translucent passes using shared GPU
+prototypes, cast shadows inside `shadow_distance`, and are matched against the local
+terrain biome/slope **at generation time**. Scatter results are cached per chunk column,
+so editing terrain later does not remove an already-generated prop; the cache refreshes on
+world load or seed change. Materials keep vertex AO and double-sided alpha testing, so
+`opacity: cutout` leaf blocks (e.g. `leaves`) read as crisp foliage.
+
+From Lua, inspect or harvest them with `World.Props.*` — see the
+[World API](../lua/world.md#biome-props). `World.Props.ConvertToEntity(propId)` replaces a
+procedural prop with a live editable voxel entity at the same transform and records the delta.
+Conversion entities carry a `prop_delta:<id>` tag, so if the delta file write fails the next
+load re-applies the removal from the entity itself instead of regenerating the prop.
+
 ## Category conventions
 
 Categories are arbitrary strings, but the bundled content uses:
@@ -274,7 +323,8 @@ Categories are arbitrary strings, but the bundled content uses:
 4. Set `symbolHeights` with the spread you want.
 5. Tune `terrain` and `rules`.
 6. Write `surfaceLayers` from highest/steepest to the catch-all.
-7. Restart. Omit `world.biomes` in `init.lua` to auto-discover it, or add its name.
+7. Optionally add `props:` scatter rules (see [Props](#props)).
+8. Restart. Omit `world.biomes` in `init.lua` to auto-discover it, or add its name.
 
 ::: tip Preview without walking
 The engine has an offline preview CLI used for asset iteration:

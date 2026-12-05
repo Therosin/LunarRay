@@ -38,6 +38,26 @@ public sealed class BiomeAssetDefinition
     public Dictionary<string, float> SymbolHeights { get; init; } = new(StringComparer.Ordinal);
     public List<BiomeRuleDefinition> Rules { get; init; } = [];
     public List<BiomeSurfaceLayerDefinition> SurfaceLayers { get; init; } = [];
+    public List<BiomePropScatterDefinition> Props { get; init; } = [];
+}
+
+/// <summary>
+/// Deterministic per-biome voxel prop scatter rule (e.g. stylized AssetStudio trees, boulders, cairns).
+/// Untouched props serialize zero bytes; persistence stores only harvested/modified delta overrides.
+/// </summary>
+public sealed class BiomePropScatterDefinition
+{
+    public string Id { get; init; } = string.Empty;
+    public string Model { get; init; } = string.Empty;
+    public float Density { get; init; } = 0.25f;
+    public float MinHeight { get; init; } = 1.8f;
+    public float MaxHeight { get; init; } = 140f;
+    public float MaxSlope { get; init; } = 0.65f;
+    public float VoxelScale { get; init; } = 0.72f;
+    public float ScaleMin { get; init; } = 0.85f;
+    public float ScaleMax { get; init; } = 1.25f;
+    public float MinSpacing { get; init; } = 6.5f;
+    public bool RandomYaw { get; init; } = true;
 }
 
 /// <summary>
