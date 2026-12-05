@@ -124,6 +124,18 @@ here also changes its feel.
 `engine.toml` seeds and heights are defaults; `init.lua` can override them per game.
 Sea level defaults to `floor(height / 3)`.
 
+## `[storage]`
+
+Controls portable/profile world saves, autosave, and `Assets/InitialData/` materialization.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `data_dir` | `"data"` | Writable data directory (portable relative to binary; supports `{AppData}`, `{LocalAppData}`, `{UserHome}`) |
+| `world_id` | `"default"` | Active world folder under `<data_dir>/worlds/<world_id>` (can be overridden via `world.id` in `init.lua`) |
+| `initial_data_prefix` | `"InitialData"` | `Assets` VFS prefix materialized on first boot or `Save.NewGame()` |
+| `save_on_exit` | `true` | Automatically save the active world on clean shutdown |
+| `autosave_interval_seconds` | `120` | Periodic autosave interval in seconds (`0` disables) |
+
 ## `[diagnostics]`
 
 | Key | Default | Meaning |

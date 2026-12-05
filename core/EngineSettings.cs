@@ -76,7 +76,13 @@ public sealed record EngineSettings(
     IReadOnlyList<string>? Brushes = null,
     IReadOnlyDictionary<string, string>? BrushAliases = null,
     // [runtime] IO logic tick rate
-    int LogicTickHz = 20)
+    int LogicTickHz = 20,
+    // [storage] persistence & InitialData
+    string DataDir = "data",
+    string WorldId = "default",
+    string InitialDataPrefix = "InitialData",
+    bool SaveOnExit = true,
+    int AutosaveIntervalSeconds = 120)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -105,6 +111,38 @@ public sealed record EngineSettings(
 
     public IReadOnlyList<string> EffectiveBrushes => Brushes is { Count: > 0 } ? Brushes : DefaultBrushes;
     public IReadOnlyDictionary<string, string> EffectiveBrushAliases => BrushAliases ?? DefaultBrushAliases;
+
+    /// <summary>
+    /// Resolves <see cref="DataDir"/> into an absolute directory path.
+    /// Supports portable relative paths (resolved against <paramref name="baseDir"/> or the executable directory)
+    /// as well as OS profile tokens ({AppData}, {LocalAppData}, {UserHome}) for non-portable installs.
+    /// </summary>
+    public string ResolveDataDirectory(string? baseDir = null)
+        => ResolveStoragePath(DataDir, baseDir);
+
+    public static string ResolveStoragePath(string? configuredPath, string? baseDir = null)
+    {
+        string raw = string.IsNullOrWhiteSpace(configuredPath) ? "data" : configuredPath.Trim();
+
+        raw = ReplacePathToken(raw, "{AppData}", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        raw = ReplacePathToken(raw, "{LocalAppData}", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        raw = ReplacePathToken(raw, "{UserHome}", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+        if (Path.IsPathRooted(raw))
+            return Path.GetFullPath(raw);
+
+        string root = !string.IsNullOrWhiteSpace(baseDir)
+            ? baseDir
+            : AppContext.BaseDirectory;
+        return Path.GetFullPath(Path.Combine(root, raw));
+    }
+
+    private static string ReplacePathToken(string input, string token, string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return input;
+        return input.Replace(token, value, StringComparison.OrdinalIgnoreCase);
+    }
     public static IReadOnlyDictionary<string, string> DefaultKeyBindings { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -250,6 +288,7 @@ public sealed record EngineSettings(
         var performance = GetSection(root, "performance");
         var controls = GetSection(root, "controls");
         var world = GetSection(root, "world");
+        var storage = GetSection(root, "storage");
         var diagnostics = GetSection(root, "diagnostics");
 
         bool debug = ReadBool(root, engine, "debug", Default.Debug);
@@ -323,6 +362,12 @@ public sealed record EngineSettings(
 
         bool captureCursorOnStart = ReadBool(root, diagnostics, "capture_cursor_on_start", Default.CaptureCursorOnStart);
         bool showDevHud = ReadBool(root, diagnostics, "show_dev_hud", Default.ShowDevHud);
+
+        string dataDir = ReadString(root, storage, "data_dir", Default.DataDir);
+        string worldId = ReadString(root, storage, "world_id", Default.WorldId);
+        string initialDataPrefix = ReadString(root, storage, "initial_data_prefix", Default.InitialDataPrefix);
+        bool saveOnExit = ReadBool(root, storage, "save_on_exit", Default.SaveOnExit);
+        int autosaveIntervalSeconds = ReadInt(root, storage, "autosave_interval_seconds", Default.AutosaveIntervalSeconds, 0, 86400);
 
         var keybindingsSection = GetSection(root, "keybindings");
         var keyBindings = new Dictionary<string, string>(DefaultKeyBindings, StringComparer.OrdinalIgnoreCase);
@@ -439,7 +484,12 @@ public sealed record EngineSettings(
             KeyBindings: keyBindings,
             Brushes: brushesList.Count > 0 ? brushesList : null,
             BrushAliases: brushAliases.Count > 0 ? brushAliases : null,
-            LogicTickHz: logicTickHz);
+            LogicTickHz: logicTickHz,
+            DataDir: string.IsNullOrWhiteSpace(dataDir) ? Default.DataDir : dataDir.Trim(),
+            WorldId: string.IsNullOrWhiteSpace(worldId) ? Default.WorldId : worldId.Trim(),
+            InitialDataPrefix: string.IsNullOrWhiteSpace(initialDataPrefix) ? Default.InitialDataPrefix : initialDataPrefix.Trim(),
+            SaveOnExit: saveOnExit,
+            AutosaveIntervalSeconds: autosaveIntervalSeconds);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

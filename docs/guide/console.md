@@ -34,6 +34,9 @@ leading `/` or `!`.
 | `wire <src> <sPort> <dst> <dPort>` | — | Connect two entity IO ports |
 | `unwire <wireId> \| <src> <sPort> <dst> <dPort>` | — | Disconnect an IO wire by ID or endpoints |
 | `devices [radius]` | `entities` | List nearby (or all) entities with IDs, prefabs, positions, and IO ports |
+| `save` | — | Save the active world (edited chunks, entities, grids, IO, sandboxes, GameKeys) |
+| `load [worldId\|list]` | — | Reload the active world, switch worlds, or list saved worlds |
+| `newgame [worldId]` | — | Reset a world cleanly and materialize `Assets/InitialData/` if packaged |
 
 Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
 on by default:

@@ -388,6 +388,84 @@ public sealed class IONetworkManager : IDisposable
 
     public IReadOnlyList<IOWire> GetAllWires() => _wiresById.Values.ToArray();
 
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> ExportSubscriptionsByEntity()
+    {
+        var result = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in _channelsByEntity)
+        {
+            if (kv.Value.Count > 0)
+                result[kv.Key] = kv.Value.OrderBy(static c => c, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        return result;
+    }
+
+    public IReadOnlyList<string> ExportSilencedChannels()
+        => _silencedChannels.OrderBy(static c => c, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    public void ClearAll()
+    {
+        _wiresById.Clear();
+        _outgoingByEntity.Clear();
+        _incomingByEntity.Clear();
+        _stagedOutputKeys.Clear();
+        _dirtyInputKeys.Clear();
+        _subscribersByChannel.Clear();
+        _channelsByEntity.Clear();
+        _silencedChannels.Clear();
+        _stagedMessages.Clear();
+        _nextWireNumber = 0;
+        TickCount = 0;
+    }
+
+    public bool RestoreCommittedOutput(string entityId, string portName, IOValue value)
+    {
+        if (!_entityManager.TryGet(entityId, out var entity) || entity.IO is null)
+            return false;
+        if (!entity.IO.TryGetOutputPort(portName, out var portDef))
+            return false;
+        if (!value.TryCoerceTo(portDef.Type, out var coerced))
+            coerced = portDef.DefaultValue;
+
+        entity.IO.StageOutput(portDef.Name, coerced);
+        entity.IO.CommitStagedOutput(portDef.Name, out _);
+        return true;
+    }
+
+    public bool RestoreWire(string wireId, string sourceEntityId, string sourcePort, string targetEntityId, string targetPort)
+    {
+        if (!TryConnect(sourceEntityId, sourcePort, targetEntityId, targetPort, out var createdId, out _))
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(wireId) && !string.IsNullOrWhiteSpace(createdId) &&
+            !string.Equals(createdId, wireId, StringComparison.OrdinalIgnoreCase) &&
+            _wiresById.Remove(createdId, out var createdWire))
+        {
+            string targetId = wireId.Trim();
+            var renamed = new IOWire(targetId, createdWire.SourceEntityId, createdWire.SourcePort,
+                createdWire.TargetEntityId, createdWire.TargetPort, createdWire.LastValue);
+            _wiresById[targetId] = renamed;
+
+            if (_outgoingByEntity.TryGetValue(createdWire.SourceEntityId, out var outList))
+            {
+                int idx = outList.IndexOf(createdWire);
+                if (idx >= 0) outList[idx] = renamed;
+            }
+            if (_incomingByEntity.TryGetValue(createdWire.TargetEntityId, out var inList))
+            {
+                int idx = inList.IndexOf(createdWire);
+                if (idx >= 0) inList[idx] = renamed;
+            }
+
+            if (targetId.StartsWith("wire_", StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(targetId.AsSpan(5), out long parsedNum) && parsedNum > _nextWireNumber)
+            {
+                _nextWireNumber = parsedNum;
+            }
+        }
+
+        return true;
+    }
+
     public IReadOnlyList<IOWire> GetOutgoingWires(string entityId, string? portName = null)
     {
         if (!_outgoingByEntity.TryGetValue(entityId, out var list) || list.Count == 0)

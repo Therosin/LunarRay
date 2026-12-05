@@ -128,6 +128,7 @@ export default defineConfig({
           text: 'Make It Move',
           items: [
             { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
+            { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
             { text: 'Your player controller', link: '/guide/player' },
             { text: 'HUDs & in-game windows', link: '/guide/interface' },
             { text: 'The console & commands', link: '/guide/console' }

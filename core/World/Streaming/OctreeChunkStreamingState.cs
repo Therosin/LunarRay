@@ -37,6 +37,8 @@ public sealed class OctreeChunkStreamingState
     public bool TryRemove(OctreeChunkCoord coord, out ChunkRecord record)
         => _chunks.TryRemove(coord, out record!);
 
+    public void Clear() => _chunks.Clear();
+
     public sealed class ChunkRecord
     {
         private readonly object _lock = new();

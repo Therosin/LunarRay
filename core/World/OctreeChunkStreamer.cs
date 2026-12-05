@@ -51,6 +51,15 @@ public sealed class OctreeChunkStreamer : Node
     private readonly ConcurrentQueue<OctreeChunkCoord> _pendingGpuUnloads = new();
     private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
     private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, byte> _unsavedChunks = new();
+
+    /// <summary>Optional thread-safe persistence hook invoked before procedural terrain generation when loading a chunk.</summary>
+    public Func<OctreeChunkCoord, EditableOctreeWorld?>? ChunkPersistenceLoader { get; set; }
+
+    /// <summary>Optional persistence hook invoked when flushing a modified chunk (on unload or explicit SaveWorld).</summary>
+    public Action<OctreeChunkCoord, EditableOctreeWorld>? ChunkPersistenceSaver { get; set; }
+
+    public int UnsavedChunkCount => _unsavedChunks.Count;
 
     private IReadOnlyDictionary<string, BiomeAssetDefinition>? _streamBiomeCatalog;
     private TemplateCatalog? _streamTemplateCatalog;
@@ -682,6 +691,7 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _editedChunks.Add(coord);
+        _unsavedChunks[coord] = 1;
         MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
         return true;
     }
@@ -713,6 +723,7 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _editedChunks.Add(coord);
+        _unsavedChunks[coord] = 1;
         MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
         return true;
     }
@@ -743,6 +754,7 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _editedChunks.Add(coord);
+        _unsavedChunks[coord] = 1;
         MarkEditedRegionDirty(coord, new Vector3(wx, wy, wz), 1f);
         return true;
     }
@@ -1104,6 +1116,8 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _redoStack.Push(new ChunkEditHistoryEntry(entry.Coord, entry.ForwardCommands, redoInverses, entry.EditMin, entry.EditSize));
+        _editedChunks.Add(entry.Coord);
+        _unsavedChunks[entry.Coord] = 1;
         MarkEditedRegionDirty(entry.Coord, entry.EditMin, entry.EditSize);
         if (EnableFluidSimulation)
             _fluidSim.ScheduleCellAndNeighbors(entry.EditMin + new Vector3(entry.EditSize * 0.5f));
@@ -1128,6 +1142,8 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _undoStack.Push(new ChunkEditHistoryEntry(entry.Coord, entry.ForwardCommands, inverses, entry.EditMin, entry.EditSize));
+        _editedChunks.Add(entry.Coord);
+        _unsavedChunks[entry.Coord] = 1;
         MarkEditedRegionDirty(entry.Coord, entry.EditMin, entry.EditSize);
         if (EnableFluidSimulation)
             _fluidSim.ScheduleCellAndNeighbors(entry.EditMin + new Vector3(entry.EditSize * 0.5f));
@@ -1257,8 +1273,65 @@ public sealed class OctreeChunkStreamer : Node
         _undoStack.Push(new ChunkEditHistoryEntry(coord, applied, inverses, editMin, editSize));
         _redoStack.Clear();
         _editedChunks.Add(coord);
+        _unsavedChunks[coord] = 1;
         MarkEditedRegionDirty(coord, editMin, editSize);
         return true;
+    }
+
+    /// <summary>Flushes all unsaved edited chunks through <paramref name="saver"/> (or <see cref="ChunkPersistenceSaver"/>).</summary>
+    public int FlushUnsavedChunks(Action<OctreeChunkCoord, EditableOctreeWorld>? saver = null)
+    {
+        var handler = saver ?? ChunkPersistenceSaver;
+        if (handler is null)
+            return 0;
+
+        int saved = 0;
+        var coords = _unsavedChunks.Keys.ToArray();
+        for (int i = 0; i < coords.Length; i++)
+        {
+            var coord = coords[i];
+            if (!TryGetChunkWorld(coord, out var world))
+            {
+                _unsavedChunks.TryRemove(coord, out _);
+                continue;
+            }
+
+            handler(coord, world);
+            _unsavedChunks.TryRemove(coord, out _);
+            saved++;
+        }
+
+        return saved;
+    }
+
+    /// <summary>
+    /// Clears all loaded chunks, edit history, and GPU buckets so the streamer cleanly reloads
+    /// chunks from disk persistence / procedural generation (used by Save.LoadWorld / Save.NewGame).
+    /// </summary>
+    public void ReloadAllChunksFromPersistence(int? updatedSeed = null)
+    {
+        if (updatedSeed.HasValue)
+            _streamWorldSeed = updatedSeed.Value;
+
+        foreach (var bucket in _chunkRenderBuckets.Values)
+            bucket.Destroy();
+        _chunkRenderBuckets.Clear();
+
+        while (_pendingLoads.TryDequeue(out _)) { }
+        while (_pendingUnloads.TryDequeue(out _)) { }
+        while (_pendingGpuUnloads.TryDequeue(out _)) { }
+        while (_meshPayloads.TryDequeue(out _)) { }
+
+        _chunkWorlds.Clear();
+        _dirtyChunks.Clear();
+        _editedChunks.Clear();
+        _unsavedChunks.Clear();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        _streamingState.Clear();
+        _columnSurfaceChunkYCache.Clear();
+        _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
+        _streamHasPendingWork = true;
     }
 
     private static void EnsurePathSubdividedCommands(
@@ -1616,8 +1689,16 @@ public sealed class OctreeChunkStreamer : Node
                         return;
                     }
 
+                    var chunkLoader = ChunkPersistenceLoader;
                     var chunkWorld = _chunkWorlds.GetOrAdd(request.Coord, c =>
                     {
+                        if (chunkLoader is not null)
+                        {
+                            var loaded = chunkLoader(c);
+                            if (loaded is not null)
+                                return loaded;
+                        }
+
                         var w = new EditableOctreeWorld(OctreeCellState.Empty);
                         var origin = c.ToWorldOrigin(chunkSize);
                         OctreeBiomeTerrainGenerator.GenerateIntoWorld(
@@ -1832,7 +1913,28 @@ public sealed class OctreeChunkStreamer : Node
                 _chunkRenderBuckets.Remove(coord);
             }
 
-            if (!_editedChunks.Contains(coord))
+            if (ChunkPersistenceSaver is not null)
+            {
+                if (_unsavedChunks.TryRemove(coord, out _) && _chunkWorlds.TryGetValue(coord, out var unsavedWorld))
+                {
+                    try
+                    {
+                        ChunkPersistenceSaver(coord, unsavedWorld);
+                    }
+                    catch (Exception ex)
+                    {
+                        _unsavedChunks[coord] = 1;
+                        _logger.LogError($"Failed to flush edited chunk {coord} on unload: {ex.Message}");
+                    }
+                }
+
+                if (!_unsavedChunks.ContainsKey(coord))
+                {
+                    _chunkWorlds.TryRemove(coord, out _);
+                    _dirtyChunks.Remove(coord);
+                }
+            }
+            else if (!_editedChunks.Contains(coord))
             {
                 _chunkWorlds.TryRemove(coord, out _);
                 _dirtyChunks.Remove(coord);
