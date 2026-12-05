@@ -69,6 +69,13 @@ world_height = 256                  # max world height in blocks (min 128, max 5
 biome_region_size = 256             # macro biome scale in world units (64..1024)
 organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
 
+[storage]
+data_dir = "data"                   # portable path next to binary; supports {AppData}, {LocalAppData}, {UserHome}
+world_id = "default"                # active world folder under <data_dir>/worlds/<world_id>
+initial_data_prefix = "InitialData" # Assets VFS folder materialized on first boot / NewGame
+save_on_exit = true                 # save world state automatically on clean shutdown
+autosave_interval_seconds = 120     # periodic autosave interval in seconds (0 = disabled)
+
 [diagnostics]
 capture_cursor_on_start = true
 show_dev_hud = true

@@ -16,6 +16,7 @@ LunarRay/
 │  ├─ Entities/               entity manager, voxel grids, flyweight prefab scripts
 │  ├─ Access/                 permissions & Lua access policies
 │  ├─ IO/                     typed ports, 2-phase logic ticks, pub/sub, 3D wire overlay
+│  ├─ Persistence/            .lrch binary octree codec, world save/load, InitialData
 │  ├─ Sandbox/                isolated budgeted MoonSharp sandboxes
 │  ├─ Node.cs, SceneNodes.cs  scene tree
 │  └─ ScreenOverlay.cs        UI host + Screen bindings

@@ -208,6 +208,24 @@ public sealed class RestrictedLuaInstance : IDisposable
     public IOValue GetMemoryValue(string key)
         => !string.IsNullOrWhiteSpace(key) && _memory.TryGetValue(key.Trim(), out var v) ? v : IOValue.Nil;
 
+    public IReadOnlyDictionary<string, IOValue> ExportMemory()
+        => new Dictionary<string, IOValue>(_memory, StringComparer.Ordinal);
+
+    public void RestoreMemory(IReadOnlyDictionary<string, IOValue>? entries)
+    {
+        EnsureNotDisposed();
+        _memory.Clear();
+        if (entries is null)
+            return;
+        foreach (var kv in entries)
+        {
+            if (!string.IsNullOrWhiteSpace(kv.Key))
+                _memory[kv.Key.Trim()] = kv.Value;
+        }
+    }
+
+    internal bool HasAttachedEntityIO => _boundEntity is not null;
+
     /// <summary>
     /// Installs a safe capability value or bridged callback table into the sandbox globals.
     /// All arguments and return values crossing between the host Lua VM and the sandbox VM

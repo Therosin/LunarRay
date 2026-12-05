@@ -40,6 +40,7 @@ public sealed class GameBootConfig
 
     public string WindowTitle { get; init; } = "LunarRay - Octree World Engine";
     public string PlayerScript { get; init; } = "Core/Player.lua";
+    public string WorldId { get; init; } = "default";
     public int WorldSeed { get; init; } = 1337;
     public int WorldHeight { get; init; } = 256;
     public float SeaLevel { get; init; } = 85f;
@@ -72,6 +73,7 @@ public sealed class GameBootConfig
         {
             WindowTitle = settings.WindowTitle,
             PlayerScript = settings.PlayerScript,
+            WorldId = string.IsNullOrWhiteSpace(settings.WorldId) ? "default" : settings.WorldId.Trim(),
             WorldSeed = settings.WorldSeed,
             WorldHeight = height,
             SeaLevel = ComputeDefaultSeaLevel(height),
@@ -171,6 +173,7 @@ public sealed class GameBootConfig
     {
         string title = settings.WindowTitle;
         string playerScript = settings.PlayerScript;
+        string worldId = string.IsNullOrWhiteSpace(settings.WorldId) ? "default" : settings.WorldId.Trim();
         int seed = settings.WorldSeed;
         int chunkDepth = 4;
         int requestedHeight = settings.WorldHeight;
@@ -192,6 +195,7 @@ public sealed class GameBootConfig
 
             if (TryGetTable(root, "world", out var worldTbl))
             {
+                if (TryGetString(worldTbl, "id", out var wid)) worldId = wid;
                 if (TryGetInt(worldTbl, "seed", out var s)) seed = s;
                 if (TryGetInt(worldTbl, "chunk_depth", out var cd)) chunkDepth = Math.Clamp(cd, 2, 6);
                 if (TryGetInt(worldTbl, "height", out var wh)) requestedHeight = wh;
@@ -236,6 +240,7 @@ public sealed class GameBootConfig
         {
             WindowTitle = title,
             PlayerScript = playerScript,
+            WorldId = worldId,
             WorldSeed = seed,
             WorldHeight = finalHeight,
             SeaLevel = finalSeaLevel,

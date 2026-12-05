@@ -209,6 +209,48 @@ public sealed class SandboxManager : IDisposable
     public RestrictedLuaInstance? Get(string? id)
         => TryGet(id, out var inst) ? inst : null;
 
+    public IReadOnlyList<RestrictedLuaInstance> GetAll()
+        => _instances.Values.OrderBy(static i => i.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>
+    /// Restores a persisted sandbox VM (replacing any existing VM with the same ID),
+    /// restores persistent memory before loading source, and re-attaches entity IO if owned.
+    /// </summary>
+    public RestrictedLuaInstance RestoreSandbox(
+        string id,
+        SandboxBudget budget,
+        string? ownerEntityId,
+        string sourceCode,
+        IReadOnlyDictionary<string, IOValue>? memory,
+        bool attachEntityIo,
+        bool autoDispatchIoEvents)
+    {
+        if (Contains(id))
+            Destroy(id);
+
+        var vm = Create(id, budget, ownerEntityId);
+        vm.AutoDispatchIOEvents = autoDispatchIoEvents;
+        vm.RestoreMemory(memory);
+
+        if (attachEntityIo && _entityManager is not null && _ioNetwork is not null &&
+            !string.IsNullOrWhiteSpace(ownerEntityId) && _entityManager.TryGet(ownerEntityId, out var ownerEnt))
+        {
+            vm.AttachEntityIO(_ioNetwork, ownerEnt);
+        }
+
+        if (!string.IsNullOrWhiteSpace(sourceCode))
+            vm.Load(sourceCode);
+
+        // Advance auto-ID counter if restored ID matches vm_NNNNNN
+        if (id.StartsWith("vm_", StringComparison.OrdinalIgnoreCase) &&
+            long.TryParse(id.AsSpan(3), out long parsedNum) && parsedNum > _nextId)
+        {
+            _nextId = parsedNum;
+        }
+
+        return vm;
+    }
+
     public bool Destroy(string id)
     {
         if (string.IsNullOrWhiteSpace(id) || !_instances.Remove(id.Trim(), out var inst))
