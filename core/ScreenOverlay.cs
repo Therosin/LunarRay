@@ -181,6 +181,13 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
 
         if (keyboardEnabled)
         {
+            bool ctrlDown = Raylib.IsKeyDown(KeyboardKey.LeftControl) || Raylib.IsKeyDown(KeyboardKey.RightControl);
+            if (ctrlDown)
+            {
+                if (Raylib.IsKeyPressed(KeyboardKey.V)) _keyScratch.Add("Ctrl+V");
+                if (Raylib.IsKeyPressed(KeyboardKey.C)) _keyScratch.Add("Ctrl+C");
+            }
+
             for (int i = 0; i < UiKeys.Length; i++)
             {
                 var (key, name, allowRepeat) = UiKeys[i];
@@ -192,7 +199,7 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
             int cp = Raylib.GetCharPressed();
             while (cp > 0)
             {
-                if (cp >= 32 && cp <= 0x10FFFF)
+                if (!ctrlDown && cp >= 32 && cp <= 0x10FFFF)
                     _textScratch.Append(char.ConvertFromUtf32(cp));
                 cp = Raylib.GetCharPressed();
             }
@@ -370,6 +377,14 @@ public sealed class ScreenOverlay
         lua.RegisterFunction("Screen.ClearFocus", new Action(ClearFocus));
         lua.RegisterFunction("Screen.Focus", new Action<DynValue>(Focus));
         lua.RegisterFunction("Screen.RootCount", new Func<int>(() => _uiRoots.Count));
+
+        lua.RegisterFunction("Screen.GetClipboard", new Func<string>(() =>
+            Raylib.IsWindowReady() ? (Raylib.GetClipboardText_() ?? string.Empty) : string.Empty));
+        lua.RegisterFunction("Screen.SetClipboard", new Action<string>(text =>
+        {
+            if (Raylib.IsWindowReady())
+                Raylib.SetClipboardText(text ?? string.Empty);
+        }));
     }
 
     /// <summary>Focuses a specific LunarUI element (e.g. Console Input on open), auto-unlocking cursor if it captures text input.</summary>

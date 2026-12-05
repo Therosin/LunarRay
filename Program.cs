@@ -8,6 +8,7 @@ using LunarRay.Core;
 using LunarRay.Core.Access;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
+using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
@@ -153,15 +154,18 @@ internal static class Program
         var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
         var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
         var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
+        var sandboxManager = new SandboxManager(entityManager, ioNetwork);
         player.BindEntityManager(entityManager);
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
         ioNetwork.BindLua(lua, wireOverlay);
+        sandboxManager.BindLua(lua);
         Container.Register(brushRegistry);
         Container.Register(accessManager);
         Container.Register(entityManager);
         Container.Register(ioNetwork);
         Container.Register(wireOverlay);
+        Container.Register(sandboxManager);
 
         // Invoke scripts/init.lua on_world_ready() (or fallback test.lua if no init.lua was present)
         if (bootConfig.LoadedFromInitLua)
@@ -271,6 +275,7 @@ internal static class Program
             root.Update(dt);
             entityManager.Tick(dt);
             ioNetwork.Advance(dt);
+            sandboxManager.TickAll();
             conditionHost.Advance(dt * 1000.0);
 
             // --- Sauerbraten / Cube 2 octree editing ---
@@ -438,6 +443,7 @@ internal static class Program
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
         wireOverlay.Clear();
+        sandboxManager.Dispose();
         ioNetwork.Dispose();
         entityManager.ClearAll();
         accessManager.ClearPolicy();
