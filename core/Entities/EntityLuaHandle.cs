@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using LunarRay.Core.AI;
 using LunarRay.Core.IO;
 using MoonSharp.Interpreter;
 using Raylib_cs;
@@ -333,6 +334,121 @@ public sealed class EntityLuaHandle
     }
 
     public bool Destroy() => _manager.Destroy(_entity.EntityId);
+
+    public bool EnableAi(DynValue? opts = null)
+    {
+        if (!IsValid())
+            return false;
+
+        string role = "scout";
+        float sight = 18f;
+        float hearing = 28f;
+        float speed = 3.6f;
+
+        if (opts is { Type: DataType.Table, Table: var tbl })
+        {
+            if (tbl.Get("role").Type == DataType.String) role = tbl.Get("role").String;
+            if (tbl.Get("sightRadius").Type == DataType.Number) sight = (float)tbl.Get("sightRadius").Number;
+            if (tbl.Get("hearingRadius").Type == DataType.Number) hearing = (float)tbl.Get("hearingRadius").Number;
+            if (tbl.Get("moveSpeed").Type == DataType.Number) speed = (float)tbl.Get("moveSpeed").Number;
+        }
+
+        _entity.Ai ??= new NpcAgentComponent(_entity.EntityId, new PrefabAiSpec
+        {
+            Enabled = true,
+            Role = role,
+            SightRadius = sight,
+            HearingRadius = hearing,
+            MoveSpeed = speed,
+        }, now: _manager.Ai.ElapsedSec);
+        return true;
+    }
+
+    public DynValue GetTraits()
+    {
+        if (_entity.Ai is null)
+            return DynValue.Nil;
+
+        var t = _entity.Ai.Traits;
+        var tbl = new Table(null);
+        tbl["greed"] = t.Greed;
+        tbl["curiosity"] = t.Curiosity;
+        tbl["industrious"] = t.Industrious;
+        tbl["courage"] = t.Courage;
+        tbl["patience"] = t.Patience;
+        tbl["teamwork"] = t.Teamwork;
+        return DynValue.NewTable(tbl);
+    }
+
+    public DynValue GetEmotion()
+    {
+        if (_entity.Ai is null)
+            return DynValue.Nil;
+
+        var e = _entity.Ai.Mind.Emotion;
+        var tbl = new Table(null);
+        tbl["stress"] = e.Stress;
+        tbl["excitement"] = e.Excitement;
+        tbl["frustration"] = e.Frustration;
+        tbl["boredom"] = e.Boredom;
+        return DynValue.NewTable(tbl);
+    }
+
+    public void SetAffordances(DynValue opts)
+    {
+        if (opts is not { Type: DataType.Table, Table: var tbl })
+            return;
+
+        var aff = _entity.CustomAffordances ??=
+            (_manager.ContentRegistry.TryGetPrefab(_entity.PrefabId, out var prefab) ? prefab.Affordances?.Clone() : null)
+            ?? new EntityAffordances();
+        if (tbl.Get("curiosity").Type == DataType.Number) aff.Curiosity = (float)tbl.Get("curiosity").Number;
+        if (tbl.Get("novelty").Type == DataType.Number) aff.Novelty = (float)tbl.Get("novelty").Number;
+        if (tbl.Get("reward").Type == DataType.Number) aff.Reward = (float)tbl.Get("reward").Number;
+        if (tbl.Get("gathering").Type == DataType.Number) aff.Gathering = (float)tbl.Get("gathering").Number;
+        if (tbl.Get("comfort").Type == DataType.Number) aff.Comfort = (float)tbl.Get("comfort").Number;
+        if (tbl.Get("danger").Type == DataType.Number) aff.Danger = (float)tbl.Get("danger").Number;
+        if (tbl.Get("interaction").Type == DataType.Number) aff.Interaction = (float)tbl.Get("interaction").Number;
+        if (tbl.Get("social").Type == DataType.Number) aff.Social = (float)tbl.Get("social").Number;
+    }
+
+    public void EmitStimulus(string kind, DynValue? opts = null)
+    {
+        if (!IsValid() || string.IsNullOrWhiteSpace(kind))
+            return;
+
+        float radius = 20f;
+        float intensity = 0.5f;
+        bool loud = false;
+        List<string>? tags = null;
+
+        if (opts is { Type: DataType.Table, Table: var tbl })
+        {
+            if (tbl.Get("radius").Type == DataType.Number) radius = (float)tbl.Get("radius").Number;
+            if (tbl.Get("intensity").Type == DataType.Number) intensity = (float)tbl.Get("intensity").Number;
+            if (tbl.Get("loud").Type == DataType.Boolean) loud = tbl.Get("loud").Boolean;
+            var tagsVal = tbl.Get("tags");
+            if (tagsVal.Type == DataType.Table)
+            {
+                tags = [];
+                foreach (var item in tagsVal.Table.Values)
+                {
+                    if (item.Type == DataType.String && !string.IsNullOrWhiteSpace(item.String))
+                        tags.Add(item.String);
+                }
+            }
+        }
+
+        _manager.Ai.EmitStimulus(
+            kind: kind.Trim(),
+            tags: tags,
+            worldPos: _entity.WorldCenter,
+            radius: radius,
+            loud: loud,
+            intensity: intensity,
+            actorId: _entity.EntityId,
+            entityId: _entity.EntityId);
+    }
 
     private void EnsureValid()
     {

@@ -81,6 +81,13 @@ ent:Subscribe(channel) -> bool
 ent:Unsubscribe(channel) -> bool
 ent:Publish(channel, payload?, opts?) -> bool
 
+-- NPC / AI hooks
+ent:EnableAi(opts?) -> bool          -- opts?: { role?, sightRadius?, hearingRadius?, moveSpeed? }
+ent:GetTraits() -> table | nil      -- { greed, curiosity, industrious, courage, patience, teamwork }
+ent:GetEmotion() -> table | nil     -- { stress, excitement, frustration, boredom }
+ent:SetAffordances(opts)            -- { curiosity?, novelty?, reward?, gathering?, comfort?, danger?, interaction?, social? }
+ent:EmitStimulus(kind, opts?)       -- opts?: { radius?, intensity?, loud?, tags? }
+
 ent:Destroy() -> bool
 ```
 
@@ -96,6 +103,10 @@ prefab. Each callback receives a context table `ctx`:
 | `on_interact(ctx)` | `ctx.actor` | `Entities.Interact(...)` passes `operate` check |
 | `on_input_changed(ctx)` | `ctx.port`, `ctx.value`, `ctx.oldValue` | Committed IO port input changes on a logic tick |
 | `on_message(ctx)` | `ctx.channel`, `ctx.payload`, `ctx.sender` | Channel pub/sub message delivered to entity |
+| `on_ai_candidates(ctx)` | `ctx:AddCandidate(task, label, score, opts?)` | Inject custom Utility AI action candidates |
+| `on_ai_decision(ctx)` | `ctx.action`, `ctx.cancel`, `ctx:OverrideAction(...)` | Inspect, cancel, or override Utility AI decision |
+| `on_situation_entered(ctx)` | `ctx.situationId` | NPC entered a YAML situation |
+| `on_npc_speak(ctx)` | `ctx.text`, `ctx.tone`, `ctx.poolId` | DialogueDirector selected a spoken line |
 | `on_save(ctx)` | — | Optional: return a plain serializable Lua table to persist custom state |
 | `on_load(ctx, data)` | — | Optional: invoked after restore with entities, IO, and sandboxes live |
 | `on_destroy(ctx)` | — | Just before entity teardown |

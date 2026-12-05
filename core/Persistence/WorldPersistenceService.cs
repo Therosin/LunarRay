@@ -22,6 +22,7 @@ using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LunarRay.Core.Access;
+using LunarRay.Core.AI;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
 using LunarRay.Core.Sandbox;
@@ -1012,6 +1013,8 @@ public sealed class WorldPersistenceService
                     : null,
                 AttachedLocalOffset = ent.ParentGrid is not null ? ToArr(ent.AttachedLocalOffset) : null,
                 AttachedLocalYawDeg = ent.ParentGrid is not null ? ent.AttachedLocalYawDeg : null,
+                CustomAffordances = ent.CustomAffordances?.Clone(),
+                Ai = ent.Ai is null ? null : CreateSavedAiMeta(ent.Ai),
             });
         }
 
@@ -1112,6 +1115,12 @@ public sealed class WorldPersistenceService
 
             if (e.CustomSaveData is not null)
                 customData[restored.EntityId] = e.CustomSaveData;
+
+            if (e.CustomAffordances is not null)
+                restored.CustomAffordances = e.CustomAffordances.Clone();
+
+            if (e.Ai is not null)
+                RestoreNpcAi(restored, e.Ai, _entities.Ai.ElapsedSec);
 
             if (!string.IsNullOrWhiteSpace(e.ParentGridId) && e.AttachedSupportCell is { Length: 3 })
             {
@@ -1553,6 +1562,114 @@ public sealed class WorldPersistenceService
         public int[]? AttachedSupportCell { get; set; }
         public float[]? AttachedLocalOffset { get; set; }
         public float? AttachedLocalYawDeg { get; set; }
+        public EntityAffordances? CustomAffordances { get; set; }
+        public SavedNpcAiMeta? Ai { get; set; }
+    }
+
+    private sealed class SavedNpcAiMeta
+    {
+        public PrefabAiSpec Spec { get; set; } = new();
+        public NpcTraits Traits { get; set; } = new();
+        public float HpRatio { get; set; } = 1f;
+        public bool UseBuiltInLocomotion { get; set; } = true;
+        public EmotionState Emotion { get; set; } = new();
+        public List<SavedNpcEntityMemory> Entities { get; set; } = [];
+        public List<SavedNpcEpisodicMemory> Memories { get; set; } = [];
+        public List<AcquaintanceEntry> Acquaintances { get; set; } = [];
+        public Dictionary<string, double> SituationCooldowns { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> RecentLineIds { get; set; } = [];
+    }
+
+    private sealed class SavedNpcEntityMemory
+    {
+        public string EntityId { get; set; } = string.Empty;
+        public string PrefabId { get; set; } = string.Empty;
+        public float[] LastPosition { get; set; } = [0f, 0f, 0f];
+        public double LastSeenAt { get; set; }
+        public int Uses { get; set; }
+        public int Witnessed { get; set; }
+        public bool IsAlive { get; set; } = true;
+    }
+
+    private sealed class SavedNpcEpisodicMemory
+    {
+        public double At { get; set; }
+        public string Kind { get; set; } = string.Empty;
+        public float Salience { get; set; }
+        public string? EntityId { get; set; }
+        public float[]? Position { get; set; }
+        public List<string> Tags { get; set; } = [];
+    }
+
+    private static SavedNpcAiMeta CreateSavedAiMeta(NpcAgentComponent ai)
+    {
+        var snap = ai.Mind.CreateSnapshot();
+        return new SavedNpcAiMeta
+        {
+            Spec = ai.Spec,
+            Traits = ai.Traits.Clone(),
+            HpRatio = ai.HpRatio,
+            UseBuiltInLocomotion = ai.UseBuiltInLocomotion,
+            Emotion = snap.Emotion,
+            Entities = snap.Entities.Select(static m => new SavedNpcEntityMemory
+            {
+                EntityId = m.EntityId,
+                PrefabId = m.PrefabId,
+                LastPosition = ToArr(m.LastPosition),
+                LastSeenAt = m.LastSeenAt,
+                Uses = m.Uses,
+                Witnessed = m.Witnessed,
+                IsAlive = m.IsAlive,
+            }).ToList(),
+            Memories = snap.Memories.Select(static m => new SavedNpcEpisodicMemory
+            {
+                At = m.At,
+                Kind = m.Kind,
+                Salience = m.Salience,
+                EntityId = m.EntityId,
+                Position = m.Position.HasValue ? ToArr(m.Position.Value) : null,
+                Tags = [.. m.Tags],
+            }).ToList(),
+            Acquaintances = snap.Acquaintances,
+            SituationCooldowns = snap.SituationCooldowns,
+            RecentLineIds = snap.RecentLineIds,
+        };
+    }
+
+    private static void RestoreNpcAi(EntityNode entity, SavedNpcAiMeta meta, double now)
+    {
+        var ai = new NpcAgentComponent(entity.EntityId, meta.Spec, meta.Traits.Clone(), now)
+        {
+            HpRatio = Math.Clamp(meta.HpRatio, 0f, 1f),
+            UseBuiltInLocomotion = meta.UseBuiltInLocomotion,
+        };
+        ai.Mind.Hydrate(new NpcMindSnapshot
+        {
+            Emotion = meta.Emotion,
+            Entities = meta.Entities.Select(static m => new EntityMemoryEntry
+            {
+                EntityId = m.EntityId,
+                PrefabId = m.PrefabId,
+                LastPosition = FromArr(m.LastPosition, Vector3.Zero),
+                LastSeenAt = m.LastSeenAt,
+                Uses = m.Uses,
+                Witnessed = m.Witnessed,
+                IsAlive = m.IsAlive,
+            }).ToList(),
+            Memories = meta.Memories.Select(static m => new EpisodicMemoryEntry
+            {
+                At = m.At,
+                Kind = m.Kind,
+                Salience = m.Salience,
+                EntityId = m.EntityId,
+                Position = m.Position is { Length: 3 } ? FromArr(m.Position, Vector3.Zero) : null,
+                Tags = [.. m.Tags],
+            }).ToList(),
+            Acquaintances = meta.Acquaintances,
+            SituationCooldowns = meta.SituationCooldowns,
+            RecentLineIds = meta.RecentLineIds,
+        });
+        entity.Ai = ai;
     }
 
     private sealed class SavedVoxelGridMeta

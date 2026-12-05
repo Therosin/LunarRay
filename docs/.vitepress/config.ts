@@ -43,6 +43,7 @@ const guideSidebar = [
     items: [
       { text: 'Grid Builder, Placeables & Hotbar', link: '/guide/building' },
       { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
+      { text: 'NPCs & AI', link: '/guide/npcs' },
       { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
       { text: 'Your player controller', link: '/guide/player' },
       { text: 'HUDs & in-game windows', link: '/guide/interface' },
@@ -209,6 +210,7 @@ export default defineConfig({
             { text: 'Chunk streaming', link: '/engine/streaming' },
             { text: 'Meshing & rendering', link: '/engine/rendering' },
             { text: 'Lua runtime', link: '/engine/lua-runtime' },
+            { text: 'NPC & AI', link: '/engine/npc-ai' },
             { text: 'Editor commands', link: '/engine/editor' },
             { text: 'Content pipeline', link: '/engine/content-pipeline' },
             { text: 'Validation', link: '/engine/validation' },

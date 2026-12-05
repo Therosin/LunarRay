@@ -18,6 +18,7 @@
  */
 
 using LunarRay.Assets;
+using LunarRay.Core.AI;
 using LunarRay.Lua;
 
 namespace LunarRay.Core.World.Content;
@@ -242,6 +243,8 @@ public sealed class PrefabDefinition
     public PrefabIOSpec? Io { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
+    public EntityAffordances? Affordances { get; init; }
+    public PrefabAiSpec? Ai { get; init; }
 
     public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase)
                                || IsGridPrefab;
@@ -260,12 +263,16 @@ public sealed class WorldContentRegistry
     private readonly Dictionary<string, CoverDefinition> _covers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EffectDefinition> _effects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PrefabDefinition> _prefabs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SituationDefinition> _situations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DialoguePoolDefinition> _dialoguePools = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyDictionary<string, BlockDefinition> Blocks => _blocks;
     public IReadOnlyDictionary<string, ResourceDefinition> Resources => _resources;
     public IReadOnlyDictionary<string, CoverDefinition> Covers => _covers;
     public IReadOnlyDictionary<string, EffectDefinition> Effects => _effects;
     public IReadOnlyDictionary<string, PrefabDefinition> Prefabs => _prefabs;
+    public IReadOnlyDictionary<string, SituationDefinition> Situations => _situations;
+    public IReadOnlyDictionary<string, DialoguePoolDefinition> DialoguePools => _dialoguePools;
 
     public static WorldContentRegistry LoadFromAssetsVfs(LuaState? lua = null)
     {
@@ -275,6 +282,7 @@ public sealed class WorldContentRegistry
         registry.LoadFolder("Covers", registry._covers, static d => d.Id, lua, "cover");
         registry.LoadFolder("Effects", registry._effects, static d => d.Id, lua, "effect");
         registry.LoadFolder("Prefabs", registry._prefabs, static d => d.Id, lua, "prefab");
+        registry.LoadAiCatalogs();
         return registry;
     }
 
@@ -440,6 +448,69 @@ public sealed class WorldContentRegistry
         if (lua is not null && def.Script is not null)
             def.CompiledScript = CompiledScriptBinding.TryCompile(lua, $"effect_{key}", def.Script);
     }
+
+    public void RegisterSituation(SituationDefinition def)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        _situations[def.Id.Trim()] = def;
+    }
+
+    public void RegisterDialoguePool(DialoguePoolDefinition def)
+    {
+        if (def is null || string.IsNullOrWhiteSpace(def.Id)) return;
+        _dialoguePools[def.Id.Trim()] = def;
+    }
+
+    private void LoadAiCatalogs()
+    {
+        foreach (var file in AssetLoader.List("AI/Situations"))
+        {
+            if (!IsYamlFile(file)) continue;
+            try
+            {
+                var bundle = AssetLoader.LoadYaml<SituationCatalogFile>(file);
+                if (bundle?.Situations is { Count: > 0 })
+                {
+                    for (int i = 0; i < bundle.Situations.Count; i++)
+                        RegisterSituation(bundle.Situations[i]);
+                    continue;
+                }
+                var single = AssetLoader.LoadYaml<SituationDefinition>(file);
+                if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
+                    RegisterSituation(single);
+            }
+            catch
+            {
+                continue;
+            }
+        }
+
+        foreach (var file in AssetLoader.List("AI/Dialogue"))
+        {
+            if (!IsYamlFile(file)) continue;
+            try
+            {
+                var bundle = AssetLoader.LoadYaml<DialogueCatalogFile>(file);
+                if (bundle?.Pools is { Count: > 0 })
+                {
+                    for (int i = 0; i < bundle.Pools.Count; i++)
+                        RegisterDialoguePool(bundle.Pools[i]);
+                    continue;
+                }
+                var single = AssetLoader.LoadYaml<DialoguePoolDefinition>(file);
+                if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
+                    RegisterDialoguePool(single);
+            }
+            catch
+            {
+                continue;
+            }
+        }
+    }
+
+    private static bool IsYamlFile(string path)
+        => path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase);
 
     public void RegisterPrefab(PrefabDefinition def, LuaState? lua = null)
     {

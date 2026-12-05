@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.Access;
+using LunarRay.Core.AI;
 using LunarRay.Core.IO;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
@@ -63,6 +64,8 @@ public sealed class EntityNode : Node3D
     public EntityAccessProfile Access { get; } = new();
     public EntityIOComponent? IO { get; internal set; }
     internal IONetworkManager? IONetwork { get; set; }
+    public NpcAgentComponent? Ai { get; internal set; }
+    public EntityAffordances? CustomAffordances { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
     public IReadOnlyCollection<string> Tags => _tags;

@@ -1,0 +1,77 @@
+pools:
+  - id: cave_entry_chatter
+    triggers:
+      - situation:entered_cave
+    role: any
+    priority: 50
+    weight: 1.2
+    cooldown: 18
+    speakerCooldown: 14
+    lines:
+      - key: cave_echo
+        text: "Watch your step—the air's cool down here."
+        tone: curious
+        weight: 1.0
+      - key: cave_stone
+        text: "Looks like this tunnel goes deep under {biome}."
+        tone: bold
+        weight: 1.0
+
+  - id: danger_alert
+    triggers:
+      - situation:spotted_danger
+      - stimulus:tag:threat
+    role: any
+    priority: 90
+    weight: 1.5
+    cooldown: 10
+    speakerCooldown: 8
+    lines:
+      - key: danger_spot
+        text: "Eyes up! Something dangerous near {target}!"
+        tone: alarmed
+        weight: 1.2
+      - key: danger_brace
+        text: "Stay sharp—trouble ahead!"
+        tone: worried
+        weight: 1.0
+        condition:
+          fact: self.courage
+          op: "<"
+          value: 45
+
+  - id: reward_spotted
+    triggers:
+      - stimulus:tag:reward
+    role: any
+    priority: 60
+    weight: 1.2
+    cooldown: 12
+    speakerCooldown: 10
+    lines:
+      - key: loot_gleam
+        text: "Now that's worth a closer look—{target}!"
+        tone: cheerful
+        weight: 1.2
+
+  - id: idle_observations
+    triggers:
+      - idle
+    role: any
+    priority: 15
+    weight: 1.0
+    cooldown: 20
+    speakerCooldown: 18
+    lines:
+      - key: idle_quiet
+        text: "Quiet out here in {biome}."
+        tone: neutral
+        weight: 1.0
+      - key: idle_bored
+        text: "Standing around isn't going to map this place."
+        tone: grim
+        weight: 1.0
+        condition:
+          fact: self.boredom
+          op: ">="
+          value: 0.5
