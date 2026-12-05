@@ -22,6 +22,8 @@ description: Query terrain, biomes, streaming statistics and material tints from
 | `World.GetAtlasTileCount()` | int | Composited texture atlas tiles |
 | `World.GetRenderDistance()` | int | Chunk radius (2–24) |
 | `World.SetRenderDistance(radius)` | — | Clamped to 2–24 |
+| `World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?)` | table? | Unified terrain + entity raycast |
+| `World.RaycastFromCamera(maxDist?, opts?)` | table? | Unified terrain + entity raycast from the active camera |
 
 ```lua
 local biome  = World.Biomes.GetAt(Player.x, Player.z)

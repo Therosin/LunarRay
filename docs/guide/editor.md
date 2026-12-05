@@ -27,11 +27,11 @@ The cyan box is the current grid cell. A yellow outline marks the face you are a
 at. Your reach is `edit_reach` (default **64 units**), so you can work on a cliff from
 the air.
 
-## The palette
+## The palette & unlimited brushes
 
-Keys <kbd>1</kbd>–<kbd>8</kbd> select a brush:
+Keys <kbd>1</kbd>–<kbd>8</kbd> select the first eight quick-slot brushes:
 
-| Key | Brush | Layers applied |
+| Key | Default brush | Layers applied |
 |---|---|---|
 | <kbd>1</kbd> | dirt + grass | `dirt` block, `grass` cover |
 | <kbd>2</kbd> | dirt | `dirt` |
@@ -42,9 +42,10 @@ Keys <kbd>1</kbd>–<kbd>8</kbd> select a brush:
 | <kbd>7</kbd> | water | `water` fluid |
 | <kbd>8</kbd> | lava | `lava` fluid |
 
-The palette is built in. Blocks you add in `Assets/Blocks/` exist for generation and
-YAML content, but to put one on the brush bar you extend the palette in
-`Program.cs` (see [Adding a brush](#adding-a-brush)).
+The brush registry is **unlimited and data-driven**. You can customize quick slots, define
+named composite brushes in `engine.toml` (`[brushes]`), or register brushes dynamically
+from Lua with `Brushes.Register(...)` — no C# edits required (see
+[Adding brushes](#adding-brushes)).
 
 ## Carving and placing
 
@@ -134,34 +135,34 @@ verify the resulting world hash — see [Editor commands](/engine/editor).
 | <kbd>1</kbd>–<kbd>8</kbd> | Palette |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> | Undo / redo |
 
-## Adding a brush
+## Adding brushes
 
-Open `Program.cs` and find the palette near the top:
+Add or customize brushes directly in `engine.toml` under `[brushes]` using block, resource,
+and cover IDs joined with `+`:
 
-```csharp
-private static readonly EditPaletteEntry[] Palette =
-[
-    new("dirt+grass", "dirt", null, "grass"),
-    new("dirt", "dirt"),
-    new("stone", "stone"),
-    new("stone+copper", "stone", "copper"),
-    new("sand", "sand"),
-    new("wood", "wood"),
-    new("water", "water"),
-    new("lava", "lava"),
-];
+```toml
+[brushes]
+slot_1 = "dirt+grass"
+slot_2 = "dirt"
+slot_3 = "stone"
+slot_4 = "stone+copper"
+slot_5 = "sand"
+slot_6 = "wood"
+slot_7 = "water"
+slot_8 = "lava"
+
+# Named aliases (unlimited — usable in Lua, voxel prefabs, and buildable grids)
+snowy_stone = "stone+snow"
+mossy_cobble = "cobble+grass"
 ```
 
-Add an entry using an asset id from `Assets/Blocks/`, `Assets/Resources/` and
-`Assets/Covers/`:
+Or register new brushes at runtime from Lua without restarting:
 
-```csharp
-new("glass", "glass"),
-new("snowy stone", "stone", null, "snow"),
+```lua
+Brushes.Register("snowy_cobble", "cobble+snow")
 ```
 
-The list is fixed at eight entries because <kbd>1</kbd>–<kbd>8</kbd> index it directly;
-replace an entry rather than growing the list.
+See [Brushes API](/lua/entities#brushes) and [`[brushes]` in engine.toml](/reference/engine-toml#brushes).
 
 ## Where edits live
 

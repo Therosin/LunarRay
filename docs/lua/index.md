@@ -36,13 +36,16 @@ Use `FS.*` for files and `Assets.*` for packaged data rather than Lua's own file
 | `Script` | load and hot-reload scripts | [Lifecycle](/lua/lifecycle) |
 | `Log` | subscribe to engine log messages | [Files & assets](/lua/files) |
 | `FS`, `Assets` | disk and packaged-asset access | [Files & assets](/lua/files) |
-| `World` | terrain, biomes, streaming stats, tints | [World](/lua/world) |
+| `World` | terrain, biomes, streaming stats, tints, unified raycast | [World](/lua/world) |
+| `Entities`, `Brushes`, `Access` | scripted entities, voxel grids, unlimited brushes, permissions | [Entities, Brushes & Access](/lua/entities) |
+| `IO`, `IO.WireOverlay` | typed ports, 2-phase logic ticks, 3D wires, channel pub/sub | [IO Network & Messaging](/lua/io) |
+| `Sandbox` | isolated budgeted Lua VMs for programmable blocks | [Sandbox](/lua/sandbox) |
 | `Player` | the local player handle | [Player](/lua/player) |
 | `Input`, `KeyBindingManager` | actions, chords, gates | [Input](/lua/input) |
-| `Screen` | draw, project, cursor, LunarUI roots | [Screen & LunarUI](/lua/screen) |
+| `Screen` | draw, project, clipboard, cursor, LunarUI roots | [Screen & LunarUI](/lua/screen) |
 | `Tasks` | timers and per-frame callbacks | [Timers](/lua/tasks) |
 | `GameKeys`, `Tokens`, `Conditions` | persistent state, leases, edge detection | [State](/lua/state) |
-| `lib.LunarUI`, `lib.ParseArgs`, `lib.Predicates` | bundled Lua libraries | [Screen](/lua/screen), [Commands](/lua/commands) |
+| `lib.LunarUI`, `lib.EventManager`, `lib.ParseArgs`, `lib.Predicates` | bundled Lua libraries | [Screen](/lua/screen), [IO](/lua/io), [Commands](/lua/commands) |
 
 ## Conventions
 

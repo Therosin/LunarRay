@@ -18,8 +18,9 @@ description: Startup sequence, main loop, scene tree, threading model and the Lu
 6. Mount `scripts` and `assets` VFS.
 7. Run `GameBootConfig.LoadAndRun` → `init.lua` returns overrides.
 8. Create the Raylib window using settings + boot title.
-9. Create the world runtime (`DefaultWorldRuntimeFactory`) → biomes, content, streamer.
-10. Build the scene tree (`GameSceneTree.Create`) and bind the player.
+9. Create the world runtime (`DefaultWorldRuntimeFactory`) → biomes, content, brushes, streamer.
+10. Build the scene tree (`GameSceneTree.Create`), bind `Player`, and initialize `AccessManager`,
+    `EntityManager`, `IONetworkManager`, `WireOverlayRenderer`, and `SandboxManager`.
 11. Invoke `on_world_ready` (or the fallback `test.lua`).
 12. Start `TaskManager`, enter the loop.
 
@@ -36,13 +37,17 @@ while not close:
   player input snapshot → Lua on_update(player, input, dt)
   LuaMainThread.RunQueued()          # timer/background callbacks
   scene root.Update(dt)
+  entityManager.Update(dt)           # entity scripts & next-tick grid pruning
+  ioNetwork.Update(dt)               # fixed-rate 2-phase logic & pub/sub ticks
+  sandboxManager.TickAll()           # cooperative sandbox slices
   conditionHost.Advance(dt * 1000)
   editor input / world edits
   world lighting + frustum
   BeginDrawing
     BeginMode3D
       root.Draw(dt)                  # streamer draws chunks
-      water, selection gizmos
+      entityManager.Draw()           # entity boxes & voxel grid meshes
+      water, wire overlay, selection gizmos
     EndMode3D
     underwater tint, crosshair, dev HUD
     screenOverlay.RenderFrame()      # draw hooks + LunarUI roots

@@ -1,0 +1,152 @@
+---
+title: Entities, Brushes & Access
+description: Spawn and query entities, manipulate voxel grids, register brushes, raycast the world, and enforce permissions.
+---
+
+# Entities, Brushes & Access
+
+`Entities`, `Brushes`, and `Access` are bound when the world runtime starts (available in
+`on_world_ready` and later).
+
+## `Entities`
+
+### Spawning & lifecycle
+
+| Call | Returns | Notes |
+|---|---|---|
+| `Entities.Spawn(prefabId, x, y, z, opts?)` | `EntityHandle` | `opts`: `{ yaw?, owner?, group?, name?, solid?, tags? }` |
+| `Entities.SpawnBuildableGrid(brushSpec, x, y, z, opts?)` | `EntityHandle` | Creates an editable voxel grid entity (`opts`: `{ yaw?, owner?, group?, name?, voxelScale?, connectivity?, anchor? }`) |
+| `Entities.SpawnModelYaml(yamlText, x, y, z, opts?)` | `EntityHandle` | Spawns an AssetStudio multi-resolution voxel model from YAML text |
+| `Entities.AttachToGrid(child, grid, sx, sy, sz, opts?)` | `bool` | Attaches `child` to grid cell `(sx, sy, sz)`; blocks ancestor cycles |
+| `Entities.Destroy(entityOrId)` | `bool` | Destroys entity, detaches wires, and cleans up owned sandboxes |
+| `Entities.Interact(entityOrId, actorId?)` | `ok, err?` | Checks `operate` access then fires prefab `on_interact` |
+| `Entities.SnapToGrid(x, y, z, nx?, ny?, nz?)` | `gx, gy, gz` | Snaps a hit position/normal onto the 1m entity placement grid |
+
+### Queries
+
+| Call | Returns |
+|---|---|
+| `Entities.Get(entityId)` | `EntityHandle?` |
+| `Entities.Count()` | `int` |
+| `Entities.GetAll()` | `EntityHandle[]` |
+| `Entities.QueryRadius(x, y, z, radius)` | `EntityHandle[]` |
+| `Entities.FindByPrefab(prefabId)` | `EntityHandle[]` |
+| `Entities.FindByTag(tag)` | `EntityHandle[]` |
+| `Entities.GetPrefabIds()` | `string[]` |
+
+## `EntityHandle` methods
+
+Returned by `Entities.Spawn*`, `Entities.Get`, `World.Raycast*`, and `ctx.entity`:
+
+```lua
+-- Identity & transform
+ent:IsValid() -> bool
+ent:GetId() / GetPrefabId() / GetName() / SetName(name)
+ent:GetPosition() -> x, y, z
+ent:SetPosition(x, y, z)
+ent:GetCenter() -> x, y, z
+ent:GetYaw() / SetYaw(deg)
+
+-- Physics, visuals & tags
+ent:IsSolid() / SetSolid(bool)
+ent:IsVisible() / SetVisible(bool)
+ent:SetColor(r, g, b, a?)
+ent:IsEmissive() / SetEmissive(bool)
+ent:SetVisualScale(sx, sy, sz)
+ent:SetVisualOffset(ox, oy, oz)
+ent:AddTag(tag) / RemoveTag(tag) / HasTag(tag)
+ent:GetState() -> table          -- per-instance flyweight state table
+
+-- Ownership & access
+ent:GetOwner() / SetOwner(actorId?)
+ent:GetAccessGroup() / SetAccessGroup(group?)
+
+-- Voxel grid operations (when HasVoxelGrid() is true)
+ent:HasVoxelGrid() -> bool
+ent:GetVoxelCount() -> int
+ent:HasVoxel(x, y, z) -> bool
+ent:PlaceVoxel(x, y, z, brushSpec) -> bool
+ent:RemoveVoxel(x, y, z) -> bool
+ent:GetAnchorCell() -> x, y, z | nil
+ent:GetParentGridId() -> string?
+
+-- IO & messaging shortcuts
+ent:HasIO() -> bool
+ent:GetInput(port) -> value
+ent:GetInputValues(port) -> array
+ent:SetOutput(port, value) -> bool
+ent:GetOutput(port) -> value
+ent:Subscribe(channel) -> bool
+ent:Unsubscribe(channel) -> bool
+ent:Publish(channel, payload?, opts?) -> bool
+
+ent:Destroy() -> bool
+```
+
+## Flyweight prefab script callbacks
+
+Scripts referenced by `script:` in a `kind: entity` prefab YAML are compiled once per
+prefab. Each callback receives a context table `ctx`:
+
+| Callback | Extra `ctx` fields | When it runs |
+|---|---|---|
+| `on_spawn(ctx)` | — | Immediately after entity creation |
+| `on_update(ctx)` | `ctx.dt` | Each frame (only invoked if defined) |
+| `on_interact(ctx)` | `ctx.actor` | `Entities.Interact(...)` passes `operate` check |
+| `on_input_changed(ctx)` | `ctx.port`, `ctx.value`, `ctx.oldValue` | Committed IO port input changes on a logic tick |
+| `on_message(ctx)` | `ctx.channel`, `ctx.payload`, `ctx.sender` | Channel pub/sub message delivered to entity |
+| `on_destroy(ctx)` | — | Just before entity teardown |
+
+Every callback receives `ctx.entity` (`EntityHandle`) and `ctx.state` (that entity's
+persistent Lua table).
+
+## Unified raycasting (`World.Raycast`)
+
+Both terrain chunks and entities (including subdivided voxel grids) are tested in one call:
+
+```lua
+local hit = World.RaycastFromCamera(12.0) -- opts?: { includeTerrain?, includeEntities?, ignoreEntityId? }
+if hit and hit.kind == "entity" then
+  print("Aimed at entity:", hit.entity:GetName(), hit.distance)
+elseif hit and hit.kind == "terrain" then
+  print("Aimed at terrain:", hit.hitX, hit.hitY, hit.hitZ)
+end
+```
+
+`World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?)` accepts any origin and direction.
+Hit tables contain `kind` (`"terrain"` or `"entity"`), `distance`, `hitX`, `hitY`, `hitZ`,
+`normalX`, `normalY`, `normalZ`, plus `entity` (and `cellX`/`cellY`/`cellZ` for voxel
+entities).
+
+## `Brushes`
+
+Dynamic brush palette loaded from `[brushes]` in `engine.toml` and extensible from Lua:
+
+| Call | Returns | Notes |
+|---|---|---|
+| `Brushes.Count()` | `int` | Total registered brushes |
+| `Brushes.GetAll()` | `table[]` | `{ index, name, spec, blockId, resourceId, coverId }` |
+| `Brushes.GetQuickSlots()` | `table[]` | Brushes mapped to quick keys `1`–`8` |
+| `Brushes.Resolve(spec)` | `table` | Parses `"stone+copper+grass"` or an alias |
+| `Brushes.Register(label, spec?)` | `table` | Registers or updates a brush at runtime |
+
+```lua
+Brushes.Register("snowy_cobble", "cobble+snow")
+```
+
+## `Access`
+
+Permission queries and custom Lua access policies:
+
+| Call | Signature |
+|---|---|
+| `Access.Can(actorId, entityOrId, perm)` | `-> bool` (`none`, `inspect`, `operate`, `configure`, `program`, `admin`) |
+| `Access.GetOwner(entityOrId)` / `Access.SetOwner(entityOrId, actorId?)` | Owner identity |
+| `Access.GetGroup(entityOrId)` / `Access.SetGroup(entityOrId, group?)` | Access group (faction/zone) |
+| `Access.Grant(entityOrId, actorId, perm)` | Grant permission to an actor |
+| `Access.Revoke(entityOrId, actorId, perm)` | Remove explicit actor grant |
+| `Access.SetDefault(entityOrId, perm?)` | Default permission for non-owners |
+| `Access.SetPolicy(fn(actorId, entity, perm))` | Return `true` to allow, `false` to deny, `nil` to fall through |
+| `Access.ClearPolicy()` | Remove custom policy hook |
+
+Next: [IO Network & Messaging](/lua/io) · [Sandbox API](/lua/sandbox).

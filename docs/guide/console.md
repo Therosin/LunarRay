@@ -30,6 +30,10 @@ leading `/` or `!`.
 | `lua <code>` | `eval` | Evaluate an expression or statement |
 | `reload [path]` | — | Hot-reload a script file or folder |
 | `clear` | `cls` | Clear the console output |
+| `spawn <prefabId\|list> [dist]` | `place` | Spawn an entity prefab snapped in front of the crosshair (or list entity prefabs) |
+| `wire <src> <sPort> <dst> <dPort>` | — | Connect two entity IO ports |
+| `unwire <wireId> \| <src> <sPort> <dst> <dPort>` | — | Disconnect an IO wire by ID or endpoints |
+| `devices [radius]` | `entities` | List nearby (or all) entities with IDs, prefabs, positions, and IO ports |
 
 Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
 on by default:

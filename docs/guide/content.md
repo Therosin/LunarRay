@@ -118,9 +118,15 @@ darkenFactor: 0.72
 In the editor, <kbd>G</kbd> cycles effects on the targeted block (the key is named
 `edit_subdivide` in `engine.toml`, but it cycles effects in the default game).
 
-## Prefabs — authored voxel structures
+## Prefabs — authored voxel structures & entities
 
-A prefab lists voxels relative to an origin, with optional resource and cover layers.
+Prefabs under `Assets/Prefabs/` come in two kinds:
+
+- **`kind: octree_stamp`** — voxel offsets relative to an origin (useful for terrain props
+  and authored structures).
+- **`kind: entity`** — interactive world entities with optional solid collision, `access`
+  rules, typed `io` ports, flyweight Lua `script` callbacks, or an adaptive multi-resolution
+  **AssetStudio** voxel model (`palette` + `layers` + `voxel_scale`).
 
 ```yaml
 # Assets/Prefabs/boulder.yml
@@ -136,19 +142,16 @@ voxels:
 
 | Field | Meaning |
 |---|---|
-| `id`, `name`, `kind` | Identity; `kind` is currently `octree_stamp` |
-| `voxels[].x/y/z` | Offset in cells |
-| `voxels[].block` | Block id (defaults to `stone`) |
-| `voxels[].resource` | Optional resource id |
-| `voxels[].cover` | Optional cover id |
-| `script` | Optional Lua |
+| `id`, `name`, `kind` | Identity; `kind` is `octree_stamp` or `entity` |
+| `voxels[].x/y/z` | Offset in cells (for `octree_stamp`) |
+| `voxels[].block` / `resource` / `cover` | Block, optional resource, and optional cover IDs |
+| `model` / `palette` / `layers` / `voxel_scale` | Multi-resolution AssetStudio voxel geometry for entities |
+| `io` / `access` / `solid` / `size` / `tags` | Entity IO ports, permissions, collision, and metadata |
+| `script` | Optional Lua (flyweight per prefab for `entity` prefabs) |
 
-::: warning Current scope
-Prefabs are loaded and script-compiled, but the default terrain generator does not
-scatter them yet. They are useful as authored data for your own tooling and for future
-placement systems. Biome generation currently uses **templates** (32×32 symbolic maps)
-and **stamps** (heightfield images) — see [World](/world/).
-:::
+See [Entities, voxel prefabs & access](/guide/entities) and [AssetStudio](/tools/asset-studio)
+to design and spawn interactive voxel prefabs. Biome terrain generation uses **templates**
+(32×32 symbolic maps) and **stamps** (heightfield images) — see [World](/world/).
 
 ## Layers in one cell
 

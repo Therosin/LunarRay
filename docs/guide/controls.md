@@ -57,6 +57,19 @@ selection. Full walkthrough: [The in-game editor](/guide/editor).
 | <kbd>1</kbd>–<kbd>8</kbd> | Pick a palette entry |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
 
+## Devices & wiring
+
+When the optional bundled devices pack (`require("Devices").Init()`) is enabled:
+
+| Input | Action |
+|---|---|
+| <kbd>E</kbd> | Interact with the looked-at device (flip switch, press button, open door or Code Terminal) |
+| <kbd>H</kbd> | Toggle 3D wire overlay for the looked-at entity's connected network |
+| <kbd>X</kbd> | Select the looked-at entity as wiring source (look at air to clear) |
+| <kbd>Z</kbd> | Connect / disconnect selected source to looked-at target (opens Port Picker for multi-port devices) |
+
+See [Devices, wiring & programmable blocks](/guide/devices).
+
 ## Diagnostics
 
 | Input | Action |
