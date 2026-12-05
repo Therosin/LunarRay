@@ -76,6 +76,7 @@ public sealed class EntityManager
     public AccessManager Access => _accessManager;
     public WorldContentRegistry ContentRegistry => _contentRegistry;
     public BrushRegistry Brushes => _brushes;
+    public PointLightManager? PointLights { get; internal set; }
 
     /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs. Prefab is null for ad-hoc grids/models.</summary>
     public event Action<EntityNode, PrefabDefinition?>? OnEntitySpawned;

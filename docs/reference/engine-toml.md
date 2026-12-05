@@ -76,6 +76,22 @@ Missing keys use the defaults below.
 engine nudges the end value.
 :::
 
+## `[atmosphere]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `time_of_day` | `10.0` | 0–24 | Starting hour (`6`=sunrise, `12`=noon, `18`=sunset, `0`=midnight) |
+| `time_scale` | `0.0` | 0–4 | Hours advanced per real second (`0` = static time) |
+| `fog_density` | `0.0042` | 0–0.08 | Exponential height-fog density |
+| `fog_height_falloff` | `0.028` | 0–0.25 | Vertical attenuation above `fog_base_height` |
+| `fog_base_height` | `18.0` | -256–512 | World Y where valley mist sits densest |
+| `shadows_enabled` | `true` | bool | Directional sun shadow map pass |
+| `shadow_map_size` | `2048` | 512–4096 | Shadow depth texture resolution (power of two) |
+| `shadow_distance` | `110.0` | 24–320 | Independent shadow radius in world units (decoupled from `render_distance`) |
+| `shadow_strength` | `0.65` | 0–1 | Shadow darkening strength |
+| `max_point_lights` | `12` | 0–16 | Max simultaneous dynamic point lights evaluated in shaders |
+| `point_light_distance` | `96.0` | 8–320 | Max camera distance to include dynamic point lights |
+
 ## `[performance]`
 
 | Key | Default | Range | Meaning |
