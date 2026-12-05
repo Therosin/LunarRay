@@ -75,6 +75,7 @@ public static class PerceptionSystem
                 continue;
 
             registry.TryGetPrefab(other.PrefabId, out var prefab);
+            var aff = other.CustomAffordances ?? prefab?.Affordances;
             bool conspicuous = prefab?.Ai?.Conspicuous ?? false;
             if (!conspicuous && streamer is not null && !HasLineOfSight(pos, other.WorldCenter, streamer))
                 continue;
@@ -84,12 +85,12 @@ public static class PerceptionSystem
             if (other.Ai is not null || other.HasTag("npc") || other.HasTag("player"))
             {
                 agent.Mind.NoteAcquaintance(other.EntityId, other.DisplayName, now);
-                if (other.HasTag("hostile") || (prefab?.Affordances?.Danger ?? 0f) >= 0.5f)
+                if (other.HasTag("hostile") || (aff?.Danger ?? 0f) >= 0.5f)
                     nearbyThreats++;
                 else
                     nearbyAllies++;
             }
-            else if ((prefab?.Affordances?.Danger ?? 0f) >= 0.6f)
+            else if ((aff?.Danger ?? 0f) >= 0.6f)
             {
                 nearbyThreats++;
             }
@@ -193,11 +194,18 @@ public static class PerceptionSystem
             string biome = streamer.BiomeProvider.GetBiomeAt(pos.X, pos.Z);
             float surfaceH = streamer.SampleTerrainHeightAt(pos.X, pos.Z);
             bool inCave = pos.Y < surfaceH - 1.5f;
+            var fluid = OctreeCollider.SampleFluid(
+                streamer,
+                self.Position,
+                Math.Clamp(self.LocalSize.Y, 0.8f, 3.5f),
+                MathF.Min(self.LocalSize.Y * 0.85f, 1.4f));
             bag.Set("world.biome", biome);
             bag.Set("world.surfaceHeight", surfaceH);
             bag.Set("world.inCave", inCave);
             bag.Set("world.depth", MathF.Max(0f, surfaceH - pos.Y));
-            bag.Set("world.submerged", pos.Y < OctreeBiomeTerrainGenerator.SeaLevel && !inCave);
+            bag.Set("world.submerged", fluid.IsInFluid);
+            bag.Set("world.headSubmerged", fluid.IsHeadInFluid);
+            bag.Set("world.fluid", fluid.FluidBlockId ?? string.Empty);
         }
 
         if (!string.IsNullOrWhiteSpace(focusName))

@@ -37,12 +37,12 @@ EntityManager._spatialGrid ────┼──▶ PerceptionSystem (0.5s stagg
 | `core/AI/StimulusBus.cs` | Ring-buffered 3D event bus (`kind`, `tags`, `worldPos`, `radius`, `loud`, `intensity`, `actorId`, `targetId`, `entityId`). |
 | `core/AI/FactBag.cs` | Flat key/value + tag bag (`self.*`, `world.*`, `focus.*`, `social.*`) with recursive `all`/`any`/`not` condition evaluation. |
 | `core/AI/SituationEvaluator.cs` | Evaluates YAML situations with `minDuration` hysteresis and `cooldown`, emitting `situation_entered` / `situation_ended` stimuli. |
-| `core/AI/PerceptionSystem.cs` | Staggered `0.5s` perception pass querying `EntityManager.QuerySphere` (with `OctreeChunkStreamer.TryRaycast` LOS check) and `StimulusBus`. |
-| `core/AI/UtilityScorer.cs` | Scores nearby `EntityAffordances` and contextual tasks (`Idle`, `Wander`, `ApproachEntity`, `InteractEntity`, `InvestigateStimulus`, `FleeDanger`, `Socialize`) via temperature-scaled softmax. |
-| `core/AI/NpcLocomotion.cs` | Lightweight 3D steering over `OctreeCollider.MoveAndSlide` (gravity, step-up, yaw facing, and stuck detection feeding `Frustration`). |
-| `core/AI/DialogueDirector.cs` | Matches `stimulus:*`, `stimulus:tag:*`, `situation:*`, and `idle` triggers against YAML pools with priority bands, speaker/global cooldowns, and `{speaker}`/`{target}`/`{biome}` token substitution. |
+| `core/AI/PerceptionSystem.cs` | Staggered `0.5s` perception pass querying `EntityManager.QuerySphere` (with `OctreeChunkStreamer.TryRaycast` LOS check), resolving `CustomAffordances ?? prefab.Affordances`, sampling `OctreeCollider.SampleFluid`, and consuming `StimulusBus`. |
+| `core/AI/UtilityScorer.cs` | Scores **perceived** entities (`NpcMind.Entities`) by affordances plus contextual tasks (`Idle`, `Wander`, `ApproachEntity`, `InteractEntity`, `InvestigateStimulus`, `FleeDanger`, `Socialize`) and Lua `on_ai_candidates` additions via temperature-scaled softmax. |
+| `core/AI/NpcLocomotion.cs` | Lightweight 3D steering over `OctreeCollider.MoveAndSlide` (gravity, step-up, yaw facing, stuck detection feeding `Frustration`, and `EntityManager.Interact` execution upon arrival). |
+| `core/AI/DialogueDirector.cs` | Matches `stimulus:*`, `stimulus:tag:*`, `situation:*`, and `idle` triggers against YAML pools with priority bands, speaker/global cooldowns, `{speaker}`/`{target}`/`{biome}` token substitution, and `on_npc_speak`. |
 | `core/AI/NpcAgentComponent.cs` | Per-entity AI state attached to `EntityNode.Ai`. |
-| `core/AI/AiSimulationManager.cs` | Owned by `EntityManager.Ai`; coordinates perception, utility decisions, locomotion, and dialogue each `EntityManager.Tick(dt)`. |
+| `core/AI/AiSimulationManager.cs` | Owned by `EntityManager.Ai`; coordinates perception, `on_situation_entered`, `on_ai_candidates`, `on_ai_decision`, locomotion, and dialogue each `EntityManager.Tick(dt)`. |
 
 ## YAML authoring
 
@@ -75,4 +75,10 @@ ai:
 - `world.surfaceHeight` — macro terrain height
 - `world.inCave` — `true` when below `surfaceHeight - 1.5`
 - `world.depth` — vertical depth below surface
-- `world.submerged` — `true` when below `SeaLevel` outside dry caves
+- `world.submerged` — `true` when `OctreeCollider.SampleFluid` detects actual voxel/aquifer fluid (including flooded caves)
+- `world.headSubmerged` — `true` when eye height is submerged
+- `world.fluid` — fluid block ID (`"water"`, `"lava"`, or `""`)
+
+## Persistence
+
+`WorldPersistenceService` serializes `EntityNode.CustomAffordances` and `SavedNpcAiMeta` (`Spec`, `Traits`, `HpRatio`, `UseBuiltInLocomotion`, and `NpcMindSnapshot`) inside `entities.json`, restoring NPC memories, emotions, and traits across save/load.

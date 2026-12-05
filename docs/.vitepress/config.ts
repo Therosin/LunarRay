@@ -43,6 +43,7 @@ const guideSidebar = [
     items: [
       { text: 'Grid Builder, Placeables & Hotbar', link: '/guide/building' },
       { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
+      { text: 'NPCs & AI', link: '/guide/npcs' },
       { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
       { text: 'Your player controller', link: '/guide/player' },
       { text: 'HUDs & in-game windows', link: '/guide/interface' },

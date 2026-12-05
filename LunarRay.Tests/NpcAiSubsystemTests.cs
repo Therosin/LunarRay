@@ -161,6 +161,12 @@ public sealed class NpcAiSubsystemTests
 
         var chest = entities.Spawn("treasure_chest", new Vector3(4f, 10f, 0f))!;
 
+        // Unperceived entities must NOT be scored (no perception bypass)
+        var beforePerceive = UtilityScorer.Evaluate(npc.Ai, npc, entities, registry, new Random(42));
+        Assert.AreNotEqual(chest.EntityId, beforePerceive.TargetEntityId);
+
+        // After perception, chest is in NpcMind.Entities and gets scored
+        PerceptionSystem.Perceive(npc.Ai, npc, entities, registry, entities.Ai.Stimuli, null, now: 1.0);
         var chosen = UtilityScorer.Evaluate(npc.Ai, npc, entities, registry, new Random(42));
         Assert.AreEqual(NpcTaskKind.ApproachEntity, chosen.Task);
         Assert.AreEqual(chest.EntityId, chosen.TargetEntityId);
@@ -256,5 +262,82 @@ public sealed class NpcAiSubsystemTests
             entities.Tick(0.05f);
 
         Assert.IsGreaterThan(0.5f, npc.Position.X, "NPC should steer toward its X=10 target.");
+    }
+
+    [TestMethod]
+    public void NpcLocomotion_ExecutesInteract_AndLuaHooksCanAddAndOverrideDecisions()
+    {
+        using var lua = new LuaState();
+        var registry = new WorldContentRegistry();
+
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "lua_npc",
+            Name = "Lua Scout",
+            Kind = "entity",
+            Ai = new PrefabAiSpec { Enabled = true, SightRadius = 20f, MoveSpeed = 4.0f, DecisionCooldown = 0.25f, SoftmaxTemperature = 1f },
+            Script = new ScriptSpec
+            {
+                Events = new Dictionary<string, string>
+                {
+                    ["on_spawn"] = "on_spawn",
+                    ["on_interact"] = "on_interact",
+                },
+                Source = """
+                    function on_ai_candidates(ctx)
+                        ctx:AddCandidate("InteractEntity", "Custom Lever Pull", 500, {
+                            targetId = ctx.state.leverId,
+                            duration = 2.0
+                        })
+                    end
+
+                    function on_ai_decision(ctx)
+                        ctx.state.lastTask = ctx.action.task
+                        ctx.state.lastScore = ctx.action.score
+                        if ctx.state.forceIdle then
+                            ctx:OverrideAction("Idle", "Forced Idle", { duration = 1.5 })
+                        end
+                    end
+                """,
+            },
+        }, lua);
+
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "test_lever",
+            Name = "Lever",
+            Kind = "entity",
+            Script = new ScriptSpec
+            {
+                Events = new Dictionary<string, string>
+                {
+                    ["on_spawn"] = "on_spawn",
+                    ["on_interact"] = "on_interact",
+                },
+                Source = """
+                    function on_spawn(ctx)
+                        ctx.state.pulls = 0
+                    end
+                    function on_interact(ctx)
+                        ctx.state.pulls = (ctx.state.pulls or 0) + 1
+                    end
+                """,
+            },
+        }, lua);
+
+        var access = new AccessManager();
+        var entities = new EntityManager(registry, access, new ObjectsNode(), lua);
+        entities.BindLua(lua);
+        access.BindLua(lua, entities);
+        var npc = entities.Spawn("lua_npc", new Vector3(0f, 10f, 0f))!;
+        var lever = entities.Spawn("test_lever", new Vector3(1.5f, 10f, 0f))!;
+        npc.StateTable!["leverId"] = lever.EntityId;
+
+        // Tick enough to trigger decision -> on_ai_candidates -> on_ai_decision -> locomotion interact
+        for (int i = 0; i < 6; i++)
+            entities.Tick(0.1f);
+
+        Assert.AreEqual("InteractEntity", npc.StateTable["lastTask"]?.ToString());
+        Assert.AreEqual(1.0, lever.StateTable!["pulls"]);
     }
 }

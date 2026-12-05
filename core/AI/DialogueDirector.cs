@@ -52,7 +52,8 @@ public sealed class DialogueDirector
         StimulusBus bus,
         OctreeChunkStreamer? streamer,
         double now,
-        Random? rng = null)
+        Random? rng = null,
+        EntityManager? entities = null)
     {
         if (agents.Count == 0 || registry.DialoguePools.Count == 0)
             return;
@@ -72,7 +73,7 @@ public sealed class DialogueDirector
             if (triggerKeys.Count == 0)
                 continue;
 
-            TrySpeakForTriggers(agents, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng);
+            TrySpeakForTriggers(agents, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities);
         }
 
         // Occasional idle chatter when an agent hasn't spoken recently
@@ -88,7 +89,7 @@ public sealed class DialogueDirector
             if (rng.NextDouble() > 0.08)
                 continue;
 
-            TrySpeakSingle(agent, self, entityLookup, registry, streamer, ["idle"], null, now, rng);
+            TrySpeakSingle(agent, self, entityLookup, registry, streamer, ["idle"], null, now, rng, entities);
         }
     }
 
@@ -100,7 +101,8 @@ public sealed class DialogueDirector
         IReadOnlyList<string> triggerKeys,
         Stimulus? stimulus,
         double now,
-        Random? rng = null)
+        Random? rng = null,
+        EntityManager? entities = null)
     {
         rng ??= Random.Shared;
 
@@ -113,7 +115,7 @@ public sealed class DialogueDirector
                     entityLookup.TryGetValue(agents[i].EntityId, out var self) &&
                     self.IsAlive)
                 {
-                    if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng))
+                    if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
                         return true;
                 }
             }
@@ -129,7 +131,7 @@ public sealed class DialogueDirector
                 System.Numerics.Vector3.DistanceSquared(self.WorldCenter, stimulus.WorldPos.Value) > (agent.Spec.SightRadius * agent.Spec.SightRadius))
                 continue;
 
-            if (TrySpeakSingle(agent, self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng))
+            if (TrySpeakSingle(agent, self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
                 return true;
         }
 
@@ -145,7 +147,8 @@ public sealed class DialogueDirector
         IReadOnlyList<string> triggerKeys,
         Stimulus? stimulus,
         double now,
-        Random rng)
+        Random rng,
+        EntityManager? entities = null)
     {
         if ((now - agent.Mind.LastSpokeAt) < 4.0)
             return false;
@@ -219,6 +222,17 @@ public sealed class DialogueDirector
             now);
 
         OnDialogueSpoken?.Invoke(evt);
+        if (entities is not null && self.PrefabScript is not null && self.PrefabScript.HasEvent("on_npc_speak"))
+        {
+            var speakCtx = new EntityScriptContext(
+                "on_npc_speak",
+                entities.GetHandle(self),
+                self.StateTable,
+                text: evt.Text,
+                tone: evt.Tone,
+                poolId: evt.PoolId);
+            self.PrefabScript.TryInvoke("on_npc_speak", speakCtx);
+        }
         return true;
     }
 

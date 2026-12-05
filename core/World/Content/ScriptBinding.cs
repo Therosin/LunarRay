@@ -171,11 +171,19 @@ public sealed class CompiledScriptBinding
                 }
             }
 
-            // Also auto-discover optional entity persistence hooks if declared in the script
+            // Also auto-discover optional entity persistence and AI hooks if declared in the script
             if (!resolved.ContainsKey("on_save") && ns.IsFunction("on_save"))
                 resolved["on_save"] = "on_save";
             if (!resolved.ContainsKey("on_load") && ns.IsFunction("on_load"))
                 resolved["on_load"] = "on_load";
+            if (!resolved.ContainsKey("on_ai_candidates") && ns.IsFunction("on_ai_candidates"))
+                resolved["on_ai_candidates"] = "on_ai_candidates";
+            if (!resolved.ContainsKey("on_ai_decision") && ns.IsFunction("on_ai_decision"))
+                resolved["on_ai_decision"] = "on_ai_decision";
+            if (!resolved.ContainsKey("on_situation_entered") && ns.IsFunction("on_situation_entered"))
+                resolved["on_situation_entered"] = "on_situation_entered";
+            if (!resolved.ContainsKey("on_npc_speak") && ns.IsFunction("on_npc_speak"))
+                resolved["on_npc_speak"] = "on_npc_speak";
 
             return new CompiledScriptBinding(lua, nsName, resolved);
         }

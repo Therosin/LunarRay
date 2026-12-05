@@ -118,5 +118,34 @@ public static class NpcLocomotion
         {
             agent.StuckTime = 0f;
         }
+
+        // Execute interaction when arriving within range of a targeted entity
+        if (entities is not null &&
+            agent.CurrentAction is { Task: NpcTaskKind.InteractEntity or NpcTaskKind.ApproachEntity, TargetEntityId: { Length: > 0 } targetId } &&
+            entities.TryGet(targetId, out var targetEntity) &&
+            targetEntity.IsAlive)
+        {
+            float distSq = Vector3.DistanceSquared(self.WorldCenter, targetEntity.WorldCenter);
+            if (distSq <= 2.5f * 2.5f)
+            {
+                if (entities.Interact(targetId, self.EntityId, out _))
+                {
+                    if (agent.Mind.Entities.TryGetValue(targetId, out var mem))
+                        mem.Uses++;
+
+                    entities.Ai.EmitStimulus(
+                        kind: "entity_interacted",
+                        tags: ["interaction"],
+                        worldPos: targetEntity.WorldCenter,
+                        radius: 14f,
+                        intensity: 0.45f,
+                        actorId: self.EntityId,
+                        entityId: targetId);
+                }
+
+                agent.CurrentAction = null;
+                agent.ActionTimer = 0f;
+            }
+        }
     }
 }

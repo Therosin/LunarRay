@@ -98,7 +98,27 @@ public sealed class AiSimulationManager
             if (ElapsedSec >= agent.NextPerceptionAt)
             {
                 agent.NextPerceptionAt = ElapsedSec + PerceptionSystem.PerceptionIntervalSec;
+                var prevSituations = self.PrefabScript?.HasEvent("on_situation_entered") == true
+                    ? agent.Mind.Situations.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    : null;
+
                 PerceptionSystem.Perceive(agent, self, entities, registry, Stimuli, streamer, ElapsedSec);
+
+                if (prevSituations is not null && self.PrefabScript is not null)
+                {
+                    foreach (var sitId in agent.Mind.Situations.Keys)
+                    {
+                        if (!prevSituations.Contains(sitId))
+                        {
+                            var sitCtx = new EntityScriptContext(
+                                "on_situation_entered",
+                                entities.GetHandle(self),
+                                self.StateTable,
+                                situationId: sitId);
+                            self.PrefabScript.TryInvoke("on_situation_entered", sitCtx);
+                        }
+                    }
+                }
             }
 
             agent.DecisionCooldown -= dt;
@@ -106,19 +126,50 @@ public sealed class AiSimulationManager
 
             if (agent.DecisionCooldown <= 0f && agent.ActionTimer <= 0f)
             {
-                var chosen = UtilityScorer.Evaluate(agent, self, entities, registry);
-                agent.CurrentAction = chosen;
-                agent.ActionTimer = chosen.DurationSec;
+                List<UtilityActionCandidate>? extraCandidates = null;
+                if (self.PrefabScript is not null && self.PrefabScript.HasEvent("on_ai_candidates"))
+                {
+                    extraCandidates = [];
+                    var candCtx = new EntityScriptContext(
+                        "on_ai_candidates",
+                        entities.GetHandle(self),
+                        self.StateTable,
+                        candidateCollector: extraCandidates);
+                    self.PrefabScript.TryInvoke("on_ai_candidates", candCtx);
+                }
+
+                var chosen = UtilityScorer.Evaluate(agent, self, entities, registry, extraCandidates: extraCandidates);
                 agent.DecisionCooldown = MathF.Max(0.25f, agent.Spec.DecisionCooldown);
 
+                if (self.PrefabScript is not null && self.PrefabScript.HasEvent("on_ai_decision"))
+                {
+                    var decCtx = new EntityScriptContext(
+                        "on_ai_decision",
+                        entities.GetHandle(self),
+                        self.StateTable,
+                        action: new AiActionView(chosen));
+                    self.PrefabScript.TryInvoke("on_ai_decision", decCtx);
+
+                    if (decCtx.Cancel)
+                    {
+                        agent.CurrentAction = null;
+                        agent.ActionTimer = 0f;
+                        continue;
+                    }
+
+                    if (decCtx.OverriddenAction is not null)
+                        chosen = decCtx.OverriddenAction;
+                }
+
+                agent.CurrentAction = chosen;
+                agent.ActionTimer = chosen.DurationSec;
                 OnDecisionMade?.Invoke(self.EntityId, chosen);
-                entities.DispatchEntityEvent(self, "on_ai_decision");
             }
 
             if (agent.UseBuiltInLocomotion)
                 NpcLocomotion.Step(agent, self, streamer, entities, dt);
         }
 
-        Dialogue.Tick(_agentsScratch, entityMap, registry, Stimuli, streamer, ElapsedSec);
+        Dialogue.Tick(_agentsScratch, entityMap, registry, Stimuli, streamer, ElapsedSec, entities: entities);
     }
 }

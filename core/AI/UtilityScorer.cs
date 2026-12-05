@@ -52,15 +52,13 @@ public sealed class UtilityActionCandidate
 /// </summary>
 public static class UtilityScorer
 {
-    [ThreadStatic]
-    private static List<EntityNode>? _nearbyScratch;
-
     public static UtilityActionCandidate Evaluate(
         NpcAgentComponent agent,
         EntityNode self,
         EntityManager entities,
         WorldContentRegistry registry,
-        Random? rng = null)
+        Random? rng = null,
+        IReadOnlyList<UtilityActionCandidate>? extraCandidates = null)
     {
         rng ??= Random.Shared;
         var traits = agent.Traits;
@@ -143,22 +141,22 @@ public static class UtilityScorer
             }
         }
 
-        // 3. Score nearby entities by their advertised EntityAffordances
-        var nearby = _nearbyScratch ??= new List<EntityNode>(24);
-        nearby.Clear();
-        entities.QuerySphere(pos, agent.Spec.SightRadius, nearby);
-
-        for (int i = 0; i < nearby.Count; i++)
+        // 3. Score only perceived entities from NpcMind.Entities (no perception bypass)
+        float maxRangeSq = agent.Spec.SightRadius * agent.Spec.SightRadius * 1.44f;
+        foreach (var mem in agent.Mind.Entities.Values)
         {
-            var other = nearby[i];
-            if (!other.IsAlive || ReferenceEquals(other, self))
+            if (!mem.IsAlive || !entities.TryGet(mem.EntityId, out var other) || !other.IsAlive || ReferenceEquals(other, self))
+                continue;
+
+            float distSq = Vector3.DistanceSquared(pos, other.WorldCenter);
+            if (distSq > maxRangeSq)
                 continue;
 
             var aff = other.CustomAffordances ?? (registry.TryGetPrefab(other.PrefabId, out var prefab) ? prefab.Affordances : null);
             if (aff is null)
                 continue;
 
-            float dist = Vector3.Distance(pos, other.WorldCenter);
+            float dist = MathF.Sqrt(distSq);
             float distPenalty = dist * 0.65f;
 
             float score = 14f
@@ -189,6 +187,13 @@ public static class UtilityScorer
                 TargetCoord = other.WorldCenter,
                 DurationSec = inInteractRange ? 2.0f : 4.0f,
             });
+        }
+
+        // 4. Include any script-supplied candidates (e.g. from Lua on_ai_candidates)
+        if (extraCandidates is { Count: > 0 })
+        {
+            for (int i = 0; i < extraCandidates.Count; i++)
+                candidates.Add(extraCandidates[i]);
         }
 
         return SampleSoftmax(candidates, agent.Spec.SoftmaxTemperature, rng);

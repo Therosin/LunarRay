@@ -999,6 +999,7 @@ public sealed class EntityManager
 
         lua.RegisterType<EntityLuaHandle>();
         lua.RegisterType<EntityScriptContext>();
+        lua.RegisterType<AiActionView>();
 
         lua.RegisterFunction("Entities.Spawn", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((prefabId, x, y, z, opts) =>
         {
