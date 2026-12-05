@@ -736,7 +736,7 @@ function TextArea:Init(o)
     self.lines=splitLines(tostring(o.text or ''):gsub('\r\n','\n'):gsub('\r','\n'))
     if #self.lines==0 then self.lines={''} end
     self.row=#self.lines; self.col=#self.lines[self.row]
-    self.scroll=0; self.showLineNumbers=o.showLineNumbers~=false; self.tabSpaces=o.tabSpaces or 2
+    self.scroll=0; self._revealCaret=false; self.showLineNumbers=o.showLineNumbers~=false; self.tabSpaces=o.tabSpaces or 2
 end
 function TextArea:MeasureContent(ctx) return 200,(self.style.fontSize+4)*4 end
 function TextArea:GetText() return table.concat(self.lines,'\n') end
@@ -747,7 +747,7 @@ function TextArea:SetText(v,silent)
     if #self.lines==0 then self.lines={''} end
     self.row=clamp(self.row or 1,1,#self.lines)
     self.col=clamp(self.col or 0,0,#self.lines[self.row])
-    self.scroll=0
+    self.scroll=0; self._revealCaret=false
     local nextText=self:GetText()
     if nextText~=old and not silent then self:Emit('Change',{value=nextText,previous=old}) end
     return self
@@ -780,6 +780,7 @@ function TextArea:_InsertText(str)
         self.row=self.row+#parts-1
         self.col=#last
     end
+    self._revealCaret=true
     local nextText=self:GetText()
     if nextText~=old then self:Emit('Change',{value=nextText,previous=old}) end
 end
@@ -790,6 +791,7 @@ function TextArea:DefaultWheel(e)
     local lh=self.style.fontSize+4
     local maxScroll=max(0,#self.lines*lh-self.contentBounds.height)
     self.scroll=clamp(self.scroll-e.delta*lh*3,0,maxScroll)
+    self._revealCaret=false
 end
 function TextArea:DefaultPointerDown(e)
     local r=self.contentBounds; local lh=self.style.fontSize+4
@@ -804,6 +806,7 @@ function TextArea:DefaultPointerDown(e)
         p=n
     end
     self.col=p
+    self._revealCaret=true
 end
 function TextArea:DefaultKeyDown(e)
     self:_ClampCursor()
@@ -811,36 +814,44 @@ function TextArea:DefaultKeyDown(e)
     if k=='Left' then
         if self.col>0 then self.col=previousChar(line,self.col)
         elseif self.row>1 then self.row=self.row-1; self.col=#self.lines[self.row] end
+        self._revealCaret=true
     elseif k=='Right' then
         if self.col<#line then self.col=nextChar(line,self.col)
         elseif self.row<#self.lines then self.row=self.row+1; self.col=0 end
+        self._revealCaret=true
     elseif k=='Up' then
         if self.row>1 then self.row=self.row-1; self.col=min(self.col,#self.lines[self.row]) end
+        self._revealCaret=true
     elseif k=='Down' then
         if self.row<#self.lines then self.row=self.row+1; self.col=min(self.col,#self.lines[self.row]) end
-    elseif k=='Home' then self.col=0
-    elseif k=='End' then self.col=#line
+        self._revealCaret=true
+    elseif k=='Home' then self.col=0; self._revealCaret=true
+    elseif k=='End' then self.col=#line; self._revealCaret=true
     elseif k=='Enter' then self:_InsertText('\n')
     elseif k=='Tab' then self:_InsertText(string.rep(' ',max(1,self.tabSpaces)))
     elseif k=='Backspace' then
         if self.col>0 then
             local old=self:GetText(); local q=previousChar(line,self.col)
             self.lines[self.row]=line:sub(1,q)..line:sub(self.col+1); self.col=q
+            self._revealCaret=true
             self:Emit('Change',{value=self:GetText(),previous=old})
         elseif self.row>1 then
             local old=self:GetText(); local prev=self.lines[self.row-1]
             self.lines[self.row-1]=prev..line; table.remove(self.lines,self.row)
             self.row=self.row-1; self.col=#prev
+            self._revealCaret=true
             self:Emit('Change',{value=self:GetText(),previous=old})
         end
     elseif k=='Delete' then
         if self.col<#line then
             local old=self:GetText()
             self.lines[self.row]=line:sub(1,self.col)..line:sub(nextChar(line,self.col)+1)
+            self._revealCaret=true
             self:Emit('Change',{value=self:GetText(),previous=old})
         elseif self.row<#self.lines then
             local old=self:GetText()
             self.lines[self.row]=line..self.lines[self.row+1]; table.remove(self.lines,self.row+1)
+            self._revealCaret=true
             self:Emit('Change',{value=self:GetText(),previous=old})
         end
     elseif k=='Ctrl+V' then
@@ -855,10 +866,11 @@ function TextArea:Draw(ctx)
     local r=self.contentBounds; local size=self.style.fontSize; local lh=size+4
     local gutter=self.showLineNumbers and 34 or 0
     local maxScroll=max(0,#self.lines*lh-r.height)
-    if self.focused then
+    if self.focused and self._revealCaret then
         local cy=(self.row-1)*lh
         if cy<self.scroll then self.scroll=cy
         elseif cy+lh>self.scroll+r.height then self.scroll=cy+lh-r.height end
+        self._revealCaret=false
     end
     self.scroll=clamp(self.scroll,0,maxScroll)
     ctx:WithClip(r,function()

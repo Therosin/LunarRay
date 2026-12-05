@@ -36,9 +36,14 @@ namespace LunarRay.Core.Sandbox;
 /// </summary>
 public sealed class RestrictedLuaInstance : IDisposable
 {
+    private const int MaxPendingCalls = 64;
+
+    private readonly record struct PendingCall(string FunctionName, IOValue[] Args);
+
     private readonly SandboxBudget _budget;
     private readonly WatchdogDebugger _watchdog;
     private readonly Queue<string> _logBuffer = new();
+    private readonly Queue<PendingCall> _pendingCalls = new();
     private readonly Dictionary<string, IOValue> _memory = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Action<Script>> _capabilityInstallers = new(StringComparer.Ordinal);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -57,6 +62,7 @@ public sealed class RestrictedLuaInstance : IDisposable
     public string? LastError { get; private set; }
     public string SourceCode { get; private set; } = string.Empty;
     public bool AutoDispatchIOEvents { get; set; } = true;
+    public int PendingCallCount => _pendingCalls.Count;
     public bool IsDisposed => _disposed;
 
     public event Action<string>? OnLogAdded;
@@ -80,6 +86,7 @@ public sealed class RestrictedLuaInstance : IDisposable
         SourceCode = source ?? string.Empty;
         _activeCoroutine = null;
         _activeCallSlices = 0;
+        _pendingCalls.Clear();
         LastError = null;
 
         // Rebuild VM cleanly so stale globals/locals from previous scripts don't linger while keeping memory & capabilities
@@ -102,7 +109,8 @@ public sealed class RestrictedLuaInstance : IDisposable
             return RecordError($"Compile error: {ex.Message}");
         }
 
-        return ExecuteChunkInCoroutine(chunk, []);
+        var result = ExecuteChunkInCoroutine(chunk, []);
+        return MaybeDrainPendingCalls(result);
     }
 
     public SandboxRunResult Call(string functionName, params IOValue[] args)
@@ -114,7 +122,22 @@ public sealed class RestrictedLuaInstance : IDisposable
         if (Status == SandboxStatus.Error)
             return new SandboxRunResult(false, false, Status, 0, LastError ?? "Sandbox is in error state.");
 
-        var fn = _vm.Globals.Get(functionName.Trim());
+        string trimmedName = functionName.Trim();
+
+        // Preserve any active/yielded cooperative coroutine by queueing incoming calls (e.g. IO callbacks)
+        // instead of clobbering _activeCoroutine and abandoning suspended work.
+        if (_activeCoroutine is not null && (Status == SandboxStatus.Yielded || Status == SandboxStatus.Running))
+        {
+            if (_pendingCalls.Count >= MaxPendingCalls)
+                return new SandboxRunResult(false, Status == SandboxStatus.Yielded, Status, _activeCallSlices,
+                    $"Pending callback queue is full (max {MaxPendingCalls}).");
+
+            var copy = args.Length == 0 ? [] : (IOValue[])args.Clone();
+            _pendingCalls.Enqueue(new PendingCall(trimmedName, copy));
+            return new SandboxRunResult(true, Status == SandboxStatus.Yielded, Status, _activeCallSlices);
+        }
+
+        var fn = _vm.Globals.Get(trimmedName);
         if (fn.IsNil() || fn.Type != DataType.Function)
             return new SandboxRunResult(true, false, Status, 0);
 
@@ -122,7 +145,8 @@ public sealed class RestrictedLuaInstance : IDisposable
         for (int i = 0; i < args.Length; i++)
             luaArgs[i] = args[i].ToDynValue(_vm);
 
-        return ExecuteChunkInCoroutine(fn, luaArgs);
+        var result = ExecuteChunkInCoroutine(fn, luaArgs);
+        return MaybeDrainPendingCalls(result);
     }
 
     public bool HasFunction(string functionName)
@@ -136,10 +160,19 @@ public sealed class RestrictedLuaInstance : IDisposable
     public SandboxRunResult Step()
     {
         EnsureNotDisposed();
-        if (!_budget.CooperativePreemption || _activeCoroutine is null || Status != SandboxStatus.Yielded)
+        if (!_budget.CooperativePreemption)
             return new SandboxRunResult(true, false, Status, 0);
 
-        return ResumeActiveCoroutine([]);
+        if (_activeCoroutine is not null && Status == SandboxStatus.Yielded)
+        {
+            var result = ResumeActiveCoroutine([]);
+            return MaybeDrainPendingCalls(result);
+        }
+
+        if (_activeCoroutine is null && Status == SandboxStatus.Idle && _pendingCalls.Count > 0)
+            return DrainPendingCalls();
+
+        return new SandboxRunResult(true, false, Status, 0);
     }
 
     public void Stop()
@@ -147,6 +180,7 @@ public sealed class RestrictedLuaInstance : IDisposable
         if (_disposed) return;
         _activeCoroutine = null;
         _activeCallSlices = 0;
+        _pendingCalls.Clear();
         if (Status == SandboxStatus.Running || Status == SandboxStatus.Yielded)
             Status = SandboxStatus.Halted;
     }
@@ -156,6 +190,7 @@ public sealed class RestrictedLuaInstance : IDisposable
         EnsureNotDisposed();
         _activeCoroutine = null;
         _activeCallSlices = 0;
+        _pendingCalls.Clear();
         LastError = null;
         Status = SandboxStatus.Idle;
         _memory.Clear();
@@ -324,7 +359,7 @@ public sealed class RestrictedLuaInstance : IDisposable
             return;
         if (Status == SandboxStatus.Error)
             return;
-        if (HasFunction("on_input"))
+        if (HasFunction("on_input") || (_activeCoroutine is not null && Status == SandboxStatus.Yielded))
             Call("on_input", IOValue.FromString(portName), newValue, oldValue);
     }
 
@@ -334,8 +369,37 @@ public sealed class RestrictedLuaInstance : IDisposable
             return;
         if (Status == SandboxStatus.Error)
             return;
-        if (HasFunction("on_message"))
+        if (HasFunction("on_message") || (_activeCoroutine is not null && Status == SandboxStatus.Yielded))
             Call("on_message", IOValue.FromString(message.Channel), message.Payload, IOValue.FromString(message.SenderEntityId));
+    }
+
+    private SandboxRunResult MaybeDrainPendingCalls(SandboxRunResult result)
+    {
+        if (!result.Ok || result.Yielded || _activeCoroutine is not null || Status != SandboxStatus.Idle || _pendingCalls.Count == 0)
+            return result;
+
+        return DrainPendingCalls();
+    }
+
+    private SandboxRunResult DrainPendingCalls()
+    {
+        SandboxRunResult last = new(true, false, Status, 0);
+        while (_activeCoroutine is null && Status == SandboxStatus.Idle && _pendingCalls.Count > 0)
+        {
+            var next = _pendingCalls.Dequeue();
+            var fn = _vm.Globals.Get(next.FunctionName);
+            if (fn.IsNil() || fn.Type != DataType.Function)
+                continue;
+
+            var luaArgs = new object[next.Args.Length];
+            for (int i = 0; i < next.Args.Length; i++)
+                luaArgs[i] = next.Args[i].ToDynValue(_vm);
+
+            last = ExecuteChunkInCoroutine(fn, luaArgs);
+            if (!last.Ok || last.Yielded)
+                return last;
+        }
+        return last;
     }
 
     private SandboxRunResult ExecuteChunkInCoroutine(DynValue func, object[] args)
@@ -433,6 +497,7 @@ public sealed class RestrictedLuaInstance : IDisposable
 
     private SandboxRunResult RecordError(string message)
     {
+        _pendingCalls.Clear();
         Status = SandboxStatus.Error;
         LastError = message;
         AppendLog($"[ERROR] {message}");
@@ -608,6 +673,7 @@ public sealed class RestrictedLuaInstance : IDisposable
         _disposed = true;
         DetachEntityIO();
         _activeCoroutine = null;
+        _pendingCalls.Clear();
         _memory.Clear();
         _logBuffer.Clear();
         _capabilityInstallers.Clear();

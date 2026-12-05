@@ -244,7 +244,7 @@ public sealed class SandboxManager : IDisposable
         for (int i = 0; i < snapshot.Length; i++)
         {
             var inst = snapshot[i];
-            if (!inst.IsDisposed && inst.Budget.CooperativePreemption && inst.Status == SandboxStatus.Yielded)
+            if (!inst.IsDisposed && inst.Budget.CooperativePreemption && (inst.Status == SandboxStatus.Yielded || inst.PendingCallCount > 0))
             {
                 inst.Step();
                 stepped++;

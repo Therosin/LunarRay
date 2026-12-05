@@ -299,4 +299,133 @@ public sealed class RestrictedSandboxTests
             LuaFSBinder.ClearMountedVFS();
         }
     }
+
+    [TestMethod]
+    public void CooperativePreemption_QueuesIncomingIOCallbacksWithoutClobberingYieldedExecution()
+    {
+        using var lua = new LuaState();
+        var content = new WorldContentRegistry();
+        content.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "pb_coop",
+            Name = "Coop Programmable Block",
+            Kind = "entity",
+            Io = new PrefabIOSpec
+            {
+                Inputs = new Dictionary<string, PrefabIOPortSpec> { ["in1"] = new() { Type = "number", Default = 0 } },
+                Outputs = new Dictionary<string, PrefabIOPortSpec> { ["out1"] = new() { Type = "number", Default = 0 } },
+            },
+        }, lua);
+
+        var access = new AccessManager();
+        var entities = new EntityManager(content, access, null, lua);
+        using var io = new IONetworkManager(entities, access, lua);
+        using var sandboxes = new SandboxManager(entities, io);
+
+        var src = entities.Spawn("pb_coop", new Vector3(0, 0, 0));
+        var dst = entities.Spawn("pb_coop", new Vector3(2, 0, 0));
+        Assert.IsTrue(io.TryConnect(src.EntityId, "out1", dst.EntityId, "in1", out _, out _));
+
+        var coopBudget = new SandboxBudget(
+            InstructionsPerSlice: 250,
+            MaxInstructionsPerCall: 50_000,
+            MaxSliceMilliseconds: 50,
+            CooperativePreemption: true);
+
+        var vm = sandboxes.Create("coop_io_vm", coopBudget, dst.EntityId);
+        vm.AttachEntityIO(io, dst);
+
+        // Start a long-running top-level loop that yields across slices, while defining on_input first
+        var loaded = vm.Load("""
+            function on_input(port, val)
+                memory.set("received_input", val)
+            end
+
+            local sum = 0
+            for i = 1, 800 do
+                sum = sum + i
+            end
+            memory.set("loop_sum", sum)
+        """);
+
+        Assert.IsTrue(loaded.Ok, loaded.ErrorMessage);
+        Assert.IsTrue(loaded.Yielded, "Expected cooperative script to yield mid-loop.");
+        Assert.AreEqual(SandboxStatus.Yielded, vm.Status);
+
+        // Deliver an IO signal while the sandbox is Yielded — must queue instead of aborting the yielded loop
+        Assert.IsTrue(io.SetOutput(src.EntityId, "out1", IOValue.FromNumber(77)));
+        io.StepTick();
+        Assert.AreEqual(SandboxStatus.Yielded, vm.Status);
+        Assert.AreEqual(1, vm.PendingCallCount, "Incoming IO callback should be queued while cooperative execution is yielded.");
+
+        int ticks = 0;
+        while ((vm.Status == SandboxStatus.Yielded || vm.PendingCallCount > 0) && ticks < 200)
+        {
+            sandboxes.TickAll();
+            ticks++;
+        }
+
+        Assert.AreEqual(SandboxStatus.Idle, vm.Status, $"Sandbox should finish both yielded work and queued callback (err={vm.LastError}).");
+        Assert.AreEqual(0, vm.PendingCallCount);
+        Assert.AreEqual(320400.0, vm.GetMemoryValue("loop_sum").NumberValue, 1e-6, "Yielded loop must complete without being clobbered.");
+        Assert.AreEqual(77.0, vm.GetMemoryValue("received_input").NumberValue, 1e-6, "Queued IO callback must drain once yielded loop finishes.");
+    }
+
+    [TestMethod]
+    public void LunarUITextArea_ManualWheelScrollPersistsAcrossFocusedFramesUntilCursorAction()
+    {
+        var scriptsPath = TestPaths.FindScriptsPath();
+        LuaFSBinder.ClearMountedVFS();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+        try
+        {
+            using var lua = new LuaState();
+            var res = lua.Global.DoString("""
+                local UI = require("lib.LunarUI")
+                local draw = {
+                    fill = function() end,
+                    border = function() end,
+                    text = function() end,
+                    measure = function(s, sz) return #tostring(s or "") * ((sz or 14) * 0.6) end,
+                    clip = function() end,
+                    unclip = function() end,
+                }
+                local ctx = UI.Context({ renderer = draw })
+                local root = UI.Panel({ style = { width = 300, height = 120 } })
+                local lines = {}
+                for i = 1, 40 do lines[i] = "line " .. i end
+                local ed = root:TextArea({ text = table.concat(lines, "\n"), style = { width = 280, height = 100 } })
+
+                local vp = { x = 0, y = 0, width = 300, height = 120 }
+                ctx:SetFocus(ed)
+                ed.row = 1; ed.col = 0
+                -- Initial frame lays out bounds
+                ctx:Frame({ root }, vp, {})
+                local scrollStart = ed.scroll
+
+                -- Manual wheel scroll down while focused (cursor still on line 1)
+                ctx:Frame({ root }, vp, { x = 50, y = 50, wheel = -2 })
+                local scrollAfterWheel = ed.scroll
+
+                -- Subsequent focused redraw must keep manual scroll instead of snapping back to row 1
+                ctx:Frame({ root }, vp, {})
+                local scrollAfterIdleFrame = ed.scroll
+
+                -- Moving the cursor should reveal the caret again (snap back near row 1)
+                ctx:Frame({ root }, vp, { keys = { "Right" } })
+                local scrollAfterKey = ed.scroll
+
+                return scrollStart, scrollAfterWheel, scrollAfterIdleFrame, scrollAfterKey
+            """);
+
+            Assert.AreEqual(0.0, res.Tuple[0].Number, 1e-6);
+            Assert.IsGreaterThan(0.0, res.Tuple[1].Number, "Mouse wheel down must advance TextArea scroll.");
+            Assert.AreEqual(res.Tuple[1].Number, res.Tuple[2].Number, 1e-6, "Focused redraw must not snap manual wheel scroll back to caret.");
+            Assert.AreEqual(0.0, res.Tuple[3].Number, 1e-6, "Cursor navigation should reveal the caret again.");
+        }
+        finally
+        {
+            LuaFSBinder.ClearMountedVFS();
+        }
+    }
 }
