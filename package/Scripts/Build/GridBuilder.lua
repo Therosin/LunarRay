@@ -244,6 +244,9 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             local ok = hit.entity:PlaceVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ, entry.brush or "stone")
             if ok then
                 consumeCost(actor, entry)
+                if Audio and Audio.Play3D then
+                    Audio.Play3D("Audio/block_place.wav", hit.hitX, hit.hitY, hit.hitZ, { volume = 0.65, pitchJitter = 0.08 })
+                end
                 return true, hit.entity:GetId()
             end
             return false, "Failed to place voxel on grid."
@@ -259,6 +262,9 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             name = entry.name .. " Grid",
         })
         consumeCost(actor, entry)
+        if Audio and Audio.Play3D then
+            Audio.Play3D("Audio/block_place.wav", gx, gy, gz, { volume = 0.65, pitchJitter = 0.08 })
+        end
         return true, grid:GetId()
     end
 
@@ -316,6 +322,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
         end
 
         consumeCost(actor, entry)
+        if Audio and Audio.Play3D then
+            local px, py, pz = spawned:GetPosition()
+            Audio.Play3D("Audio/block_place.wav", px, py, pz, { volume = 0.65, pitch = 1.08, pitchJitter = 0.06 })
+        end
         return true, spawned:GetId()
     end
 
@@ -339,12 +349,19 @@ function GridBuilder.SecondaryAction(actorId, hitOverride)
         return false, "Permission denied (configure)."
     end
 
+    local tx, ty, tz = target:GetPosition()
     if target:HasVoxelGrid() and hit.hitCellX ~= nil then
         local removed = target:RemoveVoxel(hit.hitCellX, hit.hitCellY, hit.hitCellZ)
+        if removed and Audio and Audio.Play3D then
+            Audio.Play3D("Audio/block_break.wav", hit.hitX or tx, hit.hitY or ty, hit.hitZ or tz, { volume = 0.65, pitchJitter = 0.08 })
+        end
         return removed, removed and "removed_voxel" or "Could not remove voxel."
     end
 
     local ok = Entities.Destroy(target)
+    if ok and Audio and Audio.Play3D then
+        Audio.Play3D("Audio/block_break.wav", tx, ty, tz, { volume = 0.65, pitchJitter = 0.08 })
+    end
     return ok, ok and "destroyed_entity" or "Could not destroy entity."
 end
 

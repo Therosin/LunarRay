@@ -298,8 +298,8 @@ function UI.Raylib(screen,types)
             border=function(r,w,c) d.RectLines(r.x,r.y,r.width,r.height,w,c) end,
             text=function(str,x,y,size,c) d.Text(str,floor(x),floor(y),floor(size),c) end,
             measure=function(str,size) return d.MeasureText(str,floor(size)) end,
-            clip=function(r) local x,y=floor(r.x),floor(r.y); d.BeginScissor(x,y,max(0,math.ceil(r.x+r.width)-x),max(0,math.ceil(r.y+r.height)-y)) end,
-            unclip=function() d.EndScissor() end,
+            clip=function(r) local x,y=floor(r.x),floor(r.y); local w,h=max(0,math.ceil(r.x+r.width)-x),max(0,math.ceil(r.y+r.height)-y); if d.PushScissor then return d.PushScissor(x,y,w,h) end; d.BeginScissor(x,y,w,h); return w>0 and h>0 end,
+            unclip=function() if d.PopScissor then d.PopScissor() else d.EndScissor() end end,
         }
     end
     local function R(r) return types.Rectangle(r.x,r.y,r.width,r.height) end
@@ -331,10 +331,20 @@ end
 function Context:WithClip(r,fn)
     local old=self._clip; local nextClip=intersect(old,r)
     if nextClip.width<=0 or nextClip.height<=0 then return end
-    if old then self.draw.unclip() end
-    self.draw.clip(nextClip); self._clip=nextClip
-    local ok,err=pcall(fn)
-    self.draw.unclip(); self._clip=old; if old then self.draw.clip(old) end
+    -- Skip redundant GPU scissor transitions when the effective clip matches the active clip
+    if old and old.x==nextClip.x and old.y==nextClip.y and old.width==nextClip.width and old.height==nextClip.height then
+        fn()
+        return
+    end
+    local pushed=self.draw.clip(nextClip)
+    self._clip=nextClip
+    local ok,err
+    if pushed~=false then
+        ok,err=pcall(fn)
+    else
+        ok=true
+    end
+    self.draw.unclip(); self._clip=old
     if not ok then error(err,0) end
 end
 function Context:Layout(roots,viewport)
@@ -450,13 +460,27 @@ function Context:Update(roots,viewport,input)
 end
 local function render(el,ctx)
     if el.destroyed or not el.visible then return end
-    el:Draw(ctx)
+    local clip=ctx._clip
+    local culled=false
+    if clip and el.bounds then
+        local vis=intersect(clip,el.bounds)
+        culled=(vis.width<=0 or vis.height<=0)
+        -- Entire subtree is guaranteed invisible if this element is a leaf or clips its children
+        if culled and (#el.children==0 or el.style.overflow=='hidden') then
+            return
+        end
+    end
+    if not culled then el:Draw(ctx) end
     local function children() for _,child in ipairs(sorted(el.children)) do if child.parent==el then render(child,ctx) end end end
     if el.style.overflow=='hidden' then ctx:WithClip(el.contentBounds,children) else children() end
-    el:DrawOverlay(ctx)
+    if not culled then el:DrawOverlay(ctx) end
 end
 function Context:Render(roots,viewport)
-    self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
+    local prev=self._clip
+    self._clip=viewport
+    local ok,err=pcall(function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
+    self._clip=prev
+    if not ok then error(err,0) end
 end
 function Context:Frame(roots,viewport,input)
     self:Layout(roots,viewport); local consumed=self:Update(roots,viewport,input)
