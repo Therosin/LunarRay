@@ -19,19 +19,6 @@ internal static class Program
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
 
-    private readonly record struct EditPaletteEntry(string Label, string BlockId, string? ResourceId = null, string? CoverId = null);
-
-    private static readonly EditPaletteEntry[] Palette =
-    [
-        new("dirt+grass", "dirt", null, "grass"),
-        new("dirt", "dirt"),
-        new("stone", "stone"),
-        new("stone+copper", "stone", "copper"),
-        new("sand", "sand"),
-        new("wood", "wood"),
-        new("water", "water"),
-        new("lava", "lava"),
-    ];
     private static readonly Color SkyHorizonColor = new(162, 198, 232, 255);
     private static readonly Vector3 SunDirection = Vector3.Normalize(new Vector3(0.48f, 0.78f, 0.40f));
 
@@ -159,11 +146,14 @@ internal static class Program
         sceneTree.PlayerManager.SetRenderCameraProvider(() => camera);
 
         var contentRegistry = streamerNode?.ContentRegistry ?? new WorldContentRegistry();
+        var brushRegistry = BrushRegistry.FromSettings(engineSettings, contentRegistry);
+        brushRegistry.BindLua(lua);
         var accessManager = new AccessManager();
-        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua);
+        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
         player.BindEntityManager(entityManager);
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
+        Container.Register(brushRegistry);
         Container.Register(accessManager);
         Container.Register(entityManager);
 
@@ -317,7 +307,7 @@ internal static class Program
                         else if (cameraCaptured && currentTargetHit.HasValue)
                         {
                             var activeHit = currentTargetHit.Value;
-                            var activeItem = Palette[selectedMaterialIndex];
+                            var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
 
                             if (fDown)
                             {
@@ -351,7 +341,7 @@ internal static class Program
                     // Clicks & dynamic layer toggles in Edit Mode
                     if (cameraCaptured && currentTargetHit.HasValue)
                     {
-                        var activeItem = Palette[selectedMaterialIndex];
+                        var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
                         if (Raylib.IsMouseButtonPressed(MouseButton.Left))
                             streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: true);
                         else if (Raylib.IsMouseButtonPressed(MouseButton.Right))
@@ -421,7 +411,7 @@ internal static class Program
                     editGridDepth,
                     currentTargetHit,
                     currentGridSel,
-                    Palette[selectedMaterialIndex].Label,
+                    brushRegistry.GetByIndex(selectedMaterialIndex).Label,
                     fDown,
                     rDown,
                     wireframeMode,

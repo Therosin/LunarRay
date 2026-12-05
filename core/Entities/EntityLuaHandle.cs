@@ -166,6 +166,36 @@ public sealed class EntityLuaHandle
         _entity.Access.AccessGroup = string.IsNullOrWhiteSpace(groupName) ? null : groupName.Trim();
     }
 
+    public bool HasVoxelGrid() => _entity.VoxelGrid is not null;
+
+    public int GetVoxelCount() => _entity.VoxelGrid?.OccupiedCellCount ?? 0;
+
+    public bool HasVoxel(int x, int y, int z)
+        => _entity.VoxelGrid is not null && _entity.VoxelGrid.HasCell(new VoxelGridCell(x, y, z));
+
+    public bool PlaceVoxel(int x, int y, int z, string brushSpec)
+    {
+        EnsureValid();
+        return _manager.PlaceGridVoxel(_entity, new VoxelGridCell(x, y, z), brushSpec);
+    }
+
+    public bool RemoveVoxel(int x, int y, int z)
+    {
+        EnsureValid();
+        return _manager.RemoveGridVoxel(_entity, new VoxelGridCell(x, y, z));
+    }
+
+    public DynValue GetAnchorCell()
+    {
+        if (_entity.VoxelGrid is null)
+            return DynValue.Nil;
+        var a = _entity.VoxelGrid.AnchorCell;
+        return DynValue.NewTuple(DynValue.NewNumber(a.X), DynValue.NewNumber(a.Y), DynValue.NewNumber(a.Z));
+    }
+
+    public string? GetParentGridId()
+        => _entity.ParentGrid is not null && _entity.ParentGrid.IsAlive ? _entity.ParentGrid.EntityId : null;
+
     public bool Destroy() => _manager.Destroy(_entity.EntityId);
 
     private void EnsureValid()

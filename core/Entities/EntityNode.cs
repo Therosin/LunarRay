@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.Access;
+using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using MoonSharp.Interpreter;
 using Raylib_cs;
@@ -62,6 +63,16 @@ public sealed class EntityNode : Node3D
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
     public IReadOnlyCollection<string> Tags => _tags;
+
+    public VoxelGridComponent? VoxelGrid { get; internal set; }
+    internal OctreeChunkStreamer? RenderStreamer { get; set; }
+    internal WorldContentRegistry? RenderContentRegistry { get; set; }
+
+    public EntityNode? ParentGrid { get; internal set; }
+    public VoxelGridCell? AttachedSupportCell { get; internal set; }
+    public Vector3 AttachedLocalOffset { get; internal set; }
+    public float AttachedLocalYawDeg { get; internal set; }
+    internal List<EntityNode> AttachedChildren { get; } = [];
 
     internal Action<EntityNode>? OnBoundsChanged { get; set; }
 
@@ -159,10 +170,36 @@ public sealed class EntityNode : Node3D
         _worldBoundsMax = new Vector3(center.X + worldHx, center.Y + hy, center.Z + worldHz);
     }
 
+    public void SyncBoundsFromVoxelGrid()
+    {
+        if (VoxelGrid is null)
+            return;
+        var (size, offset) = VoxelGrid.ComputeEntityLocalBounds();
+        SetLocalBounds(size, offset);
+    }
+
+    internal void SyncFromParentGrid()
+    {
+        if (ParentGrid is null || !ParentGrid.IsAlive)
+            return;
+        var worldPos = ParentGrid.TransformLocalPoint(AttachedLocalOffset);
+        float worldYaw = NormalizeYaw(ParentGrid.GetYaw() + AttachedLocalYawDeg);
+        SetTransform(worldPos, worldYaw);
+    }
+
     private void NotifyBoundsChanged()
     {
         RecalculateWorldBounds();
         OnBoundsChanged?.Invoke(this);
+
+        if (AttachedChildren.Count > 0)
+        {
+            for (int i = 0; i < AttachedChildren.Count; i++)
+            {
+                if (AttachedChildren[i].IsAlive)
+                    AttachedChildren[i].SyncFromParentGrid();
+            }
+        }
     }
 
     public override void Draw3D()
@@ -173,6 +210,12 @@ public sealed class EntityNode : Node3D
         // Guard for headless/unit-test execution when no Raylib OpenGL context is active
         if (!Raylib.IsWindowReady())
             return;
+
+        if (VoxelGrid is not null && RenderStreamer is not null)
+        {
+            VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
+            return;
+        }
 
         if (HasGeometry)
         {
@@ -218,6 +261,12 @@ public sealed class EntityNode : Node3D
         }
 
         Rlgl.PopMatrix();
+    }
+
+    public override void Unload()
+    {
+        VoxelGrid?.Dispose();
+        base.Unload();
     }
 
     private static Color BoostEmissive(Color c)
