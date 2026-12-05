@@ -266,4 +266,78 @@ public sealed class BrushesAndVoxelPrefabsTests
         Assert.IsTrue(model.IsAlive);
         Assert.AreEqual(2, model.VoxelGrid.OccupiedCellCount, "Non-connectivity authored models must keep intentionally floating voxels.");
     }
+
+    [TestMethod]
+    public void ReviewFixes_CollapsedLeafSurfaceHit_PaletteAliases_AttachmentCycles_AndNonConnectivitySupportCleanup()
+    {
+        // 1. Collapsed uniform 2x2x2 cube reports exact surface hit cell (not collapsed leaf center)
+        const string uniform2x2x2 = """
+            gridsize: [2, 2]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [2, 2]
+                content: |
+                  03:03
+                  03:03
+              layer_1:
+                gridsize: [2, 2]
+                content: |
+                  03:03
+                  03:03
+            """;
+
+        var content = new WorldContentRegistry();
+        content.RegisterBlock(new BlockDefinition { Id = "cobble" });
+        content.RegisterCover(new CoverDefinition { Id = "grass" });
+        content.RegisterPrefab(new PrefabDefinition { Id = "lamp", Name = "Lamp", Kind = "entity", Solid = false });
+
+        // 2. Palette entry referencing a configured alias expands the alias instead of shadowing it
+        var aliasSettings = EngineSettings.LoadFromToml("""
+            [brushes]
+            palette = ["mossy_wall"]
+            mossy_wall = "cobble+grass"
+        """);
+        var brushes = BrushRegistry.FromSettings(aliasSettings, content);
+        var resolvedAlias = brushes.Resolve("mossy_wall");
+        Assert.AreEqual("cobble", resolvedAlias.BlockId, "Palette alias should expand to target block ID.");
+        Assert.AreEqual("grass", resolvedAlias.CoverId, "Palette alias should expand to target cover ID.");
+        Assert.AreEqual("cobble", brushes.GetByIndex(0).BlockId);
+
+        var manager = new EntityManager(content, new AccessManager(), null, null, brushes);
+        var block = manager.SpawnFromModelYaml(uniform2x2x2, Vector3.Zero, enforceConnectivity: false);
+
+        // Model spans local X=[-1..1], Y=[0..2], Z=[-1..1]; hitting bottom-left front corner (x=-0.5, y=0.5, z=-5 -> +Z)
+        // maps to octree cell (0, 0, 0) with exterior neighbor (0, 0, -1), NOT leaf center (1, 1, 1)!
+        Assert.IsTrue(manager.TryRaycast(new Vector3(-0.5f, 0.5f, -5f), Vector3.UnitZ, 20f, out var hitA));
+        Assert.AreEqual(new VoxelGridCell(0, 0, 0), hitA.HitCell);
+        Assert.AreEqual(new VoxelGridCell(0, 0, -1), hitA.AdjacentCell);
+
+        // Hitting top-right front corner (x=+0.5, y=1.5, z=-5 -> +Z) maps to cell (1, 1, 0) with neighbor (1, 1, -1)
+        Assert.IsTrue(manager.TryRaycast(new Vector3(0.5f, 1.5f, -5f), Vector3.UnitZ, 20f, out var hitB));
+        Assert.AreEqual(new VoxelGridCell(1, 1, 0), hitB.HitCell);
+        Assert.AreEqual(new VoxelGridCell(1, 1, -1), hitB.AdjacentCell);
+
+        // 3. Attachment cycle prevention: B -> A succeeds, then A -> B is rejected cleanly (no stack overflow)
+        var gridA = manager.SpawnBuildableGrid("stone", new Vector3(10, 0, 0));
+        var gridB = manager.SpawnBuildableGrid("stone", new Vector3(14, 0, 0));
+        Assert.IsTrue(manager.AttachToGrid(gridB, gridA, gridA.VoxelGrid!.AnchorCell));
+        Assert.IsFalse(manager.AttachToGrid(gridA, gridB, gridB.VoxelGrid!.AnchorCell), "Cyclic grid attachment must be rejected.");
+
+        // 4. Non-connectivity grid/model still destroys attached child when its support cell is removed
+        var lamp = manager.Spawn("lamp", Vector3.Zero);
+        Assert.IsTrue(manager.AttachToGrid(lamp, block, new VoxelGridCell(0, 1, 0)));
+        Assert.IsTrue(manager.RemoveGridVoxel(block, new VoxelGridCell(0, 1, 0)));
+        manager.Tick(0.016f);
+        Assert.IsFalse(lamp.IsAlive, "Child attached to removed support cell must be destroyed even when enforceConnectivity=false.");
+        Assert.IsTrue(block.IsAlive, "Non-connectivity model itself remains alive after removing one cell.");
+
+        // 5. Placing a disconnected block on a connectivity-enforced grid schedules next-tick pruning
+        var floatingCell = new VoxelGridCell(gridA.VoxelGrid.AnchorCell.X + 4, 0, gridA.VoxelGrid.AnchorCell.Z);
+        Assert.IsTrue(manager.PlaceGridVoxel(gridA, floatingCell, "stone"));
+        manager.Tick(0.016f);
+        Assert.IsFalse(gridA.VoxelGrid.HasCell(floatingCell), "Disconnected voxel placed on a connectivity-enforced grid must be pruned on next tick.");
+    }
 }

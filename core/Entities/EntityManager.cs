@@ -241,6 +241,8 @@ public sealed class EntityManager
             return false;
 
         gridEntity.SyncBoundsFromVoxelGrid();
+        if (gridEntity.VoxelGrid.EnforceConnectivity && gridEntity.VoxelGrid.IsConnectivityDirty)
+            _dirtyConnectivityGrids.Add(gridEntity);
         return true;
     }
 
@@ -253,8 +255,11 @@ public sealed class EntityManager
             return false;
 
         gridEntity.SyncBoundsFromVoxelGrid();
-        if (gridEntity.VoxelGrid.EnforceConnectivity && gridEntity.VoxelGrid.IsConnectivityDirty)
+        if ((gridEntity.VoxelGrid.EnforceConnectivity && gridEntity.VoxelGrid.IsConnectivityDirty)
+            || gridEntity.AttachedChildren.Count > 0)
+        {
             _dirtyConnectivityGrids.Add(gridEntity);
+        }
 
         return true;
     }
@@ -275,6 +280,14 @@ public sealed class EntityManager
             return false;
         if (ReferenceEquals(child, parentGrid) || parentGrid.VoxelGrid is null)
             return false;
+
+        // Prevent ancestor/descendant attachment cycles (e.g. B -> A then A -> B)
+        for (EntityNode? ancestor = parentGrid.ParentGrid; ancestor is not null; ancestor = ancestor.ParentGrid)
+        {
+            if (ReferenceEquals(ancestor, child))
+                return false;
+        }
+
         if (!parentGrid.VoxelGrid.HasCell(supportCell))
             return false;
 

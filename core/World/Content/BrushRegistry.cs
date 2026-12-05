@@ -98,9 +98,20 @@ public sealed class BrushRegistry
             throw new ArgumentException("Brush label or spec cannot be empty.", nameof(labelOrSpec));
 
         string label = labelOrSpec.Trim();
-        string specText = string.IsNullOrWhiteSpace(explicitSpec) ? label : explicitSpec.Trim();
+        string specText;
         if (!string.IsNullOrWhiteSpace(explicitSpec))
+        {
+            specText = explicitSpec.Trim();
             _aliases[label] = specText;
+        }
+        else if (_aliases.TryGetValue(label, out var aliasTarget))
+        {
+            specText = aliasTarget;
+        }
+        else
+        {
+            specText = label;
+        }
 
         if (_byLabel.TryGetValue(label, out var existing) && string.IsNullOrWhiteSpace(explicitSpec))
             return existing;

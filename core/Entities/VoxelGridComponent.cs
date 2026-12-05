@@ -43,6 +43,8 @@ public readonly record struct GridConnectivityPruneResult(
 /// buildable grids attached to an EntityNode.
 /// Supports local-space octree raycasting, shared TerrainTextureAtlas GPU rendering,
 /// direct voxel placement/removal, and next-tick 6-neighbor structural connectivity pruning.
+/// Note: Structural connectivity is intentionally evaluated at integer base-cell resolution
+/// (1x1x1 grid cells in local voxel space), even when individual cells contain subdivided detail.
 /// </summary>
 public sealed class VoxelGridComponent : IDisposable
 {
@@ -208,7 +210,25 @@ public sealed class VoxelGridComponent : IDisposable
         _occupiedCells.Add(cell);
         RecomputeContentBounds();
         IsMeshDirty = true;
+
+        // If a cell is placed without an occupied 6-neighbor (and isn't the anchor), schedule next-tick
+        // connectivity validation so disconnected placements cannot survive indefinitely while still
+        // allowing multi-voxel batch builds completed within the same tick.
+        if (EnforceConnectivity && cell != AnchorCell && !HasAnyOccupiedNeighbor(cell))
+            IsConnectivityDirty = true;
+
         return true;
+    }
+
+    private bool HasAnyOccupiedNeighbor(VoxelGridCell cell)
+    {
+        for (int i = 0; i < SixNeighbors.Length; i++)
+        {
+            var n = new VoxelGridCell(cell.X + SixNeighbors[i].X, cell.Y + SixNeighbors[i].Y, cell.Z + SixNeighbors[i].Z);
+            if (_occupiedCells.Contains(n))
+                return true;
+        }
+        return false;
     }
 
     public bool RemoveVoxel(VoxelGridCell cell)
@@ -338,12 +358,13 @@ public sealed class VoxelGridComponent : IDisposable
             entityPosition.Y + shiftedHit.Y,
             entityPosition.Z + (-shiftedHit.X * s) + (shiftedHit.Z * c));
 
-        // Integer grid cell containing the hit leaf and adjacent placement cell along hit face
-        var leafCenter = octHit.LeafMin + new Vector3(octHit.LeafSize * 0.5f);
+        // Derive the exact hit voxel cell from the surface hit point nudged slightly inward along the face normal,
+        // so collapsed uniform octree leaves larger than 1 cell still report the true surface voxel and exterior neighbor.
+        var inwardPoint = octHit.HitPoint - (localNormal * MathF.Min(0.01f, octHit.LeafSize * 0.25f));
         var hitCell = new VoxelGridCell(
-            Math.Clamp((int)MathF.Floor(leafCenter.X), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(leafCenter.Y), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(leafCenter.Z), 0, RootSize - 1));
+            Math.Clamp((int)MathF.Floor(inwardPoint.X), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(inwardPoint.Y), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(inwardPoint.Z), 0, RootSize - 1));
         var adjacentCell = new VoxelGridCell(
             hitCell.X + (int)MathF.Round(localNormal.X),
             hitCell.Y + (int)MathF.Round(localNormal.Y),
