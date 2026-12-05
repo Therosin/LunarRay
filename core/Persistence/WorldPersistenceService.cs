@@ -162,6 +162,7 @@ public sealed class WorldPersistenceService
     private WireOverlayRenderer? _wireOverlay;
     private SandboxManager? _sandboxes;
     private PlayerNode? _player;
+    private PlayerDataStore? _playerData;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
     private WorldStartupOptions? _defaultWorldOptions;
@@ -230,6 +231,9 @@ public sealed class WorldPersistenceService
     public string GetGameKeysPath()
         => Path.Combine(DataDirectory, "game_keys.json");
 
+    public string GetPlayersDirectory(string? worldId = null)
+        => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "players");
+
     public void BindRuntime(
         OctreeChunkStreamer? streamer,
         EntityManager? entities,
@@ -239,7 +243,8 @@ public sealed class WorldPersistenceService
         GameKeyRegistry? gameKeys,
         LuaState? lua,
         WireOverlayRenderer? wireOverlay = null,
-        WorldStartupOptions? worldOptions = null)
+        WorldStartupOptions? worldOptions = null,
+        PlayerDataStore? playerData = null)
     {
         _streamer = streamer;
         _entities = entities;
@@ -249,6 +254,7 @@ public sealed class WorldPersistenceService
         _gameKeys = gameKeys;
         _lua = lua;
         _wireOverlay = wireOverlay;
+        _playerData = playerData;
         _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
@@ -558,10 +564,13 @@ public sealed class WorldPersistenceService
             // 5. Save sandboxes (source, budgets, persistent memory)
             int savedSandboxes = SaveSandboxesInternal();
 
-            // 6. Save GameKeys
+            // 6. Save per-actor PlayerData (inventory, stats, hotbar, equipment, custom Lua sections)
+            int savedPlayers = SavePlayerDataInternal();
+
+            // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, wires={savedWires}, sandboxes={savedSandboxes}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
             return true;
         }
         catch (Exception ex)
@@ -585,6 +594,7 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _playerData?.ClearAll();
 
             // Restore GameKeys
             if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
@@ -592,6 +602,9 @@ public sealed class WorldPersistenceService
                 _gameKeys.ClearAll();
                 LoadGameKeys(_gameKeys);
             }
+
+            // Restore per-actor PlayerData
+            LoadPlayerDataInternal();
 
             // Resolve and apply the target world's full generation configuration (seed, height, sea level,
             // chunk depth, biome region size, organic blending) so untouched terrain and subsequent autosaves
@@ -662,6 +675,7 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _playerData?.ClearAll();
             _gameKeys?.ClearAll();
 
             string worldDir = ActiveWorldDirectory;
@@ -1159,6 +1173,84 @@ public sealed class WorldPersistenceService
         }
     }
 
+    private int SavePlayerDataInternal()
+    {
+        if (_playerData is null)
+            return 0;
+
+        string playersDir = GetPlayersDirectory();
+        var exported = _playerData.ExportAll();
+        var activeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var kv in exported)
+        {
+            string fileName = BuildPlayerDataFileName(kv.Key);
+            activeFiles.Add(fileName);
+
+            var doc = new SavedPlayerDataFile
+            {
+                FormatVersion = 1,
+                ActorId = kv.Key,
+                Sections = kv.Value.ToDictionary(
+                    static s => s.Key,
+                    static s => SerializedIOValue.FromIOValue(s.Value),
+                    StringComparer.OrdinalIgnoreCase),
+            };
+
+            string path = Path.Combine(playersDir, fileName);
+            OctreeBinaryCodec.WriteTextAtomic(path, JsonSerializer.Serialize(doc, JsonOpts));
+        }
+
+        if (Directory.Exists(playersDir))
+        {
+            foreach (var f in Directory.EnumerateFiles(playersDir, "*.json"))
+            {
+                if (!activeFiles.Contains(Path.GetFileName(f)))
+                    File.Delete(f);
+            }
+        }
+
+        return exported.Count;
+    }
+
+    private void LoadPlayerDataInternal()
+    {
+        if (_playerData is null)
+            return;
+
+        string playersDir = GetPlayersDirectory();
+        if (!Directory.Exists(playersDir))
+            return;
+
+        foreach (var filePath in Directory.EnumerateFiles(playersDir, "*.json").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var doc = JsonSerializer.Deserialize<SavedPlayerDataFile>(File.ReadAllText(filePath), JsonOpts);
+                if (doc is null || string.IsNullOrWhiteSpace(doc.ActorId) || doc.Sections is null)
+                    continue;
+
+                var restored = doc.Sections.ToDictionary(
+                    static kv => kv.Key,
+                    static kv => kv.Value.ToIOValue(),
+                    StringComparer.OrdinalIgnoreCase);
+                _playerData.RestoreActor(doc.ActorId, restored);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Failed to load PlayerData file '{filePath}': {ex.Message}");
+            }
+        }
+    }
+
+    private static string BuildPlayerDataFileName(string actorId)
+    {
+        // Sanitize actorId + append short deterministic FNV-1a suffix to prevent collisions (e.g. "player:a" vs "player_a")
+        string safe = SanitizeFileSegment(actorId.Replace(':', '_'));
+        string hash = GameKey.ComputeDeterministicId(actorId)[..8];
+        return $"{safe}_{hash}.json";
+    }
+
     // ==================== Helpers ====================
 
     private static Dictionary<string, SerializedIOValue> SerializeSafeStateTable(Table table)
@@ -1228,6 +1320,13 @@ public sealed class WorldPersistenceService
         => arr is { Length: 3 } ? new Vector3(arr[0], arr[1], arr[2]) : fallback;
 
     // ==================== JSON DTOs ====================
+
+    private sealed class SavedPlayerDataFile
+    {
+        public int FormatVersion { get; set; } = 1;
+        public string ActorId { get; set; } = string.Empty;
+        public Dictionary<string, SerializedIOValue> Sections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    }
 
     private sealed class SavedGameKeysFile
     {
