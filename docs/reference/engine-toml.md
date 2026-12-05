@@ -92,6 +92,17 @@ engine nudges the end value.
 | `max_point_lights` | `12` | 0–16 | Max simultaneous dynamic point lights evaluated in shaders |
 | `point_light_distance` | `96.0` | 8–320 | Max camera distance to include dynamic point lights |
 
+## `[audio]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | bool | Initialize audio device on startup |
+| `master_volume` | `0.85` | 0–1 | Global master audio bus gain |
+| `sfx_volume` | `0.90` | 0–1 | 2D & 3D sound effects bus gain |
+| `music_volume` | `0.60` | 0–1 | Streaming music bus gain |
+| `ambient_volume` | `0.70` | 0–1 | Environmental ambient loop bus gain |
+| `ui_volume` | `0.80` | 0–1 | Interface feedback bus gain |
+
 ## `[performance]`
 
 | Key | Default | Range | Meaning |

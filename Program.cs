@@ -6,6 +6,7 @@ using Raylib_cs;
 using LunarRay.Lua;
 using LunarRay.Core;
 using LunarRay.Core.Access;
+using LunarRay.Core.Audio;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
 using LunarRay.Core.Persistence;
@@ -162,6 +163,8 @@ internal static class Program
         var accessManager = new AccessManager();
         var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
         var atmosphere = new AtmosphereManager(engineSettings);
+        var audioManager = new AudioManager(engineSettings);
+        audioManager.TryInitializeDevice();
         var pointLights = new PointLightManager();
         var skyDome = new SkyDomeRenderer();
         var shadowMap = new ShadowMapRenderer();
@@ -175,6 +178,7 @@ internal static class Program
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
         atmosphere.BindLua(lua);
+        audioManager.BindLua(lua);
         pointLights.BindLua(lua);
         ioNetwork.BindLua(lua, wireOverlay);
         buildPreview.BindLua(lua);
@@ -184,6 +188,7 @@ internal static class Program
         Container.Register(accessManager);
         Container.Register(entityManager);
         Container.Register(atmosphere);
+        Container.Register(audioManager);
         Container.Register(pointLights);
         Container.Register(ioNetwork);
         Container.Register(wireOverlay);
@@ -426,6 +431,7 @@ internal static class Program
 
             // --- Atmosphere & Directional Shadow Map Pass ---
             atmosphere.Update(dt);
+            audioManager.Update(dt, camera.Position, camera.Target - camera.Position, camera.Up);
             var atmo = atmosphere.Evaluate();
             shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager);
             streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
@@ -509,6 +515,7 @@ internal static class Program
         wireOverlay.Clear();
         buildPreview.Clear();
         pointLights.Clear();
+        audioManager.Dispose();
         shadowMap.Dispose();
         skyDome.Dispose();
         sandboxManager.Dispose();
