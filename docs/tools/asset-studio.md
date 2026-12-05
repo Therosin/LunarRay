@@ -7,6 +7,7 @@ description: Layer-based multi-resolution voxel prefab authoring for LunarRay.
 <script setup>
 import { withBase } from 'vitepress'
 const studioUrl = withBase('/tools/AssetStudio.html')
+const embedUrl = `${studioUrl}?embed=1`
 </script>
 
 <div class="lr-tool-shell">
@@ -23,7 +24,7 @@ const studioUrl = withBase('/tools/AssetStudio.html')
   </div>
   <iframe
     class="lr-tool-frame"
-    :src="studioUrl"
+    :src="embedUrl"
     title="LunarRay AssetStudio — Voxel Layer Studio"
   />
 </div>
@@ -32,8 +33,11 @@ const studioUrl = withBase('/tools/AssetStudio.html')
 .lr-tool-shell {
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: calc(100dvh - var(--vp-nav-height, 64px));
+  min-height: 640px;
   background: #15191f;
+  overflow: hidden;
 }
 
 .lr-tool-bar {

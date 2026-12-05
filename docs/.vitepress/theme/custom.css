@@ -157,16 +157,16 @@
 
   .VPNavBar.has-sidebar .content {
     padding-right: 24px !important;
-    padding-left: var(--vp-sidebar-width) !important;
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
   }
 
   .VPNavBar.has-sidebar .divider {
-    padding-left: var(--vp-sidebar-width) !important;
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
   }
 
   .VPContent.has-sidebar {
     padding-right: 0 !important;
-    padding-left: var(--vp-sidebar-width) !important;
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
   }
 }
 
