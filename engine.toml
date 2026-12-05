@@ -105,3 +105,27 @@ palette_5 = "5"
 palette_6 = "6"
 palette_7 = "7"
 palette_8 = "8"
+
+[brushes]
+# Unlimited voxel material brushes ("block[+resource][+cover][+effect]").
+# Keys 1..8 act as the quick-brush hotbar (indexing slots 1..8); add as many extra entries as needed.
+palette = [
+    "dirt+grass",
+    "dirt",
+    "stone",
+    "stone+copper",
+    "sand",
+    "wood",
+    "water",
+    "lava",
+    "cobble",
+    "gravel",
+    "glass",
+    "leaves",
+    "stone+iron",
+    "stone+gold",
+    "stone+coal",
+    "stone+diamond",
+    "dirt+snow",
+    "dirt+dry_grass",
+]

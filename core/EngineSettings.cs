@@ -71,8 +71,38 @@ public sealed record EngineSettings(
     bool ShowDevHud,
     string? SourcePath,
     // [keybindings]
-    IReadOnlyDictionary<string, string>? KeyBindings = null)
+    IReadOnlyDictionary<string, string>? KeyBindings = null,
+    // [brushes]
+    IReadOnlyList<string>? Brushes = null,
+    IReadOnlyDictionary<string, string>? BrushAliases = null)
 {
+    public static IReadOnlyList<string> DefaultBrushes { get; } =
+    [
+        "dirt+grass",
+        "dirt",
+        "stone",
+        "stone+copper",
+        "sand",
+        "wood",
+        "water",
+        "lava",
+        "cobble",
+        "gravel",
+        "glass",
+        "leaves",
+        "stone+iron",
+        "stone+gold",
+        "stone+coal",
+        "stone+diamond",
+        "dirt+snow",
+        "dirt+dry_grass",
+    ];
+
+    public static IReadOnlyDictionary<string, string> DefaultBrushAliases { get; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<string> EffectiveBrushes => Brushes is { Count: > 0 } ? Brushes : DefaultBrushes;
+    public IReadOnlyDictionary<string, string> EffectiveBrushAliases => BrushAliases ?? DefaultBrushAliases;
     public static IReadOnlyDictionary<string, string> DefaultKeyBindings { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -302,6 +332,47 @@ public sealed record EngineSettings(
             }
         }
 
+        var brushesSection = GetSection(root, "brushes");
+        var brushesList = new List<string>();
+        var brushAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (brushesSection is not null)
+        {
+            if (brushesSection.TryGetValue("palette", out var rawPalette) && rawPalette is TomlArray paletteArr)
+            {
+                for (int i = 0; i < paletteArr.Count; i++)
+                {
+                    var s = paletteArr[i]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        brushesList.Add(s);
+                }
+            }
+
+            // Also support numbered entries (1 = "dirt+grass") and named aliases (mossy = "cobble+grass")
+            var numbered = new SortedDictionary<int, string>();
+            foreach (var kv in brushesSection)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || string.Equals(kv.Key, "palette", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? val = kv.Value?.ToString()?.Trim();
+                if (string.IsNullOrWhiteSpace(val))
+                    continue;
+
+                if (int.TryParse(kv.Key.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int slotNum) && slotNum > 0)
+                {
+                    numbered[slotNum] = val;
+                }
+                else
+                {
+                    brushAliases[kv.Key.Trim()] = val;
+                    if (brushesList.Count == 0 && !brushesSection.ContainsKey("palette"))
+                        brushesList.Add(kv.Key.Trim());
+                }
+            }
+
+            foreach (var kv in numbered)
+                brushesList.Add(kv.Value);
+        }
+
         return new EngineSettings(
             Debug: debug,
             LogLevel: logLevel,
@@ -359,7 +430,9 @@ public sealed record EngineSettings(
             CaptureCursorOnStart: captureCursorOnStart,
             ShowDevHud: showDevHud,
             SourcePath: sourcePath,
-            KeyBindings: keyBindings);
+            KeyBindings: keyBindings,
+            Brushes: brushesList.Count > 0 ? brushesList : null,
+            BrushAliases: brushAliases.Count > 0 ? brushAliases : null);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

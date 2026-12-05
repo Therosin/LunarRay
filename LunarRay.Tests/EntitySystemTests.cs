@@ -12,6 +12,9 @@ namespace LunarRay.Tests;
 [TestClass]
 public sealed class EntitySystemTests
 {
+    [TestInitialize]
+    public void Setup() => LuaMainThread.MarkMainThread();
+
     [TestMethod]
     public void FlyweightPrefabScript_MaintainsIsolatedPerInstanceState_AndLifecycle()
     {

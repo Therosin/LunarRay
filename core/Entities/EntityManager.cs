@@ -33,7 +33,9 @@ public readonly record struct EntityRaycastHit(
     EntityNode Entity,
     Vector3 HitPoint,
     Vector3 Normal,
-    float Distance);
+    float Distance,
+    VoxelGridCell? HitCell = null,
+    VoxelGridCell? AdjacentCell = null);
 
 public readonly record struct WorldRaycastResult(
     bool IsEntity,
@@ -41,7 +43,9 @@ public readonly record struct WorldRaycastResult(
     Vector3 HitPoint,
     Vector3 Normal,
     EntityNode? Entity,
-    OctreeRaycastHit? TerrainHit);
+    OctreeRaycastHit? TerrainHit,
+    VoxelGridCell? HitCell = null,
+    VoxelGridCell? AdjacentCell = null);
 
 /// <summary>
 /// Manages live EntityNode instances under World/Objects with a spatial hash grid,
@@ -55,10 +59,13 @@ public sealed class EntityManager
     private readonly AccessManager _accessManager;
     private readonly ObjectsNode? _objectsRoot;
     private readonly LuaState? _lua;
+    private BrushRegistry _brushes;
+    private OctreeChunkStreamer? _renderStreamer;
 
     private readonly Dictionary<string, EntityNode> _entities = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EntityLuaHandle> _handles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<EntityNode> _updatingEntities = [];
+    private readonly HashSet<EntityNode> _dirtyConnectivityGrids = [];
     private readonly Dictionary<(int X, int Y, int Z), HashSet<EntityNode>> _spatialGrid = new();
     private readonly Dictionary<EntityNode, ((int X, int Y, int Z) Min, (int X, int Y, int Z) Max)> _entityCells = new();
     private readonly List<EntityNode> _tickScratch = [];
@@ -68,6 +75,7 @@ public sealed class EntityManager
     public int Count => _entities.Count;
     public AccessManager Access => _accessManager;
     public WorldContentRegistry ContentRegistry => _contentRegistry;
+    public BrushRegistry Brushes => _brushes;
 
     /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs.</summary>
     public event Action<EntityNode, PrefabDefinition>? OnEntitySpawned;
@@ -79,12 +87,28 @@ public sealed class EntityManager
         WorldContentRegistry contentRegistry,
         AccessManager accessManager,
         ObjectsNode? objectsRoot = null,
-        LuaState? lua = null)
+        LuaState? lua = null,
+        BrushRegistry? brushes = null,
+        OctreeChunkStreamer? renderStreamer = null)
     {
         _contentRegistry = contentRegistry ?? throw new ArgumentNullException(nameof(contentRegistry));
         _accessManager = accessManager ?? throw new ArgumentNullException(nameof(accessManager));
         _objectsRoot = objectsRoot;
         _lua = lua;
+        _brushes = brushes ?? new BrushRegistry(contentRegistry);
+        _renderStreamer = renderStreamer;
+    }
+
+    public void SetBrushRegistry(BrushRegistry brushes)
+    {
+        _brushes = brushes ?? throw new ArgumentNullException(nameof(brushes));
+    }
+
+    public void SetRenderStreamer(OctreeChunkStreamer? streamer)
+    {
+        _renderStreamer = streamer;
+        foreach (var ent in _entities.Values)
+            ent.RenderStreamer = streamer;
     }
 
     public EntityNode Spawn(
@@ -127,9 +151,12 @@ public sealed class EntityManager
             IsSolid = prefab.Solid,
             PrefabScript = prefab.CompiledScript,
             StateTable = _lua?.CreateTable(),
+            RenderStreamer = _renderStreamer,
+            RenderContentRegistry = _contentRegistry,
         };
 
         ApplyPrefabDefinition(entity, prefab);
+        AttachPrefabVoxelGrid(entity, prefab);
         entity.SetTransform(position, yawDeg);
 
         if (!string.IsNullOrWhiteSpace(ownerId))
@@ -154,6 +181,166 @@ public sealed class EntityManager
         return entity;
     }
 
+    public EntityNode SpawnBuildableGrid(
+        string rootBrushSpec,
+        Vector3 position,
+        float yawDeg = 0f,
+        int gridRootSize = 16,
+        float voxelScale = 1.0f,
+        bool enforceConnectivity = true,
+        string? ownerId = null,
+        string? customName = null,
+        string? customId = null,
+        string? accessGroup = null)
+    {
+        var brush = _brushes.Resolve(rootBrushSpec);
+        var grid = VoxelGridComponent.CreateBuildableGrid(brush, gridRootSize, voxelScale, enforceConnectivity);
+        return RegisterCustomVoxelEntity(
+            prefabId: "__grid",
+            displayName: string.IsNullOrWhiteSpace(customName) ? $"Grid ({brush.Label})" : customName.Trim(),
+            grid: grid,
+            position: position,
+            yawDeg: yawDeg,
+            ownerId: ownerId,
+            customId: customId,
+            accessGroup: accessGroup);
+    }
+
+    public EntityNode SpawnFromModelYaml(
+        string modelYaml,
+        Vector3 position,
+        float yawDeg = 0f,
+        float voxelScale = 1.0f,
+        bool enforceConnectivity = false,
+        string? ownerId = null,
+        string? customName = null,
+        string? customId = null,
+        string? accessGroup = null)
+    {
+        var model = VoxelModelLoader.ParseYaml(modelYaml);
+        var built = VoxelModelLoader.BuildOctree(model, _brushes);
+        var grid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale, enforceConnectivity);
+        return RegisterCustomVoxelEntity(
+            prefabId: "__model",
+            displayName: string.IsNullOrWhiteSpace(customName) ? "Voxel Model" : customName.Trim(),
+            grid: grid,
+            position: position,
+            yawDeg: yawDeg,
+            ownerId: ownerId,
+            customId: customId,
+            accessGroup: accessGroup);
+    }
+
+    public bool PlaceGridVoxel(EntityNode gridEntity, VoxelGridCell cell, string brushSpec)
+    {
+        if (gridEntity is null || !gridEntity.IsAlive || gridEntity.VoxelGrid is null)
+            return false;
+
+        var brush = _brushes.Resolve(brushSpec);
+        if (!gridEntity.VoxelGrid.PlaceVoxel(cell, brush))
+            return false;
+
+        gridEntity.SyncBoundsFromVoxelGrid();
+        return true;
+    }
+
+    public bool RemoveGridVoxel(EntityNode gridEntity, VoxelGridCell cell)
+    {
+        if (gridEntity is null || !gridEntity.IsAlive || gridEntity.VoxelGrid is null)
+            return false;
+
+        if (!gridEntity.VoxelGrid.RemoveVoxel(cell))
+            return false;
+
+        gridEntity.SyncBoundsFromVoxelGrid();
+        if (gridEntity.VoxelGrid.EnforceConnectivity && gridEntity.VoxelGrid.IsConnectivityDirty)
+            _dirtyConnectivityGrids.Add(gridEntity);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Attaches a child entity directly onto an occupied cell of a parent buildable grid.
+    /// The child inherits transform updates from the grid and is automatically destroyed on the
+    /// next tick if its support cell is removed or disconnected from the grid anchor.
+    /// </summary>
+    public bool AttachToGrid(
+        EntityNode child,
+        EntityNode parentGrid,
+        VoxelGridCell supportCell,
+        Vector3? localOffset = null,
+        float localYawDeg = 0f)
+    {
+        if (child is null || !child.IsAlive || parentGrid is null || !parentGrid.IsAlive)
+            return false;
+        if (ReferenceEquals(child, parentGrid) || parentGrid.VoxelGrid is null)
+            return false;
+        if (!parentGrid.VoxelGrid.HasCell(supportCell))
+            return false;
+
+        // Detach from any prior grid
+        if (child.ParentGrid is not null)
+            child.ParentGrid.AttachedChildren.Remove(child);
+
+        child.ParentGrid = parentGrid;
+        child.AttachedSupportCell = supportCell;
+        child.AttachedLocalOffset = localOffset ?? parentGrid.VoxelGrid.CellToEntityLocalBaseCenter(new VoxelGridCell(supportCell.X, supportCell.Y + 1, supportCell.Z));
+        child.AttachedLocalYawDeg = localYawDeg;
+
+        if (!parentGrid.AttachedChildren.Contains(child))
+            parentGrid.AttachedChildren.Add(child);
+
+        child.SyncFromParentGrid();
+        return true;
+    }
+
+    private EntityNode RegisterCustomVoxelEntity(
+        string prefabId,
+        string displayName,
+        VoxelGridComponent grid,
+        Vector3 position,
+        float yawDeg,
+        string? ownerId,
+        string? customId,
+        string? accessGroup)
+    {
+        string entityId;
+        if (!string.IsNullOrWhiteSpace(customId))
+        {
+            entityId = customId.Trim();
+            if (_entities.ContainsKey(entityId))
+                throw new InvalidOperationException($"Entity ID '{entityId}' already exists.");
+        }
+        else
+        {
+            do
+            {
+                entityId = $"ent_{++_nextEntityNumber:D6}";
+            } while (_entities.ContainsKey(entityId));
+        }
+
+        var entity = new EntityNode(entityId, prefabId, displayName)
+        {
+            IsSolid = true,
+            StateTable = _lua?.CreateTable(),
+            VoxelGrid = grid,
+            RenderStreamer = _renderStreamer,
+            RenderContentRegistry = _contentRegistry,
+        };
+
+        entity.SyncBoundsFromVoxelGrid();
+        entity.SetTransform(position, yawDeg);
+        if (!string.IsNullOrWhiteSpace(ownerId)) entity.Access.OwnerId = ownerId.Trim();
+        if (!string.IsNullOrWhiteSpace(accessGroup)) entity.Access.AccessGroup = accessGroup.Trim();
+
+        entity.OnBoundsChanged = UpdateSpatialHash;
+        _entities[entityId] = entity;
+        _handles[entityId] = new EntityLuaHandle(entity, this);
+        UpdateSpatialHash(entity);
+        _objectsRoot?.AddChild(entity);
+        return entity;
+    }
+
     public bool Destroy(string entityId)
     {
         if (string.IsNullOrWhiteSpace(entityId))
@@ -161,6 +348,25 @@ public sealed class EntityManager
 
         if (!_entities.TryGetValue(entityId.Trim(), out var entity))
             return false;
+
+        // Destroy any entities built directly onto this grid first so downstream systems (IO, Sandbox) clean up cleanly
+        if (entity.AttachedChildren.Count > 0)
+        {
+            var childrenSnapshot = entity.AttachedChildren.ToArray();
+            entity.AttachedChildren.Clear();
+            for (int i = 0; i < childrenSnapshot.Length; i++)
+            {
+                childrenSnapshot[i].ParentGrid = null;
+                Destroy(childrenSnapshot[i].EntityId);
+            }
+        }
+
+        if (entity.ParentGrid is not null)
+        {
+            entity.ParentGrid.AttachedChildren.Remove(entity);
+            entity.ParentGrid = null;
+            entity.AttachedSupportCell = null;
+        }
 
         OnEntityDestroying?.Invoke(entity);
         DispatchEntityEvent(entity, "on_destroy");
@@ -171,6 +377,7 @@ public sealed class EntityManager
         _entities.Remove(entity.EntityId);
         _handles.Remove(entity.EntityId);
         _updatingEntities.Remove(entity);
+        _dirtyConnectivityGrids.Remove(entity);
         RemoveFromSpatialHash(entity);
         _objectsRoot?.RemoveChild(entity);
         entity.Unload();
@@ -381,14 +588,27 @@ public sealed class EntityManager
             if (filter is not null && !filter(entity))
                 return;
 
-            if (IntersectRayAabb(origin, dir, entity.WorldBoundsMin, entity.WorldBoundsMax, bestDist, out float tEnter, out var normal))
+            if (!IntersectRayAabb(origin, dir, entity.WorldBoundsMin, entity.WorldBoundsMax, bestDist, out float tEnter, out var normal))
+                return;
+
+            if (entity.VoxelGrid is not null)
             {
-                if (tEnter >= 0f && tEnter < bestDist)
+                if (entity.VoxelGrid.TryRaycastLocal(entity.Position, entity.GetYaw(), origin, dir, bestDist, out var vHit)
+                    && vHit.Distance >= 0f
+                    && vHit.Distance < bestDist)
                 {
-                    bestDist = tEnter;
+                    bestDist = vHit.Distance;
                     found = true;
-                    bestHit = new EntityRaycastHit(entity, origin + (dir * tEnter), normal, tEnter);
+                    bestHit = new EntityRaycastHit(entity, vHit.WorldHitPoint, vHit.WorldNormal, vHit.Distance, vHit.HitCell, vHit.AdjacentCell);
                 }
+                return;
+            }
+
+            if (tEnter >= 0f && tEnter < bestDist)
+            {
+                bestDist = tEnter;
+                found = true;
+                bestHit = new EntityRaycastHit(entity, origin + (dir * tEnter), normal, tEnter);
             }
         }
 
@@ -459,7 +679,9 @@ public sealed class EntityManager
                 HitPoint: entityHit.HitPoint,
                 Normal: entityHit.Normal,
                 Entity: entityHit.Entity,
-                TerrainHit: null);
+                TerrainHit: null,
+                HitCell: entityHit.HitCell,
+                AdjacentCell: entityHit.AdjacentCell);
             return true;
         }
 
@@ -499,7 +721,48 @@ public sealed class EntityManager
 
     public void Tick(float dt)
     {
-        if (dt <= 0f || _updatingEntities.Count == 0)
+        if (dt <= 0f)
+            return;
+
+        // Next-tick structural connectivity prune for buildable grids whose cells were removed
+        if (_dirtyConnectivityGrids.Count > 0)
+        {
+            var dirtySnapshot = _dirtyConnectivityGrids.ToArray();
+            _dirtyConnectivityGrids.Clear();
+
+            for (int i = 0; i < dirtySnapshot.Length; i++)
+            {
+                var grid = dirtySnapshot[i];
+                if (!grid.IsAlive || grid.VoxelGrid is null)
+                    continue;
+
+                var prune = grid.VoxelGrid.EvaluateConnectivityPrune();
+                if (prune.DestroyWholeGrid)
+                {
+                    Destroy(grid.EntityId);
+                    continue;
+                }
+
+                if (prune.PrunedCells.Count > 0)
+                    grid.SyncBoundsFromVoxelGrid();
+
+                // Destroy any child entities whose support cell is no longer present in the grid
+                if (grid.AttachedChildren.Count > 0)
+                {
+                    var children = grid.AttachedChildren.ToArray();
+                    for (int c = 0; c < children.Length; c++)
+                    {
+                        var child = children[c];
+                        if (!child.IsAlive)
+                            continue;
+                        if (child.AttachedSupportCell.HasValue && !grid.VoxelGrid.HasCell(child.AttachedSupportCell.Value))
+                            Destroy(child.EntityId);
+                    }
+                }
+            }
+        }
+
+        if (_updatingEntities.Count == 0)
             return;
 
         _tickScratch.Clear();
@@ -595,6 +858,97 @@ public sealed class EntityManager
             }
         }));
 
+        lua.RegisterFunction("Entities.SpawnBuildableGrid", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((brushSpec, x, y, z, opts) =>
+        {
+            float yaw = 0f;
+            int gridRootSize = 16;
+            float voxelScale = 1.0f;
+            bool enforceConnectivity = true;
+            string? owner = null;
+            string? name = null;
+            string? customId = null;
+            string? group = null;
+
+            if (opts is not null && opts.Type == DataType.Table && opts.Table is not null)
+            {
+                var t = opts.Table;
+                var yv = t.Get("yaw"); if (yv.Type == DataType.Number) yaw = (float)yv.Number;
+                var rs = t.Get("rootSize"); if (rs.Type == DataType.Number) gridRootSize = (int)rs.Number;
+                var vs = t.Get("voxelScale"); if (vs.Type == DataType.Number) voxelScale = (float)vs.Number;
+                var ec = t.Get("enforceConnectivity"); if (!ec.IsNil()) enforceConnectivity = ec.CastToBool();
+                var ov = t.Get("owner"); if (ov.Type == DataType.String) owner = ov.String;
+                var nv = t.Get("name"); if (nv.Type == DataType.String) name = nv.String;
+                var iv = t.Get("id"); if (iv.Type == DataType.String) customId = iv.String;
+                var gv = t.Get("group"); if (gv.Type == DataType.String) group = gv.String;
+            }
+
+            try
+            {
+                var ent = SpawnBuildableGrid(brushSpec, new Vector3((float)x, (float)y, (float)z), yaw, gridRootSize, voxelScale, enforceConnectivity, owner, name, customId, group);
+                return GetHandle(ent);
+            }
+            catch (Exception ex)
+            {
+                throw new ScriptRuntimeException(ex.Message);
+            }
+        }));
+
+        lua.RegisterFunction("Entities.SpawnModelYaml", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((yamlText, x, y, z, opts) =>
+        {
+            float yaw = 0f;
+            float voxelScale = 1.0f;
+            bool enforceConnectivity = false;
+            string? owner = null;
+            string? name = null;
+            string? customId = null;
+            string? group = null;
+
+            if (opts is not null && opts.Type == DataType.Table && opts.Table is not null)
+            {
+                var t = opts.Table;
+                var yv = t.Get("yaw"); if (yv.Type == DataType.Number) yaw = (float)yv.Number;
+                var vs = t.Get("voxelScale"); if (vs.Type == DataType.Number) voxelScale = (float)vs.Number;
+                var ec = t.Get("enforceConnectivity"); if (!ec.IsNil()) enforceConnectivity = ec.CastToBool();
+                var ov = t.Get("owner"); if (ov.Type == DataType.String) owner = ov.String;
+                var nv = t.Get("name"); if (nv.Type == DataType.String) name = nv.String;
+                var iv = t.Get("id"); if (iv.Type == DataType.String) customId = iv.String;
+                var gv = t.Get("group"); if (gv.Type == DataType.String) group = gv.String;
+            }
+
+            try
+            {
+                var ent = SpawnFromModelYaml(yamlText, new Vector3((float)x, (float)y, (float)z), yaw, voxelScale, enforceConnectivity, owner, name, customId, group);
+                return GetHandle(ent);
+            }
+            catch (Exception ex)
+            {
+                throw new ScriptRuntimeException(ex.Message);
+            }
+        }));
+
+        lua.RegisterFunction("Entities.AttachToGrid", new Func<DynValue, DynValue, int, int, int, DynValue?, bool>((childOrId, gridOrId, sx, sy, sz, opts) =>
+        {
+            var child = ResolveLuaEntity(childOrId);
+            var grid = ResolveLuaEntity(gridOrId);
+            if (child is null || grid is null)
+                return false;
+
+            Vector3? localOffset = null;
+            float localYaw = 0f;
+            if (opts is not null && opts.Type == DataType.Table && opts.Table is not null)
+            {
+                var t = opts.Table;
+                var yv = t.Get("yaw"); if (yv.Type == DataType.Number) localYaw = (float)yv.Number;
+                var ox = t.Get("offsetX");
+                var oy = t.Get("offsetY");
+                var oz = t.Get("offsetZ");
+                if (ox.Type == DataType.Number && oy.Type == DataType.Number && oz.Type == DataType.Number)
+                    localOffset = new Vector3((float)ox.Number, (float)oy.Number, (float)oz.Number);
+            }
+
+            return AttachToGrid(child, grid, new VoxelGridCell(sx, sy, sz), localOffset, localYaw);
+        }));
+
         lua.RegisterFunction("Entities.Destroy", new Func<DynValue, bool>(entityOrId =>
         {
             var entity = ResolveLuaEntity(entityOrId);
@@ -668,6 +1022,18 @@ public sealed class EntityManager
                 tbl["entity"] = UserData.Create(GetHandle(hit.Entity));
             if (hit.TerrainHit.HasValue)
                 tbl["face"] = hit.TerrainHit.Value.Face.ToString();
+            if (hit.HitCell.HasValue)
+            {
+                tbl["hitCellX"] = hit.HitCell.Value.X;
+                tbl["hitCellY"] = hit.HitCell.Value.Y;
+                tbl["hitCellZ"] = hit.HitCell.Value.Z;
+            }
+            if (hit.AdjacentCell.HasValue)
+            {
+                tbl["adjacentCellX"] = hit.AdjacentCell.Value.X;
+                tbl["adjacentCellY"] = hit.AdjacentCell.Value.Y;
+                tbl["adjacentCellZ"] = hit.AdjacentCell.Value.Z;
+            }
             return DynValue.NewTable(tbl);
         }
 
@@ -728,6 +1094,43 @@ public sealed class EntityManager
         for (int i = 0; i < nodes.Count; i++)
             tbl[i + 1] = UserData.Create(GetHandle(nodes[i]));
         return DynValue.NewTable(tbl);
+    }
+
+    private void AttachPrefabVoxelGrid(EntityNode entity, PrefabDefinition prefab)
+    {
+        float voxelScale = prefab.VoxelScale > 0.001f ? prefab.VoxelScale : 1.0f;
+        VoxelGridCell? explicitAnchor = prefab.AnchorCell is { Length: >= 3 } ac
+            ? new VoxelGridCell(ac[0], ac[1], ac[2])
+            : null;
+
+        if (!string.IsNullOrWhiteSpace(prefab.Model))
+        {
+            var modelData = VoxelModelLoader.LoadFromAssetsVfs(prefab.Model.Trim());
+            if (modelData is not null)
+            {
+                int minRoot = prefab.IsGridPrefab ? Math.Max(1, prefab.GridRootSize) : 1;
+                var built = VoxelModelLoader.BuildOctree(modelData, _brushes, minRoot);
+                entity.VoxelGrid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale, prefab.EffectiveEnforceConnectivity, explicitAnchor);
+                entity.SyncBoundsFromVoxelGrid();
+                return;
+            }
+        }
+
+        if (prefab.Voxels is { Count: > 0 })
+        {
+            int minRoot = prefab.IsGridPrefab ? Math.Max(1, prefab.GridRootSize) : 1;
+            var built = VoxelModelLoader.BuildFromVoxelEntries(prefab.Voxels, _brushes, minRoot);
+            entity.VoxelGrid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale, prefab.EffectiveEnforceConnectivity, explicitAnchor);
+            entity.SyncBoundsFromVoxelGrid();
+            return;
+        }
+
+        if (prefab.IsGridPrefab)
+        {
+            var defaultBrush = _brushes.Resolve("stone");
+            entity.VoxelGrid = VoxelGridComponent.CreateBuildableGrid(defaultBrush, prefab.GridRootSize, voxelScale, prefab.EffectiveEnforceConnectivity);
+            entity.SyncBoundsFromVoxelGrid();
+        }
     }
 
     private static void ApplyPrefabDefinition(EntityNode entity, PrefabDefinition prefab)

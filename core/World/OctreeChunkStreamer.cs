@@ -436,6 +436,101 @@ public sealed class OctreeChunkStreamer : Node
         return true;
     }
 
+    public readonly record struct VoxelGpuMeshEntry(Mesh Mesh, Material Material, bool UsesAtlas);
+
+    /// <summary>
+    /// Ensures the shared terrain atlas texture & lighting shader material are current and returns it for drawing.
+    /// </summary>
+    public bool TryGetAtlasMaterial(out Material material)
+    {
+        if (EnsureAtlasMaterialReady())
+        {
+            material = _atlasMaterial;
+            return true;
+        }
+        material = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Uploads an arbitrary local octree MeshResult (e.g., from a voxel-backed EntityNode or VoxelGrid)
+    /// into GPU meshes sharing this streamer's TerrainTextureAtlas and TerrainLightingShader.
+    /// </summary>
+    public List<VoxelGpuMeshEntry> BuildGpuMeshesForOctree(OctreeMesher.MeshResult meshResult)
+    {
+        var results = new List<VoxelGpuMeshEntry>();
+        if (meshResult is null || meshResult.VerticesByMaterial.Count == 0 || !Raylib.IsWindowReady())
+            return results;
+
+        if (EnableLightingShader && !_terrainShader.IsReady)
+            _terrainShader.TryInitialize();
+
+        bool canUseAtlasBatching = EnableLightingShader && _terrainShader.IsReady && ContentRegistry is not null;
+        if (canUseAtlasBatching)
+        {
+            var opaquePassMats = new List<(string Key, int TileId, Color Tint)>();
+            var cutoutPassMats = new List<(string Key, int TileId, Color Tint)>();
+            var translucentPassMats = new List<(string Key, int TileId, Color Tint)>();
+            var fallbackMats = new List<string>();
+
+            foreach (var material in meshResult.VerticesByMaterial.Keys.OrderBy(static m => m, StringComparer.Ordinal))
+            {
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                if (_terrainAtlas.TryGetOrAddTile(material, _textureCompositor, ContentRegistry, out int tileId))
+                {
+                    if (meshResult.BlendMaterialsByMaterial.TryGetValue(material, out var blendMats))
+                    {
+                        for (int i = 0; i < blendMats.Count; i++)
+                        {
+                            var bm = blendMats[i];
+                            if (!string.IsNullOrWhiteSpace(bm) && !_terrainAtlas.TryGetTileIndex(bm, out _))
+                                _terrainAtlas.TryGetOrAddTile(bm, _textureCompositor, ContentRegistry, out _);
+                        }
+                    }
+
+                    var tint = ResolveAtlasVertexTint(material, opacity);
+                    if (opacity == VoxelOpacity.Cutout) cutoutPassMats.Add((material, tileId, tint));
+                    else if (opacity == VoxelOpacity.Translucent) translucentPassMats.Add((material, tileId, tint));
+                    else opaquePassMats.Add((material, tileId, tint));
+                }
+                else
+                {
+                    fallbackMats.Add(material);
+                }
+            }
+
+            if (opaquePassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, opaquePassMats, null, out var opaqueMeshes))
+                foreach (var m in opaqueMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+            if (cutoutPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, cutoutPassMats, null, out var cutoutMeshes))
+                foreach (var m in cutoutMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+            if (translucentPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, translucentPassMats, null, out var translucentMeshes))
+                foreach (var m in translucentMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+
+            for (int f = 0; f < fallbackMats.Count; f++)
+            {
+                var material = fallbackMats[f];
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                var gpuMat = GetOrCreateMaterial(material);
+                var tint = ResolveMaterialVertexColor(material, opacity);
+                if (TryBuildRaylibMeshesForMaterial(meshResult, material, tint, null, out var meshes))
+                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false));
+            }
+        }
+        else
+        {
+            foreach (var material in meshResult.VerticesByMaterial.Keys.OrderBy(static m => m, StringComparer.Ordinal))
+            {
+                var opacity = meshResult.OpacityByMaterial.TryGetValue(material, out var op) ? op : VoxelOpacity.Opaque;
+                var gpuMat = GetOrCreateMaterial(material);
+                var tint = ResolveMaterialVertexColor(material, opacity);
+                if (TryBuildRaylibMeshesForMaterial(meshResult, material, tint, null, out var meshes))
+                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false));
+            }
+        }
+
+        return results;
+    }
+
     public void RemeshAndAttach(float cellSize = 1f)
     {
         if (!_meshDirty) return;

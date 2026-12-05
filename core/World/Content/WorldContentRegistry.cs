@@ -217,13 +217,21 @@ public sealed class PrefabDefinition
     public string Name { get; init; } = string.Empty;
     public string Kind { get; init; } = "octree_stamp";
     public bool Solid { get; init; } = true;
+    public float VoxelScale { get; init; } = 1.0f;
+    public string? Model { get; init; }
+    public bool? EnforceConnectivity { get; init; }
+    public int[]? AnchorCell { get; init; }
+    public int GridRootSize { get; init; } = 16;
     public List<string> Tags { get; init; } = [];
     public PrefabBoundsSpec? Bounds { get; init; }
     public PrefabVisualSpec? Visual { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
 
-    public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase);
+    public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase)
+                               || IsGridPrefab;
+    public bool IsGridPrefab => string.Equals(Kind?.Trim(), "grid", StringComparison.OrdinalIgnoreCase);
+    public bool EffectiveEnforceConnectivity => EnforceConnectivity ?? IsGridPrefab;
     public CompiledScriptBinding? CompiledScript { get; internal set; }
 }
 
