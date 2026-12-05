@@ -306,11 +306,15 @@ public sealed class OctreeChunkStreamer : Node
         ShadowMapRenderer? shadowMap,
         PointLightManager? pointLights)
     {
+        // Always sync the streamer's FogEnabled flag to the resolved atmosphere state so runtime
+        // `fog on` / Atmosphere.SetFog overrides startup `fog_enabled = false` cleanly.
+        FogEnabled = atmo.FogEnabled;
+
         if (!Raylib.IsWindowReady())
             return;
 
         float viewDist = MathF.Max(ChunkWorldSize * Math.Max(2, LoadRadius), 48f);
-        bool fogOn = FogEnabled && atmo.FogEnabled;
+        bool fogOn = atmo.FogEnabled;
         float fogStart = fogOn ? viewDist * atmo.FogStartRatio : 100000f;
         float fogEnd = fogOn ? viewDist * atmo.FogEndRatio : 200000f;
 
@@ -361,8 +365,10 @@ public sealed class OctreeChunkStreamer : Node
     /// <summary>
     /// Renders only chunks within <paramref name="shadowDistance"/> of <paramref name="shadowCenter"/>
     /// into the directional shadow depth map (decoupled from terrain <see cref="LoadRadius"/>).
+    /// Opaque geometry runs depth-only; cutout geometry runs double-sided alpha-tested depth so
+    /// grates, fences, and canopies cast accurate dappled shadows.
     /// </summary>
-    public int DrawShadowPass(Material shadowMaterial, Vector3 shadowCenter, float shadowDistance)
+    public int DrawShadowPass(ShadowMapRenderer shadowMap, Vector3 shadowCenter, float shadowDistance)
     {
         if (!_multiChunkStreamingEnabled || _chunkRenderBuckets.Count == 0)
             return 0;
@@ -373,6 +379,12 @@ public sealed class OctreeChunkStreamer : Node
         float maxReach = shadowDistance + (size * 0.9f);
         float maxReachSq = maxReach * maxReach;
 
+        var opaqueMat = shadowMap.OpaqueDepthMaterial;
+        bool hasAtlas = EnsureAtlasMaterialReady();
+        var atlasTex = hasAtlas ? _terrainAtlas.Texture : default;
+
+        // Pass 1: Opaque terrain meshes (fast depth-only, no texture fetch)
+        shadowMap.SetAlphaCutoff(0.0f);
         foreach (var kv in _chunkRenderBuckets)
         {
             var origin = kv.Key.ToWorldOrigin(size);
@@ -381,9 +393,24 @@ public sealed class OctreeChunkStreamer : Node
             if ((dx * dx) + (dz * dz) > maxReachSq)
                 continue;
 
-            var bucket = kv.Value;
-            drawCalls += bucket.DrawShadowDepth(shadowMaterial);
+            drawCalls += kv.Value.DrawOpaqueShadowDepth(opaqueMat);
         }
+
+        // Pass 2: Cutout meshes (double-sided alpha-tested depth)
+        Rlgl.DisableBackfaceCulling();
+        shadowMap.SetAlphaCutoff(0.45f);
+        foreach (var kv in _chunkRenderBuckets)
+        {
+            var origin = kv.Key.ToWorldOrigin(size);
+            float dx = (origin.X + halfSize) - shadowCenter.X;
+            float dz = (origin.Z + halfSize) - shadowCenter.Z;
+            if ((dx * dx) + (dz * dz) > maxReachSq)
+                continue;
+
+            drawCalls += kv.Value.DrawCutoutShadowDepth(shadowMap, hasAtlas, atlasTex);
+        }
+        Rlgl.EnableBackfaceCulling();
+        shadowMap.SetAlphaCutoff(0.0f);
 
         return drawCalls;
     }
@@ -3166,23 +3193,40 @@ public sealed class OctreeChunkStreamer : Node
         public int DrawTranslucent() => DrawList(TranslucentMeshes);
         public int DrawFoliage() => DrawList(FoliageMeshes);
 
-        public int DrawShadowDepth(Material shadowMat)
+        public int DrawOpaqueShadowDepth(Material shadowMat)
         {
             int calls = 0;
             for (int i = 0; i < AtlasOpaqueMeshes.Count; i++)
                 Raylib.DrawMesh(AtlasOpaqueMeshes[i], shadowMat, Matrix4x4.Identity);
             calls += AtlasOpaqueMeshes.Count;
 
-            for (int i = 0; i < AtlasCutoutMeshes.Count; i++)
-                Raylib.DrawMesh(AtlasCutoutMeshes[i], shadowMat, Matrix4x4.Identity);
-            calls += AtlasCutoutMeshes.Count;
-
             for (int i = 0; i < OpaqueMeshes.Count; i++)
                 Raylib.DrawMesh(OpaqueMeshes[i].Mesh, shadowMat, Matrix4x4.Identity);
             calls += OpaqueMeshes.Count;
 
+            return calls;
+        }
+
+        public unsafe int DrawCutoutShadowDepth(ShadowMapRenderer shadowMap, bool hasAtlas, Texture2D atlasTexture)
+        {
+            int calls = 0;
+            if (hasAtlas && AtlasCutoutMeshes.Count > 0)
+            {
+                var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(atlasTexture);
+                for (int i = 0; i < AtlasCutoutMeshes.Count; i++)
+                    Raylib.DrawMesh(AtlasCutoutMeshes[i], cutoutMat, Matrix4x4.Identity);
+                calls += AtlasCutoutMeshes.Count;
+            }
+
             for (int i = 0; i < CutoutMeshes.Count; i++)
-                Raylib.DrawMesh(CutoutMeshes[i].Mesh, shadowMat, Matrix4x4.Identity);
+            {
+                var entry = CutoutMeshes[i];
+                var tex = entry.Material.Maps != null
+                    ? entry.Material.Maps[(int)MaterialMapIndex.Albedo].Texture
+                    : default;
+                var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(tex);
+                Raylib.DrawMesh(entry.Mesh, cutoutMat, Matrix4x4.Identity);
+            }
             calls += CutoutMeshes.Count;
 
             return calls;

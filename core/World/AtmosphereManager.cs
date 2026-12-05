@@ -287,6 +287,8 @@ public sealed class AtmosphereManager
 
     public void RestoreState(SavedAtmosphereState? state)
     {
+        // Always clear transient manual overrides from any previously loaded world before restoring.
+        ResetOverrides();
         if (state is null)
             return;
         SetTimeOfDay(state.TimeOfDay);

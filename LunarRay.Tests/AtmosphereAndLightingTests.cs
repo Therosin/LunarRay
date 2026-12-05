@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using LunarRay.Core;
 using LunarRay.Core.Access;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
@@ -304,5 +305,49 @@ public sealed class AtmosphereAndLightingTests
         Assert.AreEqual(17.75, res.Tuple[3].Number, 1e-3);
         Assert.AreEqual(80.0, res.Tuple[4].Number, 1e-3);
         Assert.AreEqual(0.015, res.Tuple[5].Number, 1e-5);
+    }
+
+    [TestMethod]
+    public void LoadWorld_ClearsPreviousWorldManualAtmosphereOverrides_AndRuntimeFogOverridesStartupSetting()
+    {
+        string dataDir = CreateTempDir("atmo_override_clear");
+        using var lua = new LuaState();
+
+        var startupSettings = EngineSettings.Default with { FogEnabled = false };
+        var atmo = new AtmosphereManager(startupSettings);
+        atmo.BindLua(lua);
+        var persistence = new WorldPersistenceService(dataDir, "world_b");
+        persistence.BindRuntime(null, null, null, null, null, null, lua, null, null, null, atmo);
+        persistence.BindLua(lua);
+
+        // Save world_b with default automatic lighting at noon and fog enabled
+        atmo.SetTimeOfDay(12.0f);
+        atmo.FogEnabled = true;
+        Assert.IsTrue(persistence.SaveWorld(out var errSave), errSave);
+
+        // Switch into world_a with manual crimson sun/sky/fog overrides and fog disabled
+        lua.Global.DoString("""
+            Atmosphere.SetSun({ color = { 255, 10, 10 }, intensity = 2.5 })
+            Atmosphere.SetSky({ zenith = { 255, 0, 0 }, horizon = { 200, 20, 20 } })
+            Atmosphere.SetFog({ enabled = false, color = { 255, 0, 0 } })
+        """);
+        Assert.IsNotNull(atmo.SunColorOverride);
+        Assert.IsNotNull(atmo.SkyZenithOverride);
+        Assert.IsNotNull(atmo.FogColorOverride);
+        Assert.IsFalse(atmo.Evaluate().FogEnabled);
+
+        // Load world_b: all manual overrides from world_a must be cleared, and world_b's fog=true restored
+        Assert.IsTrue(persistence.LoadWorld("world_b", out var errLoad, reloadChunks: false), errLoad);
+        Assert.IsNull(atmo.SunColorOverride, "Loading a new world must clear previous sun overrides.");
+        Assert.IsNull(atmo.SkyZenithOverride, "Loading a new world must clear previous sky overrides.");
+        Assert.IsNull(atmo.FogColorOverride, "Loading a new world must clear previous fog color overrides.");
+        Assert.IsTrue(atmo.Evaluate().FogEnabled, "Loaded world fog=true must override startup fog_enabled=false.");
+
+        // Confirm streamer's FogEnabled syncs with runtime atmosphere fog toggle even after startup fog_enabled=false
+        var streamer = new OctreeChunkStreamer();
+        streamer.ApplyEngineSettings(startupSettings);
+        Assert.IsFalse(streamer.FogEnabled);
+        streamer.UpdateAtmosphere(Vector3.Zero, atmo.Evaluate(), null, null);
+        Assert.IsTrue(streamer.FogEnabled, "UpdateAtmosphere must let runtime Atmosphere fog=true override startup fog_enabled=false.");
     }
 }

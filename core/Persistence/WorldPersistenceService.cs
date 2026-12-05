@@ -637,9 +637,9 @@ public sealed class WorldPersistenceService
                 if (_player.ScriptContext is not null)
                     _player.ScriptContext.is_flying = meta.Player.IsFlying;
             }
-            if (meta?.Atmosphere is not null && _atmosphere is not null)
+            if (_atmosphere is not null)
             {
-                _atmosphere.RestoreState(meta.Atmosphere);
+                _atmosphere.RestoreState(meta?.Atmosphere);
             }
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)

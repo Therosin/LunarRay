@@ -478,10 +478,10 @@ public sealed class VoxelGridComponent : IDisposable
         streamer.SetTerrainAlphaCutoff(0.0f);
     }
 
-    public void DrawShadowDepth(
+    public unsafe void DrawShadowDepth(
         OctreeChunkStreamer? streamer,
         WorldContentRegistry? contentRegistry,
-        Material shadowMaterial,
+        ShadowMapRenderer shadowMap,
         Vector3 position,
         float yawDeg,
         Vector3 scale)
@@ -500,12 +500,41 @@ public sealed class VoxelGridComponent : IDisposable
                 * Matrix4x4.CreateTranslation(position);
         var transform = Matrix4x4.Transpose(srt);
 
+        var opaqueMat = shadowMap.OpaqueDepthMaterial;
+        bool hasCutout = false;
+        shadowMap.SetAlphaCutoff(0.0f);
         for (int i = 0; i < _gpuMeshes.Count; i++)
         {
             var entry = _gpuMeshes[i];
-            if (entry.Opacity == VoxelOpacity.Translucent)
-                continue;
-            Raylib.DrawMesh(entry.Mesh, shadowMaterial, transform);
+            if (entry.Opacity == VoxelOpacity.Opaque)
+                Raylib.DrawMesh(entry.Mesh, opaqueMat, transform);
+            else if (entry.Opacity == VoxelOpacity.Cutout)
+                hasCutout = true;
+        }
+
+        if (hasCutout)
+        {
+            bool hasAtlas = streamer.TryGetAtlasMaterial(out var atlasMaterial);
+            var atlasTex = (hasAtlas && atlasMaterial.Maps != null)
+                ? atlasMaterial.Maps[(int)MaterialMapIndex.Albedo].Texture
+                : default;
+
+            Rlgl.DisableBackfaceCulling();
+            shadowMap.SetAlphaCutoff(0.45f);
+            for (int i = 0; i < _gpuMeshes.Count; i++)
+            {
+                var entry = _gpuMeshes[i];
+                if (entry.Opacity != VoxelOpacity.Cutout)
+                    continue;
+
+                var tex = entry.UsesAtlas
+                    ? atlasTex
+                    : (entry.Material.Maps != null ? entry.Material.Maps[(int)MaterialMapIndex.Albedo].Texture : default);
+                var cutoutMat = shadowMap.PrepareCutoutDepthMaterial(tex);
+                Raylib.DrawMesh(entry.Mesh, cutoutMat, transform);
+            }
+            Rlgl.EnableBackfaceCulling();
+            shadowMap.SetAlphaCutoff(0.0f);
         }
     }
 

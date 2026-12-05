@@ -36,10 +36,20 @@ public sealed class ShadowMapRenderer : IDisposable
 #version 330
 
 in vec3 vertexPosition;
+in vec2 vertexTexCoord;
+in vec4 vertexTangent; // x = tileA, y = tileB, z = blendWeight, w = 2.0 when atlas-batched
+
 uniform mat4 mvp;
+
+out vec2 fragTexCoord;
+flat out vec2 fragTiles;
+out vec2 fragBlendMeta;
 
 void main()
 {
+    fragTexCoord = vertexTexCoord;
+    fragTiles = vertexTangent.xy;
+    fragBlendMeta = vertexTangent.zw;
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
 ";
@@ -47,10 +57,40 @@ void main()
     private const string DepthFragmentShaderGlsl330 = @"
 #version 330
 
+in vec2 fragTexCoord;
+flat in vec2 fragTiles;
+in vec2 fragBlendMeta;
+
+uniform sampler2D texture0;
+uniform float alphaCutoff;
+
 out vec4 finalColor;
+
+const float ATLAS_GRID = 16.0;
+const float SLOT_STEP  = 1.0 / 16.0;
+const float PAD_UV     = 16.0 / 1024.0;
+const float TILE_UV    = 32.0 / 1024.0;
+
+float sampleAtlasAlpha(float tileIndex, vec2 uv)
+{
+    float idx = clamp(floor(tileIndex + 0.5), 0.0, 255.0);
+    float col = mod(idx, ATLAS_GRID);
+    float row = floor(idx / ATLAS_GRID);
+    vec2 origin = vec2(col, row) * SLOT_STEP + vec2(PAD_UV);
+    vec2 local = fract(uv);
+    return texture(texture0, origin + local * TILE_UV).a;
+}
 
 void main()
 {
+    if (alphaCutoff > 0.001)
+    {
+        float alpha = (fragBlendMeta.y > 1.5)
+            ? sampleAtlasAlpha(fragTiles.x, fragTexCoord)
+            : texture(texture0, fragTexCoord).a;
+        if (alpha < alphaCutoff)
+            discard;
+    }
     finalColor = vec4(1.0);
 }
 ";
@@ -58,6 +98,8 @@ void main()
     private RenderTexture2D _shadowTarget;
     private Shader _depthShader;
     private Material _depthMaterial;
+    private Material _cutoutDepthMaterial;
+    private int _locAlphaCutoff = -1;
     private int _allocatedSize;
     private bool _ready;
 
@@ -69,8 +111,22 @@ void main()
     public Vector3 ShadowCenter { get; private set; }
     public float ShadowDistance { get; private set; } = 110f;
     public int LastDrawCalls { get; private set; }
+    public Material OpaqueDepthMaterial => _depthMaterial;
 
-    public bool EnsureInitialized(int desiredSize)
+    public void SetAlphaCutoff(float cutoff)
+    {
+        if (_ready && _depthShader.Id > 0 && _locAlphaCutoff >= 0)
+            Raylib.SetShaderValue(_depthShader, _locAlphaCutoff, cutoff, ShaderUniformDataType.Float);
+    }
+
+    public unsafe Material PrepareCutoutDepthMaterial(Texture2D albedoTexture)
+    {
+        if (_cutoutDepthMaterial.Maps != null)
+            _cutoutDepthMaterial.Maps[(int)MaterialMapIndex.Albedo].Texture = albedoTexture;
+        return _cutoutDepthMaterial;
+    }
+
+    public unsafe bool EnsureInitialized(int desiredSize)
     {
         if (!Raylib.IsWindowReady())
             return false;
@@ -87,8 +143,15 @@ void main()
             if (_depthShader.Id == 0)
                 return false;
 
+            int tangentLoc = Raylib.GetShaderLocationAttrib(_depthShader, "vertexTangent");
+            if (tangentLoc >= 0 && _depthShader.Locs != null)
+                _depthShader.Locs[(int)ShaderLocationIndex.VertexTangent] = tangentLoc;
+            _locAlphaCutoff = Raylib.GetShaderLocation(_depthShader, "alphaCutoff");
+
             _depthMaterial = Raylib.LoadMaterialDefault();
             _depthMaterial.Shader = _depthShader;
+            _cutoutDepthMaterial = Raylib.LoadMaterialDefault();
+            _cutoutDepthMaterial.Shader = _depthShader;
 
             uint fbo = Rlgl.LoadFramebuffer();
             if (fbo == 0)
@@ -210,7 +273,7 @@ void main()
 
         if (streamer is not null)
         {
-            drawCalls += streamer.DrawShadowPass(_depthMaterial, ShadowCenter, dist);
+            drawCalls += streamer.DrawShadowPass(this, ShadowCenter, dist);
         }
 
         if (entities is not null && streamer is not null)
@@ -227,7 +290,7 @@ void main()
                 ent.VoxelGrid.DrawShadowDepth(
                     streamer,
                     streamer.ContentRegistry,
-                    _depthMaterial,
+                    this,
                     ent.Position,
                     ent.RotationEulerDeg.Y,
                     ent.Scale);
@@ -235,6 +298,7 @@ void main()
             }
         }
 
+        SetAlphaCutoff(0.0f);
         Raylib.EndMode3D();
         Raylib.EndTextureMode();
 
@@ -265,6 +329,7 @@ void main()
                 Raylib.UnloadTexture(_shadowTarget.Depth);
             }
             _depthMaterial.Shader = default;
+            _cutoutDepthMaterial.Shader = default;
             if (_depthShader.Id > 0)
             {
                 Raylib.UnloadShader(_depthShader);
@@ -274,6 +339,8 @@ void main()
         _shadowTarget = default;
         _depthShader = default;
         _depthMaterial = default;
+        _cutoutDepthMaterial = default;
+        _locAlphaCutoff = -1;
         _allocatedSize = 0;
         _ready = false;
         HasActiveShadowMap = false;
