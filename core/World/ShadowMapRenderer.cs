@@ -1,0 +1,283 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Numerics;
+using LunarRay.Core.Entities;
+using Raylib_cs;
+
+namespace LunarRay.Core.World;
+
+/// <summary>
+/// Single-pass orthographic directional shadow map renderer using an OpenGL 3.3 depth texture FBO.
+/// Strictly respects <see cref="AtmosphereSnapshot.ShadowDistance"/> and <see cref="AtmosphereSnapshot.ShadowMapSize"/>
+/// independently of terrain render distance, snapping the light frustum to texel increments to prevent shimmer.
+/// </summary>
+public sealed class ShadowMapRenderer : IDisposable
+{
+    public const int DefaultShadowTextureSlot = 10;
+
+    private const string DepthVertexShaderGlsl330 = @"
+#version 330
+
+in vec3 vertexPosition;
+uniform mat4 mvp;
+
+void main()
+{
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+";
+
+    private const string DepthFragmentShaderGlsl330 = @"
+#version 330
+
+out vec4 finalColor;
+
+void main()
+{
+    finalColor = vec4(1.0);
+}
+";
+
+    private RenderTexture2D _shadowTarget;
+    private Shader _depthShader;
+    private Material _depthMaterial;
+    private int _allocatedSize;
+    private bool _ready;
+
+    public bool IsReady => _ready && _shadowTarget.Id > 0 && _shadowTarget.Depth.Id > 0;
+    public bool HasActiveShadowMap { get; private set; }
+    public uint DepthTextureId => _shadowTarget.Depth.Id;
+    public int MapSize => _allocatedSize;
+    public Matrix4x4 LightViewProjection { get; private set; } = Matrix4x4.Identity;
+    public Vector3 ShadowCenter { get; private set; }
+    public float ShadowDistance { get; private set; } = 110f;
+    public int LastDrawCalls { get; private set; }
+
+    public bool EnsureInitialized(int desiredSize)
+    {
+        if (!Raylib.IsWindowReady())
+            return false;
+
+        int size = Math.Clamp(desiredSize, 512, 4096);
+        if (_ready && _allocatedSize == size && _shadowTarget.Id > 0 && _shadowTarget.Depth.Id > 0)
+            return true;
+
+        DisposeGpuResources();
+
+        try
+        {
+            _depthShader = Raylib.LoadShaderFromMemory(DepthVertexShaderGlsl330, DepthFragmentShaderGlsl330);
+            if (_depthShader.Id == 0)
+                return false;
+
+            _depthMaterial = Raylib.LoadMaterialDefault();
+            _depthMaterial.Shader = _depthShader;
+
+            uint fbo = Rlgl.LoadFramebuffer();
+            if (fbo == 0)
+                return false;
+
+            Rlgl.EnableFramebuffer(fbo);
+            uint depthTex = Rlgl.LoadTextureDepth(size, size, false);
+            Rlgl.FramebufferAttach(
+                fbo,
+                depthTex,
+                FramebufferAttachType.Depth,
+                FramebufferAttachTextureType.Texture2D,
+                0);
+
+            bool complete = Rlgl.FramebufferComplete(fbo);
+            Rlgl.DisableFramebuffer();
+
+            if (!complete || depthTex == 0)
+            {
+                if (fbo > 0) Rlgl.UnloadFramebuffer(fbo);
+                return false;
+            }
+
+            _shadowTarget = new RenderTexture2D
+            {
+                Id = fbo,
+                Texture = new Texture2D { Id = 0, Width = size, Height = size, Mipmaps = 1 },
+                Depth = new Texture2D
+                {
+                    Id = depthTex,
+                    Width = size,
+                    Height = size,
+                    Mipmaps = 1,
+                    Format = PixelFormat.UncompressedGrayscale,
+                },
+            };
+
+            Raylib.SetTextureWrap(_shadowTarget.Depth, TextureWrap.Clamp);
+            Raylib.SetTextureFilter(_shadowTarget.Depth, TextureFilter.Point);
+
+            _allocatedSize = size;
+            _ready = true;
+            return true;
+        }
+        catch
+        {
+            DisposeGpuResources();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Computes the texel-snapped orthographic light camera targeting the region around <paramref name="focusPosition"/>.
+    /// Pure math helper (headless unit-testable).
+    /// </summary>
+    public static Camera3D BuildSnappedLightCamera(Vector3 focusPosition, Vector3 sunDirection, float shadowDistance, int mapSize)
+    {
+        var dir = sunDirection.LengthSquared() > 1e-6f
+            ? Vector3.Normalize(sunDirection)
+            : Vector3.Normalize(new Vector3(0.45f, 0.80f, 0.38f));
+
+        var up = MathF.Abs(dir.Y) > 0.96f ? Vector3.UnitZ : Vector3.UnitY;
+        var right = Vector3.Normalize(Vector3.Cross(up, dir));
+        var lightUp = Vector3.Normalize(Vector3.Cross(dir, right));
+
+        float span = MathF.Max(24f, shadowDistance * 2.0f);
+        float texelSize = span / Math.Max(256, mapSize);
+
+        float projR = MathF.Floor(Vector3.Dot(focusPosition, right) / texelSize) * texelSize;
+        float projU = MathF.Floor(Vector3.Dot(focusPosition, lightUp) / texelSize) * texelSize;
+        float projD = Vector3.Dot(focusPosition, dir);
+
+        var snappedTarget = (right * projR) + (lightUp * projU) + (dir * projD);
+        float pullback = MathF.Max(shadowDistance * 1.45f, 120f);
+
+        return new Camera3D
+        {
+            Position = snappedTarget + (dir * pullback),
+            Target = snappedTarget,
+            Up = lightUp,
+            FovY = span,
+            Projection = CameraProjection.Orthographic,
+        };
+    }
+
+    /// <summary>
+    /// Renders nearby shadow-casting terrain chunks and voxel entities into the depth map.
+    /// Must be called before the main 3D color pass (inside <c>BeginDrawing</c> or before it).
+    /// </summary>
+    public void RenderShadowPass(
+        Camera3D mainCamera,
+        in AtmosphereSnapshot atmo,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entities)
+    {
+        HasActiveShadowMap = false;
+        LastDrawCalls = 0;
+
+        if (!atmo.ShadowsEnabled || atmo.ShadowStrength <= 0.01f || atmo.SunDirection.Y <= 0.04f)
+            return;
+        if (!EnsureInitialized(atmo.ShadowMapSize))
+            return;
+
+        float dist = atmo.ShadowDistance;
+        var lightCam = BuildSnappedLightCamera(mainCamera.Position, atmo.SunDirection, dist, _allocatedSize);
+        ShadowCenter = lightCam.Target;
+        ShadowDistance = dist;
+
+        int drawCalls = 0;
+
+        Raylib.BeginTextureMode(_shadowTarget);
+        Raylib.ClearBackground(Color.White);
+        Raylib.BeginMode3D(lightCam);
+
+        // Capture exact OpenGL light view-projection matrix configured by BeginMode3D
+        var lightView = Rlgl.GetMatrixModelview();
+        var lightProj = Rlgl.GetMatrixProjection();
+        LightViewProjection = lightProj * lightView;
+
+        if (streamer is not null)
+        {
+            drawCalls += streamer.DrawShadowPass(_depthMaterial, ShadowCenter, dist);
+        }
+
+        if (entities is not null && streamer is not null)
+        {
+            float maxEntDistSq = (dist + 24f) * (dist + 24f);
+            var allEntities = entities.GetAll();
+            for (int i = 0; i < allEntities.Count; i++)
+            {
+                var ent = allEntities[i];
+                if (!ent.IsAlive || !ent.Visible || ent.VoxelGrid is null)
+                    continue;
+                if (Vector3.DistanceSquared(ent.Position, ShadowCenter) > maxEntDistSq)
+                    continue;
+                ent.VoxelGrid.DrawShadowDepth(
+                    streamer,
+                    streamer.ContentRegistry,
+                    _depthMaterial,
+                    ent.Position,
+                    ent.RotationEulerDeg.Y,
+                    ent.Scale);
+                drawCalls++;
+            }
+        }
+
+        Raylib.EndMode3D();
+        Raylib.EndTextureMode();
+
+        LastDrawCalls = drawCalls;
+        HasActiveShadowMap = true;
+    }
+
+    public void BindShadowTexture(int textureSlot = DefaultShadowTextureSlot)
+    {
+        if (!HasActiveShadowMap || !IsReady)
+            return;
+
+        Rlgl.ActiveTextureSlot(textureSlot);
+        Rlgl.EnableTexture(_shadowTarget.Depth.Id);
+        Rlgl.ActiveTextureSlot(0);
+    }
+
+    private void DisposeGpuResources()
+    {
+        if (Raylib.IsWindowReady())
+        {
+            if (_shadowTarget.Id > 0)
+            {
+                Rlgl.UnloadFramebuffer(_shadowTarget.Id);
+            }
+            if (_shadowTarget.Depth.Id > 0)
+            {
+                Raylib.UnloadTexture(_shadowTarget.Depth);
+            }
+            _depthMaterial.Shader = default;
+            if (_depthShader.Id > 0)
+            {
+                Raylib.UnloadShader(_depthShader);
+            }
+        }
+
+        _shadowTarget = default;
+        _depthShader = default;
+        _depthMaterial = default;
+        _allocatedSize = 0;
+        _ready = false;
+        HasActiveShadowMap = false;
+    }
+
+    public void Dispose() => DisposeGpuResources();
+}

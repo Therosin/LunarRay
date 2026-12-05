@@ -169,6 +169,7 @@ export default defineConfig({
             { text: 'IO Network & Messaging', link: '/lua/io' },
             { text: 'Sandbox', link: '/lua/sandbox' },
             { text: 'PlayerData & 3D Preview', link: '/lua/playerdata' },
+            { text: 'Atmosphere & Lighting', link: '/lua/atmosphere' },
             { text: 'Player', link: '/lua/player' },
             { text: 'Input', link: '/lua/input' },
             { text: 'Screen & LunarUI', link: '/lua/screen' },

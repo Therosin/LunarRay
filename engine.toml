@@ -39,6 +39,19 @@ foliage_enabled = true              # wind-swaying grass & flower billboards on 
 foliage_distance = 5                # chunk radius for foliage rendering (1..12)
 foliage_density = 1.0               # foliage scatter density multiplier (0.1..2.5)
 
+[atmosphere]
+time_of_day = 10.0                  # starting hour in 0..24 (6=sunrise, 12=noon, 18=sunset, 0=midnight)
+time_scale = 0.0                    # hours advanced per real second (0.0 = static time; e.g. 0.02 = 20-min day)
+fog_density = 0.0042                # exponential height-fog density (0.0..0.08)
+fog_height_falloff = 0.028          # vertical attenuation above fog_base_height (0.0..0.25)
+fog_base_height = 18.0              # world Y where valley mist sits densest
+shadows_enabled = true              # directional sun shadow map pass
+shadow_map_size = 2048              # depth texture resolution (512 | 1024 | 2048 | 4096)
+shadow_distance = 110.0             # independent shadow radius in world units (24..320; decoupled from render_distance)
+shadow_strength = 0.65              # shadow darkening intensity (0.0..1.0)
+max_point_lights = 12               # max simultaneous active local point lights in shader (0..16)
+point_light_distance = 96.0         # max camera distance to evaluate local point lights (8..320)
+
 [performance]
 frustum_culling = true              # skip drawing chunks outside camera view frustum
 fluid_simulation = true             # cellular water/lava spreading physics

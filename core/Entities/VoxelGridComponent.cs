@@ -424,18 +424,88 @@ public sealed class VoxelGridComponent : IDisposable
 
         bool hasAtlas = streamer.TryGetAtlasMaterial(out var atlasMaterial);
 
+        void DrawPass(VoxelOpacity targetOpacity)
+        {
+            for (int i = 0; i < _gpuMeshes.Count; i++)
+            {
+                var entry = _gpuMeshes[i];
+                if (entry.Opacity != targetOpacity)
+                    continue;
+                if (entry.UsesAtlas)
+                {
+                    if (hasAtlas)
+                        Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
+                }
+                else
+                {
+                    Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                }
+            }
+        }
+
+        // Pass 1: Opaque solid voxels
+        streamer.SetTerrainAlphaCutoff(0.0f);
+        DrawPass(VoxelOpacity.Opaque);
+
+        // Pass 2: Cutout voxels (leaves, grates, lattice fences) — double-sided crisp alpha test
+        bool hasCutout = false;
+        bool hasTranslucent = false;
+        for (int i = 0; i < _gpuMeshes.Count; i++)
+        {
+            if (_gpuMeshes[i].Opacity == VoxelOpacity.Cutout) hasCutout = true;
+            else if (_gpuMeshes[i].Opacity == VoxelOpacity.Translucent) hasTranslucent = true;
+        }
+
+        if (hasCutout)
+        {
+            Rlgl.DisableBackfaceCulling();
+            streamer.SetTerrainAlphaCutoff(0.45f);
+            DrawPass(VoxelOpacity.Cutout);
+            Rlgl.EnableBackfaceCulling();
+        }
+
+        // Pass 3: Translucent voxels (glass, liquids)
+        if (hasTranslucent)
+        {
+            Rlgl.DisableBackfaceCulling();
+            Rlgl.DisableDepthMask();
+            streamer.SetTerrainAlphaCutoff(0.02f);
+            DrawPass(VoxelOpacity.Translucent);
+            Rlgl.EnableDepthMask();
+            Rlgl.EnableBackfaceCulling();
+        }
+
+        streamer.SetTerrainAlphaCutoff(0.0f);
+    }
+
+    public void DrawShadowDepth(
+        OctreeChunkStreamer? streamer,
+        WorldContentRegistry? contentRegistry,
+        Material shadowMaterial,
+        Vector3 position,
+        float yawDeg,
+        Vector3 scale)
+    {
+        if (streamer is null || !Raylib.IsWindowReady())
+            return;
+
+        EnsureGpuMeshes(streamer, contentRegistry);
+        if (_gpuMeshes.Count == 0)
+            return;
+
+        float rad = yawDeg * (MathF.PI / 180f);
+        var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
+                * Matrix4x4.CreateScale(scale * VoxelScale)
+                * Matrix4x4.CreateRotationY(rad)
+                * Matrix4x4.CreateTranslation(position);
+        var transform = Matrix4x4.Transpose(srt);
+
         for (int i = 0; i < _gpuMeshes.Count; i++)
         {
             var entry = _gpuMeshes[i];
-            if (entry.UsesAtlas)
-            {
-                if (hasAtlas)
-                    Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
-            }
-            else
-            {
-                Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
-            }
+            if (entry.Opacity == VoxelOpacity.Translucent)
+                continue;
+            Raylib.DrawMesh(entry.Mesh, shadowMaterial, transform);
         }
     }
 

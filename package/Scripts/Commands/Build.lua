@@ -18,13 +18,21 @@ local Catalog = require("Build.Catalog")
 local GridBuilder = require("Build.GridBuilder")
 local Inventory = require("lib.Inventory")
 
+local function argAt(parsed, index)
+    if not parsed then return nil end
+    if type(parsed.getArg) == "function" then
+        return parsed:getArg(index)
+    end
+    return parsed[index]
+end
+
 local CatalogCommand = Command {
     name = "catalog",
     summary = "List registered buildable/placeable catalog entries (optionally filtered by category)",
     usage = "catalog [category]",
     run = function(ctx, args)
         Catalog.RegisterDefaultPack()
-        local cat = args and args[1]
+        local cat = argAt(args, 1)
         local items = Catalog.List(cat)
         ctx:Print(string.format("Catalog (%d entries%s):", #items, cat and (" in " .. cat) or ""))
         for _, e in ipairs(items) do
@@ -39,15 +47,16 @@ local GiveCommand = Command {
     usage = "give <itemId> [qty] [actorId]",
     cheat = true,
     run = function(ctx, args)
-        local itemId = args and args[1]
+        local itemId = argAt(args, 1)
         if not itemId or itemId == "" then
             ctx:Warn("Usage: give <itemId> [qty] [actorId]")
             return
         end
-        local qty = math.max(1, math.floor(tonumber(args[2]) or 1))
-        local actor = (args[3] and args[3] ~= "") and args[3] or "player:Player01"
-        local total = Inventory.Add(actor, itemId, qty)
-        ctx:Print(string.format("Gave %dx '%s' to %s (now %d).", qty, itemId, actor, total))
+        local qty = math.max(1, math.floor(tonumber(argAt(args, 2)) or 1))
+        local rawActor = argAt(args, 3)
+        local actor = (rawActor and rawActor ~= "") and tostring(rawActor) or "player:Player01"
+        local total = Inventory.Add(actor, tostring(itemId), qty)
+        ctx:Print(string.format("Gave %dx '%s' to %s (now %d).", qty, tostring(itemId), actor, total))
     end,
 }
 
@@ -56,7 +65,8 @@ local BuildModeCommand = Command {
     summary = "Switch GridBuilder between creative (free placement) and survival (inventory costs)",
     usage = "buildmode [creative|survival]",
     run = function(ctx, args)
-        local mode = args and args[1] and args[1]:lower()
+        local rawMode = argAt(args, 1)
+        local mode = rawMode ~= nil and tostring(rawMode):lower() or nil
         if mode == "creative" or mode == "free" then
             GridBuilder.SetCreativeMode(true)
         elseif mode == "survival" or mode == "cost" then

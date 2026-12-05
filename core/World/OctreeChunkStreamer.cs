@@ -277,20 +277,65 @@ public sealed class OctreeChunkStreamer : Node
         return OctreeBiomeTerrainGenerator.SeaLevel + 2f;
     }
 
+    private readonly Vector4[] _lightPosRadiusScratch = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
+    private readonly Vector4[] _lightColorIntensityScratch = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
+
+    public void SetTerrainAlphaCutoff(float cutoff)
+    {
+        if (EnableLightingShader && _terrainShader.IsReady)
+            _terrainShader.SetAlphaCutoff(cutoff);
+    }
+
     public void UpdateLighting(Vector3 cameraPosition, Vector3 sunDirection, Color fogColor)
+    {
+        var fallback = new AtmosphereManager().Evaluate() with
+        {
+            SunDirection = sunDirection.LengthSquared() > 1e-6f ? Vector3.Normalize(sunDirection) : Vector3.Normalize(new Vector3(0.48f, 0.78f, 0.40f)),
+            FogColor = new Vector3(fogColor.R / 255f, fogColor.G / 255f, fogColor.B / 255f),
+            FogEnabled = FogEnabled,
+            FogStartRatio = FogStartRatio,
+            FogEndRatio = FogEndRatio,
+            ShadowsEnabled = false,
+        };
+        UpdateAtmosphere(cameraPosition, fallback, null, null);
+    }
+
+    public void UpdateAtmosphere(
+        Vector3 cameraPosition,
+        in AtmosphereSnapshot atmo,
+        ShadowMapRenderer? shadowMap,
+        PointLightManager? pointLights)
     {
         if (!Raylib.IsWindowReady())
             return;
 
         float viewDist = MathF.Max(ChunkWorldSize * Math.Max(2, LoadRadius), 48f);
-        float fogStart = FogEnabled ? viewDist * FogStartRatio : 100000f;
-        float fogEnd = FogEnabled ? viewDist * FogEndRatio : 200000f;
+        bool fogOn = FogEnabled && atmo.FogEnabled;
+        float fogStart = fogOn ? viewDist * atmo.FogStartRatio : 100000f;
+        float fogEnd = fogOn ? viewDist * atmo.FogEndRatio : 200000f;
+
+        int lightCount = pointLights is not null
+            ? pointLights.CollectNearest(
+                cameraPosition,
+                atmo.MaxPointLights,
+                atmo.PointLightDistance,
+                _lightPosRadiusScratch,
+                _lightColorIntensityScratch)
+            : 0;
 
         if (EnableLightingShader)
         {
             if (!_terrainShader.IsReady)
                 _terrainShader.TryInitialize();
-            _terrainShader.UpdateUniforms(cameraPosition, sunDirection, fogColor, fogStart, fogEnd);
+            _terrainShader.UpdateAtmosphereUniforms(
+                cameraPosition,
+                atmo,
+                fogStart,
+                fogEnd,
+                shadowMap,
+                lightCount,
+                _lightPosRadiusScratch,
+                _lightColorIntensityScratch);
         }
 
         if (FoliageEnabled)
@@ -298,16 +343,49 @@ public sealed class OctreeChunkStreamer : Node
             if (!_foliageShader.IsReady)
                 _foliageShader.TryInitialize();
             float foliageMaxDist = MathF.Max(ChunkWorldSize * Math.Max(1, FoliageDistanceChunks), 24f);
-            _foliageShader.UpdateUniforms(
+            _foliageShader.UpdateAtmosphereUniforms(
                 cameraPosition,
-                sunDirection,
-                fogColor,
+                atmo,
                 fogStart,
                 fogEnd,
                 _elapsedTime,
                 fadeStart: foliageMaxDist * 0.65f,
-                fadeEnd: foliageMaxDist * 0.98f);
+                fadeEnd: foliageMaxDist * 0.98f,
+                shadowMap,
+                lightCount,
+                _lightPosRadiusScratch,
+                _lightColorIntensityScratch);
         }
+    }
+
+    /// <summary>
+    /// Renders only chunks within <paramref name="shadowDistance"/> of <paramref name="shadowCenter"/>
+    /// into the directional shadow depth map (decoupled from terrain <see cref="LoadRadius"/>).
+    /// </summary>
+    public int DrawShadowPass(Material shadowMaterial, Vector3 shadowCenter, float shadowDistance)
+    {
+        if (!_multiChunkStreamingEnabled || _chunkRenderBuckets.Count == 0)
+            return 0;
+
+        int drawCalls = 0;
+        float size = ChunkWorldSize;
+        float halfSize = size * 0.5f;
+        float maxReach = shadowDistance + (size * 0.9f);
+        float maxReachSq = maxReach * maxReach;
+
+        foreach (var kv in _chunkRenderBuckets)
+        {
+            var origin = kv.Key.ToWorldOrigin(size);
+            float dx = (origin.X + halfSize) - shadowCenter.X;
+            float dz = (origin.Z + halfSize) - shadowCenter.Z;
+            if ((dx * dx) + (dz * dz) > maxReachSq)
+                continue;
+
+            var bucket = kv.Value;
+            drawCalls += bucket.DrawShadowDepth(shadowMaterial);
+        }
+
+        return drawCalls;
     }
 
     public void UpdateFrustumVisibility(Camera3D camera, float aspect)
@@ -384,6 +462,7 @@ public sealed class OctreeChunkStreamer : Node
             bool useAtlas = EnsureAtlasMaterialReady();
 
             // Pass 1: Opaque terrain & layered blocks (1 batched atlas draw call per chunk!)
+            SetTerrainAlphaCutoff(0.0f);
             foreach (var bucket in _chunkRenderBuckets.Values)
             {
                 if (!bucket.IsVisibleThisFrame) continue;
@@ -394,6 +473,7 @@ public sealed class OctreeChunkStreamer : Node
 
             // Pass 2: Cutout blocks (leaves/glass) & Wind-swaying billboard foliage (double-sided alpha-cutout)
             Rlgl.DisableBackfaceCulling();
+            SetTerrainAlphaCutoff(0.45f);
             foreach (var bucket in _chunkRenderBuckets.Values)
             {
                 if (!bucket.IsVisibleThisFrame) continue;
@@ -410,6 +490,7 @@ public sealed class OctreeChunkStreamer : Node
             {
                 Rlgl.DisableBackfaceCulling();
                 Rlgl.DisableDepthMask();
+                SetTerrainAlphaCutoff(0.02f);
                 foreach (var bucket in _chunkRenderBuckets.Values)
                 {
                     if (!bucket.IsVisibleThisFrame) continue;
@@ -420,6 +501,8 @@ public sealed class OctreeChunkStreamer : Node
                 Rlgl.EnableDepthMask();
                 Rlgl.EnableBackfaceCulling();
             }
+
+            SetTerrainAlphaCutoff(0.0f);
         }
 
         VisibleDrawCallCount = drawCalls;
@@ -451,7 +534,11 @@ public sealed class OctreeChunkStreamer : Node
         return true;
     }
 
-    public readonly record struct VoxelGpuMeshEntry(Mesh Mesh, Material Material, bool UsesAtlas);
+    public readonly record struct VoxelGpuMeshEntry(
+        Mesh Mesh,
+        Material Material,
+        bool UsesAtlas,
+        VoxelOpacity Opacity = VoxelOpacity.Opaque);
 
     /// <summary>
     /// Ensures the shared terrain atlas texture & lighting shader material are current and returns it for drawing.
@@ -515,11 +602,11 @@ public sealed class OctreeChunkStreamer : Node
             }
 
             if (opaquePassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, opaquePassMats, null, out var opaqueMeshes))
-                foreach (var m in opaqueMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+                foreach (var m in opaqueMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true, VoxelOpacity.Opaque));
             if (cutoutPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, cutoutPassMats, null, out var cutoutMeshes))
-                foreach (var m in cutoutMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+                foreach (var m in cutoutMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true, VoxelOpacity.Cutout));
             if (translucentPassMats.Count > 0 && TryBuildBatchedAtlasMeshes(meshResult, translucentPassMats, null, out var translucentMeshes))
-                foreach (var m in translucentMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true));
+                foreach (var m in translucentMeshes) results.Add(new VoxelGpuMeshEntry(m, default, UsesAtlas: true, VoxelOpacity.Translucent));
 
             for (int f = 0; f < fallbackMats.Count; f++)
             {
@@ -528,7 +615,7 @@ public sealed class OctreeChunkStreamer : Node
                 var gpuMat = GetOrCreateMaterial(material);
                 var tint = ResolveMaterialVertexColor(material, opacity);
                 if (TryBuildRaylibMeshesForMaterial(meshResult, material, tint, null, out var meshes))
-                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false));
+                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false, opacity));
             }
         }
         else
@@ -539,7 +626,7 @@ public sealed class OctreeChunkStreamer : Node
                 var gpuMat = GetOrCreateMaterial(material);
                 var tint = ResolveMaterialVertexColor(material, opacity);
                 if (TryBuildRaylibMeshesForMaterial(meshResult, material, tint, null, out var meshes))
-                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false));
+                    foreach (var m in meshes) results.Add(new VoxelGpuMeshEntry(m, gpuMat, UsesAtlas: false, opacity));
             }
         }
 
@@ -2489,10 +2576,12 @@ public sealed class OctreeChunkStreamer : Node
 
         meshResult.NormalsByMaterial.TryGetValue(material, out var matNormals);
         meshResult.UVsByMaterial.TryGetValue(material, out var matUvs);
+        meshResult.VertexAoByMaterial.TryGetValue(material, out var matAo);
 
         var chunkVertices = new List<Vector3>(1024);
         var chunkNormals = new List<Vector3>(1024);
         var chunkUvs = new List<Vector2>(1024);
+        var chunkAo = new List<float>(1024);
         var chunkIndices = new List<ushort>(2048);
         var remap = new Dictionary<int, ushort>(1024);
 
@@ -2534,9 +2623,10 @@ public sealed class OctreeChunkStreamer : Node
 
                 int ci = i * 4;
                 var vc = vertexColorResolver?.Invoke(p) ?? tint;
-                colors[ci + 0] = vc.R;
-                colors[ci + 1] = vc.G;
-                colors[ci + 2] = vc.B;
+                float ao = i < chunkAo.Count ? chunkAo[i] : 1.0f;
+                colors[ci + 0] = (byte)Math.Clamp((int)MathF.Round(vc.R * ao), 0, 255);
+                colors[ci + 1] = (byte)Math.Clamp((int)MathF.Round(vc.G * ao), 0, 255);
+                colors[ci + 2] = (byte)Math.Clamp((int)MathF.Round(vc.B * ao), 0, 255);
                 colors[ci + 3] = vc.A;
             }
 
@@ -2549,6 +2639,7 @@ public sealed class OctreeChunkStreamer : Node
             chunkVertices.Clear();
             chunkNormals.Clear();
             chunkUvs.Clear();
+            chunkAo.Clear();
             chunkIndices.Clear();
             remap.Clear();
             return true;
@@ -2591,6 +2682,7 @@ public sealed class OctreeChunkStreamer : Node
             chunkVertices.Add(matVerts[sourceIndex]);
             chunkNormals.Add((matNormals != null && sourceIndex < matNormals.Count) ? matNormals[sourceIndex] : Vector3.UnitY);
             chunkUvs.Add((matUvs != null && sourceIndex < matUvs.Count) ? matUvs[sourceIndex] : Vector2.Zero);
+            chunkAo.Add((matAo != null && sourceIndex < matAo.Count) ? matAo[sourceIndex] : 1.0f);
             return mapped;
         }
     }
@@ -2988,6 +3080,7 @@ public sealed class OctreeChunkStreamer : Node
             var srcInds = meshResult.IndicesByMaterial[matKey];
             meshResult.BlendMaterialsByMaterial.TryGetValue(matKey, out var srcBlendMats);
             meshResult.BlendWeightsByMaterial.TryGetValue(matKey, out var srcBlendWeights);
+            meshResult.VertexAoByMaterial.TryGetValue(matKey, out var srcAo);
 
             if (srcVerts.Count == 0 || srcInds.Count < 3)
                 continue;
@@ -3015,8 +3108,13 @@ public sealed class OctreeChunkStreamer : Node
                         uvs.Add(srcUvs[srcIdx]);
 
                         var c = vertexColorResolver is not null ? vertexColorResolver(p) : tint;
-                        if (tint.A < 255)
-                            c = new Color(c.R, c.G, c.B, tint.A);
+                        float ao = (srcAo is not null && srcIdx < srcAo.Count) ? srcAo[srcIdx] : 1.0f;
+                        byte a = tint.A < 255 ? tint.A : c.A;
+                        c = new Color(
+                            (byte)Math.Clamp((int)MathF.Round(c.R * ao), 0, 255),
+                            (byte)Math.Clamp((int)MathF.Round(c.G * ao), 0, 255),
+                            (byte)Math.Clamp((int)MathF.Round(c.B * ao), 0, 255),
+                            a);
                         cols.Add(c);
 
                         int tileB = tileA;
@@ -3067,6 +3165,28 @@ public sealed class OctreeChunkStreamer : Node
         public int DrawCutout() => DrawList(CutoutMeshes);
         public int DrawTranslucent() => DrawList(TranslucentMeshes);
         public int DrawFoliage() => DrawList(FoliageMeshes);
+
+        public int DrawShadowDepth(Material shadowMat)
+        {
+            int calls = 0;
+            for (int i = 0; i < AtlasOpaqueMeshes.Count; i++)
+                Raylib.DrawMesh(AtlasOpaqueMeshes[i], shadowMat, Matrix4x4.Identity);
+            calls += AtlasOpaqueMeshes.Count;
+
+            for (int i = 0; i < AtlasCutoutMeshes.Count; i++)
+                Raylib.DrawMesh(AtlasCutoutMeshes[i], shadowMat, Matrix4x4.Identity);
+            calls += AtlasCutoutMeshes.Count;
+
+            for (int i = 0; i < OpaqueMeshes.Count; i++)
+                Raylib.DrawMesh(OpaqueMeshes[i].Mesh, shadowMat, Matrix4x4.Identity);
+            calls += OpaqueMeshes.Count;
+
+            for (int i = 0; i < CutoutMeshes.Count; i++)
+                Raylib.DrawMesh(CutoutMeshes[i].Mesh, shadowMat, Matrix4x4.Identity);
+            calls += CutoutMeshes.Count;
+
+            return calls;
+        }
 
         private static int DrawAtlasList(List<Mesh> list, Material mat)
         {

@@ -73,7 +73,11 @@ public static class OctreeMesher
         float BlendW2 = 0f,
         float BlendW3 = 0f,
         string? SecondaryCoverIdForFoliage = null,
-        float BiomeFoliageBlendWeight = 0f);
+        float BiomeFoliageBlendWeight = 0f,
+        float Ao0 = 1f,
+        float Ao1 = 1f,
+        float Ao2 = 1f,
+        float Ao3 = 1f);
 
     public const string MaterialVariantSeparator = "::";
 
@@ -85,6 +89,7 @@ public static class OctreeMesher
         public readonly List<Vector2> UVs = new(256);
         public readonly List<string?> BlendMaterials = new(256);
         public readonly List<float> BlendWeights = new(256);
+        public readonly List<float> VertexAo = new(256);
         public readonly Dictionary<QuantizedPos, int> SmoothVertexIndexByPos = new(256);
         public readonly Dictionary<QuantizedPos, Vector3> SharedSmoothNormalByPos = new(256);
         public readonly List<Vector3> NormalAccumulator = new(256);
@@ -99,6 +104,7 @@ public static class OctreeMesher
         public Dictionary<string, List<Vector2>> UVsByMaterial = new(StringComparer.Ordinal);
         public Dictionary<string, List<string?>> BlendMaterialsByMaterial = new(StringComparer.Ordinal);
         public Dictionary<string, List<float>> BlendWeightsByMaterial = new(StringComparer.Ordinal);
+        public Dictionary<string, List<float>> VertexAoByMaterial = new(StringComparer.Ordinal);
         public Dictionary<string, VoxelOpacity> OpacityByMaterial = new(StringComparer.Ordinal);
         public List<FoliageSurfaceTriangle> FoliageSurfaces = new();
 
@@ -189,6 +195,7 @@ public static class OctreeMesher
             result.UVsByMaterial[material] = buffer.UVs;
             result.BlendMaterialsByMaterial[material] = buffer.BlendMaterials;
             result.BlendWeightsByMaterial[material] = buffer.BlendWeights;
+            result.VertexAoByMaterial[material] = buffer.VertexAo;
             result.OpacityByMaterial[material] = buffer.Opacity;
         }
 
@@ -321,6 +328,10 @@ public static class OctreeMesher
             if (face == OctreeFace.Top && leaf.Opacity == VoxelOpacity.Opaque && registry is not null)
             {
                 quad = AttachTopSpatialFeathering(root, rootOrigin, rootSize, leaf, quad, externalNeighborSampler, biomeBlendSampler, registry);
+            }
+            if (leaf.Opacity != VoxelOpacity.Translucent)
+            {
+                quad = AttachFaceVertexAo(root, rootOrigin, rootSize, leaf, quad, externalSolidSampler, externalNeighborSampler, registry);
             }
 
             if (!buffers.TryGetValue(quad.Material, out var buffer))
@@ -945,10 +956,10 @@ public static class OctreeMesher
         var uv2 = ComputeWorldUv(quad.Face, quad.V2);
         var uv3 = ComputeWorldUv(quad.Face, quad.V3);
 
-        int i0 = AddVertex(buffer, quad.V0, uv0, quad, quad.BlendW0);
-        int i1 = AddVertex(buffer, quad.V1, uv1, quad, quad.BlendW1);
-        int i2 = AddVertex(buffer, quad.V2, uv2, quad, quad.BlendW2);
-        int i3 = AddVertex(buffer, quad.V3, uv3, quad, quad.BlendW3);
+        int i0 = AddVertex(buffer, quad.V0, uv0, quad, quad.BlendW0, quad.Ao0);
+        int i1 = AddVertex(buffer, quad.V1, uv1, quad, quad.BlendW1, quad.Ao1);
+        int i2 = AddVertex(buffer, quad.V2, uv2, quad, quad.BlendW2, quad.Ao2);
+        int i3 = AddVertex(buffer, quad.V3, uv3, quad, quad.BlendW3, quad.Ao3);
 
         float diagAScore = TriangleAlignmentScore(quad.V0, quad.V1, quad.V2, quad.FaceNormal)
                          + TriangleAlignmentScore(quad.V0, quad.V2, quad.V3, quad.FaceNormal);
@@ -1066,6 +1077,11 @@ public static class OctreeMesher
                 float w2 = BilerpScalar(sourceQuad.BlendW0, sourceQuad.BlendW1, sourceQuad.BlendW2, sourceQuad.BlendW3, u1, v1);
                 float w3 = BilerpScalar(sourceQuad.BlendW0, sourceQuad.BlendW1, sourceQuad.BlendW2, sourceQuad.BlendW3, u1, v0);
 
+                float ao0 = BilerpScalar(sourceQuad.Ao0, sourceQuad.Ao1, sourceQuad.Ao2, sourceQuad.Ao3, u0, v0);
+                float ao1 = BilerpScalar(sourceQuad.Ao0, sourceQuad.Ao1, sourceQuad.Ao2, sourceQuad.Ao3, u0, v1);
+                float ao2 = BilerpScalar(sourceQuad.Ao0, sourceQuad.Ao1, sourceQuad.Ao2, sourceQuad.Ao3, u1, v1);
+                float ao3 = BilerpScalar(sourceQuad.Ao0, sourceQuad.Ao1, sourceQuad.Ao2, sourceQuad.Ao3, u1, v0);
+
                 var subQuad = new FaceQuad(
                     q0, q1, q2, q3,
                     sourceQuad.FaceNormal,
@@ -1077,7 +1093,8 @@ public static class OctreeMesher
                     sourceQuad.BlendMaterial,
                     w0, w1, w2, w3,
                     sourceQuad.SecondaryCoverIdForFoliage,
-                    sourceQuad.BiomeFoliageBlendWeight);
+                    sourceQuad.BiomeFoliageBlendWeight,
+                    ao0, ao1, ao2, ao3);
                 AppendQuad(buffer, subQuad, foliageSurfaces);
             }
         }
@@ -1099,14 +1116,18 @@ public static class OctreeMesher
             buffer.SharedSmoothNormalByPos[key] = contrib;
     }
 
-    private static int AddVertex(MaterialBuffer buffer, Vector3 position, Vector2 uv, FaceQuad quad, float blendWeight)
+    private static int AddVertex(MaterialBuffer buffer, Vector3 position, Vector2 uv, FaceQuad quad, float blendWeight, float ao)
     {
         bool canWeld = quad.Smooth && quad.BlendMaterial is null;
         if (canWeld)
         {
             var key = QuantizePos(position);
             if (buffer.SmoothVertexIndexByPos.TryGetValue(key, out int existing))
+            {
+                if (ao < buffer.VertexAo[existing])
+                    buffer.VertexAo[existing] = ao;
                 return existing;
+            }
 
             int index = buffer.Vertices.Count;
             buffer.Vertices.Add(position);
@@ -1114,6 +1135,7 @@ public static class OctreeMesher
             buffer.Normals.Add(quad.FaceNormal);
             buffer.BlendMaterials.Add(null);
             buffer.BlendWeights.Add(0f);
+            buffer.VertexAo.Add(ao);
             buffer.NormalAccumulator.Add(Vector3.Zero);
             buffer.SmoothVertexIndexByPos[key] = index;
             return index;
@@ -1125,8 +1147,104 @@ public static class OctreeMesher
         buffer.Normals.Add(quad.FaceNormal);
         buffer.BlendMaterials.Add(quad.BlendMaterial);
         buffer.BlendWeights.Add(blendWeight);
+        buffer.VertexAo.Add(ao);
         buffer.NormalAccumulator.Add(Vector3.Zero);
         return hardIndex;
+    }
+
+    /// <summary>
+    /// Computes classic 4-neighbor octree corner ambient occlusion (1.0 / 0.84 / 0.68 / 0.54) for each
+    /// vertex of an exposed face, giving stepped terrain slopes, overhangs, and voxel models crisp crevice depth.
+    /// </summary>
+    private static FaceQuad AttachFaceVertexAo(
+        EditableOctreeNode root,
+        Vector3 rootOrigin,
+        float rootSize,
+        SolidLeaf leaf,
+        FaceQuad quad,
+        Func<Vector3, bool>? externalSolidSampler,
+        Func<Vector3, ExternalNeighborSample>? externalNeighborSampler,
+        WorldContentRegistry? registry)
+    {
+        var n = quad.FaceNormal;
+        float probeDist = MathF.Max(leaf.Size * 0.38f, 0.08f);
+        var center = (quad.V0 + quad.V1 + quad.V2 + quad.V3) * 0.25f;
+
+        // Build two orthogonal axes in the face plane
+        Vector3 axisU, axisV;
+        if (MathF.Abs(n.Y) > 0.5f)
+        {
+            axisU = Vector3.UnitX;
+            axisV = Vector3.UnitZ;
+        }
+        else if (MathF.Abs(n.X) > 0.5f)
+        {
+            axisU = Vector3.UnitY;
+            axisV = Vector3.UnitZ;
+        }
+        else
+        {
+            axisU = Vector3.UnitX;
+            axisV = Vector3.UnitY;
+        }
+
+        bool IsOpaqueOccluder(Vector3 p)
+        {
+            if (p.X >= rootOrigin.X && p.Y >= rootOrigin.Y && p.Z >= rootOrigin.Z &&
+                p.X < rootOrigin.X + rootSize && p.Y < rootOrigin.Y + rootSize && p.Z < rootOrigin.Z + rootSize)
+            {
+                var found = FindLeafAtPoint(root, rootOrigin, rootSize, p);
+                if (found is null || found.LeafState != OctreeCellState.Solid)
+                    return false;
+                if (registry is not null && registry.TryGetBlock(found.BlockId, out var blk))
+                    return blk.ParsedOpacity == VoxelOpacity.Opaque;
+                return true;
+            }
+
+            if (externalNeighborSampler is not null)
+            {
+                var ext = externalNeighborSampler(p);
+                return ext.IsOpaqueFlush;
+            }
+            return externalSolidSampler is not null && externalSolidSampler(p);
+        }
+
+        float ComputeCornerAo(Vector3 cornerPos)
+        {
+            var delta = cornerPos - center;
+            float su = Vector3.Dot(delta, axisU) >= 0f ? 1f : -1f;
+            float sv = Vector3.Dot(delta, axisV) >= 0f ? 1f : -1f;
+
+            var baseOut = cornerPos + (n * probeDist);
+            bool s1 = IsOpaqueOccluder(baseOut + (axisU * (su * probeDist)));
+            bool s2 = IsOpaqueOccluder(baseOut + (axisV * (sv * probeDist)));
+            int occ;
+            if (s1 && s2)
+            {
+                occ = 3;
+            }
+            else
+            {
+                bool cr = IsOpaqueOccluder(baseOut + (axisU * (su * probeDist)) + (axisV * (sv * probeDist)));
+                occ = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (cr ? 1 : 0);
+            }
+
+            return occ switch
+            {
+                0 => 1.00f,
+                1 => 0.85f,
+                2 => 0.70f,
+                _ => 0.56f,
+            };
+        }
+
+        return quad with
+        {
+            Ao0 = ComputeCornerAo(quad.V0),
+            Ao1 = ComputeCornerAo(quad.V1),
+            Ao2 = ComputeCornerAo(quad.V2),
+            Ao3 = ComputeCornerAo(quad.V3),
+        };
     }
 
     private static void FinalizeNormals(MaterialBuffer buffer)

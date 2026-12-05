@@ -82,7 +82,19 @@ public sealed record EngineSettings(
     string WorldId = "default",
     string InitialDataPrefix = "InitialData",
     bool SaveOnExit = true,
-    int AutosaveIntervalSeconds = 120)
+    int AutosaveIntervalSeconds = 120,
+    // [atmosphere] lighting, sky, height fog & independent shadow/light budgets
+    float TimeOfDay = 10.0f,
+    float TimeScale = 0.0f,
+    float FogDensity = 0.0042f,
+    float FogHeightFalloff = 0.028f,
+    float FogBaseHeight = 18.0f,
+    bool ShadowsEnabled = true,
+    int ShadowMapSize = 2048,
+    float ShadowDistance = 110.0f,
+    float ShadowStrength = 0.65f,
+    int MaxPointLights = 12,
+    float PointLightDistance = 96.0f)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -294,6 +306,7 @@ public sealed record EngineSettings(
         var controls = GetSection(root, "controls");
         var world = GetSection(root, "world");
         var storage = GetSection(root, "storage");
+        var atmosphere = GetSection(root, "atmosphere");
         var diagnostics = GetSection(root, "diagnostics");
 
         bool debug = ReadBool(root, engine, "debug", Default.Debug);
@@ -373,6 +386,18 @@ public sealed record EngineSettings(
         string initialDataPrefix = ReadString(root, storage, "initial_data_prefix", Default.InitialDataPrefix);
         bool saveOnExit = ReadBool(root, storage, "save_on_exit", Default.SaveOnExit);
         int autosaveIntervalSeconds = ReadInt(root, storage, "autosave_interval_seconds", Default.AutosaveIntervalSeconds, 0, 86400);
+
+        float timeOfDay = ReadFloat(root, atmosphere, "time_of_day", Default.TimeOfDay, 0f, 24f);
+        float timeScale = ReadFloat(root, atmosphere, "time_scale", Default.TimeScale, 0f, 4f);
+        float fogDensity = ReadFloat(root, atmosphere, "fog_density", Default.FogDensity, 0f, 0.08f);
+        float fogHeightFalloff = ReadFloat(root, atmosphere, "fog_height_falloff", Default.FogHeightFalloff, 0f, 0.25f);
+        float fogBaseHeight = ReadFloat(root, atmosphere, "fog_base_height", Default.FogBaseHeight, -256f, 512f);
+        bool shadowsEnabled = ReadBool(root, atmosphere, "shadows_enabled", Default.ShadowsEnabled);
+        int shadowMapSize = ReadInt(root, atmosphere, "shadow_map_size", Default.ShadowMapSize, 512, 4096);
+        float shadowDistance = ReadFloat(root, atmosphere, "shadow_distance", Default.ShadowDistance, 24f, 320f);
+        float shadowStrength = ReadFloat(root, atmosphere, "shadow_strength", Default.ShadowStrength, 0f, 1f);
+        int maxPointLights = ReadInt(root, atmosphere, "max_point_lights", Default.MaxPointLights, 0, 16);
+        float pointLightDistance = ReadFloat(root, atmosphere, "point_light_distance", Default.PointLightDistance, 8f, 320f);
 
         var keybindingsSection = GetSection(root, "keybindings");
         var keyBindings = new Dictionary<string, string>(DefaultKeyBindings, StringComparer.OrdinalIgnoreCase);
@@ -494,7 +519,18 @@ public sealed record EngineSettings(
             WorldId: string.IsNullOrWhiteSpace(worldId) ? Default.WorldId : worldId.Trim(),
             InitialDataPrefix: string.IsNullOrWhiteSpace(initialDataPrefix) ? Default.InitialDataPrefix : initialDataPrefix.Trim(),
             SaveOnExit: saveOnExit,
-            AutosaveIntervalSeconds: autosaveIntervalSeconds);
+            AutosaveIntervalSeconds: autosaveIntervalSeconds,
+            TimeOfDay: timeOfDay,
+            TimeScale: timeScale,
+            FogDensity: fogDensity,
+            FogHeightFalloff: fogHeightFalloff,
+            FogBaseHeight: fogBaseHeight,
+            ShadowsEnabled: shadowsEnabled,
+            ShadowMapSize: shadowMapSize,
+            ShadowDistance: shadowDistance,
+            ShadowStrength: shadowStrength,
+            MaxPointLights: maxPointLights,
+            PointLightDistance: pointLightDistance);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)

@@ -40,6 +40,9 @@ leading `/` or `!`.
 | `catalog [category]` | — | List registered Lua placeables/buildables |
 | `give <itemId> [qty] [actorId]` | — | Add items to persisted actor inventory |
 | `buildmode [creative\|survival]` | — | Switch GridBuilder between free placement and inventory costs |
+| `time [hours\|dawn\|noon\|dusk\|night\|scale\|pause]` | — | Inspect or change time of day and day/night speed |
+| `shadows [on\|off\|dist\|strength\|size]` | — | Toggle or tune directional shadow map budget |
+| `fog [on\|off\|density\|falloff\|base]` | — | Toggle or tune atmospheric height & distance fog |
 
 Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
 on by default:

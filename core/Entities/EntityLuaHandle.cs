@@ -116,6 +116,62 @@ public sealed class EntityLuaHandle
         _entity.IsEmissive = emissive;
     }
 
+    /// <summary>Attaches or updates a dynamic local point light following this entity.</summary>
+    public bool SetLight(DynValue opts)
+    {
+        EnsureValid();
+        if (_manager.PointLights is null)
+            return false;
+
+        var col = new Vector3(1.0f, 0.88f, 0.65f);
+        float intensity = 1.6f;
+        float radius = 10.0f;
+        Vector3? offset = null;
+        bool enabled = true;
+
+        if (opts.Type == DataType.Table && opts.Table is not null)
+        {
+            var t = opts.Table;
+            var c = t.Get("color");
+            if (c.Type == DataType.Table && c.Table is not null)
+            {
+                var ct = c.Table;
+                var rv = ct.Get("r"); if (rv.IsNil()) rv = ct.Get(1);
+                var gv = ct.Get("g"); if (gv.IsNil()) gv = ct.Get(2);
+                var bv = ct.Get("b"); if (bv.IsNil()) bv = ct.Get(3);
+                if (rv.Type == DataType.Number && gv.Type == DataType.Number && bv.Type == DataType.Number)
+                {
+                    float r = (float)rv.Number, g = (float)gv.Number, b = (float)bv.Number;
+                    if (r > 1.001f || g > 1.001f || b > 1.001f) { r /= 255f; g /= 255f; b /= 255f; }
+                    col = new Vector3(r, g, b);
+                }
+            }
+            var iv = t.Get("intensity"); if (iv.Type == DataType.Number) intensity = (float)iv.Number;
+            var rv2 = t.Get("radius"); if (rv2.Type == DataType.Number) radius = (float)rv2.Number;
+            var ev = t.Get("enabled"); if (!ev.IsNil()) enabled = ev.CastToBool();
+            var ox = t.Get("offsetX"); var oy = t.Get("offsetY"); var oz = t.Get("offsetZ");
+            if (ox.Type == DataType.Number || oy.Type == DataType.Number || oz.Type == DataType.Number)
+            {
+                offset = new Vector3(
+                    ox.Type == DataType.Number ? (float)ox.Number : 0f,
+                    oy.Type == DataType.Number ? (float)oy.Number : 0.5f,
+                    oz.Type == DataType.Number ? (float)oz.Number : 0f);
+            }
+        }
+
+        _manager.PointLights.SetEntityLight(_entity, col, intensity, radius, offset, enabled);
+        return true;
+    }
+
+    public bool ClearLight()
+    {
+        EnsureValid();
+        return _manager.PointLights is not null && _manager.PointLights.ClearEntityLight(_entity.EntityId);
+    }
+
+    public bool HasLight()
+        => _entity.IsAlive && _manager.PointLights is not null && _manager.PointLights.HasEntityLight(_entity.EntityId);
+
     public void SetVisualScale(double sx, double sy, double sz)
     {
         EnsureValid();
