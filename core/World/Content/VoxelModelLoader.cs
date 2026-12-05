@@ -237,15 +237,28 @@ public static class VoxelModelLoader
                     float x1 = (ix + 1) * cellSpanX;
                     float z1 = (iz + 1) * cellSpanZ;
 
-                    // Stamp vertically across [y .. y+1] in subFactor sub-cubes matching the horizontal resolution
-                    for (int sy = 0; sy < subFactor; sy++)
-                    {
-                        float sampleX = Math.Clamp(x0 + (step * 0.5f), 0.0001f, rootSize - 0.0001f);
-                        float sampleY = Math.Clamp(y + (sy * step) + (step * 0.5f), 0.0001f, rootSize - 0.0001f);
-                        float sampleZ = Math.Clamp(z0 + (step * 0.5f), 0.0001f, rootSize - 0.0001f);
+                    // Stamp across the full [x0..x1] x [y..y+1] x [z0..z1] footprint at subDepth
+                    // so coarser layers (e.g. 1x1 inside a 2x2 base grid) and asymmetric X/Z resolutions
+                    // fill their entire horizontal extent without gaps.
+                    int maxSubCoord = rootSize * subFactor;
+                    int startSubX = Math.Clamp((int)MathF.Floor((x0 / step) + 1e-4f), 0, maxSubCoord - 1);
+                    int endSubX = Math.Clamp((int)MathF.Ceiling((x1 / step) - 1e-4f), startSubX + 1, maxSubCoord);
+                    int startSubZ = Math.Clamp((int)MathF.Floor((z0 / step) + 1e-4f), 0, maxSubCoord - 1);
+                    int endSubZ = Math.Clamp((int)MathF.Ceiling((z1 / step) - 1e-4f), startSubZ + 1, maxSubCoord);
 
-                        SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
-                        filledCount++;
+                    for (int sz = startSubZ; sz < endSubZ; sz++)
+                    {
+                        float sampleZ = Math.Clamp((sz + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
+                        for (int sx = startSubX; sx < endSubX; sx++)
+                        {
+                            float sampleX = Math.Clamp((sx + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
+                            for (int sy = 0; sy < subFactor; sy++)
+                            {
+                                float sampleY = Math.Clamp(y + ((sy + 0.5f) * step), 0.0001f, rootSize - 0.0001f);
+                                SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
+                                filledCount++;
+                            }
+                        }
                     }
 
                     minBound = Vector3.Min(minBound, new Vector3(x0, y, z0));

@@ -340,4 +340,64 @@ public sealed class BrushesAndVoxelPrefabsTests
         manager.Tick(0.016f);
         Assert.IsFalse(gridA.VoxelGrid.HasCell(floatingCell), "Disconnected voxel placed on a connectivity-enforced grid must be pruned on next tick.");
     }
+
+    [TestMethod]
+    public void VoxelModelLoader_CoarseAndAsymmetricLayers_StampFullHorizontalFootprint()
+    {
+        // Case 1: 1x1 layer inside a 2x2 base grid must occupy the full 2x1x2 footprint (all 4 base cells)
+        const string coarseLayerYaml = """
+            gridsize: [2, 2]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [1, 1]
+                content: |
+                  03
+            """;
+
+        var brushes = new BrushRegistry();
+        var coarseModel = VoxelModelLoader.ParseYaml(coarseLayerYaml);
+        var coarseBuilt = VoxelModelLoader.BuildOctree(coarseModel, brushes);
+        Assert.AreEqual(4, coarseBuilt.FilledCellCount, "1x1 cell in a 2x2 base grid should stamp all 4 base cells.");
+
+        var manager = new EntityManager(new WorldContentRegistry(), new AccessManager(), null, null, brushes);
+        var coarseEnt = manager.SpawnFromModelYaml(coarseLayerYaml, Vector3.Zero, enforceConnectivity: false);
+        Assert.AreEqual(4, coarseEnt.VoxelGrid!.OccupiedCellCount);
+        Assert.IsTrue(coarseEnt.VoxelGrid.HasCell(new VoxelGridCell(0, 0, 0)));
+        Assert.IsTrue(coarseEnt.VoxelGrid.HasCell(new VoxelGridCell(1, 0, 0)));
+        Assert.IsTrue(coarseEnt.VoxelGrid.HasCell(new VoxelGridCell(0, 0, 1)));
+        Assert.IsTrue(coarseEnt.VoxelGrid.HasCell(new VoxelGridCell(1, 0, 1)));
+
+        // Case 2: Asymmetric 4x2 layer inside a 2x2 base grid (2x subdivided in X, 1x in Z)
+        // A single filled cell at (ix=0, iz=0) spans local X=[0..0.5], Z=[0..1.0], Y=[0..1.0] -> 1 x 2 x 2 = 4 sub-voxels
+        const string asymmetricLayerYaml = """
+            gridsize: [2, 2]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [4, 2]
+                content: |
+                  03:00:00:00
+                  00:00:00:00
+            """;
+
+        var asymModel = VoxelModelLoader.ParseYaml(asymmetricLayerYaml);
+        var asymBuilt = VoxelModelLoader.BuildOctree(asymModel, brushes);
+        Assert.AreEqual(4, asymBuilt.FilledCellCount, "Single 0.5x1.0x1.0 cell at subFactor=2 should stamp 4 sub-voxels.");
+
+        // Spawn at (10, 0, 0): content min=(0,0,0), max=(0.5,1,1), centered at X=0.25, Z=0.5 -> world X=[9.75..10.25], Z=[-0.5..0.5]
+        var asymEnt = manager.SpawnFromModelYaml(asymmetricLayerYaml, new Vector3(10f, 0f, 0f), enforceConnectivity: false);
+        // Raycast across both front half (Z=-0.25) and back half (Z=+0.25) of the Z span must hit solid geometry
+        Assert.IsTrue(manager.TryRaycast(new Vector3(10f, 5f, -0.25f), -Vector3.UnitY, 10f, out var hitFront) && ReferenceEquals(hitFront.Entity, asymEnt),
+            "Front half of asymmetric Z footprint must be solid.");
+        Assert.IsTrue(manager.TryRaycast(new Vector3(10f, 5f, 0.25f), -Vector3.UnitY, 10f, out var hitBack) && ReferenceEquals(hitBack.Entity, asymEnt),
+            "Back half of asymmetric Z footprint must be solid.");
+        // Just outside the 0.5-wide X footprint must miss
+        Assert.IsFalse(manager.TryRaycast(new Vector3(10.5f, 5f, 0f), -Vector3.UnitY, 10f, out _),
+            "Empty neighboring X sub-cell must remain empty.");
+    }
 }
