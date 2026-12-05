@@ -41,6 +41,15 @@ All actions live in `[keybindings]`. Defaults:
 | `edit_corner_mode` | `R` | Hold: push/pull corner |
 | `palette_1` … `palette_8` | `1` … `8` | Palette slots |
 
+## Devices & wiring
+
+| Action | Default | Function |
+|---|---|---|
+| `interact` | `E` | Operate looked-at device or open Code Terminal |
+| `wire_toggle` | `H` | Toggle 3D wire overlay for looked-at entity's network |
+| `wire_select` | `X` | Select looked-at entity as wiring source |
+| `wire_connect` | `Z` | Connect/disconnect selected source to target (or open Port Picker) |
+
 ## Diagnostics
 
 | Action | Default | Function |

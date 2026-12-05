@@ -120,12 +120,14 @@ export default defineConfig({
             { text: 'The in-game editor', link: '/guide/editor' },
             { text: 'Blocks, covers & materials', link: '/guide/blocks' },
             { text: 'Resources, effects & prefabs', link: '/guide/content' },
+            { text: 'Entities, voxel prefabs & access', link: '/guide/entities' },
             { text: 'Biomes, templates & stamps', link: '/world/biomes' }
           ]
         },
         {
           text: 'Make It Move',
           items: [
+            { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
             { text: 'Your player controller', link: '/guide/player' },
             { text: 'HUDs & in-game windows', link: '/guide/interface' },
             { text: 'The console & commands', link: '/guide/console' }
@@ -161,6 +163,9 @@ export default defineConfig({
             { text: 'Overview', link: '/lua/' },
             { text: 'Boot & lifecycle', link: '/lua/lifecycle' },
             { text: 'World', link: '/lua/world' },
+            { text: 'Entities, Brushes & Access', link: '/lua/entities' },
+            { text: 'IO Network & Messaging', link: '/lua/io' },
+            { text: 'Sandbox', link: '/lua/sandbox' },
             { text: 'Player', link: '/lua/player' },
             { text: 'Input', link: '/lua/input' },
             { text: 'Screen & LunarUI', link: '/lua/screen' },

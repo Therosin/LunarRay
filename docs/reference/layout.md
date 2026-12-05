@@ -12,12 +12,17 @@ LunarRay/
 ├─ LunarRay.csproj            .NET 9 project
 ├─ LunarRay.sln
 ├─ core/                      engine gameplay/engine classes
-│  ├─ World/                  octree, streaming, generation, meshing
+│  ├─ World/                  octree, streaming, generation, meshing, brushes, voxel models
+│  ├─ Entities/               entity manager, voxel grids, flyweight prefab scripts
+│  ├─ Access/                 permissions & Lua access policies
+│  ├─ IO/                     typed ports, 2-phase logic ticks, pub/sub, 3D wire overlay
+│  ├─ Sandbox/                isolated budgeted MoonSharp sandboxes
 │  ├─ Node.cs, SceneNodes.cs  scene tree
 │  └─ ScreenOverlay.cs        UI host + Screen bindings
 ├─ Lua/                       LuaState, namespaces, main-thread queue
 ├─ FileSystem/                VFS + FS bindings
 ├─ Assets/                    AssetLoader + YAML/JSON/TOML bindings
+├─ tools/                     standalone browser authoring tools (AssetStudio.html)
 ├─ package/                   runnable build
 │  ├─ LunarRay.exe
 │  ├─ engine.toml
@@ -26,7 +31,7 @@ LunarRay/
 │  └─ data/                   ← FS root at runtime
 ├─ docs/                      this VitePress site
 ├─ plans/                     design notes
-└─ LunarRay.Tests/            xUnit test project
+└─ LunarRay.Tests/            MSTest test project
 ```
 
 ## `package/Scripts`
@@ -37,10 +42,13 @@ LunarRay/
 | `Core/Player.lua` | Default movement controller |
 | `Core/Command/init.lua` | Command descriptor |
 | `Core/Command/Manager.lua` | Registry and dispatcher |
-| `Commands/*.lua` | Self-registering console commands |
+| `Commands/*.lua` | Self-registering console commands (`spawn`, `wire`, `devices`, …) |
+| `Devices/` | Optional bundled devices pack (`init.lua`, `WiringTool.lua`, `Prefabs/*.lua`) |
 | `GUI/Console/init.lua` | Console window |
+| `GUI/DeviceEditor/` | `PortPicker.lua` & `CodeTerminal.lua` windows |
 | `GUI/Components/ActionBar.lua` | Reusable toolbar |
-| `lib/LunarUI.lua` | Retained UI library |
+| `lib/LunarUI.lua` | Retained UI library (including `TextArea`) |
+| `lib/EventManager.lua` | Host-side pub/sub event bus |
 | `lib/ParseArgs.lua` | Argument parsing |
 | `lib/Predicates.lua` | Boolean combinators |
 | `lib/Inspect.lua` | Table pretty-printer |
