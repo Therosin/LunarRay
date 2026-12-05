@@ -166,21 +166,29 @@ internal static class Program
         var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
         var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
         var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
+        var buildPreview = new BuildPreviewRenderer(entityManager);
         var sandboxManager = new SandboxManager(entityManager, ioNetwork);
+        var playerDataStore = new PlayerDataStore();
         player.BindEntityManager(entityManager);
         entityManager.BindLua(lua, streamerNode, () => camera);
         accessManager.BindLua(lua, entityManager);
         ioNetwork.BindLua(lua, wireOverlay);
+        buildPreview.BindLua(lua);
         sandboxManager.BindLua(lua);
+        playerDataStore.BindLua(lua);
         Container.Register(brushRegistry);
         Container.Register(accessManager);
         Container.Register(entityManager);
         Container.Register(ioNetwork);
         Container.Register(wireOverlay);
+        Container.Register(buildPreview);
         Container.Register(sandboxManager);
+        Container.Register(playerDataStore);
 
-        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions);
+        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore);
         persistence.BindLua(lua);
+        bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
+        lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
         if (File.Exists(persistence.GetWorldMetadataPath()))
         {
             persistence.LoadWorld(persistence.WorldId, out _, reloadChunks: false);
@@ -201,7 +209,6 @@ internal static class Program
         bool cameraCaptured = !screenOverlay.CursorGate.IsActive;
         bool showHud = engineSettings.ShowDevHud;
         bool wireframeMode = false;
-        bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
         int editGridDepth = Math.Clamp(engineSettings.DefaultEditGridDepth, MinEditGridDepth, MaxEditGridDepth);
         int selectedMaterialIndex = 2; // stone
 
@@ -263,10 +270,19 @@ internal static class Program
             {
                 KeyBindingManager.Update();
             }
-            else if (KeyBindingManager.WasPressed("toggle_console"))
+            else
             {
-                // Allow the console toggle key (`) to close the console even while typing in its Input box
-                KeyBindingManager.TriggerActionPress("toggle_console");
+                if (KeyBindingManager.WasPressed("toggle_console"))
+                {
+                    // Allow the console toggle key (`) to close the console even while typing in its Input box
+                    KeyBindingManager.TriggerActionPress("toggle_console");
+                }
+                else if (!screenOverlay.ConsumedTextInput && KeyBindingManager.WasPressed("toggle_inventory"))
+                {
+                    // Allow the inventory/catalog toggle key (I) to close the catalog while suppressed,
+                    // without intercepting typing inside a focused text input (e.g. Console or CodeTerminal).
+                    KeyBindingManager.TriggerActionPress("toggle_inventory");
+                }
             }
 
             // --- Mode & diagnostic toggles (driven by [keybindings] in engine.toml) ---
@@ -424,6 +440,7 @@ internal static class Program
             }
 
             wireOverlay.Draw3D((float)Raylib.GetTime());
+            buildPreview.Draw3D();
 
             Raylib.EndMode3D();
 
@@ -478,9 +495,11 @@ internal static class Program
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
         wireOverlay.Clear();
+        buildPreview.Clear();
         sandboxManager.Dispose();
         ioNetwork.Dispose();
         entityManager.ClearAll();
+        playerDataStore.ClearAll();
         accessManager.ClearPolicy();
         screenOverlay.ClearAll();
         conditionHost.Dispose();

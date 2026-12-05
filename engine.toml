@@ -88,6 +88,10 @@ interact = "E"                      # interact with looked-at entity/device
 wire_toggle = "H"                   # StarMade contextual toggle: show/hide wires for looked-at network
 wire_select = "X"                   # select looked-at entity as wiring source (air clears selection)
 wire_connect = "Z"                  # connect/disconnect selected source -> looked-at target
+toggle_inventory = "I"              # open/close Build Catalog, Inventory & Character window
+build_rotate = "Q"                  # rotate active placement preview 90 degrees
+build_place = "MouseLeft"           # place active hotbar buildable / use active tool
+build_remove = "MouseRight"         # remove/deconstruct targeted grid block or entity
 move_forward = "W"
 move_backward = "S"
 move_left = "A"
@@ -116,6 +120,7 @@ palette_5 = "5"
 palette_6 = "6"
 palette_7 = "7"
 palette_8 = "8"
+palette_9 = "9"
 
 [brushes]
 # Unlimited voxel material brushes ("block[+resource][+cover][+effect]").

@@ -153,6 +153,10 @@ public sealed record EngineSettings(
             ["wire_toggle"] = "H",
             ["wire_select"] = "X",
             ["wire_connect"] = "Z",
+            ["toggle_inventory"] = "I",
+            ["build_rotate"] = "Q",
+            ["build_place"] = "MouseLeft",
+            ["build_remove"] = "MouseRight",
             ["move_forward"] = "W",
             ["move_backward"] = "S",
             ["move_left"] = "A",
@@ -181,6 +185,7 @@ public sealed record EngineSettings(
             ["palette_6"] = "6",
             ["palette_7"] = "7",
             ["palette_8"] = "8",
+            ["palette_9"] = "9",
         };
 
     public IReadOnlyDictionary<string, string> EffectiveKeyBindings => KeyBindings ?? DefaultKeyBindings;

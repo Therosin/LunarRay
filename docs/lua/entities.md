@@ -14,8 +14,8 @@ description: Spawn and query entities, manipulate voxel grids, register brushes,
 
 | Call | Returns | Notes |
 |---|---|---|
-| `Entities.Spawn(prefabId, x, y, z, opts?)` | `EntityHandle` | `opts`: `{ yaw?, owner?, group?, name?, solid?, tags? }` |
-| `Entities.SpawnBuildableGrid(brushSpec, x, y, z, opts?)` | `EntityHandle` | Creates an editable voxel grid entity (`opts`: `{ yaw?, owner?, group?, name?, voxelScale?, connectivity?, anchor? }`) |
+| `Entities.Spawn(prefabId, x, y, z, opts?)` | `EntityHandle` | `opts`: `{ yaw?, owner?, group?, name?, id? }` |
+| `Entities.SpawnBuildableGrid(brushSpec, x, y, z, opts?)` | `EntityHandle` | Creates an editable voxel grid entity with an auto-centered anchor (`opts`: `{ yaw?, rootSize?, voxelScale?, enforceConnectivity?, owner?, name?, id?, group? }`) |
 | `Entities.SpawnModelYaml(yamlText, x, y, z, opts?)` | `EntityHandle` | Spawns an AssetStudio multi-resolution voxel model from YAML text |
 | `Entities.AttachToGrid(child, grid, sx, sy, sz, opts?)` | `bool` | Attaches `child` to grid cell `(sx, sy, sz)`; blocks ancestor cycles |
 | `Entities.Destroy(entityOrId)` | `bool` | Destroys entity, detaches wires, and cleans up owned sandboxes |
@@ -68,6 +68,7 @@ ent:HasVoxel(x, y, z) -> bool
 ent:PlaceVoxel(x, y, z, brushSpec) -> bool
 ent:RemoveVoxel(x, y, z) -> bool
 ent:GetAnchorCell() -> x, y, z | nil
+ent:GetCellBaseWorldPosition(x, y, z) -> wx, wy, wz | nil
 ent:GetParentGridId() -> string?
 
 -- IO & messaging shortcuts
@@ -117,8 +118,8 @@ end
 
 `World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?)` accepts any origin and direction.
 Hit tables contain `kind` (`"terrain"` or `"entity"`), `distance`, `hitX`, `hitY`, `hitZ`,
-`normalX`, `normalY`, `normalZ`, plus `entity` (and `cellX`/`cellY`/`cellZ` for voxel
-entities).
+`normalX`, `normalY`, `normalZ`, plus `entity` (and `hitCellX`/`hitCellY`/`hitCellZ` plus
+`adjacentCellX`/`adjacentCellY`/`adjacentCellZ` for voxel entities).
 
 ## `Brushes`
 
@@ -142,12 +143,12 @@ Permission queries and custom Lua access policies:
 
 | Call | Signature |
 |---|---|
-| `Access.Can(actorId, entityOrId, perm)` | `-> bool` (`none`, `inspect`, `operate`, `configure`, `program`, `admin`) |
-| `Access.GetOwner(entityOrId)` / `Access.SetOwner(entityOrId, actorId?)` | Owner identity |
+| `Access.Can(actorId, entityOrId, perm)` | `-> bool` (independent bitmask flags: `none`, `inspect`, `operate`, `configure`, `program`, or `all`/`admin`; combinable e.g. `"inspect,operate"`) |
+| `Access.GetOwner(entityOrId)` / `Access.SetOwner(entityOrId, actorId?)` | Owner identity (owners default to `all` unless explicitly revoked) |
 | `Access.GetGroup(entityOrId)` / `Access.SetGroup(entityOrId, group?)` | Access group (faction/zone) |
-| `Access.Grant(entityOrId, actorId, perm)` | Grant permission to an actor |
-| `Access.Revoke(entityOrId, actorId, perm)` | Remove explicit actor grant |
-| `Access.SetDefault(entityOrId, perm?)` | Default permission for non-owners |
+| `Access.Grant(entityOrId, actorId, perm)` | Grant permission flag(s) to an actor |
+| `Access.Revoke(entityOrId, actorId, perm)` | Explicitly deny permission flag(s) for an actor (including owners) |
+| `Access.SetDefault(entityOrId, perm?)` | Default permission flag(s) for non-owners |
 | `Access.SetPolicy(fn(actorId, entity, perm))` | Return `true` to allow, `false` to deny, `nil` to fall through |
 | `Access.ClearPolicy()` | Remove custom policy hook |
 

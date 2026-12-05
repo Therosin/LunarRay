@@ -44,6 +44,7 @@ Save.GetDataDir() -> string
 Save.GetWorldId() -> string
 Save.HasInitialData() -> bool
 Save.ListWorlds() -> string[]
+Save.OnWorldLoaded(fn(worldId, isNewGame)) -> unsubscribe
 ```
 
 ## FS — writable `data/`
@@ -89,6 +90,21 @@ World.SetMaterialTint(material, r, g, b)
 World.ClearMaterialTint(material)
 World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
 World.RaycastFromCamera(maxDist?, opts?) -> hit?
+World.IsEditMode() -> bool
+World.Preview.SetBox(opts) / SetGridCell(e, cx, cy, cz, opts?) / Clear() / IsVisible() / GetState()
+```
+
+## PlayerData
+
+```lua
+PlayerData.Get(actorId, section?) -> value
+PlayerData.Set(actorId, section, value) -> bool
+PlayerData.Patch(actorId, section, patchTable) -> table
+PlayerData.Delete(actorId, section?) -> bool
+PlayerData.Has(actorId, section?) -> bool
+PlayerData.ListActors() -> string[]
+PlayerData.ListSections(actorId) -> string[]
+PlayerData.OnChanged(fn(actor, section, new, old)) -> unsubscribe
 ```
 
 ## Entities

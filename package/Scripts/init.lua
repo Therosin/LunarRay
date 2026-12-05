@@ -46,6 +46,11 @@ return {
         local Devices = require("Devices")
         Devices.Init()
 
+        -- Optional bundled Grid Builder, Placeables Catalog, Hotbar HUD & Character/Inventory UI (1-9, Q, I).
+        -- Remove or omit this block if your game provides its own building/inventory UI.
+        local Build = require("Build")
+        Build.Init()
+
         require("test")
     end,
 }
