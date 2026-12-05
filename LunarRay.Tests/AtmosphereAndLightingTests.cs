@@ -315,9 +315,11 @@ public sealed class AtmosphereAndLightingTests
 
         var startupSettings = EngineSettings.Default with { FogEnabled = false };
         var atmo = new AtmosphereManager(startupSettings);
+        var lights = new PointLightManager();
         atmo.BindLua(lua);
+        lights.BindLua(lua);
         var persistence = new WorldPersistenceService(dataDir, "world_b");
-        persistence.BindRuntime(null, null, null, null, null, null, lua, null, null, null, atmo);
+        persistence.BindRuntime(null, null, null, null, null, null, lua, null, null, null, atmo, lights);
         persistence.BindLua(lua);
 
         // Save world_b with default automatic lighting at noon and fog enabled
@@ -325,22 +327,25 @@ public sealed class AtmosphereAndLightingTests
         atmo.FogEnabled = true;
         Assert.IsTrue(persistence.SaveWorld(out var errSave), errSave);
 
-        // Switch into world_a with manual crimson sun/sky/fog overrides and fog disabled
+        // Switch into world_a with manual crimson sun/sky/fog overrides, fog disabled, and a standalone point light
         lua.Global.DoString("""
             Atmosphere.SetSun({ color = { 255, 10, 10 }, intensity = 2.5 })
             Atmosphere.SetSky({ zenith = { 255, 0, 0 }, horizon = { 200, 20, 20 } })
             Atmosphere.SetFog({ enabled = false, color = { 255, 0, 0 } })
+            Lighting.CreatePointLight({ x = 5, y = 2, z = 5, radius = 12, intensity = 2.0 })
         """);
         Assert.IsNotNull(atmo.SunColorOverride);
         Assert.IsNotNull(atmo.SkyZenithOverride);
         Assert.IsNotNull(atmo.FogColorOverride);
         Assert.IsFalse(atmo.Evaluate().FogEnabled);
+        Assert.AreEqual(1, lights.Count);
 
-        // Load world_b: all manual overrides from world_a must be cleared, and world_b's fog=true restored
+        // Load world_b: all manual overrides and standalone point lights from world_a must be cleared
         Assert.IsTrue(persistence.LoadWorld("world_b", out var errLoad, reloadChunks: false), errLoad);
         Assert.IsNull(atmo.SunColorOverride, "Loading a new world must clear previous sun overrides.");
         Assert.IsNull(atmo.SkyZenithOverride, "Loading a new world must clear previous sky overrides.");
         Assert.IsNull(atmo.FogColorOverride, "Loading a new world must clear previous fog color overrides.");
+        Assert.AreEqual(0, lights.Count, "Loading a world must clear standalone point lights from the previous world.");
         Assert.IsTrue(atmo.Evaluate().FogEnabled, "Loaded world fog=true must override startup fog_enabled=false.");
 
         // Confirm streamer's FogEnabled syncs with runtime atmosphere fog toggle even after startup fog_enabled=false

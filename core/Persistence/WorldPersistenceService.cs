@@ -165,6 +165,7 @@ public sealed class WorldPersistenceService
     private PlayerNode? _player;
     private PlayerDataStore? _playerData;
     private AtmosphereManager? _atmosphere;
+    private PointLightManager? _pointLights;
     private GameKeyRegistry? _gameKeys;
     private LuaState? _lua;
     private WorldStartupOptions? _defaultWorldOptions;
@@ -251,7 +252,8 @@ public sealed class WorldPersistenceService
         WireOverlayRenderer? wireOverlay = null,
         WorldStartupOptions? worldOptions = null,
         PlayerDataStore? playerData = null,
-        AtmosphereManager? atmosphere = null)
+        AtmosphereManager? atmosphere = null,
+        PointLightManager? pointLights = null)
     {
         _streamer = streamer;
         _entities = entities;
@@ -263,6 +265,7 @@ public sealed class WorldPersistenceService
         _wireOverlay = wireOverlay;
         _playerData = playerData;
         _atmosphere = atmosphere;
+        _pointLights = pointLights;
         _defaultWorldOptions ??= worldOptions;
         _worldOptions = worldOptions;
 
@@ -606,6 +609,7 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _pointLights?.Clear();
             _playerData?.ClearAll();
 
             // Restore GameKeys
@@ -712,6 +716,7 @@ public sealed class WorldPersistenceService
             _sandboxes?.ClearAll();
             _io?.ClearAll();
             _entities?.ClearAll();
+            _pointLights?.Clear();
             _playerData?.ClearAll();
             _atmosphere?.ResetOverrides();
             _gameKeys?.ClearAll();

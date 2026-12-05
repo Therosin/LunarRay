@@ -191,7 +191,7 @@ internal static class Program
         Container.Register(sandboxManager);
         Container.Register(playerDataStore);
 
-        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere);
+        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights);
         persistence.BindLua(lua);
         bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
