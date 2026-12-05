@@ -806,6 +806,8 @@ public sealed class BiomePropManager : IDisposable
                     continue;
                 if (_streamer.SampleTerrainSlopeAt(wx, wz) > rule.MaxSlope)
                     continue;
+                if (_streamer.IsSurfaceCarvedByCave(wx, surfaceY, wz))
+                    continue;
 
                 float yawDeg = rule.RandomYaw ? Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 2) * 360f : 0f;
                 float scaleT = Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 3);

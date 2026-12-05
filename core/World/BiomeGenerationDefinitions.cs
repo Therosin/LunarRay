@@ -39,6 +39,26 @@ public sealed class BiomeAssetDefinition
     public List<BiomeRuleDefinition> Rules { get; init; } = [];
     public List<BiomeSurfaceLayerDefinition> SurfaceLayers { get; init; } = [];
     public List<BiomePropScatterDefinition> Props { get; init; } = [];
+    public BiomeCaveSettings Caves { get; init; } = new();
+}
+
+/// <summary>
+/// Per-biome cave and aquifer generation settings.
+/// Biomes opt in via <see cref="Enabled"/>; when disabled, no caves are seeded or carved in that biome.
+/// </summary>
+public sealed class BiomeCaveSettings
+{
+    public bool Enabled { get; init; } = false;
+    public float Density { get; init; } = 0.55f;
+    public float MinY { get; init; } = 4f;
+    public float MinDepthBelowSurface { get; init; } = 4f;
+    public float SurfaceOpeningChance { get; init; } = 0.25f;
+    public float CheeseStrength { get; init; } = 0.55f;
+    public float SpaghettiStrength { get; init; } = 0.70f;
+    public float NoodleStrength { get; init; } = 0.45f;
+    public float AquiferChance { get; init; } = 0.22f;
+    public bool AllowLava { get; init; } = false;
+    public float LavaMaxY { get; init; } = 18f;
 }
 
 /// <summary>
@@ -134,7 +154,16 @@ public sealed class TemplateAssetDefinition
     public string Category { get; init; } = "Temperate";
     public TemplateOptions Options { get; init; } = new();
     public TemplateGeneratorConfig Generator { get; init; } = new();
+    public TemplateCaveHint Caves { get; init; } = new();
     public string TemplateGrid { get; init; } = string.Empty;
+}
+
+public sealed class TemplateCaveHint
+{
+    public bool AllowSeeds { get; init; } = true;
+    public bool SuppressCaves { get; init; } = false;
+    public float SeedWeight { get; init; } = 1.0f;
+    public bool PreferSurfaceOpening { get; init; } = false;
 }
 
 public sealed class TemplateOptions

@@ -103,6 +103,73 @@ public static class BiomeMacroWorld
     public static void ClearCache() => _cache.Clear();
 
     /// <summary>
+    /// Returns the combined cave-seed hint from any macro template placements covering (worldX, worldZ)
+    /// in the primary biome at that position.
+    /// </summary>
+    public static TemplateCaveHint SampleTemplateCaveHint(
+        float worldX,
+        float worldZ,
+        int seed,
+        IBiomeProvider provider,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        TemplateCatalog templateCatalog,
+        StampCatalog? stampCatalog = null)
+    {
+        string biomeName = provider.GetBiomeAt(worldX, worldZ);
+        if (!TryGetBiome(biomeCatalog, biomeName, out var biome))
+            biome = biomeCatalog.Values.OrderBy(static b => b.Name, StringComparer.Ordinal).First();
+
+        int regionSize = Math.Max(32, biome.BiomeRegionWorldSize);
+        int gridSize = ClampPow2(biome.MacroGridSize, 32, 512);
+        float cellWorldSize = (float)regionSize / gridSize;
+
+        int globalCellX = (int)MathF.Floor(worldX / cellWorldSize);
+        int globalCellZ = (int)MathF.Floor(worldZ / cellWorldSize);
+        int regionX = FloorDiv(globalCellX, gridSize);
+        int regionZ = FloorDiv(globalCellZ, gridSize);
+        int cellX = ModFloor(globalCellX, gridSize);
+        int cellZ = ModFloor(globalCellZ, gridSize);
+
+        int seaKey = (int)MathF.Round(OctreeBiomeTerrainGenerator.SeaLevel);
+        var key = new BiomeRegionKey(seed, biome.Name, regionX, regionZ, biome.MacroGridSize, regionSize, seaKey);
+        var stamps = stampCatalog ?? ActiveStampCatalog ?? StampCatalog.Empty;
+        var region = _cache.GetOrAdd(key, _ => GenerateRegion(key, biome, templateCatalog, stamps));
+
+        bool allowSeeds = true;
+        bool suppress = false;
+        bool preferOpening = false;
+        float weight = 1.0f;
+        bool matched = false;
+
+        for (int i = 0; i < region.TemplatePlacements.Count; i++)
+        {
+            var p = region.TemplatePlacements[i];
+            if (cellX < p.StartX || cellX >= p.StartX + p.Size || cellZ < p.StartZ || cellZ >= p.StartZ + p.Size)
+                continue;
+
+            matched = true;
+            var hint = p.CaveHint;
+            if (hint.SuppressCaves)
+                suppress = true;
+            if (!hint.AllowSeeds)
+                allowSeeds = false;
+            if (hint.PreferSurfaceOpening)
+                preferOpening = true;
+            weight = MathF.Max(weight, hint.SeedWeight);
+        }
+
+        return matched
+            ? new TemplateCaveHint
+            {
+                AllowSeeds = allowSeeds,
+                SuppressCaves = suppress,
+                SeedWeight = weight,
+                PreferSurfaceOpening = preferOpening,
+            }
+            : new TemplateCaveHint();
+    }
+
+    /// <summary>
     /// Evaluates a single biome directly at (worldX, worldZ) without Voronoi mixing (used by preview CLI & tests).
     /// </summary>
     public static MacroTerrainSample SampleSingleBiome(
@@ -611,7 +678,8 @@ public static class BiomeMacroWorld
                     size,
                     rotation,
                     mirrorX,
-                    template.Overrides));
+                    template.Overrides,
+                    template.Caves ?? new TemplateCaveHint()));
             }
         }
 
@@ -1487,7 +1555,8 @@ public static class BiomeMacroWorld
         int Size,
         int Rotation,
         bool MirrorX,
-        IReadOnlyList<TemplateGeneratorOverride> Overrides);
+        IReadOnlyList<TemplateGeneratorOverride> Overrides,
+        TemplateCaveHint CaveHint);
 
     private enum Direction
     {

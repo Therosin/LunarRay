@@ -39,6 +39,7 @@ public sealed class ParsedTemplateAsset
     public float Weight { get; init; } = 1f;
     public bool ForceOceanGeneration { get; init; }
     public IReadOnlyList<TemplateGeneratorOverride> Overrides { get; init; } = [];
+    public TemplateCaveHint Caves { get; init; } = new();
     public string[] Symbols { get; init; } = Array.Empty<string>();
 }
 
@@ -76,6 +77,7 @@ public static class TemplateAssetCatalog
                 Weight = src.Options?.Weight > 0f ? src.Options.Weight : 1f,
                 ForceOceanGeneration = src.Generator?.ForceOceanGeneration ?? false,
                 Overrides = src.Generator?.Overrides?.ToList() ?? [],
+                Caves = src.Caves ?? new TemplateCaveHint(),
                 Symbols = symbols,
             });
         }

@@ -2029,6 +2029,26 @@ public sealed class OctreeChunkStreamer : Node
         }
     }
 
+    internal bool IsSurfaceCarvedByCave(float worldX, float surfaceY, float worldZ)
+    {
+        if (_streamBiomeCatalog is null || _streamBiomeCatalog.Count == 0 || _streamTemplateCatalog is null)
+            return false;
+
+        float sampleX = MathF.Floor(worldX) + 0.5f;
+        float sampleY = MathF.Max(0.5f, MathF.Floor(surfaceY) - 0.5f);
+        float sampleZ = MathF.Floor(worldZ) + 0.5f;
+        return CaveMacroWorld.EvaluateCave(
+            sampleX,
+            sampleY,
+            sampleZ,
+            surfaceY,
+            _streamWorldSeed,
+            BiomeProvider,
+            _streamBiomeCatalog,
+            _streamTemplateCatalog,
+            _streamStampCatalog).IsCarved;
+    }
+
     private OctreeMesher.ExternalNeighborSample SampleExternalNeighbor(
         Vector3 worldPoint,
         float chunkSize,
@@ -2062,7 +2082,29 @@ public sealed class OctreeChunkStreamer : Node
         float centerHeight = BiomeMacroWorld.SampleTerrain(voxelCenterX, voxelCenterZ, seed, provider, catalog, templates, stamps).Height;
 
         if (voxelTopY <= centerHeight)
-            return new OctreeMesher.ExternalNeighborSample(true, "stone");
+        {
+            var cave = CaveMacroWorld.EvaluateCave(
+                voxelCenterX,
+                voxelBottomY + 0.5f,
+                voxelCenterZ,
+                centerHeight,
+                seed,
+                provider,
+                catalog,
+                templates,
+                stamps);
+            if (!cave.IsCarved)
+                return new OctreeMesher.ExternalNeighborSample(true, "stone");
+
+            if (hasVoxelWater)
+            {
+                string? fluidId = cave.FluidId ?? (cave.IsSurfaceOpening && voxelBottomY < OctreeBiomeTerrainGenerator.SeaLevel && centerHeight < OctreeBiomeTerrainGenerator.SeaLevel ? "water" : null);
+                if (fluidId is not null)
+                    return new OctreeMesher.ExternalNeighborSample(false, fluidId);
+            }
+
+            return new OctreeMesher.ExternalNeighborSample(false, null);
+        }
         if (hasVoxelWater && voxelBottomY < OctreeBiomeTerrainGenerator.SeaLevel)
         {
             if (voxelBottomY >= centerHeight)
@@ -3110,6 +3152,22 @@ public sealed class OctreeChunkStreamer : Node
                     MinSpacing = p.MinSpacing,
                     RandomYaw = p.RandomYaw,
                 }).ToList() ?? [],
+                Caves = kv.Value.Caves is null
+                    ? new BiomeCaveSettings()
+                    : new BiomeCaveSettings
+                    {
+                        Enabled = kv.Value.Caves.Enabled,
+                        Density = kv.Value.Caves.Density,
+                        MinY = kv.Value.Caves.MinY,
+                        MinDepthBelowSurface = kv.Value.Caves.MinDepthBelowSurface,
+                        SurfaceOpeningChance = kv.Value.Caves.SurfaceOpeningChance,
+                        CheeseStrength = kv.Value.Caves.CheeseStrength,
+                        SpaghettiStrength = kv.Value.Caves.SpaghettiStrength,
+                        NoodleStrength = kv.Value.Caves.NoodleStrength,
+                        AquiferChance = kv.Value.Caves.AquiferChance,
+                        AllowLava = kv.Value.Caves.AllowLava,
+                        LavaMaxY = kv.Value.Caves.LavaMaxY,
+                    },
             },
             StringComparer.Ordinal);
     }

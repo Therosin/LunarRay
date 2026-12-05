@@ -39,7 +39,10 @@ public static class OctreeBiomeTerrainGenerator
         WorldHeight = clampedHeight;
         SeaLevel = targetSea;
         if (changed)
+        {
             BiomeMacroWorld.ClearCache();
+            CaveMacroWorld.ClearCache();
+        }
     }
 
     private enum NodeOccupancy
@@ -103,6 +106,10 @@ public static class OctreeBiomeTerrainGenerator
         public readonly int WorldSize;
         public readonly int CornerStride;
         public readonly int Seed;
+        public readonly IBiomeProvider Provider;
+        public readonly IReadOnlyDictionary<string, BiomeAssetDefinition> Catalog;
+        public readonly TemplateCatalog Templates;
+        public readonly StampCatalog? Stamps;
         public readonly float[] CornerHeights;
         public readonly float[] CenterHeights;
         public readonly string[] CenterBiomes;
@@ -122,6 +129,10 @@ public static class OctreeBiomeTerrainGenerator
             OriginZ = originZ;
             WorldSize = worldSize;
             Seed = seed;
+            Provider = provider;
+            Catalog = catalog;
+            Templates = templateCatalog;
+            Stamps = stampCatalog;
             CornerStride = worldSize + 1;
             CornerHeights = new float[CornerStride * CornerStride];
             CenterHeights = new float[worldSize * worldSize];
@@ -363,7 +374,20 @@ public static class OctreeBiomeTerrainGenerator
         if (depth >= maxDepth)
         {
             float centerHeight = cache.GetCenterHeight(minX, minZ);
-            bool leafSolid = minY < centerHeight;
+            bool baseSolid = minY < centerHeight;
+            CaveSample cave = baseSolid
+                ? CaveMacroWorld.EvaluateCave(
+                    minX + 0.5f,
+                    minY + 0.5f,
+                    minZ + 0.5f,
+                    centerHeight,
+                    cache.Seed,
+                    cache.Provider,
+                    cache.Catalog,
+                    cache.Templates,
+                    cache.Stamps)
+                : default;
+            bool leafSolid = baseSolid && !cave.IsCarved;
 
             if (leafSolid)
             {
@@ -378,9 +402,11 @@ public static class OctreeBiomeTerrainGenerator
                     AddTopCornerDisplacements(nodePath, minX, minY, minZ, maxX, maxY, maxZ, cache, commands);
                 }
             }
-            else if (generateVoxelWater && minY < SeaLevel)
+            else if (generateVoxelWater)
             {
-                ApplyWaterLeafCommands(nodePath, commands);
+                string? fluidId = ResolvePostCaveFluid(baseSolid, minY, centerHeight, cave);
+                if (fluidId is not null)
+                    ApplyFluidLeafCommands(nodePath, fluidId, commands);
             }
 
             return;
@@ -432,11 +458,28 @@ public static class OctreeBiomeTerrainGenerator
         if (depth >= maxDepth)
         {
             float centerHeight = cache.GetCenterHeight(minX, minZ);
-            bool leafSolid = minY < centerHeight;
+            bool baseSolid = minY < centerHeight;
+            CaveSample cave = baseSolid
+                ? CaveMacroWorld.EvaluateCave(
+                    minX + 0.5f,
+                    minY + 0.5f,
+                    minZ + 0.5f,
+                    centerHeight,
+                    cache.Seed,
+                    cache.Provider,
+                    cache.Catalog,
+                    cache.Templates,
+                    cache.Stamps)
+                : default;
+            bool leafSolid = baseSolid && !cave.IsCarved;
             if (!leafSolid)
             {
-                if (generateVoxelWater && minY < SeaLevel)
-                    return BuildWaterLeafNode();
+                if (generateVoxelWater)
+                {
+                    string? fluidId = ResolvePostCaveFluid(baseSolid, minY, centerHeight, cave);
+                    if (fluidId is not null)
+                        return BuildFluidLeafNode(fluidId);
+                }
                 return new GeneratedNodeResult(new EditableOctreeNode(OctreeCellState.Empty), 0);
             }
 
@@ -851,24 +894,64 @@ public static class OctreeBiomeTerrainGenerator
         }
 
         if (minHeight >= (maxY + solidMargin))
+        {
+            if (CaveMacroWorld.MayContainCave(
+                minX,
+                minY,
+                minZ,
+                maxX,
+                maxY,
+                maxZ,
+                cache.Seed,
+                cache.Provider,
+                cache.Catalog,
+                cache.Templates,
+                cache.Stamps))
+            {
+                return NodeOccupancy.Mixed;
+            }
             return NodeOccupancy.Solid;
+        }
 
         return NodeOccupancy.Mixed;
     }
 
+    private static string? ResolvePostCaveFluid(bool baseSolid, int minY, float centerHeight, in CaveSample cave)
+    {
+        if (!baseSolid)
+            return minY < SeaLevel ? "water" : null;
+
+        if (!cave.IsCarved)
+            return null;
+
+        if (cave.FluidId is not null)
+            return cave.FluidId;
+
+        if (cave.IsSurfaceOpening && minY < SeaLevel && centerHeight < SeaLevel)
+            return "water";
+
+        return null;
+    }
+
     private static void ApplyWaterLeafCommands(OctreeNodePath nodePath, List<IOctreeEditCommand> commands)
+        => ApplyFluidLeafCommands(nodePath, "water", commands);
+
+    private static void ApplyFluidLeafCommands(OctreeNodePath nodePath, string fluidId, List<IOctreeEditCommand> commands)
     {
         commands.Add(new SetLeafStateCommand(nodePath, OctreeCellState.Solid));
-        commands.Add(new SetBlockLayersCommand(nodePath, "water", null, null, null, fluidLevel: 0));
+        commands.Add(new SetBlockLayersCommand(nodePath, fluidId, null, null, null, fluidLevel: 0));
     }
 
     private static GeneratedNodeResult BuildWaterLeafNode()
+        => BuildFluidLeafNode("water");
+
+    private static GeneratedNodeResult BuildFluidLeafNode(string fluidId)
     {
-        var water = new EditableOctreeNode(OctreeCellState.Solid);
-        water.SetLayeredState("water", null, null, null, fluidLevel: 0);
+        var fluid = new EditableOctreeNode(OctreeCellState.Solid);
+        fluid.SetLayeredState(fluidId, null, null, null, fluidLevel: 0);
         for (int f = 0; f < 6; f++)
-            water.SetFaceMaterial((OctreeFace)f, "water");
-        return new GeneratedNodeResult(water, 2);
+            fluid.SetFaceMaterial((OctreeFace)f, fluidId);
+        return new GeneratedNodeResult(fluid, 2);
     }
 
     private static bool HasSubmergedTopCorner(

@@ -10,6 +10,11 @@ generator:
   force_ocean_generation: false
   overrides: []
 
+caves:
+  allow_seeds: true
+  seed_weight: 1.35
+  prefer_surface_opening: true
+
 template_grid: |
   0 0 0 0 0 0 0 1 1 1 2 2 2 2 3 3 3 4 4 4 4 4 3 3 3 2 2 2 1 1 1 1
   0 0 0 0 0 0 0 0 1 1 1 2 2 2 3 3 3 4 4 4 4 4 4 3 3 3 2 2 2 1 1 1

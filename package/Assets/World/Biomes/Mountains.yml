@@ -81,3 +81,15 @@ props:
     scaleMin: 0.80
     scaleMax: 1.45
     minSpacing: 6.5
+caves:
+  enabled: true
+  density: 0.72
+  minY: 4
+  minDepthBelowSurface: 4
+  surfaceOpeningChance: 0.35
+  cheeseStrength: 0.65
+  spaghettiStrength: 0.78
+  noodleStrength: 0.50
+  aquiferChance: 0.24
+  allowLava: true
+  lavaMaxY: 16

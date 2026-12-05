@@ -68,6 +68,22 @@ public static class BiomeAssetCatalog
                 Rules = loaded.Rules ?? [],
                 SurfaceLayers = loaded.SurfaceLayers ?? [],
                 Props = loaded.Props ?? [],
+                Caves = loaded.Caves is null
+                    ? new BiomeCaveSettings()
+                    : new BiomeCaveSettings
+                    {
+                        Enabled = loaded.Caves.Enabled,
+                        Density = Math.Clamp(loaded.Caves.Density, 0f, 2f),
+                        MinY = Math.Max(1f, loaded.Caves.MinY),
+                        MinDepthBelowSurface = Math.Max(0f, loaded.Caves.MinDepthBelowSurface),
+                        SurfaceOpeningChance = Math.Clamp(loaded.Caves.SurfaceOpeningChance, 0f, 1f),
+                        CheeseStrength = Math.Clamp(loaded.Caves.CheeseStrength, 0f, 1.5f),
+                        SpaghettiStrength = Math.Clamp(loaded.Caves.SpaghettiStrength, 0f, 1.5f),
+                        NoodleStrength = Math.Clamp(loaded.Caves.NoodleStrength, 0f, 1.5f),
+                        AquiferChance = Math.Clamp(loaded.Caves.AquiferChance, 0f, 1f),
+                        AllowLava = loaded.Caves.AllowLava,
+                        LavaMaxY = Math.Max(1f, loaded.Caves.LavaMaxY),
+                    },
             };
         }
 
