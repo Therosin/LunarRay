@@ -50,6 +50,8 @@ public sealed class AudioManager : IDisposable
     {
         public Sound Master;
         public readonly Sound[] Voices = new Sound[VoicePoolSize];
+        public readonly AudioBus[] VoiceBus = new AudioBus[VoicePoolSize];
+        public readonly float[] VoiceBaseVolume = new float[VoicePoolSize];
         public int NextVoiceIndex;
         public bool IsLoaded;
 
@@ -334,11 +336,16 @@ public sealed class AudioManager : IDisposable
         if (!TryGetOrLoadSound(normalized, out var pooled) || pooled is null)
             return false;
 
-        var voice = AcquireVoice(pooled);
+        int voiceIdx = AcquireVoiceIndex(pooled);
+        var voice = pooled.Voices[voiceIdx];
+        float baseVol = Math.Clamp(volume, 0f, 2f);
+        pooled.VoiceBus[voiceIdx] = bus;
+        pooled.VoiceBaseVolume[voiceIdx] = baseVol;
+
         float jitter = pitchJitter > 0.0001f ? (float)((_rng.NextDouble() * 2.0 - 1.0) * pitchJitter) : 0f;
         float finalPitch = Math.Clamp(pitch + jitter, 0.25f, 3.0f);
 
-        Raylib.SetSoundVolume(voice, Math.Clamp(finalGain, 0f, 1.5f));
+        Raylib.SetSoundVolume(voice, Math.Clamp(baseVol * GetEffectiveBusGain(bus), 0f, 1.5f));
         Raylib.SetSoundPitch(voice, finalPitch);
         Raylib.SetSoundPan(voice, Math.Clamp(pan, 0f, 1f));
         Raylib.PlaySound(voice);
@@ -588,7 +595,7 @@ public sealed class AudioManager : IDisposable
         }
     }
 
-    private static Sound AcquireVoice(PooledSound pooled)
+    private static int AcquireVoiceIndex(PooledSound pooled)
     {
         for (int i = 0; i < pooled.Voices.Length; i++)
         {
@@ -596,13 +603,13 @@ public sealed class AudioManager : IDisposable
             if (!Raylib.IsSoundPlaying(pooled.Voices[idx]))
             {
                 pooled.NextVoiceIndex = (idx + 1) % pooled.Voices.Length;
-                return pooled.Voices[idx];
+                return idx;
             }
         }
 
         int fallback = pooled.NextVoiceIndex;
         pooled.NextVoiceIndex = (fallback + 1) % pooled.Voices.Length;
-        return pooled.Voices[fallback];
+        return fallback;
     }
 
     private unsafe StreamingTrack? CreateStreamingTrack(
@@ -708,6 +715,22 @@ public sealed class AudioManager : IDisposable
         {
             if (ch.HasGpuStream)
                 Raylib.SetMusicVolume(ch.Stream, Math.Clamp(ch.TargetVolume * ch.CurrentFade * GetEffectiveBusGain(ch.Bus), 0f, 1.5f));
+        }
+
+        // Also update every currently-playing pooled SFX/UI voice so live mute & volume sliders
+        // immediately take effect on active playback, not just subsequent plays.
+        foreach (var pooled in _soundCache.Values)
+        {
+            if (!pooled.IsLoaded) continue;
+            for (int i = 0; i < pooled.Voices.Length; i++)
+            {
+                var voice = pooled.Voices[i];
+                if (voice.Stream.Buffer != IntPtr.Zero && Raylib.IsSoundPlaying(voice))
+                {
+                    float eff = Math.Clamp(pooled.VoiceBaseVolume[i] * GetEffectiveBusGain(pooled.VoiceBus[i]), 0f, 1.5f);
+                    Raylib.SetSoundVolume(voice, eff);
+                }
+            }
         }
     }
 

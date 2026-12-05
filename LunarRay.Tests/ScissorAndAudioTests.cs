@@ -141,6 +141,57 @@ public sealed class ScissorAndAudioTests
     }
 
     [TestMethod]
+    public void LunarUI_PreservesSubViewportClipAndRestoresParentClipOnNonStackingRenderers()
+    {
+        MountPackageVfs();
+        using var lua = new LuaState();
+
+        var res = lua.Global.DoString("""
+            local UI = require("lib.LunarUI")
+            local log = {}
+            local activeClip = nil
+            local siblingActiveClip = nil
+
+            -- Non-stacking legacy renderer (unclip clears activeClip)
+            local legacyDraw = {
+                fill = function() end,
+                border = function() end,
+                text = function()
+                    siblingActiveClip = activeClip
+                end,
+                measure = function(s, sz) return #tostring(s or "") * ((sz or 14) * 0.6) end,
+                clip = function(r)
+                    activeClip = { x = r.x, y = r.y, w = r.width, h = r.height }
+                    table.insert(log, string.format("clip:%d,%d,%d,%d", r.x, r.y, r.width, r.height))
+                    return true
+                end,
+                unclip = function()
+                    activeClip = nil
+                    table.insert(log, "unclip")
+                end,
+            }
+
+            local root = UI.Panel({
+                style = { direction = "column", left = 0, top = 0, width = 300, height = 200, overflow = "hidden", background = UI.Theme.panel },
+            })
+            -- Nested clipped child followed by a sibling label that must still render under the parent clip
+            local nested = root:Panel({ style = { width = 100, height = 40, overflow = "hidden" } })
+            nested:Label({ text = "Inside", style = { width = 100, height = 20 } })
+            root:Label({ text = "Sibling", style = { width = 200, height = 30 } })
+
+            local ctx = UI.Context({ renderer = legacyDraw })
+            -- Render into a sub-viewport (50, 40, 220, 120) smaller than full screen
+            ctx:Frame({ root }, { x = 50, y = 40, width = 220, height = 120 }, {})
+
+            return log[1], siblingActiveClip ~= nil and siblingActiveClip.w or -1, siblingActiveClip ~= nil and siblingActiveClip.h or -1
+        """);
+
+        Assert.AreEqual("clip:50,40,220,120", res.Tuple[0].String, "Context:Render must enforce GPU clipping for sub-viewports.");
+        Assert.AreEqual(220.0, res.Tuple[1].Number, 1e-4, "Non-stacking renderer must restore enclosing parent clip width for later siblings.");
+        Assert.AreEqual(120.0, res.Tuple[2].Number, 1e-4, "Non-stacking renderer must restore enclosing parent clip height for later siblings.");
+    }
+
+    [TestMethod]
     public void AudioManager_SupportsBuses3DSpatialMathVfsPlaybackStreamingFadesAndConsoleCommand()
     {
         MountPackageVfs();

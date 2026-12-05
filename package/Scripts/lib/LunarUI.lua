@@ -298,6 +298,7 @@ function UI.Raylib(screen,types)
             border=function(r,w,c) d.RectLines(r.x,r.y,r.width,r.height,w,c) end,
             text=function(str,x,y,size,c) d.Text(str,floor(x),floor(y),floor(size),c) end,
             measure=function(str,size) return d.MeasureText(str,floor(size)) end,
+            clipStack = (d.PushScissor ~= nil and d.PopScissor ~= nil),
             clip=function(r) local x,y=floor(r.x),floor(r.y); local w,h=max(0,math.ceil(r.x+r.width)-x),max(0,math.ceil(r.y+r.height)-y); if d.PushScissor then return d.PushScissor(x,y,w,h) end; d.BeginScissor(x,y,w,h); return w>0 and h>0 end,
             unclip=function() if d.PopScissor then d.PopScissor() else d.EndScissor() end end,
         }
@@ -336,6 +337,8 @@ function Context:WithClip(r,fn)
         fn()
         return
     end
+    local stacked = self.draw.clipStack == true
+    if not stacked and old then self.draw.unclip() end
     local pushed=self.draw.clip(nextClip)
     self._clip=nextClip
     local ok,err
@@ -345,6 +348,7 @@ function Context:WithClip(r,fn)
         ok=true
     end
     self.draw.unclip(); self._clip=old
+    if not stacked and old then self.draw.clip(old) end
     if not ok then error(err,0) end
 end
 function Context:Layout(roots,viewport)
@@ -476,11 +480,9 @@ local function render(el,ctx)
     if not culled then el:DrawOverlay(ctx) end
 end
 function Context:Render(roots,viewport)
-    local prev=self._clip
-    self._clip=viewport
-    local ok,err=pcall(function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
-    self._clip=prev
-    if not ok then error(err,0) end
+    -- Always clip to the requested viewport (C# ScissorStack elides full-viewport flushes automatically,
+    -- while sub-viewports remain strictly GPU-clipped).
+    self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
 end
 function Context:Frame(roots,viewport,input)
     self:Layout(roots,viewport); local consumed=self:Update(roots,viewport,input)
