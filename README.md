@@ -1,0 +1,79 @@
+# LunarRay
+
+### Shape worlds. Build systems. Make games with Lua.
+
+LunarRay is an open-source, Lua-driven 3D game engine and interactive game-making toolkit built around editable voxel octree worlds.
+
+Combining procedural world generation, real-time terrain sculpting, data-driven content, and an extensible scripting environment, LunarRay provides the foundations for creating everything from exploration and survival games to automation sandboxes, RPGs, and entirely custom gameplay experiences.
+
+Unlike conventional voxel engines, LunarRay uses **adaptive octree geometry**, allowing block-based construction and fine-grained sculpting to coexist within the same world. Terrain, objects, architectural prefabs, and buildable constructs share a flexible underlying geometry system.
+
+**The engine provides the capabilities. You define the game.**
+
+---
+
+## Core Capabilities
+
+- **Dynamic worlds:** Procedural biomes, heightmap stamps, terrain templates, layered materials, and streamed, editable terrain.
+- **Flexible content creation:** Define blocks, resources, materials, covers, effects, biomes, and prefabs through human-readable YAML.
+- **Lua-first development:** Create gameplay systems, scripted entities, custom interfaces, commands, and game-specific mechanics without modifying the underlying C# engine.
+- **Interactive construction:** Build with editable voxel entities, multi-resolution prefabs, custom brushes, and structurally connected grids.
+- **Programmable worlds:** Connect devices through typed IO networks, channel-based pub/sub messaging, and isolated, resource-budgeted Lua sandboxes.
+- **Integrated authoring tools:** Design multi-resolution voxel prefabs with **AssetStudio**, sculpt worlds in real time with the in-game editor, and build interfaces with **LunarUI**.
+
+Built with **C# (.NET 9)**, **Raylib**, and **MoonSharp**, LunarRay is designed to stay lightweight, modular, and approachable while giving developers the freedom to build complex, interconnected systems.
+
+More than a voxel sandbox, LunarRay is a foundation for building your own sandbox — with your own rules, content, and identity.
+
+**An engine for making games, inside a world you can shape.**
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+
+### Build & Run
+
+```bash
+dotnet build LunarRay.csproj
+dotnet run --project LunarRay.csproj
+```
+
+### Run Tests & World Validation
+
+```bash
+dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+```
+
+---
+
+## Documentation & Tools
+
+- **Documentation site:** See [`docs/`](docs/README.md) (VitePress site deployed via GitHub Pages).
+- **AssetStudio:** Open [`tools/AssetStudio.html`](tools/AssetStudio.html) directly in any browser (or via the **Tools** section of the documentation site) to author multi-resolution YAML voxel prefabs offline with zero dependencies.
+
+---
+
+## Project Layout
+
+```text
+LunarRay/
+├── core/                  # C# engine: octree terrain, entities, IO network, sandbox, UI host
+├── Lua/                   # MoonSharp runtime, script loader, namespaces
+├── engine.toml            # Engine, graphics, keybinding, and brush configuration
+├── package/
+│   ├── Assets/            # YAML blocks, biomes, templates, stamps, textures, prefabs
+│   └── Scripts/           # Lua game layer: init.lua, player controller, UI, commands, devices
+├── tools/                 # Standalone browser authoring tools (AssetStudio)
+├── docs/                  # VitePress documentation site
+└── LunarRay.Tests/        # Automated MSTest suite
+```
+
+---
+
+## License
+
+LunarRay is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See source headers for full terms.
