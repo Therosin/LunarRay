@@ -517,21 +517,27 @@ function Context:Frame(roots,viewport,input)
     -- Layout is the expensive retained pass: only run it when styles, text, tree shape,
     -- root count, or the viewport actually changed. Static HUDs then cost render-only.
     local w,h,count=viewport.width,viewport.height,#roots
+    local vx,vy=viewport.x or 0,viewport.y or 0
     local first,last=roots[1],roots[count]
     local function stale()
         return self._layoutVer~=UI._layoutVersion or self._layoutW~=w
-            or self._layoutH~=h or self._layoutCount~=count
+            or self._layoutH~=h or self._layoutX~=vx or self._layoutY~=vy
+            or self._layoutCount~=count
             or self._layoutFirst~=first or self._layoutLast~=last
     end
     if stale() then
         self:Layout(roots,viewport)
-        self._layoutVer,self._layoutW,self._layoutH,self._layoutCount=UI._layoutVersion,w,h,count
+        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+        self._layoutX,self._layoutY=vx,vy
+        self._layoutCount=count
         self._layoutFirst,self._layoutLast=first,last
     end
     local consumed=self:Update(roots,viewport,input)
     if stale() then
         self:Layout(roots,viewport)
-        self._layoutVer,self._layoutW,self._layoutH,self._layoutCount=UI._layoutVersion,w,h,count
+        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+        self._layoutX,self._layoutY=vx,vy
+        self._layoutCount=count
         self._layoutFirst,self._layoutLast=first,last
     end
     self:Render(roots,viewport)

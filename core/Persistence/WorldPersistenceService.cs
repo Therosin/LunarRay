@@ -661,22 +661,22 @@ public sealed class WorldPersistenceService
         }
     }
 
-    private bool LoadPropDeltasInternal()
+    private bool TryReadPropDeltas(string worldId, out List<string> removedIds, out string? error)
     {
+        removedIds = [];
+        error = null;
         if (_props is null)
             return true;
 
-        string path = GetPropDeltasPath();
+        string path = GetPropDeltasPath(worldId);
         if (!File.Exists(path))
-        {
-            _props.RestoreRemovedPropIds(null);
             return true;
-        }
 
         try
         {
             var doc = JsonSerializer.Deserialize<SavedPropDeltas>(File.ReadAllText(path), JsonOpts);
-            _props.RestoreRemovedPropIds(doc?.RemovedPropIds);
+            if (doc?.RemovedPropIds is { Count: > 0 })
+                removedIds = doc.RemovedPropIds.Where(static id => !string.IsNullOrWhiteSpace(id)).ToList();
             return true;
         }
         catch (Exception ex)
@@ -684,6 +684,7 @@ public sealed class WorldPersistenceService
             // Never treat an unreadable delta file as "no removals": a later autosave would
             // delete it and harvested props would regenerate over their conversion entities.
             _logger.LogError($"Failed to load prop deltas '{path}': {ex.Message}");
+            error = $"prop_deltas.json for world '{worldId}' could not be read; load aborted to avoid losing harvested-prop deltas.";
             return false;
         }
     }
@@ -693,8 +694,17 @@ public sealed class WorldPersistenceService
         error = null;
         try
         {
-            if (!string.IsNullOrWhiteSpace(worldId))
-                WorldId = SanitizeWorldId(worldId);
+            string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
+
+            // Validate prop deltas before clearing or mutating any runtime state, so a failed
+            // read leaves the previous world (and WorldId) intact for autosave.
+            if (!TryReadPropDeltas(targetWorldId, out var propDeltas, out var deltaError))
+            {
+                error = deltaError;
+                return false;
+            }
+
+            WorldId = targetWorldId;
 
             // Clear transient runtime state cleanly before restoring
             _wireOverlay?.Clear();
@@ -704,13 +714,9 @@ public sealed class WorldPersistenceService
             _pointLights?.Clear();
             _playerData?.ClearAll();
 
-            // Reset cached procedural props and restore this world's delta-only prop edits
+            // Reset cached procedural props and apply this world's validated delta-only prop edits
             _props?.InvalidateChunkCache();
-            if (!LoadPropDeltasInternal())
-            {
-                error = $"prop_deltas.json for world '{WorldId}' could not be read; load aborted to avoid losing harvested-prop deltas.";
-                return false;
-            }
+            _props?.RestoreRemovedPropIds(propDeltas);
 
             // Restore GameKeys
             if (_gameKeys is not null && File.Exists(GetGameKeysPath()))

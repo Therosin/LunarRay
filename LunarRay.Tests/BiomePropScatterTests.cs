@@ -250,16 +250,29 @@ public sealed class BiomePropScatterTests
 
             var populated = FindPopulatedColumn(props, out _, out _);
             Assert.IsNotEmpty(populated);
-            Assert.IsTrue(props.RemoveProp(populated[0].Id));
+            string propId = populated[0].Id;
+            Assert.IsTrue(props.RemoveProp(propId));
             Assert.IsTrue(persistence.SaveWorld(out var saveError), saveError);
 
-            // Corrupt the delta file: loading must fail, never silently drop harvested props.
-            File.WriteAllText(persistence.GetPropDeltasPath(), "{ not valid json");
-            bool loaded = persistence.LoadWorld("corrupt_props", out var loadError, reloadChunks: false);
+            // Corrupt another world's delta file: loading it must fail before the runtime is cleared.
+            string otherWorldDir = persistence.GetWorldDirectory("other_world");
+            Directory.CreateDirectory(otherWorldDir);
+            string corruptDeltaPath = persistence.GetPropDeltasPath("other_world");
+            File.WriteAllText(corruptDeltaPath, "{ not valid json");
+
+            string activeWorld = persistence.WorldId;
+            bool loaded = persistence.LoadWorld("other_world", out var loadError, reloadChunks: false);
 
             Assert.IsFalse(loaded, "Unreadable prop deltas must abort the load.");
             StringAssert.Contains(loadError, "prop_deltas.json");
-            Assert.IsTrue(File.Exists(persistence.GetPropDeltasPath()), "The unreadable delta file must be preserved for recovery.");
+            Assert.AreEqual(activeWorld, persistence.WorldId, "A failed load must not switch the active world.");
+            Assert.IsTrue(props.IsRemoved(propId), "A failed load must leave in-memory prop deltas intact.");
+            Assert.IsTrue(File.Exists(corruptDeltaPath), "The unreadable delta file must be preserved for recovery.");
+
+            // Autosave must keep writing the healthy world and never delete the corrupt target file.
+            Assert.IsTrue(persistence.SaveWorld(out var secondSaveError), secondSaveError);
+            Assert.AreEqual(activeWorld, persistence.WorldId);
+            Assert.IsTrue(File.Exists(corruptDeltaPath), "Autosave must not delete the unreadable target delta file.");
         }
         finally
         {
