@@ -280,7 +280,7 @@ props:
 |---|---|---|
 | `id` | `prop_<index>` | Stable rule id used in deterministic prop IDs |
 | `model` | — | VFS path to an AssetStudio `.yml` model |
-| `density` | `0.25` | Average props per chunk column (`0–6`) |
+| `density` | `0.25` | Expected placement candidates per chunk column (`0–6`). Biome, height, spacing, and slope checks can reject candidates. |
 | `minHeight`, `maxHeight` | `1.8`, `140` | Elevation band, relative to sea level when `relativeToSeaLevel` is set |
 | `maxSlope` | `0.65` | Reject steeper ground |
 | `voxelScale` | `0.72` | Base voxel scale for the placed model |

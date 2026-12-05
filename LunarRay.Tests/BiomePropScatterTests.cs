@@ -17,6 +17,7 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Numerics;
 using LunarRay.Assets;
 using LunarRay.Core;
 using LunarRay.Core.Access;
@@ -35,12 +36,14 @@ public sealed class BiomePropScatterTests
 {
     private int _prevWorldHeight;
     private float _prevSeaLevel;
+    private VirtualFileSystem? _prevAssetsMount;
 
     [TestInitialize]
     public void CaptureTerrainGlobals()
     {
         _prevWorldHeight = OctreeBiomeTerrainGenerator.WorldHeight;
         _prevSeaLevel = OctreeBiomeTerrainGenerator.SeaLevel;
+        _prevAssetsMount = LuaFSBinder.GetMountedVFS("assets");
     }
 
     [TestCleanup]
@@ -49,6 +52,10 @@ public sealed class BiomePropScatterTests
         OctreeBiomeTerrainGenerator.WorldHeight = _prevWorldHeight;
         OctreeBiomeTerrainGenerator.SeaLevel = _prevSeaLevel;
         BiomeMacroWorld.ClearCache();
+        if (_prevAssetsMount is null)
+            LuaFSBinder.UnmountVFS("assets");
+        else
+            LuaFSBinder.MountVFS(_prevAssetsMount);
     }
 
     private static OctreeChunkStreamer CreateStreamer()
@@ -144,6 +151,36 @@ public sealed class BiomePropScatterTests
         for (int frame = 0; frame < 10; frame++)
             props.PrepareFrame(new(8f, 0f, 8f));
         Assert.AreEqual(25, props.CachedChunkColumnCount);
+    }
+
+    [TestMethod]
+    public void QueryRadius_RejectsInvalidAndOversizedSearchesWithoutGeneratingColumns()
+    {
+        var streamer = CreateStreamer();
+        using var props = new BiomePropManager(streamer, streamer.ContentRegistry);
+
+        Assert.IsEmpty(props.QueryRadius(Vector3.Zero, 16_000f));
+        Assert.IsEmpty(props.QueryRadius(Vector3.Zero, float.NaN));
+        Assert.IsEmpty(props.QueryRadius(new(0f, float.PositiveInfinity, 0f), 8f));
+        Assert.IsEmpty(props.QueryRadius(new(float.MaxValue, 0f, 0f), 8f));
+        Assert.AreEqual(0, props.CachedChunkColumnCount);
+
+        var populated = FindPopulatedColumn(props, out _, out _);
+        Assert.IsNotEmpty(populated);
+        var prop = populated[0];
+        Assert.IsTrue(props.QueryRadius(prop.Position, 1f).Any(found => found.Id == prop.Id));
+    }
+
+    [TestMethod]
+    public void Raycast_DiagonalMissOnlyGeneratesCorridorColumns()
+    {
+        var streamer = CreateStreamer();
+        using var props = new BiomePropManager(streamer, streamer.ContentRegistry);
+        var origin = new Vector3(8f, 1000f, 8f);
+
+        Assert.IsFalse(props.TryRaycast(origin, new Vector3(1f, 0f, 1f), 384f, out _));
+        Assert.IsGreaterThan(0, props.CachedChunkColumnCount);
+        Assert.IsLessThan(160, props.CachedChunkColumnCount);
     }
 
     [TestMethod]
@@ -318,6 +355,8 @@ public sealed class BiomePropScatterTests
             var entity = props.ConvertToEntity(propId);
             Assert.IsNotNull(entity, "Converting a procedural prop must spawn an editable entity.");
             Assert.IsTrue(entity.HasTag(BiomePropManager.ConversionTagPrefix + propId));
+            Assert.IsFalse(props.RestoreProp($" {propId.ToUpperInvariant()} "));
+            Assert.IsTrue(props.IsRemoved(propId));
 
             Assert.IsTrue(persistence.SaveWorld(out var saveError), saveError);
 
@@ -331,6 +370,9 @@ public sealed class BiomePropScatterTests
 
             Assert.IsTrue(restored.IsRemoved(propId), "Entity conversion tags must restore the missing prop delta on load.");
             CollectionAssert.Contains(restored.ExportRemovedPropIds(), propId);
+            var replacement = entities.FindByTag(BiomePropManager.ConversionTagPrefix + propId).Single();
+            Assert.IsTrue(entities.Destroy(replacement.EntityId));
+            Assert.IsTrue(restored.RestoreProp(propId));
         }
         finally
         {

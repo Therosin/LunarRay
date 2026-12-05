@@ -468,7 +468,7 @@ public sealed class OctreeChunkStreamer : Node
         return drawCalls;
     }
 
-    public void UpdateFrustumVisibility(Camera3D camera, float aspect)
+    public void UpdateFrustumVisibility(Camera3D camera, float aspect, float entityNearClip = 0.1f, float entityFarClip = 1000f)
     {
         int visibleChunks = 0;
         int visibleTris = 0;
@@ -477,7 +477,9 @@ public sealed class OctreeChunkStreamer : Node
         ViewFrustum frustum = EnableFrustumCulling
             ? ViewFrustum.FromCamera(camera, aspect, nearDist: 0.1f, farDist: farClip)
             : default;
-        EntityRenderFrustum = EnableFrustumCulling ? frustum : null;
+        EntityRenderFrustum = EnableFrustumCulling
+            ? ViewFrustum.FromCamera(camera, aspect, entityNearClip, entityFarClip)
+            : null;
 
         float size = ChunkWorldSize;
         var pad = new Vector3(1.25f);

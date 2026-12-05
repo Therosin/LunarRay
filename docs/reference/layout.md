@@ -71,9 +71,11 @@ LunarRay/
 
 ## `package/data`
 
-The default writable data directory when running the executable from `package/`.
-It can contain world saves, player data, shared GameKeys and custom files. Deleting it
-loses that data; back it up first. `[storage].data_dir` can select another location.
+The default `[storage].data_dir = "data"` resolves relative to the executable's
+directory, regardless of the working directory. An executable inside `package/`
+uses `package/data`. An executable elsewhere launched with `package/` as its
+working directory uses the `data` directory beside that executable. The directory
+can contain world saves, player data, shared GameKeys and custom files.
 
 ## `docs/`
 

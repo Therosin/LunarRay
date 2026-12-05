@@ -66,13 +66,13 @@ entities: inspect, harvest or replace them through `World.Props`.
 
 | Call | Returns | Notes |
 |---|---|---|
-| `World.Props.IsEnabled()` / `SetEnabled(bool)` | bool / — | Toggle prop rendering |
+| `World.Props.IsEnabled()` / `SetEnabled(bool)` | bool / — | Toggle prop rendering and raycasts. Radius queries still work when disabled. |
 | `World.Props.GetRenderDistance()` / `SetRenderDistance(units)` | number / — | Clamped to 24–320 |
 | `World.Props.GetRemovedCount()` | int | Harvested/removed props recorded as deltas |
 | `World.Props.GetActiveChunkCount()` | int | Cached chunk columns with props |
 | `World.Props.GetVisibleCount()` | int | Props drawn in the last frame |
 | `World.Props.GetInChunk(cx, cz)` | table | Props in one chunk column |
-| `World.Props.QueryRadius(x, y, z, radius)` | table | Props within a world-space sphere |
+| `World.Props.QueryRadius(x, y, z, radius)` | table | Props within a world-space sphere. Returns an empty table for non-finite inputs, non-positive radii, or a search spanning more than 256 chunk columns. |
 | `World.Props.Raycast(ox, oy, oz, dx, dy, dz, maxDist?)` | table? | First prop AABB hit (`distance`, `hitX/Y/Z`) |
 | `World.Props.Remove(propId)` | bool | Mark a prop harvested/removed (persisted delta) |
 | `World.Props.Restore(propId)` | bool | Undo a removal delta |

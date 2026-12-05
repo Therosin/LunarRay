@@ -204,16 +204,22 @@ internal static class Program
         persistence.BindLua(lua);
         bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
+        bool startupLoadFailed = false;
         if (File.Exists(persistence.GetWorldMetadataPath()))
         {
-            persistence.LoadWorld(persistence.WorldId, out _, reloadChunks: false);
+            startupLoadFailed = !persistence.LoadWorld(persistence.WorldId, out var loadError, reloadChunks: false);
+            if (startupLoadFailed)
+            {
+                _logger.LogError($"Startup world load failed: {loadError}");
+                Environment.ExitCode = 1;
+            }
             var restoredEye = player.GetVisualEyePosition();
             camera.Position = restoredEye;
             camera.Target = restoredEye + player.GetLookDirection();
         }
 
         // Invoke scripts/init.lua on_world_ready()
-        if (bootConfig.LoadedFromInitLua)
+        if (!startupLoadFailed && bootConfig.LoadedFromInitLua)
             bootConfig.InvokeOnWorldReady();
 
         var playerInput = new PlayerInputSnapshot();
@@ -232,7 +238,7 @@ internal static class Program
 
         float autosaveTimer = 0f;
         double? lastAutosaveMs = null;
-        while (!Raylib.WindowShouldClose())
+        while (!startupLoadFailed && !Raylib.WindowShouldClose())
         {
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
 
@@ -434,7 +440,8 @@ internal static class Program
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                     : 16f / 9f;
-                streamerNode.UpdateFrustumVisibility(camera, aspect);
+                streamerNode.UpdateFrustumVisibility(camera, aspect,
+                    (float)Rlgl.GetCullDistanceNear(), (float)Rlgl.GetCullDistanceFar());
             }
 
             // --- Atmosphere & Directional Shadow Map Pass ---
@@ -460,12 +467,12 @@ internal static class Program
 
             if (wireframeMode) Rlgl.EnableWireMode();
             root.Draw(dt);
-            if (wireframeMode) Rlgl.DisableWireMode();
 
             float propAspect = Raylib.GetScreenHeight() > 0
                 ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                 : 16f / 9f;
             biomeProps.Draw3D(camera, propAspect);
+            if (wireframeMode) Rlgl.DisableWireMode();
 
             if (engineSettings.ShowWater && streamerNode?.HasVoxelWaterEnabled != true)
                 DrawWaterPlane(camera.Position, streamerNode);
@@ -533,7 +540,7 @@ internal static class Program
 
         // Clean shutdown
         TaskManager.Stop();
-        if (engineSettings.SaveOnExit)
+        if (!startupLoadFailed && engineSettings.SaveOnExit)
             persistence.SaveWorld(out _);
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();

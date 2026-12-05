@@ -194,8 +194,10 @@ Defines composite editor and construction brushes (`block[+resource][+cover][+ef
 The `palette` array sets the ordered editor palette; the first eight entries are
 selectable with <kbd>1</kbd>–<kbd>8</kbd>. Named keys define aliases usable in Lua
 (`Brushes.*`), buildable grids, and AssetStudio palettes. Positive numeric keys are
-also accepted and appended in numeric order. Keys such as `slot_1` are aliases, not
-numbered palette entries.
+appended in numeric order. When `palette` is omitted, the first named alias is
+added before the numeric entries. For example, with numeric keys `1` and `2`
+and a named alias `slot_1`, quick slot 1 selects `slot_1` and quick slot 2
+selects the entry from numeric key `1`.
 
 ```toml
 [brushes]

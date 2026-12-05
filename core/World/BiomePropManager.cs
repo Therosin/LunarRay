@@ -21,6 +21,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using LunarRay.Assets;
 using LunarRay.Core.Entities;
+using LunarRay.FileSystem;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
@@ -68,6 +69,7 @@ public sealed class BiomePropManager : IDisposable
         public required Vector3 ModelOriginOffset { get; init; }
         public required Vector3 LocalMin { get; init; }
         public required Vector3 LocalMax { get; init; }
+        public required float HorizontalRadius { get; init; }
         public List<OctreeChunkStreamer.VoxelGpuMeshEntry> GpuMeshes { get; } = [];
         public List<Matrix4x4> VisibleTransforms { get; } = [];
         public bool GpuBuilt { get; set; }
@@ -99,7 +101,11 @@ public sealed class BiomePropManager : IDisposable
     private readonly EntityManager? _entities;
 
     private readonly Dictionary<string, PropPrototype> _prototypes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _failedModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<BiomeAssetDefinition, string?[]> _ruleIds = new();
     private readonly Dictionary<(int X, int Z), List<BiomePropInstance>> _chunkProps = new();
+    private VirtualFileSystem? _assetsMount;
+    private float? _maxHorizontalReach;
     private readonly HashSet<string> _removedPropIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(PropPrototype Prototype, Matrix4x4 Transform)> _translucentProps = [];
     private readonly List<PropPrototype> _visiblePrototypes = [];
@@ -111,6 +117,7 @@ public sealed class BiomePropManager : IDisposable
     private int _columnRadius;
     private int _nextColumn;
     private const int NewColumnsPerFrame = 12;
+    private const int MaxRadiusQueryColumns = 256;
     private bool _enabled = true;
     private float _renderDistance = 96.0f;
 
@@ -177,7 +184,10 @@ public sealed class BiomePropManager : IDisposable
     {
         if (string.IsNullOrWhiteSpace(propId))
             return false;
-        if (!_removedPropIds.Remove(propId.Trim())) return false;
+        string id = propId.Trim();
+        if (!_removedPropIds.Contains(id) || _entities?.FindByTag(ConversionTagPrefix + id).Count > 0)
+            return false;
+        _removedPropIds.Remove(id);
         ShadowRevision++;
         return true;
     }
@@ -200,6 +210,9 @@ public sealed class BiomePropManager : IDisposable
     public void InvalidateChunkCache()
     {
         _chunkProps.Clear();
+        _ruleIds.Clear();
+        _failedModels.Clear();
+        _maxHorizontalReach = null;
         _cachedSeed = int.MinValue;
         _cachedEpoch = -1;
         _nextColumn = 0;
@@ -215,14 +228,7 @@ public sealed class BiomePropManager : IDisposable
         if (_streamer is null || _streamer.StreamBiomeCatalog is null || _streamer.StreamBiomeCatalog.Count == 0)
             return [];
 
-        if (_cachedSeed != _streamer.StreamWorldSeed || _cachedEpoch != _streamer.StreamEpoch)
-        {
-            _chunkProps.Clear();
-            _nextColumn = 0;
-            _cachedSeed = _streamer.StreamWorldSeed;
-            _cachedEpoch = _streamer.StreamEpoch;
-            ShadowRevision++;
-        }
+        RefreshScatterCache(_streamer);
 
         var key = (chunkX, chunkZ);
         if (_chunkProps.TryGetValue(key, out var cached))
@@ -237,14 +243,21 @@ public sealed class BiomePropManager : IDisposable
     public List<BiomePropInstance> QueryRadius(Vector3 center, float radius, bool includeRemoved = false)
     {
         var results = new List<BiomePropInstance>();
-        if (_streamer is null || radius <= 0f)
+        if (_streamer is null || radius <= 0f || !float.IsFinite(radius) || !IsFinite(center))
             return results;
 
         float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
-        int minCx = (int)MathF.Floor((center.X - radius) / chunkSize);
-        int maxCx = (int)MathF.Floor((center.X + radius) / chunkSize);
-        int minCz = (int)MathF.Floor((center.Z - radius) / chunkSize);
-        int maxCz = (int)MathF.Floor((center.Z + radius) / chunkSize);
+        if (!TryGetColumn((double)center.X - radius, chunkSize, out int minCx)
+            || !TryGetColumn((double)center.X + radius, chunkSize, out int maxCx)
+            || !TryGetColumn((double)center.Z - radius, chunkSize, out int minCz)
+            || !TryGetColumn((double)center.Z + radius, chunkSize, out int maxCz))
+            return results;
+
+        long width = (long)maxCx - minCx + 1;
+        long depth = (long)maxCz - minCz + 1;
+        if (width > MaxRadiusQueryColumns || depth > MaxRadiusQueryColumns / width)
+            return results;
+
         float rSq = radius * radius;
 
         for (int cx = minCx; cx <= maxCx; cx++)
@@ -268,39 +281,74 @@ public sealed class BiomePropManager : IDisposable
     public bool TryRaycast(Vector3 origin, Vector3 direction, float maxDistance, out BiomePropRaycastHit hit)
     {
         hit = default;
-        if (!_enabled || _streamer is null || maxDistance <= 0f || direction.LengthSquared() < 1e-8f)
+        float lengthSquared = direction.LengthSquared();
+        if (!_enabled || _streamer?.StreamBiomeCatalog is not { Count: > 0 } catalog
+            || maxDistance <= 0f || !float.IsFinite(maxDistance) || !IsFinite(origin)
+            || !float.IsFinite(lengthSquared) || lengthSquared < 1e-8f)
             return false;
 
         var dir = Vector3.Normalize(direction);
         float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
-        // Sweep chunk columns covering the whole ray segment plus one chunk of horizontal margin,
-        // then test each prop's world AABB. A position-centred sphere would miss tall/scaled props.
-        var end = origin + (dir * maxDistance);
-        float expand = chunkSize;
-        int minCx = (int)MathF.Floor((MathF.Min(origin.X, end.X) - expand) / chunkSize);
-        int maxCx = (int)MathF.Floor((MathF.Max(origin.X, end.X) + expand) / chunkSize);
-        int minCz = (int)MathF.Floor((MathF.Min(origin.Z, end.Z) - expand) / chunkSize);
-        int maxCz = (int)MathF.Floor((MathF.Max(origin.Z, end.Z) + expand) / chunkSize);
+        if (!TryGetColumn(origin.X, chunkSize, out int cx)
+            || !TryGetColumn(origin.Z, chunkSize, out int cz)
+            || !TryGetColumn(origin.X + (double)dir.X * maxDistance, chunkSize, out int endX)
+            || !TryGetColumn(origin.Z + (double)dir.Z * maxDistance, chunkSize, out int endZ))
+            return false;
 
+        RefreshScatterCache(_streamer);
+        _maxHorizontalReach ??= ComputeMaxHorizontalReach(catalog);
+        float reach = MathF.Max(chunkSize, _maxHorizontalReach.Value);
+        double padding = Math.Ceiling((double)reach / chunkSize);
+        if (Math.Min(cx, endX) - padding <= int.MinValue || Math.Max(cx, endX) + padding >= int.MaxValue
+            || Math.Min(cz, endZ) - padding <= int.MinValue || Math.Max(cz, endZ) + padding >= int.MaxValue)
+            return false;
+        int margin = (int)padding;
+
+        int stepX = Math.Sign(dir.X);
+        int stepZ = Math.Sign(dir.Z);
+        double nextX = FirstColumnCrossing(origin.X, dir.X, cx, chunkSize);
+        double nextZ = FirstColumnCrossing(origin.Z, dir.Z, cz, chunkSize);
+        double strideX = chunkSize / Math.Abs((double)dir.X);
+        double strideZ = chunkSize / Math.Abs((double)dir.Z);
         float bestT = maxDistance;
         BiomePropInstance? best = null;
+        var visited = new HashSet<(int X, int Z)>();
 
-        for (int cx = minCx; cx <= maxCx; cx++)
+        // Walk the ray in X/Z. Any prop hit in the current segment must belong
+        // to the current column or one of its footprint neighbors.
+        while (true)
         {
-            for (int cz = minCz; cz <= maxCz; cz++)
+            for (int x = cx - margin; x <= cx + margin; x++)
             {
-                var props = GetPropsInChunk(cx, cz);
-                for (int i = 0; i < props.Count; i++)
+                for (int z = cz - margin; z <= cz + margin; z++)
                 {
-                    var p = props[i];
-                    if (_removedPropIds.Contains(p.Id))
+                    if (!visited.Add((x, z)))
                         continue;
-                    if (RayIntersectsAabb(origin, dir, p.WorldBoundsMin, p.WorldBoundsMax, out float t) && t >= 0f && t < bestT)
+                    foreach (var prop in GetPropsInChunk(x, z))
                     {
-                        bestT = t;
-                        best = p;
+                        if (!_removedPropIds.Contains(prop.Id)
+                            && RayIntersectsAabb(origin, dir, prop.WorldBoundsMin, prop.WorldBoundsMax, out float t)
+                            && t >= 0f && t < bestT)
+                        {
+                            bestT = t;
+                            best = prop;
+                        }
                     }
                 }
+            }
+
+            double next = Math.Min(nextX, nextZ);
+            if (next >= bestT)
+                break;
+            if (nextX == next)
+            {
+                cx += stepX;
+                nextX += strideX;
+            }
+            if (nextZ == next)
+            {
+                cz += stepZ;
+                nextZ += strideZ;
             }
         }
 
@@ -309,6 +357,31 @@ public sealed class BiomePropManager : IDisposable
 
         hit = new BiomePropRaycastHit(best.Value, bestT, origin + (dir * bestT));
         return true;
+    }
+
+    private static bool IsFinite(Vector3 value)
+        => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool TryGetColumn(double coordinate, float chunkSize, out int column)
+    {
+        double index = Math.Floor(coordinate / chunkSize);
+        // Leave space for inclusive loop increments and neighboring columns.
+        if (index > int.MinValue && index < int.MaxValue)
+        {
+            column = (int)index;
+            return true;
+        }
+        column = 0;
+        return false;
+    }
+
+    private static double FirstColumnCrossing(float origin, float direction, int column, float chunkSize)
+    {
+        if (direction == 0f)
+            return double.PositiveInfinity;
+
+        double boundary = ((double)column + (direction > 0f ? 1 : 0)) * chunkSize;
+        return (boundary - origin) / direction;
     }
 
     /// <summary>
@@ -681,13 +754,14 @@ public sealed class BiomePropManager : IDisposable
         if (!_streamer.StreamBiomeCatalog.TryGetValue(centerBiomeName, out var biome) || biome.Props.Count == 0)
             return results;
 
+        var ruleIds = GetRuleIds(biome);
+        var placedSpacings = new List<float>(4);
         for (int r = 0; r < biome.Props.Count; r++)
         {
             var rule = biome.Props[r];
-            if (string.IsNullOrWhiteSpace(rule.Model) || rule.Density <= 0f)
+            if (ruleIds[r] is not { } ruleId || string.IsNullOrWhiteSpace(rule.Model) || rule.Density <= 0f)
                 continue;
 
-            string ruleId = string.IsNullOrWhiteSpace(rule.Id) ? $"prop_{r}" : rule.Id.Trim();
             float clampedDensity = Math.Clamp(rule.Density, 0f, 6f);
             int whole = (int)MathF.Floor(clampedDensity);
             float frac = clampedDensity - whole;
@@ -697,7 +771,6 @@ public sealed class BiomePropManager : IDisposable
 
             float margin = MathF.Min(2.0f, chunkSize * 0.2f);
             float span = MathF.Max(1f, chunkSize - (margin * 2f));
-            float minSpacingSq = rule.MinSpacing * rule.MinSpacing;
 
             for (int slot = 0; slot < count; slot++)
             {
@@ -722,7 +795,8 @@ public sealed class BiomePropManager : IDisposable
                 {
                     float dx = results[e].Position.X - wx;
                     float dz = results[e].Position.Z - wz;
-                    if ((dx * dx) + (dz * dz) < minSpacingSq)
+                    float minSpacing = MathF.Max(rule.MinSpacing, placedSpacings[e]);
+                    if ((dx * dx) + (dz * dz) < minSpacing * minSpacing)
                     {
                         tooClose = true;
                         break;
@@ -736,7 +810,7 @@ public sealed class BiomePropManager : IDisposable
                 float yawDeg = rule.RandomYaw ? Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 2) * 360f : 0f;
                 float scaleT = Hash01(seed, chunkX, chunkZ, r, (slot * 4) + 3);
                 float minS = MathF.Max(0.25f, rule.ScaleMin);
-                float maxS = MathF.Max(minS, rule.ScaleMax);
+                float maxS = GetMaxScale(rule);
                 float uniformScale = minS + ((maxS - minS) * scaleT);
                 float voxelScale = MathF.Max(0.1f, rule.VoxelScale);
 
@@ -744,6 +818,8 @@ public sealed class BiomePropManager : IDisposable
                 var pos = new Vector3(wx, surfaceY - 0.15f, wz);
 
                 var proto = GetOrBuildPrototype(rule.Model, ensureGpu: false);
+                if (proto is null)
+                    continue;
                 var (wMin, wMax) = ComputeWorldBounds(proto, pos, voxelScale * uniformScale);
 
                 string id = $"prop:{chunkX},{chunkZ}:{ruleId}:{slot}";
@@ -759,10 +835,56 @@ public sealed class BiomePropManager : IDisposable
                     uniformScale,
                     wMin,
                     wMax));
+                placedSpacings.Add(rule.MinSpacing);
             }
         }
 
         return results;
+    }
+
+    private string?[] GetRuleIds(BiomeAssetDefinition biome)
+    {
+        if (_ruleIds.TryGetValue(biome, out var ids))
+            return ids;
+
+        ids = new string?[biome.Props.Count];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            string? configured = biome.Props[i].Id;
+            string id = string.IsNullOrWhiteSpace(configured) ? $"prop_{i}" : configured.Trim();
+            if (seen.Add(id))
+                ids[i] = id;
+            else
+                _logger.LogWarning($"Ignoring duplicate biome prop rule '{id}' in '{biome.Name}'.");
+        }
+        _ruleIds.Add(biome, ids);
+        return ids;
+    }
+
+    private static float GetMaxScale(BiomePropScatterDefinition rule)
+        => MathF.Max(MathF.Max(0.25f, rule.ScaleMin), rule.ScaleMax);
+
+    private float ComputeMaxHorizontalReach(IReadOnlyDictionary<string, BiomeAssetDefinition> catalog)
+    {
+        float maxReach = 0f;
+        foreach (var biome in catalog.Values)
+        {
+            var ids = GetRuleIds(biome);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var rule = biome.Props[i];
+                if (ids[i] is null || rule.Density <= 0f)
+                    continue;
+                var prototype = GetOrBuildPrototype(rule.Model, ensureGpu: false);
+                if (prototype is not null)
+                {
+                    float scale = MathF.Max(0.1f, rule.VoxelScale) * GetMaxScale(rule);
+                    maxReach = MathF.Max(maxReach, prototype.HorizontalRadius * scale);
+                }
+            }
+        }
+        return maxReach;
     }
 
     private PropPrototype? GetOrBuildPrototype(string modelPath, bool ensureGpu)
@@ -780,11 +902,13 @@ public sealed class BiomePropManager : IDisposable
             return existing;
         }
 
+        if (_failedModels.Contains(key))
+            return null;
+
         try
         {
-            var modelData = VoxelModelLoader.LoadFromAssetsVfs(key);
-            if (modelData is null)
-                return null;
+            var modelData = VoxelModelLoader.LoadFromAssetsVfs(key)
+                ?? throw new FileNotFoundException("Model is missing from the mounted assets.", key);
 
             var built = VoxelModelLoader.BuildOctree(modelData, _brushes);
             // Match VoxelGridComponent's local-space convention: center X/Z and seat Y on the content floor.
@@ -807,6 +931,7 @@ public sealed class BiomePropManager : IDisposable
                 ModelOriginOffset = originOffset,
                 LocalMin = originOffset + built.ContentMin,
                 LocalMax = originOffset + built.ContentMax,
+                HorizontalRadius = new Vector2(span.X, span.Z).Length() * 0.5f,
                 CpuMesh = cpuMesh,
             };
 
@@ -818,6 +943,7 @@ public sealed class BiomePropManager : IDisposable
         }
         catch (Exception ex)
         {
+            _failedModels.Add(key);
             _logger.LogWarning($"Failed to load biome prop model '{key}': {ex.Message}");
             return null;
         }
@@ -836,17 +962,32 @@ public sealed class BiomePropManager : IDisposable
         proto.GpuBuilt = true;
     }
 
+    private void RefreshScatterCache(OctreeChunkStreamer streamer)
+    {
+        var mount = AssetLoader.MountedFileSystem;
+        if (!ReferenceEquals(_assetsMount, mount))
+        {
+            foreach (var prototype in _prototypes.Values)
+                prototype.Dispose();
+            _prototypes.Clear();
+        }
+
+        if (!ReferenceEquals(_assetsMount, mount)
+            || _cachedSeed != streamer.StreamWorldSeed || _cachedEpoch != streamer.StreamEpoch)
+        {
+            InvalidateChunkCache();
+            _assetsMount = mount;
+            _cachedSeed = streamer.StreamWorldSeed;
+            _cachedEpoch = streamer.StreamEpoch;
+        }
+    }
+
     private void EnsureNearbyColumns(Vector3 center, float distance)
     {
         if (_streamer is null) return;
-        if (_cachedSeed != _streamer.StreamWorldSeed || _cachedEpoch != _streamer.StreamEpoch)
-        {
-            InvalidateChunkCache();
-            _cachedSeed = _streamer.StreamWorldSeed;
-            _cachedEpoch = _streamer.StreamEpoch;
-        }
+        RefreshScatterCache(_streamer);
         float chunkSize = MathF.Max(1f, _streamer.ChunkWorldSize);
-        int radiusChunks = Math.Clamp((int)MathF.Ceiling(distance / chunkSize), 1, 24);
+        int radiusChunks = Math.Max(1, (int)MathF.Ceiling(distance / chunkSize));
         var focus = ((int)MathF.Floor(center.X / chunkSize), (int)MathF.Floor(center.Z / chunkSize));
         if (_columnRadius != radiusChunks)
         {
@@ -918,15 +1059,10 @@ public sealed class BiomePropManager : IDisposable
         return Matrix4x4.Transpose(srt);
     }
 
-    private static (Vector3 Min, Vector3 Max) ComputeWorldBounds(PropPrototype? proto, Vector3 pos, float scale)
+    private static (Vector3 Min, Vector3 Max) ComputeWorldBounds(PropPrototype proto, Vector3 pos, float scale)
     {
-        if (proto is null)
-            return (pos - new Vector3(1.5f, 0f, 1.5f), pos + new Vector3(1.5f, 4f, 1.5f));
-
-        // Conservative yaw-invariant horizontal bounding cylinder radius
-        float rx = MathF.Max(MathF.Abs(proto.LocalMin.X), MathF.Abs(proto.LocalMax.X));
-        float rz = MathF.Max(MathF.Abs(proto.LocalMin.Z), MathF.Abs(proto.LocalMax.Z));
-        float r = MathF.Sqrt((rx * rx) + (rz * rz)) * scale;
+        // Conservative yaw-invariant horizontal bounding cylinder radius.
+        float r = proto.HorizontalRadius * scale;
         float minY = pos.Y + (proto.LocalMin.Y * scale);
         float maxY = pos.Y + (proto.LocalMax.Y * scale);
         return (new Vector3(pos.X - r, minY, pos.Z - r), new Vector3(pos.X + r, maxY, pos.Z + r));

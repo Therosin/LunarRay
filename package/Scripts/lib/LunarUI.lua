@@ -514,32 +514,31 @@ function Context:Render(roots,viewport)
     self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
 end
 function Context:Frame(roots,viewport,input)
-    -- Layout is the expensive retained pass: only run it when styles, text, tree shape,
-    -- root count, or the viewport actually changed. Static HUDs then cost render-only.
-    local w,h,count=viewport.width,viewport.height,#roots
-    local vx,vy=viewport.x or 0,viewport.y or 0
-    local first,last=roots[1],roots[count]
-    local function stale()
-        return self._layoutVer~=UI._layoutVersion or self._layoutW~=w
+    -- Layout depends on the viewport and the identity and order of every root.
+    local function ensureLayout()
+        local w,h,count=viewport.width,viewport.height,#roots
+        local vx,vy=viewport.x or 0,viewport.y or 0
+        local previous=self._layoutRoots
+        local stale=self._layoutVer~=UI._layoutVersion or self._layoutW~=w
             or self._layoutH~=h or self._layoutX~=vx or self._layoutY~=vy
-            or self._layoutCount~=count
-            or self._layoutFirst~=first or self._layoutLast~=last
+            or not previous or #previous~=count
+        if not stale then
+            for i=1,count do
+                if previous[i]~=roots[i] then stale=true; break end
+            end
+        end
+        if stale then
+            self:Layout(roots,viewport)
+            self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+            self._layoutX,self._layoutY=vx,vy
+            local snapshot={}
+            for i=1,count do snapshot[i]=roots[i] end
+            self._layoutRoots=snapshot
+        end
     end
-    if stale() then
-        self:Layout(roots,viewport)
-        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
-        self._layoutX,self._layoutY=vx,vy
-        self._layoutCount=count
-        self._layoutFirst,self._layoutLast=first,last
-    end
+    ensureLayout()
     local consumed=self:Update(roots,viewport,input)
-    if stale() then
-        self:Layout(roots,viewport)
-        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
-        self._layoutX,self._layoutY=vx,vy
-        self._layoutCount=count
-        self._layoutFirst,self._layoutLast=first,last
-    end
+    ensureLayout()
     self:Render(roots,viewport)
     return consumed
 end
@@ -786,7 +785,7 @@ function Window:DefaultPointerMove(e)
     elseif g=='drag' then
         -- Nested windows must be absolute-positioned to drag independently of flow.
         local origin=self.parent and self.parent.contentBounds or e.context.viewport
-        if self.parent then self.style.position='absolute' end
+        if self.parent then self:SetStyle({position='absolute'}) end
         local nx=a.left-origin.x+e.x-a.x
         local ny=a.top-origin.y+e.y-a.y
         local keep=max(self.titleHeight,32)
@@ -802,7 +801,7 @@ function Window:DefaultPointerUp(e)
     elseif g=='close' and contains(self:_CloseRect(),e.x,e.y) then self:Close() end
 end
 function Window:DefaultPointerCancel(e) self._gesture=nil; self._start=nil end
-function Window:Close() local e=self:Emit('Closing'); if not e.defaultPrevented then self.visible=false; self:Emit('Closed') end; return self end
+function Window:Close() local e=self:Emit('Closing'); if not e.defaultPrevented then self:SetVisible(false); self:Emit('Closed') end; return self end
 function Window:Draw(ctx)
     Panel.Draw(self,ctx); local r=self:_TitleRect(); ctx.draw.fill(r,T.control)
     ctx:Text(self.title,rect(r.x+8,r.y,r.width-16-(self.closeable and self.titleHeight or 0),r.height),self.style)
