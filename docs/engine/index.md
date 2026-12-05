@@ -56,6 +56,7 @@ core/
   GameKeys.cs         persistent key/value lifecycle
   ConditionObserver   sampled boolean edges
   World/              octree, generation, streaming, meshing, editor
+  AI/                 NPC mind, emotion, perception, utility AI, locomotion, dialogue
 Lua/                  LuaState, namespaces, main-thread queue
 FileSystem/           VFS + FS bindings
 Assets/               asset loading + bindings

@@ -209,6 +209,7 @@ export default defineConfig({
             { text: 'Chunk streaming', link: '/engine/streaming' },
             { text: 'Meshing & rendering', link: '/engine/rendering' },
             { text: 'Lua runtime', link: '/engine/lua-runtime' },
+            { text: 'NPC & AI', link: '/engine/npc-ai' },
             { text: 'Editor commands', link: '/engine/editor' },
             { text: 'Content pipeline', link: '/engine/content-pipeline' },
             { text: 'Validation', link: '/engine/validation' },

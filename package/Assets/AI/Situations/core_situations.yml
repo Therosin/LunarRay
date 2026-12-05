@@ -1,0 +1,70 @@
+situations:
+  - id: low_health
+    name: Low Health
+    priority: 85
+    minDuration: 0.5
+    cooldown: 15
+    when:
+      fact: self.hpRatio
+      op: "<="
+      value: 0.35
+    exit:
+      fact: self.hpRatio
+      op: ">="
+      value: 0.55
+    appraisal:
+      enter:
+        stress: 0.25
+      tick:
+        stress: 0.02
+
+  - id: entered_cave
+    name: Underground
+    priority: 45
+    minDuration: 1.0
+    cooldown: 20
+    when:
+      fact: world.inCave
+      op: "=="
+      value: true
+    exit:
+      fact: world.inCave
+      op: "=="
+      value: false
+    appraisal:
+      enter:
+        excitement: 0.14
+        boredom: -0.25
+
+  - id: spotted_danger
+    name: Danger Nearby
+    priority: 90
+    minDuration: 0.5
+    cooldown: 10
+    when:
+      fact: social.nearbyThreats
+      op: ">="
+      value: 1
+    exit:
+      fact: social.nearbyThreats
+      op: "=="
+      value: 0
+    appraisal:
+      enter:
+        stress: 0.22
+      tick:
+        stress: 0.015
+
+  - id: bored
+    name: Restless
+    priority: 20
+    minDuration: 2.0
+    cooldown: 25
+    when:
+      fact: self.boredom
+      op: ">="
+      value: 0.72
+    exit:
+      fact: self.boredom
+      op: "<="
+      value: 0.35

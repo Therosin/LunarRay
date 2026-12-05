@@ -21,6 +21,7 @@ using System.Numerics;
 using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Core.Access;
+using LunarRay.Core.AI;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
@@ -87,6 +88,7 @@ public sealed class EntityManager
     public WorldContentRegistry ContentRegistry => _contentRegistry;
     public BrushRegistry Brushes => _brushes;
     public PointLightManager? PointLights { get; internal set; }
+    public AiSimulationManager Ai { get; } = new();
 
     /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs. Prefab is null for ad-hoc grids/models.</summary>
     public event Action<EntityNode, PrefabDefinition?>? OnEntitySpawned;
@@ -187,6 +189,9 @@ public sealed class EntityManager
         _handles[entityId] = new EntityLuaHandle(entity, this);
         UpdateSpatialHash(entity);
         _objectsRoot?.AddChild(entity);
+
+        if (prefab.Ai?.Enabled == true)
+            entity.Ai = new NpcAgentComponent(entityId, prefab.Ai, now: Ai.ElapsedSec);
 
         if (prefab.CompiledScript is not null && prefab.CompiledScript.HasEvent("on_update"))
             _updatingEntities.Add(entity);
@@ -604,13 +609,23 @@ public sealed class EntityManager
         if (radius < 0f || _entities.Count == 0)
             return [];
 
+        var results = new List<EntityNode>();
+        QuerySphere(center, radius, results);
+        return results;
+    }
+
+    public void QuerySphere(Vector3 center, float radius, List<EntityNode> destination)
+    {
+        destination.Clear();
+        if (radius < 0f || _entities.Count == 0)
+            return;
+
         var rVec = new Vector3(radius);
         var minCell = ToCell(center - rVec);
         var maxCell = ToCell(center + rVec);
         float radiusSq = radius * radius;
 
         HashSet<EntityNode>? seen = null;
-        List<EntityNode>? results = null;
 
         for (int cx = minCell.X; cx <= maxCell.X; cx++)
         {
@@ -630,16 +645,11 @@ public sealed class EntityManager
                             continue;
 
                         if (DistanceSqPointToAabb(center, entity.WorldBoundsMin, entity.WorldBoundsMax) <= radiusSq)
-                        {
-                            results ??= [];
-                            results.Add(entity);
-                        }
+                            destination.Add(entity);
                     }
                 }
             }
         }
-
-        return results ?? (IReadOnlyList<EntityNode>)[];
     }
 
     public IReadOnlyList<EntityNode> QueryBox(Vector3 min, Vector3 max)
@@ -926,21 +936,23 @@ public sealed class EntityManager
             }
         }
 
-        if (_updatingEntities.Count == 0)
-            return;
-
-        _tickScratch.Clear();
-        _tickScratch.AddRange(_updatingEntities);
-
-        for (int i = 0; i < _tickScratch.Count; i++)
+        if (_updatingEntities.Count > 0)
         {
-            var entity = _tickScratch[i];
-            if (!entity.IsAlive)
-                continue;
-            DispatchEntityEvent(entity, "on_update", dt: dt);
+            _tickScratch.Clear();
+            _tickScratch.AddRange(_updatingEntities);
+
+            for (int i = 0; i < _tickScratch.Count; i++)
+            {
+                var entity = _tickScratch[i];
+                if (!entity.IsAlive)
+                    continue;
+                DispatchEntityEvent(entity, "on_update", dt: dt);
+            }
+
+            _tickScratch.Clear();
         }
 
-        _tickScratch.Clear();
+        Ai.Tick(dt, this, _entities, _contentRegistry, _renderStreamer);
     }
 
     public bool DispatchEntityEvent(EntityNode entity, string eventName, string? actorId = null, float dt = 0f)
