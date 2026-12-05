@@ -146,6 +146,26 @@ public sealed class WorldPersistenceTests
     }
 
     [TestMethod]
+    public void LoadFromAssetsVfs_SkipsInvalidAiYamlAndLoadsOtherEntries()
+    {
+        string assets = CreateTempDir("ai_catalogs");
+        string situations = Directory.CreateDirectory(Path.Combine(assets, "AI", "Situations")).FullName;
+        string dialogue = Directory.CreateDirectory(Path.Combine(assets, "AI", "Dialogue")).FullName;
+        File.WriteAllText(Path.Combine(situations, "01_bad.yml"), "situations: [");
+        File.WriteAllText(Path.Combine(situations, "02_valid.yml"), "situations:\n  - id: good_situation");
+        // The catalog parse ignores priority, but the single pool parse must reject it.
+        File.WriteAllText(Path.Combine(dialogue, "01_bad.yml"), "id: bad_pool\npriority: invalid");
+        File.WriteAllText(Path.Combine(dialogue, "02_valid.yml"), "id: good_pool");
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assets));
+
+        var content = WorldContentRegistry.LoadFromAssetsVfs();
+
+        Assert.IsTrue(content.Situations.ContainsKey("good_situation"));
+        Assert.IsTrue(content.DialoguePools.ContainsKey("good_pool"));
+        Assert.IsFalse(content.DialoguePools.ContainsKey("bad_pool"));
+    }
+
+    [TestMethod]
     public void FullWorldRoundTrip_PersistsEntitiesGridsAccessIOSandboxesGameKeysAndPlayer()
     {
         string dataDir = CreateTempDir("roundtrip_data");

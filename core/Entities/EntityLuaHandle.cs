@@ -399,7 +399,9 @@ public sealed class EntityLuaHandle
         if (opts is not { Type: DataType.Table, Table: var tbl })
             return;
 
-        var aff = _entity.CustomAffordances ??= new EntityAffordances();
+        var aff = _entity.CustomAffordances ??=
+            (_manager.ContentRegistry.TryGetPrefab(_entity.PrefabId, out var prefab) ? prefab.Affordances?.Clone() : null)
+            ?? new EntityAffordances();
         if (tbl.Get("curiosity").Type == DataType.Number) aff.Curiosity = (float)tbl.Get("curiosity").Number;
         if (tbl.Get("novelty").Type == DataType.Number) aff.Novelty = (float)tbl.Get("novelty").Number;
         if (tbl.Get("reward").Type == DataType.Number) aff.Reward = (float)tbl.Get("reward").Number;

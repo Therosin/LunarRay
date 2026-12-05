@@ -92,7 +92,7 @@ public sealed class AiSimulationManager
         for (int i = 0; i < _agentsScratch.Count; i++)
         {
             var agent = _agentsScratch[i];
-            if (!entityMap.TryGetValue(agent.EntityId, out var self) || !self.IsAlive)
+            if (!entityMap.TryGetValue(agent.EntityId, out var self) || !self.IsAlive || !ReferenceEquals(self.Ai, agent))
                 continue;
 
             if (ElapsedSec >= agent.NextPerceptionAt)

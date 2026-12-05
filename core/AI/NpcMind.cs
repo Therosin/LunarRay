@@ -117,7 +117,8 @@ public sealed class NpcMind
         int hash = 0;
         for (int i = 0; i < id.Length; i++)
             hash = unchecked((hash * 31) + id[i]);
-        return (Math.Abs(hash) % 500) / 1000f;
+        uint magnitude = (uint)(hash < 0 ? -(long)hash : hash);
+        return (magnitude % 500u) / 1000f;
     }
 
     public EntityMemoryEntry NoteEntity(
@@ -155,7 +156,11 @@ public sealed class NpcMind
                 (entry.At - existing.At) < 12.0)
             {
                 existing.At = entry.At;
+                existing.Position = entry.Position;
+                existing.Tags = [.. entry.Tags];
                 existing.Salience = MathF.Max(existing.Salience, entry.Salience);
+                Memories.RemoveAt(i);
+                Memories.Add(existing);
                 return;
             }
         }
@@ -258,37 +263,43 @@ public sealed class NpcMind
     public NpcMindSnapshot CreateSnapshot() => new()
     {
         Emotion = Emotion.Clone(),
-        Entities = Entities.Values.Select(static e => new EntityMemoryEntry
-        {
-            EntityId = e.EntityId,
-            PrefabId = e.PrefabId,
-            LastPosition = e.LastPosition,
-            LastSeenAt = e.LastSeenAt,
-            Uses = e.Uses,
-            Witnessed = e.Witnessed,
-            IsAlive = e.IsAlive,
-        }).ToList(),
-        Memories = Memories.Select(static m => new EpisodicMemoryEntry
-        {
-            At = m.At,
-            Kind = m.Kind,
-            Salience = m.Salience,
-            EntityId = m.EntityId,
-            Position = m.Position,
-            Tags = [.. m.Tags],
-        }).ToList(),
-        Acquaintances = Acquaintances.Values.Select(static a => new AcquaintanceEntry
-        {
-            EntityId = a.EntityId,
-            DisplayName = a.DisplayName,
-            FirstMetAt = a.FirstMetAt,
-            LastSeenAt = a.LastSeenAt,
-            Familiarity = a.Familiarity,
-            Trust = a.Trust,
-            SharedEvents = a.SharedEvents,
-        }).ToList(),
+        Entities = Entities.Values.Select(CopyEntity).ToList(),
+        Memories = Memories.Select(CopyMemory).ToList(),
+        Acquaintances = Acquaintances.Values.Select(CopyAcquaintance).ToList(),
         SituationCooldowns = new Dictionary<string, double>(SituationCooldowns, StringComparer.OrdinalIgnoreCase),
         RecentLineIds = [.. RecentLineIds],
+    };
+
+    private static EntityMemoryEntry CopyEntity(EntityMemoryEntry e) => new()
+    {
+        EntityId = e.EntityId,
+        PrefabId = e.PrefabId,
+        LastPosition = e.LastPosition,
+        LastSeenAt = e.LastSeenAt,
+        Uses = e.Uses,
+        Witnessed = e.Witnessed,
+        IsAlive = e.IsAlive,
+    };
+
+    private static EpisodicMemoryEntry CopyMemory(EpisodicMemoryEntry m) => new()
+    {
+        At = m.At,
+        Kind = m.Kind,
+        Salience = m.Salience,
+        EntityId = m.EntityId,
+        Position = m.Position,
+        Tags = [.. m.Tags],
+    };
+
+    private static AcquaintanceEntry CopyAcquaintance(AcquaintanceEntry a) => new()
+    {
+        EntityId = a.EntityId,
+        DisplayName = a.DisplayName,
+        FirstMetAt = a.FirstMetAt,
+        LastSeenAt = a.LastSeenAt,
+        Familiarity = a.Familiarity,
+        Trust = a.Trust,
+        SharedEvents = a.SharedEvents,
     };
 
     public void Hydrate(NpcMindSnapshot snapshot)
@@ -307,13 +318,13 @@ public sealed class NpcMind
         foreach (var e in snapshot.Entities)
         {
             if (!string.IsNullOrWhiteSpace(e.EntityId))
-                Entities[e.EntityId] = e;
+                Entities[e.EntityId] = CopyEntity(e);
         }
-        Memories.AddRange(snapshot.Memories);
+        Memories.AddRange(snapshot.Memories.Select(CopyMemory));
         foreach (var a in snapshot.Acquaintances)
         {
             if (!string.IsNullOrWhiteSpace(a.EntityId))
-                Acquaintances[a.EntityId] = a;
+                Acquaintances[a.EntityId] = CopyAcquaintance(a);
         }
         foreach (var kv in snapshot.SituationCooldowns)
             SituationCooldowns[kv.Key] = kv.Value;

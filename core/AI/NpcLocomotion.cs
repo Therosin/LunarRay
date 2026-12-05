@@ -98,7 +98,8 @@ public static class NpcLocomotion
             StepHeight,
             agent.IsGrounded,
             dt,
-            entities);
+            entities,
+            ignoredEntity: self);
 
         self.SetTransform(move.Position, yawDeg);
         agent.Velocity = move.Velocity;

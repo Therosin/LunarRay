@@ -130,7 +130,8 @@ public static class OctreeCollider
         float stepHeight,
         bool wasGrounded,
         float dt,
-        EntityManager? entityManager = null)
+        EntityManager? entityManager = null,
+        EntityNode? ignoredEntity = null)
     {
         if (dt <= 0f)
         {
@@ -177,7 +178,7 @@ public static class OctreeCollider
             float dx = vel.X * subDt;
             if (MathF.Abs(dx) > 1e-6f)
             {
-                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, pos, dx, 0f, radius, height, stepHeight, out var nextPos, out float stepDelta))
+                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, ignoredEntity, pos, dx, 0f, radius, height, stepHeight, out var nextPos, out float stepDelta))
                 {
                     pos = nextPos;
                     totalStepUp += stepDelta;
@@ -195,7 +196,7 @@ public static class OctreeCollider
             float dz = vel.Z * subDt;
             if (MathF.Abs(dz) > 1e-6f)
             {
-                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, pos, 0f, dz, radius, height, stepHeight, out var nextPos, out float stepDelta))
+                if (TryMoveHorizontalAxis(streamer, entityManager, entityBoxScratch, ignoredEntity, pos, 0f, dz, radius, height, stepHeight, out var nextPos, out float stepDelta))
                 {
                     pos = nextPos;
                     totalStepUp += stepDelta;
@@ -218,7 +219,7 @@ public static class OctreeCollider
             {
                 float searchTop = prevY + 0.16f;
                 float searchBottom = targetY - (grounded ? 0.42f : 0.04f);
-                if (TryFindHighestFloor(streamer, entityManager, entityBoxScratch, pos.X, pos.Z, radius, searchBottom, searchTop, out float floorY))
+                if (TryFindHighestFloor(streamer, entityManager, entityBoxScratch, ignoredEntity, pos.X, pos.Z, radius, searchBottom, searchTop, out float floorY))
                 {
                     if (targetY <= floorY + 0.02f)
                     {
@@ -249,7 +250,7 @@ public static class OctreeCollider
             {
                 // Ascending: check ceiling clearance
                 grounded = false;
-                if (TryFindLowestCeiling(streamer, entityManager, entityBoxScratch, pos.X, pos.Z, radius, prevY + height - 0.05f, targetY + height, out float ceilingY))
+                if (TryFindLowestCeiling(streamer, entityManager, entityBoxScratch, ignoredEntity, pos.X, pos.Z, radius, prevY + height - 0.05f, targetY + height, out float ceilingY))
                 {
                     pos.Y = MathF.Min(targetY, ceilingY - height - SkinEps);
                     vel.Y = 0f;
@@ -280,6 +281,7 @@ public static class OctreeCollider
         OctreeChunkStreamer? streamer,
         EntityManager? entityManager,
         List<SolidColliderBox>? entityBoxes,
+        EntityNode? ignoredEntity,
         Vector3 pos,
         float dx,
         float dz,
@@ -350,7 +352,7 @@ public static class OctreeCollider
             entityManager.CollectSolidBoxesInAabb(
                 new Vector3(nextPos.X - radius, pos.Y - 0.05f, nextPos.Z - radius),
                 new Vector3(nextPos.X + radius, pos.Y + height, nextPos.Z + radius),
-                entityBoxes);
+                entityBoxes, ignoredEntity);
 
             for (int i = 0; i < entityBoxes.Count; i++)
             {
@@ -383,7 +385,7 @@ public static class OctreeCollider
         if (requiredStepY > pos.Y + 0.001f)
         {
             // Verify the player's body + head fit cleanly at the stepped-up elevation
-            if (HasBodyOverlap(streamer, entityManager, entityBoxes, nextPos.X, requiredStepY + 0.04f, nextPos.Z, radius, height - 0.06f))
+            if (HasBodyOverlap(streamer, entityManager, entityBoxes, ignoredEntity, nextPos.X, requiredStepY + 0.04f, nextPos.Z, radius, height - 0.06f))
                 return false;
 
             stepUpDelta = requiredStepY - pos.Y;
@@ -397,6 +399,7 @@ public static class OctreeCollider
         OctreeChunkStreamer? streamer,
         EntityManager? entityManager,
         List<SolidColliderBox>? entityBoxes,
+        EntityNode? ignoredEntity,
         float cx,
         float minFootY,
         float cz,
@@ -443,7 +446,7 @@ public static class OctreeCollider
             entityManager.CollectSolidBoxesInAabb(
                 new Vector3(cx - radius, minFootY, cz - radius),
                 new Vector3(cx + radius, minFootY + checkHeight, cz + radius),
-                entityBoxes);
+                entityBoxes, ignoredEntity);
 
             for (int i = 0; i < entityBoxes.Count; i++)
             {
@@ -462,6 +465,7 @@ public static class OctreeCollider
         OctreeChunkStreamer? streamer,
         EntityManager? entityManager,
         List<SolidColliderBox>? entityBoxes,
+        EntityNode? ignoredEntity,
         float cx,
         float cz,
         float radius,
@@ -513,7 +517,7 @@ public static class OctreeCollider
             entityManager.CollectSolidBoxesInAabb(
                 new Vector3(cx - radius, minSearchY - 1f, cz - radius),
                 new Vector3(cx + radius, maxSearchY, cz + radius),
-                entityBoxes);
+                entityBoxes, ignoredEntity);
 
             for (int i = 0; i < entityBoxes.Count; i++)
             {
@@ -535,6 +539,7 @@ public static class OctreeCollider
         OctreeChunkStreamer? streamer,
         EntityManager? entityManager,
         List<SolidColliderBox>? entityBoxes,
+        EntityNode? ignoredEntity,
         float cx,
         float cz,
         float radius,
@@ -586,7 +591,7 @@ public static class OctreeCollider
             entityManager.CollectSolidBoxesInAabb(
                 new Vector3(cx - radius, startHeadY - 0.1f, cz - radius),
                 new Vector3(cx + radius, endHeadY, cz + radius),
-                entityBoxes);
+                entityBoxes, ignoredEntity);
 
             for (int i = 0; i < entityBoxes.Count; i++)
             {

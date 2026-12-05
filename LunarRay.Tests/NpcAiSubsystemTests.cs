@@ -6,6 +6,8 @@ using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
+using MoonSharp.Interpreter;
+using Raylib_cs;
 
 namespace LunarRay.Tests;
 
@@ -70,6 +72,43 @@ public sealed class NpcAiSubsystemTests
         Assert.HasCount(mind.Entities.Count, restored.Entities);
         Assert.HasCount(mind.Memories.Count, restored.Memories);
         Assert.HasCount(mind.Acquaintances.Count, restored.Acquaintances);
+    }
+
+    [TestMethod]
+    public void NpcMind_RefreshesMemoryOrder_AndHydratesIndependentSnapshots()
+    {
+        var mind = new NpcMind();
+        mind.NoteEntity("wolf", "wolf", Vector3.Zero, true, now: 1);
+        mind.NoteAcquaintance("wolf", "Wolf", now: 1);
+        mind.AddMemory(new EpisodicMemoryEntry { Kind = "sighting", EntityId = "wolf", At = 1, Salience = 0.9f });
+        mind.AddMemory(new EpisodicMemoryEntry { Kind = "noise", At = 2 });
+        mind.AddMemory(new EpisodicMemoryEntry
+        {
+            Kind = "sighting", EntityId = "wolf", At = 3, Salience = 0.5f,
+            Position = Vector3.UnitX, Tags = ["threat"],
+        });
+
+        Assert.HasCount(2, mind.Memories);
+        Assert.AreEqual("sighting", mind.Memories[^1].Kind);
+        Assert.AreEqual(3.0, mind.Memories[^1].At);
+        Assert.AreEqual(Vector3.UnitX, mind.Memories[^1].Position);
+        Assert.AreEqual(0.9f, mind.Memories[^1].Salience);
+        Assert.AreEqual("threat", mind.Memories[^1].Tags.Single());
+
+        var snapshot = mind.CreateSnapshot();
+        var restored = new NpcMind();
+        restored.Hydrate(snapshot);
+        restored.NoteEntity("wolf", "wolf", Vector3.One, false, now: 4);
+        restored.NoteAcquaintance("wolf", "Different name", now: 4);
+        restored.Memories[^1].Position = Vector3.One;
+        restored.Memories[^1].Tags.Clear();
+
+        var restoredAgain = new NpcMind();
+        restoredAgain.Hydrate(snapshot);
+        Assert.AreEqual(Vector3.Zero, restoredAgain.Entities["wolf"].LastPosition);
+        Assert.AreEqual("Wolf", restoredAgain.Acquaintances["wolf"].DisplayName);
+        Assert.AreEqual(Vector3.UnitX, restoredAgain.Memories[^1].Position);
+        Assert.AreEqual("threat", restoredAgain.Memories[^1].Tags.Single());
     }
 
     [TestMethod]
@@ -235,6 +274,101 @@ public sealed class NpcAiSubsystemTests
     }
 
     [TestMethod]
+    public void DialogueDirector_UsesPerceptionAndSelectsAnEligibleFreshLine()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "listener",
+            Ai = new PrefabAiSpec { Enabled = true, SightRadius = 10f, HearingRadius = 25f },
+        });
+        registry.RegisterPrefab(new PrefabDefinition { Id = "threat", Affordances = new EntityAffordances { Danger = 1f } });
+        var zeroThreats = new AiConditionSpec { Fact = "social.nearbyThreats", Value = 0 };
+        var observedThreat = new AiConditionSpec { Fact = "social.nearbyThreats", Op = ">", Value = 0 };
+        registry.RegisterDialoguePool(new DialoguePoolDefinition
+        {
+            Id = "quiet", Triggers = ["test"], Priority = 90,
+            Lines = [new DialogueLineDefinition { Text = "All clear", Condition = zeroThreats }],
+        });
+        registry.RegisterDialoguePool(new DialoguePoolDefinition
+        {
+            Id = "warning", Triggers = ["test"], Priority = 50, Condition = observedThreat,
+            Lines =
+            [
+                new DialogueLineDefinition { Key = " ", Text = "Look out", Weight = 1000f },
+                new DialogueLineDefinition { Key = "fresh", Text = "Watch your step" },
+            ],
+        });
+        registry.RegisterDialoguePool(new DialoguePoolDefinition
+        {
+            Id = "generic", Triggers = ["test"], Priority = 10,
+            Lines = [new DialogueLineDefinition { Text = "Hello" }],
+        });
+
+        var entities = new EntityManager(registry, new AccessManager(), new ObjectsNode());
+        var npc = entities.Spawn("listener", new Vector3(0f, 10f, 0f))!;
+        var threat = entities.Spawn("threat", new Vector3(3f, 10f, 0f));
+        var affordanceUpdate = new Table(null);
+        affordanceUpdate["reward"] = 0.5;
+        entities.GetHandle(threat).SetAffordances(DynValue.NewTable(affordanceUpdate));
+        var agent = npc.Ai!;
+        PerceptionSystem.Perceive(agent, npc, entities, registry, new StimulusBus(), null, now: 1);
+        agent.Mind.RecordRecentLine("Look out");
+        var lookup = new Dictionary<string, EntityNode> { [npc.EntityId] = npc };
+        var director = new DialogueDirector();
+        var spoken = new List<NpcDialogueSpokenEvent>();
+        director.OnDialogueSpoken += spoken.Add;
+        var farPosition = npc.WorldCenter + new Vector3(15f, 0f, 0f);
+
+        Assert.IsFalse(director.TrySpeakForTriggers([agent], lookup, registry, null, ["test"],
+            new Stimulus { WorldPos = farPosition, Radius = 20f }, now: 2));
+        Assert.IsFalse(director.TrySpeakForTriggers([new NpcAgentComponent(npc.EntityId, agent.Spec)], lookup,
+            registry, null, ["test"], new Stimulus { ActorId = npc.EntityId }, now: 2));
+        Assert.IsTrue(director.TrySpeakForTriggers([agent], lookup, registry, null, ["test"],
+            new Stimulus { WorldPos = farPosition, Radius = 5f, Loud = true }, now: 2, rng: new Random(1)));
+        Assert.AreEqual("warning", spoken.Single().PoolId);
+        Assert.AreEqual("Watch your step", spoken.Single().Text);
+
+        Assert.IsTrue(director.TrySpeakForTriggers([agent], lookup, registry, null, ["test"],
+            new Stimulus { TargetId = npc.EntityId, WorldPos = farPosition, Radius = 1f }, now: 20));
+    }
+
+    [TestMethod]
+    public void Simulation_DoesNotTickAnAgentReplacedMidFrame()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterPrefab(new PrefabDefinition { Id = "npc", Ai = new PrefabAiSpec { Enabled = true } });
+        var entities = new EntityManager(registry, new AccessManager(), new ObjectsNode());
+        var trigger = entities.Spawn("npc", Vector3.Zero);
+        // This ID hashes to int.MinValue in the phase function.
+        var original = entities.Spawn("npc", Vector3.UnitX, customId: "polygenelubricants");
+        EntityNode? restored = null;
+        NpcAgentComponent? announcedAgent = null;
+        var decisions = new List<string>();
+        entities.OnEntitySpawned += (entity, _) => announcedAgent = entity.Ai;
+        entities.Ai.OnDecisionMade += (id, _) =>
+        {
+            decisions.Add(id);
+            if (id == trigger.EntityId)
+            {
+                restored = entities.RestoreEntity(original.EntityId, original.PrefabId, "Restored", Vector3.UnitX,
+                    0f, Vector3.One, Vector3.One, new Vector3(0f, 0.5f, 0f), false, true, Color.White, false,
+                    "box", Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+            }
+        };
+
+        entities.Tick(0.1f);
+
+        CollectionAssert.AreEqual(new[] { trigger.EntityId }, decisions);
+        Assert.IsNotNull(restored);
+        Assert.IsNotNull(announcedAgent);
+        Assert.AreSame(restored.Ai, announcedAgent);
+        Assert.AreEqual(original.EntityId, announcedAgent.EntityId);
+        Assert.AreEqual(entities.Ai.ElapsedSec, announcedAgent.Mind.LastPerceptionAt);
+        Assert.AreEqual(0.148, announcedAgent.NextPerceptionAt - entities.Ai.ElapsedSec, 1e-6);
+    }
+
+    [TestMethod]
     public void EntityManagerTick_RunsNpcLocomotion_AndMovesTowardTarget()
     {
         var registry = new WorldContentRegistry();
@@ -262,6 +396,32 @@ public sealed class NpcAiSubsystemTests
             entities.Tick(0.05f);
 
         Assert.IsGreaterThan(0.5f, npc.Position.X, "NPC should steer toward its X=10 target.");
+    }
+
+    [TestMethod]
+    public void NpcLocomotion_IgnoresItsOwnBoundsButLandsOnOtherEntities()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "npc", Solid = true, Ai = new PrefabAiSpec { Enabled = true },
+            Bounds = new PrefabBoundsSpec { Size = [1f, 1f, 1f], Offset = [0f, -0.5f, 0f] },
+        });
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "platform", Solid = true,
+            Bounds = new PrefabBoundsSpec { Size = [2f, 1f, 2f], Offset = [0f, 0.5f, 0f] },
+        });
+        var entities = new EntityManager(registry, new AccessManager(), new ObjectsNode());
+        var npc = entities.Spawn("npc", new Vector3(0f, 2.15f, 0f));
+        entities.Spawn("platform", new Vector3(0f, 1f, 0f));
+
+        npc.Ai!.IsGrounded = false;
+        npc.Ai.Velocity = new Vector3(0f, -4f, 0f);
+        NpcLocomotion.Step(npc.Ai, npc, null, entities, 0.1f);
+
+        Assert.IsTrue(npc.Ai.IsGrounded);
+        Assert.AreEqual(2f, npc.Position.Y, 0.01f);
     }
 
     [TestMethod]

@@ -39,6 +39,9 @@ public sealed class NpcAgentComponent
     public float ActionTimer { get; set; }
     public double NextPerceptionAt { get; set; }
 
+    internal int? NearbyThreats { get; set; }
+    internal int? NearbyAllies { get; set; }
+
     public bool UseBuiltInLocomotion { get; set; } = true;
     public Vector3 Velocity { get; set; }
     public bool IsGrounded { get; set; } = true;

@@ -466,31 +466,45 @@ public sealed class WorldContentRegistry
         foreach (var file in AssetLoader.List("AI/Situations"))
         {
             if (!IsYamlFile(file)) continue;
-            var bundle = AssetLoader.LoadYaml<SituationCatalogFile>(file);
-            if (bundle?.Situations is { Count: > 0 })
+            try
             {
-                for (int i = 0; i < bundle.Situations.Count; i++)
-                    RegisterSituation(bundle.Situations[i]);
+                var bundle = AssetLoader.LoadYaml<SituationCatalogFile>(file);
+                if (bundle?.Situations is { Count: > 0 })
+                {
+                    for (int i = 0; i < bundle.Situations.Count; i++)
+                        RegisterSituation(bundle.Situations[i]);
+                    continue;
+                }
+                var single = AssetLoader.LoadYaml<SituationDefinition>(file);
+                if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
+                    RegisterSituation(single);
+            }
+            catch
+            {
                 continue;
             }
-            var single = AssetLoader.LoadYaml<SituationDefinition>(file);
-            if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
-                RegisterSituation(single);
         }
 
         foreach (var file in AssetLoader.List("AI/Dialogue"))
         {
             if (!IsYamlFile(file)) continue;
-            var bundle = AssetLoader.LoadYaml<DialogueCatalogFile>(file);
-            if (bundle?.Pools is { Count: > 0 })
+            try
             {
-                for (int i = 0; i < bundle.Pools.Count; i++)
-                    RegisterDialoguePool(bundle.Pools[i]);
+                var bundle = AssetLoader.LoadYaml<DialogueCatalogFile>(file);
+                if (bundle?.Pools is { Count: > 0 })
+                {
+                    for (int i = 0; i < bundle.Pools.Count; i++)
+                        RegisterDialoguePool(bundle.Pools[i]);
+                    continue;
+                }
+                var single = AssetLoader.LoadYaml<DialoguePoolDefinition>(file);
+                if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
+                    RegisterDialoguePool(single);
+            }
+            catch
+            {
                 continue;
             }
-            var single = AssetLoader.LoadYaml<DialoguePoolDefinition>(file);
-            if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
-                RegisterDialoguePool(single);
         }
     }
 

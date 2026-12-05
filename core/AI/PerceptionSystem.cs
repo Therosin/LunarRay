@@ -53,7 +53,6 @@ public static class PerceptionSystem
 
         Vector3 pos = self.WorldCenter;
         float sightSq = agent.Spec.SightRadius * agent.Spec.SightRadius;
-        float hearSq = agent.Spec.HearingRadius * agent.Spec.HearingRadius;
 
         // 1. Scan nearby entities via spatial grid
         var nearby = _nearbyScratch ??= new List<EntityNode>(24);
@@ -96,6 +95,9 @@ public static class PerceptionSystem
             }
         }
 
+        agent.NearbyThreats = nearbyThreats;
+        agent.NearbyAllies = nearbyAllies;
+
         // 2. Consume relevant stimuli from StimulusBus
         var stimuli = _stimulusScratch ??= new List<Stimulus>(16);
         bus.ReadSince(agent.Mind.LastConsumedStimulusId, stimuli);
@@ -105,7 +107,7 @@ public static class PerceptionSystem
             var s = stimuli[i];
             agent.Mind.LastConsumedStimulusId = Math.Max(agent.Mind.LastConsumedStimulusId, s.Id);
 
-            if (!IsStimulusRelevant(self.EntityId, pos, sightSq, hearSq, s))
+            if (!IsStimulusRelevant(agent, self, s))
                 continue;
 
             NpcEmotion.AppraiseStimulus(agent.Traits, agent.Mind.Emotion, s);
@@ -161,8 +163,8 @@ public static class PerceptionSystem
         NpcAgentComponent agent,
         EntityNode self,
         OctreeChunkStreamer? streamer,
-        int nearbyThreats = 0,
-        int nearbyAllies = 0,
+        int? nearbyThreats = 0,
+        int? nearbyAllies = 0,
         string? focusName = null,
         float focusDistance = 0f,
         IReadOnlyCollection<string>? focusTags = null)
@@ -179,8 +181,10 @@ public static class PerceptionSystem
         bag.Set("self.patience", agent.Traits.Patience);
         bag.Set("self.teamwork", agent.Traits.Teamwork);
         bag.Set("self.role", agent.Spec.Role);
-        bag.Set("social.nearbyThreats", nearbyThreats);
-        bag.Set("social.nearbyAllies", nearbyAllies);
+        if (nearbyThreats.HasValue)
+            bag.Set("social.nearbyThreats", nearbyThreats.Value);
+        if (nearbyAllies.HasValue)
+            bag.Set("social.nearbyAllies", nearbyAllies.Value);
 
         foreach (var sitId in agent.Mind.Situations.Keys)
             bag.AddTag($"situation:{sitId}");
@@ -223,16 +227,18 @@ public static class PerceptionSystem
         return bag;
     }
 
-    private static bool IsStimulusRelevant(string selfId, Vector3 selfPos, float sightSq, float hearSq, Stimulus s)
+    internal static bool IsStimulusRelevant(NpcAgentComponent agent, EntityNode self, Stimulus s)
     {
-        if (string.Equals(s.ActorId, selfId, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(s.TargetId, selfId, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(s.ActorId, self.EntityId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(s.TargetId, self.EntityId, StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (!s.WorldPos.HasValue)
             return false;
 
-        float distSq = Vector3.DistanceSquared(selfPos, s.WorldPos.Value);
+        float sightSq = agent.Spec.SightRadius * agent.Spec.SightRadius;
+        float hearSq = agent.Spec.HearingRadius * agent.Spec.HearingRadius;
+        float distSq = Vector3.DistanceSquared(self.WorldCenter, s.WorldPos.Value);
         float maxRange = s.Loud ? MathF.Max(hearSq, s.Radius * s.Radius) : MathF.Min(sightSq, s.Radius * s.Radius);
         return distSq <= maxRange;
     }

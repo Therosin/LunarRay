@@ -531,6 +531,9 @@ public sealed class EntityManager
         UpdateSpatialHash(entity);
         _objectsRoot?.AddChild(entity);
 
+        if (prefab?.Ai?.Enabled == true)
+            entity.Ai = new NpcAgentComponent(id, prefab.Ai, now: Ai.ElapsedSec);
+
         if (entity.PrefabScript is not null && entity.PrefabScript.HasEvent("on_update"))
             _updatingEntities.Add(entity);
 
@@ -696,7 +699,7 @@ public sealed class EntityManager
     /// <summary>
     /// Populates solid entity AABBs intersecting the given world-space query box for OctreeCollider.
     /// </summary>
-    public void CollectSolidBoxesInAabb(Vector3 min, Vector3 max, List<SolidColliderBox> destination)
+    public void CollectSolidBoxesInAabb(Vector3 min, Vector3 max, List<SolidColliderBox> destination, EntityNode? ignoredEntity = null)
     {
         destination.Clear();
         if (_entities.Count == 0)
@@ -717,7 +720,7 @@ public sealed class EntityManager
 
                     foreach (var entity in bucket)
                     {
-                        if (!entity.IsAlive || !entity.IsSolid)
+                        if (!entity.IsAlive || !entity.IsSolid || ReferenceEquals(entity, ignoredEntity))
                             continue;
                         seen ??= [];
                         if (!seen.Add(entity))

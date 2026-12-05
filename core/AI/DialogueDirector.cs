@@ -83,7 +83,7 @@ public sealed class DialogueDirector
             if ((now - agent.Mind.LastSpokeAt) < 18.0)
                 continue;
 
-            if (!entityLookup.TryGetValue(agent.EntityId, out var self) || !self.IsAlive)
+            if (!entityLookup.TryGetValue(agent.EntityId, out var self) || !self.IsAlive || !ReferenceEquals(self.Ai, agent))
                 continue;
 
             if (rng.NextDouble() > 0.08)
@@ -113,7 +113,7 @@ public sealed class DialogueDirector
             {
                 if (string.Equals(agents[i].EntityId, stimulus.ActorId, StringComparison.OrdinalIgnoreCase) &&
                     entityLookup.TryGetValue(agents[i].EntityId, out var self) &&
-                    self.IsAlive)
+                    self.IsAlive && ReferenceEquals(self.Ai, agents[i]))
                 {
                     if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
                         return true;
@@ -124,11 +124,10 @@ public sealed class DialogueDirector
         for (int i = 0; i < agents.Count; i++)
         {
             var agent = agents[i];
-            if (!entityLookup.TryGetValue(agent.EntityId, out var self) || !self.IsAlive)
+            if (!entityLookup.TryGetValue(agent.EntityId, out var self) || !self.IsAlive || !ReferenceEquals(self.Ai, agent))
                 continue;
 
-            if (stimulus?.WorldPos is not null &&
-                System.Numerics.Vector3.DistanceSquared(self.WorldCenter, stimulus.WorldPos.Value) > (agent.Spec.SightRadius * agent.Spec.SightRadius))
+            if (stimulus is not null && !PerceptionSystem.IsStimulusRelevant(agent, self, stimulus))
                 continue;
 
             if (TrySpeakSingle(agent, self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
@@ -163,9 +162,10 @@ public sealed class DialogueDirector
             focusTags = targetEntity.Tags;
         }
 
-        var facts = PerceptionSystem.BuildFactBag(agent, self, streamer, focusName: focusName, focusDistance: focusDist, focusTags: focusTags);
+        var facts = PerceptionSystem.BuildFactBag(agent, self, streamer,
+            agent.NearbyThreats, agent.NearbyAllies, focusName, focusDist, focusTags);
 
-        var eligible = new List<DialoguePoolDefinition>();
+        var eligible = new List<(DialoguePoolDefinition Pool, List<DialogueLineDefinition> Lines)>();
         foreach (var pool in registry.DialoguePools.Values)
         {
             if (!MatchesAnyTrigger(pool, triggerKeys))
@@ -184,23 +184,19 @@ public sealed class DialogueDirector
             if (!facts.Evaluate(pool.Condition))
                 continue;
 
-            eligible.Add(pool);
+            var lines = pool.Lines.Where(l => facts.Evaluate(l.Condition)).ToList();
+            if (lines.Count > 0)
+                eligible.Add((pool, lines));
         }
 
         if (eligible.Count == 0)
             return false;
 
-        int topPriority = eligible.Max(static p => p.Priority);
-        var band = eligible.Where(p => p.Priority == topPriority).ToList();
-        var chosenPool = PickWeighted(band, static p => p.Weight, rng);
-        if (chosenPool is null)
-            return false;
+        int topPriority = eligible.Max(static p => p.Pool.Priority);
+        var band = eligible.Where(p => p.Pool.Priority == topPriority).ToList();
+        var (chosenPool, validLines) = PickWeighted(band, static p => p.Pool.Weight, rng);
 
-        var validLines = chosenPool.Lines.Where(l => facts.Evaluate(l.Condition)).ToList();
-        if (validLines.Count == 0)
-            return false;
-
-        var freshLines = validLines.Where(l => !agent.Mind.RecentLineIds.Contains(l.Key)).ToList();
+        var freshLines = validLines.Where(l => !agent.Mind.RecentLineIds.Contains(GetLineIdentity(l))).ToList();
         var chosenLine = PickWeighted(freshLines.Count > 0 ? freshLines : validLines, static l => l.Weight, rng);
         if (chosenLine is null)
             return false;
@@ -210,7 +206,7 @@ public sealed class DialogueDirector
         agent.Mind.LastSpokeAt = now;
         agent.Mind.PoolCooldowns[chosenPool.Id] = now + chosenPool.SpeakerCooldown;
         _globalPoolCooldowns[chosenPool.Id] = now + chosenPool.Cooldown;
-        agent.Mind.RecordRecentLine(string.IsNullOrWhiteSpace(chosenLine.Key) ? chosenLine.Text : chosenLine.Key);
+        agent.Mind.RecordRecentLine(GetLineIdentity(chosenLine));
 
         var evt = new NpcDialogueSpokenEvent(
             self.EntityId,
@@ -235,6 +231,9 @@ public sealed class DialogueDirector
         }
         return true;
     }
+
+    private static string GetLineIdentity(DialogueLineDefinition line)
+        => string.IsNullOrWhiteSpace(line.Key) ? line.Text : line.Key;
 
     private static List<string> BuildTriggerKeys(Stimulus s)
     {
