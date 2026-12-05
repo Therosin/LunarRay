@@ -69,8 +69,12 @@ Because `Assets/` is mounted through the read-only VFS (supporting both loose fo
   LunarRay materializes `Assets/InitialData/` into `data/` automatically.
 - **Subsequent launches:** Once `world.json` exists in `data/`, ordinary launches **never**
   overwrite player progress from `InitialData`.
-- **New Game (`Save.NewGame` / `newgame`):** Cleanly wipes the target world directory and
-  re-materializes `Assets/InitialData/` without touching other saved worlds in `data/worlds/`.
+- **New Game (`Save.NewGame` / `newgame`):** Deletes the target world directory and the
+  shared `data/game_keys.json`, then re-materializes initial data for the target world.
+  Other world directories are not deleted and their existing files are not overwritten,
+  but GameKeys are shared across worlds and are reset. InitialData can also overwrite
+  matching files outside `worlds/`, including custom `FS` data. Back up the data
+  directory before resetting if you need to keep it.
 
 ## Custom entity persistence (`on_save` / `on_load`)
 

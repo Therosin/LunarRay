@@ -106,7 +106,7 @@ Failures are per-file: one bad YAML logs and is skipped; the rest load.
 
 ## Known gaps
 
-- Prefabs are loaded and compiled but not scattered by the generator.
+- Biome prop rules scatter configured voxel models; see [Biomes](/world/biomes).
 - `template.generator.overrides` supports `terrain_height` and `terrain_relief`; other
   types such as `tree_density` are parsed but unused.
 - Asset hot-reload does not exist (by design: catalogs are immutable after startup).

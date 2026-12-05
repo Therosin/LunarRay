@@ -108,8 +108,6 @@ Guidelines:
 
 ## Known areas that need work
 
-- World save/load on top of the journal.
-- Prefab placement.
 - Biome `rules` authoring coverage and template override consumption.
 - More render batching / atlas capacity beyond 256 tiles.
 - Multiplayer/network layer (currently a single-player engine, despite headless presets).

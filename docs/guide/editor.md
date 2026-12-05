@@ -138,18 +138,12 @@ verify the resulting world hash — see [Editor commands](/engine/editor).
 ## Adding brushes
 
 Add or customize brushes directly in `engine.toml` under `[brushes]` using block, resource,
-and cover IDs joined with `+`:
+cover, and effect IDs joined with `+`. The first eight palette entries correspond to
+the editor's number keys:
 
 ```toml
 [brushes]
-slot_1 = "dirt+grass"
-slot_2 = "dirt"
-slot_3 = "stone"
-slot_4 = "stone+copper"
-slot_5 = "sand"
-slot_6 = "wood"
-slot_7 = "water"
-slot_8 = "lava"
+palette = ["dirt+grass", "dirt", "stone", "stone+copper", "sand", "wood", "water", "lava"]
 
 # Named aliases (unlimited — usable in Lua, voxel prefabs, and buildable grids)
 snowy_stone = "stone+snow"
@@ -166,7 +160,7 @@ See [Brushes API](/lua/entities#brushes) and [`[brushes]` in engine.toml](/refer
 
 ## Where edits live
 
-Edits exist in the running world's octree. LunarRay does not currently ship a world-save
-format; the deterministic command history is the foundation for one. For now, treat
-hand-built structures as something to recreate or record — or contribute the save layer
-(see [Chunk streaming](/engine/streaming) for the journal primitives that already exist).
+Edits change the running world's octree. Use the `save` console command to persist them;
+autosave and saving on clean exit are enabled by default. Only modified chunks are
+stored, and undo/redo history is limited to the current session. See
+[Saves & InitialData](/guide/persistence) for the save location and reset behavior.

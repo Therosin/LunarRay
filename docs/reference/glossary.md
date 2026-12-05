@@ -23,7 +23,7 @@ description: The terms used across the engine, the content format and this docum
 | **Cover** | A thin overlay such as grass or snow, optionally scattering foliage billboards. |
 | **Resource** | An embedded ore/vein overlay inside a block. |
 | **Effect** | A non-geometric surface overlay such as cracks or wetness. |
-| **Prefab** | A small authored voxel structure (loaded, not yet scattered by generation). |
+| **Prefab** | An authored voxel structure or entity definition; biome prop rules can scatter configured voxel models. |
 | **VFS** | Virtual file system. `scripts` and `assets` are read-only mounts; `FS` is writable disk. |
 | **Scripts VFS** | The `Scripts/` folder as seen by `require`, `Script.*` and content scripts. |
 | **Assets VFS** | The `Assets/` folder as seen by `Assets.*` and content loading. |

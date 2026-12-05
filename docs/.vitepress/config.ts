@@ -14,6 +14,50 @@ const repoToolsDir = path.resolve(__dirname, '../../tools')
 const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1]
 const base = process.env.DOCS_BASE ?? (repoName ? `/${repoName}/` : '/')
 
+// World-authoring pages are part of the guide, even though their URLs live under /world/.
+const guideSidebar = [
+  {
+    text: 'Start Here',
+    items: [
+      { text: 'What is LunarRay?', link: '/guide/' },
+      { text: 'Install & run', link: '/guide/install' },
+      { text: 'Your first game', link: '/guide/first-game' },
+      { text: 'Play & controls', link: '/guide/controls' }
+    ]
+  },
+  {
+    text: 'Shape the World',
+    items: [
+      { text: 'The in-game editor', link: '/guide/editor' },
+      { text: 'Blocks, covers & materials', link: '/guide/blocks' },
+      { text: 'Resources, effects & prefabs', link: '/guide/content' },
+      { text: 'Entities, voxel prefabs & access', link: '/guide/entities' },
+      { text: 'World generation overview', link: '/world/' },
+      { text: 'Biomes', link: '/world/biomes' },
+      { text: 'Templates', link: '/world/templates' },
+      { text: 'Stamps', link: '/world/stamps' }
+    ]
+  },
+  {
+    text: 'Make It Move',
+    items: [
+      { text: 'Grid Builder, Placeables & Hotbar', link: '/guide/building' },
+      { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
+      { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
+      { text: 'Your player controller', link: '/guide/player' },
+      { text: 'HUDs & in-game windows', link: '/guide/interface' },
+      { text: 'The console & commands', link: '/guide/console' }
+    ]
+  },
+  {
+    text: 'Keep Going',
+    items: [
+      { text: 'Recipes', link: '/guide/recipes' },
+      { text: 'Troubleshooting', link: '/guide/troubleshooting' }
+    ]
+  }
+]
+
 export default defineConfig({
   title: 'LunarRay',
   titleTemplate: ':title · LunarRay',
@@ -95,8 +139,7 @@ export default defineConfig({
     },
 
     nav: [
-      { text: 'Guide', link: '/guide/', activeMatch: '^/guide/' },
-      { text: 'World', link: '/world/', activeMatch: '^/world/' },
+      { text: 'Guide', link: '/guide/', activeMatch: '^/(guide|world)/' },
       { text: 'Lua', link: '/lua/', activeMatch: '^/lua/' },
       { text: 'Tools', link: '/tools/asset-studio', activeMatch: '^/tools/' },
       { text: 'Reference', link: '/reference/', activeMatch: '^/reference/' },
@@ -104,59 +147,8 @@ export default defineConfig({
     ],
 
     sidebar: {
-      '/guide/': [
-        {
-          text: 'Start Here',
-          items: [
-            { text: 'What is LunarRay?', link: '/guide/' },
-            { text: 'Install & run', link: '/guide/install' },
-            { text: 'Your first game', link: '/guide/first-game' },
-            { text: 'Play & controls', link: '/guide/controls' }
-          ]
-        },
-        {
-          text: 'Shape the World',
-          items: [
-            { text: 'The in-game editor', link: '/guide/editor' },
-            { text: 'Blocks, covers & materials', link: '/guide/blocks' },
-            { text: 'Resources, effects & prefabs', link: '/guide/content' },
-            { text: 'Entities, voxel prefabs & access', link: '/guide/entities' },
-            { text: 'Biomes, templates & stamps', link: '/world/biomes' }
-          ]
-        },
-        {
-          text: 'Make It Move',
-          items: [
-            { text: 'Grid Builder, Placeables & Hotbar', link: '/guide/building' },
-            { text: 'Devices, wiring & programmable blocks', link: '/guide/devices' },
-            { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
-            { text: 'Your player controller', link: '/guide/player' },
-            { text: 'HUDs & in-game windows', link: '/guide/interface' },
-            { text: 'The console & commands', link: '/guide/console' }
-          ]
-        },
-        {
-          text: 'Keep Going',
-          items: [
-            { text: 'Recipes', link: '/guide/recipes' },
-            { text: 'Troubleshooting', link: '/guide/troubleshooting' }
-          ]
-        }
-      ],
-
-      '/world/': [
-        {
-          text: 'World',
-          items: [
-            { text: 'Overview', link: '/world/' },
-            { text: 'Biomes', link: '/world/biomes' },
-            { text: 'Templates', link: '/world/templates' },
-            { text: 'Stamps', link: '/world/stamps' },
-            { text: 'Blocks', link: '/guide/blocks' },
-            { text: 'Resources, covers & effects', link: '/guide/content' }
-          ]
-        }
-      ],
+      '/guide/': guideSidebar,
+      '/world/': guideSidebar,
 
       '/lua/': [
         {

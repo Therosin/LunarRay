@@ -112,8 +112,9 @@ interface IWorldJournal
 `CapturedUtc`) and deltas (`Coord`, `CommandName`, `DeterministicHash`), and replays them
 in sequence order while comparing hashes.
 
-This is the foundation for save/load: snapshots establish a baseline, deltas replay
-edits, and the final hash proves the result. **No on-disk world save format ships yet.**
+This journal supports deterministic replay validation. On-disk world persistence is
+handled separately: modified chunks and other state are written by the persistence
+service. See [Saves & InitialData](/guide/persistence).
 
 ## Stream requests
 

@@ -5,7 +5,7 @@ description: The five deterministic CLI scenarios, preview tools, and what they 
 
 # Validation
 
-LunarRay has two verification layers: **xUnit tests** and **deterministic CLI scenarios**
+LunarRay has two verification layers: **MSTest tests** and **deterministic CLI scenarios**
 that exercise the engine headlessly and print a report. The CLI scenarios are the fastest
 way to prove a world-pipeline change did not break determinism.
 
@@ -151,7 +151,7 @@ sample of the pipeline.
 
 ## What the tests cover
 
-`LunarRay.Tests` is an xUnit project covering:
+`LunarRay.Tests` is an MSTest project covering:
 
 - Lua runtime: namespaces, dotted names, containers, script folders,
   `GameKeys`/`Tokens` semantics and races.

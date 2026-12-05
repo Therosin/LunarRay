@@ -28,8 +28,9 @@ description: Common startup, scripting, content and performance problems — and
 
 ## My Lua changes do nothing
 
-- `init.lua` runs once at startup. Restart, or reload the module with
-  `reload MyGame/rules.lua`.
+- `init.lua` supplies boot settings and runs once at startup. Restart after changing
+  it. For other modules, `reload MyGame/rules.lua` re-runs the file, but code holding
+  an older module value may need to require it again or restart.
 - Block/cover/resource scripts are compiled at startup; restart after editing them.
 - `require` caches modules. `Script.ReloadScript(path)` clears the matching cache entry.
 - Check the console/log for `[ERR]` lines. MoonSharp errors are reported with the file.

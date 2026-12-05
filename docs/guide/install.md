@@ -5,9 +5,11 @@ description: Build LunarRay from source or run the packaged build, and know whic
 
 # Install & run
 
-## Option A — the packaged build (no SDK)
+## Option A — run a packaged build
 
-If `package/LunarRay.exe` exists, run it. Everything it needs is next to it:
+If `package/LunarRay.exe` exists on Windows, run it. A normal build copies the
+application and its dependencies there; it is not necessarily self-contained, so the
+.NET 9 runtime may also be required. The package contains:
 
 ```text
 package/
@@ -21,10 +23,11 @@ Edit `package/engine.toml`, add files under `package/Scripts/` and `package/Asse
 then start the executable again. There is no compile step for content.
 
 ::: warning Edit the copy you run
-There may be a second `engine.toml` next to the source project. The engine reads the
-one beside the executable (or the nearest `package/` folder walking upward). When in
-doubt, change a value to something obvious like the window title and see which file
-takes effect.
+There may be several copies of `engine.toml`. The engine checks the executable
+directory first, then the current directory, then `package/` under the current
+directory. A source build copies the project-root configuration into the build output
+and `package/`, so edit the root file before rebuilding. See the
+[configuration lookup order](/reference/engine-toml) for details.
 :::
 
 ## Option B — build from source
@@ -32,7 +35,7 @@ takes effect.
 Requirements:
 
 - [.NET 9 SDK](https://dotnet.microsoft.com/download)
-- Windows, Linux or macOS (the build is portable; Raylib ships native binaries)
+- A platform supported by the .NET 9 and Raylib runtimes, with a working graphics environment
 
 ```sh
 dotnet build LunarRay.sln

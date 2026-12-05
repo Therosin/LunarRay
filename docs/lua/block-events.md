@@ -103,8 +103,9 @@ helper functions with any names, and map several events to one handler.
 
 ## Prefabs and scripts
 
-Prefab definitions support the same `script` block, and their scripts are compiled. There
-is no placement event yet because the default generator does not scatter prefabs.
+Prefab definitions support a `script` block. Biome prop rules can scatter voxel models;
+that does not imply the same block event callbacks as an interactive world edit. See
+[Entities](/lua/entities) for entity prefab callbacks.
 
 ## Reference
 

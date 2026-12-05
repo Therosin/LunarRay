@@ -36,7 +36,7 @@ leading `/` or `!`.
 | `devices [radius]` | `entities` | List nearby (or all) entities with IDs, prefabs, positions, and IO ports |
 | `save` | — | Save the active world (edited chunks, entities, grids, IO, sandboxes, GameKeys) |
 | `load [worldId\|list]` | — | Reload the active world, switch worlds, or list saved worlds |
-| `newgame [worldId]` | — | Reset a world cleanly and materialize `Assets/InitialData/` if packaged |
+| `newgame [worldId]` | — | Delete the target world and shared GameKeys, then materialize `Assets/InitialData/` if packaged |
 | `catalog [category]` | — | List registered Lua placeables/buildables |
 | `give <itemId> [qty] [actorId]` | — | Add items to persisted actor inventory |
 | `buildmode [creative\|survival]` | — | Switch GridBuilder between free placement and inventory costs |
@@ -45,7 +45,7 @@ leading `/` or `!`.
 | `fog [on\|off\|density\|falloff\|base]` | — | Toggle or tune atmospheric height & distance fog |
 | `audio [vol\|mute\|play\|stop]` | — | Inspect audio buses, adjust volume/mute, or test VFS sound playback |
 
-Commands marked `cheat = true` (`fly`, `tp`, `reload`, `lua`) require cheats. Cheats are
+Commands marked `cheat = true` (including `fly`, `tp`, `reload`, `lua`, and `give`) require cheats. Cheats are
 on by default:
 
 ```lua

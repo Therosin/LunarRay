@@ -35,7 +35,7 @@ Missing keys use the defaults below.
 | `target_fps` | `60` | 0–1000 | Render loop cap; `0` = uncapped |
 | `task_target_fps` | `60` | 1–1000 | Scheduler tick rate |
 | `task_background_workers` | `0` | 0–64 | Background workers; `0` = auto (`cores - 1`, max 4) |
-| `logic_tick_hz` | `20` | 1–120 | Fixed tick rate for IO network signal & pub/sub propagation |
+| `logic_tick_hz` | `20` | 1–240 | Fixed tick rate for IO network signal & pub/sub propagation |
 
 ## `[window]`
 
@@ -190,21 +190,16 @@ and ignored.
 
 ## `[brushes]`
 
-Defines unlimited composite editor & construction brushes (`block[+resource][+cover]`).
-Keys `slot_1` through `slot_8` populate the editor quick-bar (<kbd>1</kbd>–<kbd>8</kbd>);
-any additional key registers a named alias usable in Lua (`Brushes.*`), buildable grids,
-and AssetStudio palettes.
+Defines composite editor and construction brushes (`block[+resource][+cover][+effect]`).
+The `palette` array sets the ordered editor palette; the first eight entries are
+selectable with <kbd>1</kbd>–<kbd>8</kbd>. Named keys define aliases usable in Lua
+(`Brushes.*`), buildable grids, and AssetStudio palettes. Positive numeric keys are
+also accepted and appended in numeric order. Keys such as `slot_1` are aliases, not
+numbered palette entries.
 
 ```toml
 [brushes]
-slot_1 = "dirt+grass"
-slot_2 = "dirt"
-slot_3 = "stone"
-slot_4 = "stone+copper"
-slot_5 = "sand"
-slot_6 = "wood"
-slot_7 = "water"
-slot_8 = "lava"
+palette = ["dirt+grass", "dirt", "stone", "stone+copper", "sand", "wood", "water", "lava"]
 snowy_stone = "stone+snow"
 ```
 
