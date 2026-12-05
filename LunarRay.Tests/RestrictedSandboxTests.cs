@@ -428,4 +428,29 @@ public sealed class RestrictedSandboxTests
             LuaFSBinder.ClearMountedVFS();
         }
     }
+
+    [TestMethod]
+    public void MemorySet_RejectsSharedReferenceDagBombBeforeExpanding()
+    {
+        var budget = new SandboxBudget(
+            MaxMemoryEntries: 8,
+            MaxMemoryValueBytes: 2048);
+
+        using var vm = new RestrictedLuaInstance("dag_bomb_test", budget);
+
+        var sw = Stopwatch.StartNew();
+        var res = vm.Load("""
+            local t = {}
+            for i = 1, 16 do
+                t = { t, t, t, t }
+            end
+            memory.set("x", t)
+        """);
+        sw.Stop();
+
+        Assert.IsFalse(res.Ok, "Shared-reference DAG bomb must be rejected by IOValue conversion budget.");
+        Assert.AreEqual(SandboxStatus.Error, vm.Status);
+        StringAssert.Contains(res.ErrorMessage!, "budget");
+        Assert.IsLessThan(500L, sw.ElapsedMilliseconds, "DAG bomb must abort immediately without exponential expansion.");
+    }
 }

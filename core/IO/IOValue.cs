@@ -162,37 +162,69 @@ public sealed class IOValue : IEquatable<IOValue>
         };
     }
 
-    public static IOValue FromDynValue(DynValue? dv)
+    public const int DefaultMaxNodes = 2_048;
+    public const int DefaultMaxBytes = 256 * 1024;
+
+    public static IOValue FromDynValue(DynValue? dv, int maxNodes = DefaultMaxNodes, int maxBytes = DefaultMaxBytes)
     {
         if (dv is null || dv.IsNil())
             return Nil;
 
-        return FromDynValueInternal(dv, new HashSet<Table>(ReferenceEqualityComparer.Instance), depth: 0);
+        int remainingNodes = Math.Max(1, maxNodes);
+        int remainingBytes = Math.Max(16, maxBytes);
+        return FromDynValueInternal(
+            dv,
+            new HashSet<Table>(ReferenceEqualityComparer.Instance),
+            depth: 0,
+            maxNodes: remainingNodes,
+            maxBytes: remainingBytes,
+            ref remainingNodes,
+            ref remainingBytes);
     }
 
-    private static IOValue FromDynValueInternal(DynValue dv, HashSet<Table> ancestors, int depth)
+    private static IOValue FromDynValueInternal(
+        DynValue dv,
+        HashSet<Table> ancestors,
+        int depth,
+        int maxNodes,
+        int maxBytes,
+        ref int remainingNodes,
+        ref int remainingBytes)
     {
         if (depth > 16)
             throw new ScriptRuntimeException("IOValue table nesting exceeds maximum depth (16).");
+
+        if (--remainingNodes < 0)
+            throw new ScriptRuntimeException($"IOValue exceeds maximum node budget ({maxNodes}).");
 
         switch (dv.Type)
         {
             case DataType.Nil:
             case DataType.Void:
+                ChargeBytes(4, maxBytes, ref remainingBytes);
                 return Nil;
             case DataType.Boolean:
+                ChargeBytes(4, maxBytes, ref remainingBytes);
                 return FromBool(dv.Boolean);
             case DataType.Number:
                 if (double.IsNaN(dv.Number) || double.IsInfinity(dv.Number))
                     throw new ScriptRuntimeException("IOValue number cannot be NaN or Infinity.");
+                ChargeBytes(8, maxBytes, ref remainingBytes);
                 return FromNumber(dv.Number);
             case DataType.String:
-                return FromString(dv.String);
+                string str = dv.String ?? string.Empty;
+                ChargeBytes(16 + (str.Length * 2), maxBytes, ref remainingBytes);
+                return FromString(str);
             case DataType.Table:
                 var tbl = dv.Table;
-                if (tbl is null) return Nil;
+                if (tbl is null)
+                {
+                    ChargeBytes(4, maxBytes, ref remainingBytes);
+                    return Nil;
+                }
                 if (!ancestors.Add(tbl))
                     throw new ScriptRuntimeException("IOValue cannot contain cyclic Lua tables.");
+                ChargeBytes(32, maxBytes, ref remainingBytes);
                 try
                 {
                     var dict = new Dictionary<IOTableKey, IOValue>();
@@ -216,7 +248,8 @@ public sealed class IOValue : IEquatable<IOValue>
                             default:
                                 throw new ScriptRuntimeException($"Unsupported IOValue table key type '{pair.Key.Type}'.");
                         }
-                        dict[key] = FromDynValueInternal(pair.Value, ancestors, depth + 1);
+                        ChargeBytes(key.EstimatedByteSize, maxBytes, ref remainingBytes);
+                        dict[key] = FromDynValueInternal(pair.Value, ancestors, depth + 1, maxNodes, maxBytes, ref remainingNodes, ref remainingBytes);
                     }
                     return FromTable(dict);
                 }
@@ -227,6 +260,13 @@ public sealed class IOValue : IEquatable<IOValue>
             default:
                 throw new ScriptRuntimeException($"Unsupported IOValue type '{dv.Type}'. Only nil, boolean, number, string, and plain tables are permitted.");
         }
+    }
+
+    private static void ChargeBytes(int bytes, int maxBytes, ref int remainingBytes)
+    {
+        remainingBytes -= bytes;
+        if (remainingBytes < 0)
+            throw new ScriptRuntimeException($"IOValue exceeds maximum byte budget ({maxBytes} B).");
     }
 
     public DynValue ToDynValue(Script script)

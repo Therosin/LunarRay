@@ -564,7 +564,7 @@ public sealed class RestrictedLuaInstance : IDisposable
             if (!_memory.ContainsKey(k) && _memory.Count >= _budget.MaxMemoryEntries)
                 throw new ScriptRuntimeException($"memory entry limit exceeded ({_budget.MaxMemoryEntries}).");
 
-            var ioVal = IOValue.FromDynValue(val);
+            var ioVal = IOValue.FromDynValue(val, maxNodes: 512, maxBytes: _budget.MaxMemoryValueBytes);
             int estimatedBytes = EstimateIOValueBytes(ioVal);
             if (estimatedBytes > _budget.MaxMemoryValueBytes)
                 throw new ScriptRuntimeException($"memory value size ({estimatedBytes} B) exceeds limit ({_budget.MaxMemoryValueBytes} B).");

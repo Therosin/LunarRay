@@ -26,18 +26,22 @@ function Devices.Init(opts)
     WiringTool._defaultReach = reach
     WiringTool._autoHideRange = autoHideRange
 
-    if Input and Input.Bind then
-        table.insert(Devices._unsubs, Input.Bind("interact", function()
-            WiringTool.InteractAtCrosshair(actorId, reach)
+    if Input and Input.RegisterPressAction then
+        table.insert(Devices._unsubs, Input.RegisterPressAction("interact", function()
+            local ok = WiringTool.InteractAtCrosshair(actorId, reach)
+            return ok == true
         end))
-        table.insert(Devices._unsubs, Input.Bind("wire_toggle", function()
-            WiringTool.ToggleNetworkAtCrosshair(actorId, reach)
+        table.insert(Devices._unsubs, Input.RegisterPressAction("wire_toggle", function()
+            local ok = WiringTool.ToggleNetworkAtCrosshair(actorId, reach)
+            return ok == true
         end))
-        table.insert(Devices._unsubs, Input.Bind("wire_select", function()
-            WiringTool.SelectSourceAtCrosshair(actorId, reach)
+        table.insert(Devices._unsubs, Input.RegisterPressAction("wire_select", function()
+            local ok = WiringTool.SelectSourceAtCrosshair(actorId, reach)
+            return ok == true
         end))
-        table.insert(Devices._unsubs, Input.Bind("wire_connect", function()
-            WiringTool.ConnectTargetAtCrosshair(actorId, reach)
+        table.insert(Devices._unsubs, Input.RegisterPressAction("wire_connect", function()
+            local ok = WiringTool.ConnectTargetAtCrosshair(actorId, reach)
+            return ok == true
         end))
     end
 

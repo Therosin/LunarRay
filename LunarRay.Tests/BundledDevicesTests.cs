@@ -289,4 +289,45 @@ public sealed class BundledDevicesTests
             Assert.IsTrue(res.Tuple[4].Boolean, "CodeTerminal should hide cleanly on Close().");
         }
     }
+
+    [TestMethod]
+    public void DevicesInit_RegistersAllFourPressActionsAndCleansUpOnShutdown()
+    {
+        var (lua, _, _, _, io, _, sandboxes) = CreateRuntime();
+        using (lua)
+        using (io)
+        using (sandboxes)
+        {
+            var registry = new KeyBindingRegistry();
+            registry.BindLua(lua);
+
+            var res = lua.Global.DoString("""
+                local registered = {}
+                local unsubscribed = 0
+                local origRegister = Input.RegisterPressAction
+                Input.RegisterPressAction = function(action, fn, prio)
+                    registered[#registered + 1] = action
+                    local unsub = origRegister(action, fn, prio)
+                    return function()
+                        unsubscribed = unsubscribed + 1
+                        if type(unsub) == "function" then unsub() end
+                    end
+                end
+
+                local Devices = require("Devices")
+                Devices.Shutdown()
+                Devices.Init()
+                local countAfterInit = #registered
+                local joined = table.concat(registered, ",")
+                Devices.Shutdown()
+
+                Input.RegisterPressAction = origRegister
+                return countAfterInit, joined, unsubscribed
+            """);
+
+            Assert.AreEqual(4.0, res.Tuple[0].Number, "Devices.Init must register all 4 press actions via Input.RegisterPressAction.");
+            Assert.AreEqual("interact,wire_toggle,wire_select,wire_connect", res.Tuple[1].String);
+            Assert.AreEqual(4.0, res.Tuple[2].Number, "Devices.Shutdown must invoke all 4 unsubscribe callbacks.");
+        }
+    }
 }
