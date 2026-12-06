@@ -1,0 +1,18 @@
+name: Badlands Erosion
+description: Stepped gullied badlands ridges with banded erosional benches.
+category: Canyon
+stamp:
+  source: World/Stamps/badlands_erosion.png
+  operation: add
+  strength: 0.88
+  amplitude: 24.0
+  worldSize: 150
+  cellSpacing: 185
+  spawnChance: 0.62
+  edgeFade: 0.20
+  warpStrength: 0.13
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.80, 1.25]
+  weight: 1.3

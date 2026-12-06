@@ -5,6 +5,9 @@
 # Ignore compiled runtime files but retain game content.
 /package/*
 !/package/Assets/
+/package/Assets/Textures/
+/package/Assets/Materials/
+/package/Assets/Models/
 !/package/Scripts/
 !/package/data/
 /package/data/*

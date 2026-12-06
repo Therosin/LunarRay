@@ -461,6 +461,20 @@ public sealed class AudioManager : IDisposable
         }
     }
 
+    [LuaBindingGroup("Audio")]
+    [LuaBinding("Audio.Play", "path:string;opts?:any|nil", "boolean", "play.")]
+    [LuaBinding("Audio.Play3D", "path:string;x:number;y:number;z:number;opts?:any|nil", "boolean", "play3 d.")]
+    [LuaBinding("Audio.PlayMusic", "path:string;opts?:any|nil", "boolean", "play music.")]
+    [LuaBinding("Audio.StopMusic", "fade?:number|nil", "void", "stop music.")]
+    [LuaBinding("Audio.PlayAmbient", "channelId:string;path:string;opts?:any|nil", "boolean", "play ambient.")]
+    [LuaBinding("Audio.StopAmbient", "channelId:string;fade?:number|nil", "boolean", "stop ambient.")]
+    [LuaBinding("Audio.SetBusVolume", "busName:string;vol:number", "void", "set bus volume.")]
+    [LuaBinding("Audio.GetBusVolume", "busName:string", "number", "get bus volume.")]
+    [LuaBinding("Audio.SetMuted", "busName:string;muted:boolean", "void", "set muted.")]
+    [LuaBinding("Audio.IsMuted", "busName:string", "boolean", "is muted.")]
+    [LuaBinding("Audio.Preload", "vfsPath:string", "boolean", "preload.")]
+    [LuaBinding("Audio.StopAll", "", "void", "stop all.")]
+    [LuaBinding("Audio.GetState", "", "any", "get state.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

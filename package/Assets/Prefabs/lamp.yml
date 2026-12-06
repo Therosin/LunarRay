@@ -11,6 +11,11 @@ visual:
   color: [86, 92, 102, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Blocks/SM0201/t000.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [1, 4]
+  activeTile: [0, 4]
 io:
   inputs:
     on:
@@ -19,7 +24,7 @@ io:
       default: false
       anchor: [0.0, 0.35, 0.0]
 script:
-  file: Devices/Prefabs/Lamp.lua
+  file: Core/Devices/Prefabs/Lamp.lua
   events:
     on_spawn: on_spawn
     on_load: on_load

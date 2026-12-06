@@ -34,6 +34,7 @@ public sealed class IOWire
     public string TargetEntityId { get; }
     public string TargetPort { get; }
     public IOValue LastValue { get; internal set; }
+    public long SignalRevision { get; internal set; }
 
     internal IOWire(
         string wireId,
@@ -795,6 +796,8 @@ public sealed class IONetworkManager : IDisposable
                     if (!rawVal.TryCoerceTo(dstPortDef.Type, out var coerced))
                         coerced = dstPortDef.DefaultValue;
 
+                    if (!wire.LastValue.Equals(coerced))
+                        wire.SignalRevision++;
                     wire.LastValue = coerced;
                     values.Add(coerced);
                 }
@@ -992,6 +995,27 @@ public sealed class IONetworkManager : IDisposable
         return float.IsPositiveInfinity(bestSq) ? float.PositiveInfinity : MathF.Sqrt(bestSq);
     }
 
+    [LuaBindingGroup("IO network")]
+    [LuaBinding("IO.Connect", "srcOrId:any;srcPort:string;dstOrId:any;dstPort:string;actorId?:string|nil", "string|nil, string|nil", "connect.")]
+    [LuaBinding("IO.Disconnect", "srcOrId:any;srcPort:string;dstOrId:any;dstPort:string;actorId?:string|nil", "boolean, string|nil", "disconnect.")]
+    [LuaBinding("IO.DisconnectWire", "wireId:string;actorId?:string|nil", "boolean, string|nil", "disconnect wire.")]
+    [LuaBinding("IO.GetWires", "entityOrId:any", "table", "get wires.")]
+    [LuaBinding("IO.GetPorts", "entityOrId:any", "table", "get ports.")]
+    [LuaBinding("IO.AddPort", "entityOrId:any;direction:string;specTbl:any", "void", "add port.")]
+    [LuaBinding("IO.RemovePort", "entityOrId:any;direction:string;portName:string", "boolean", "remove port.")]
+    [LuaBinding("IO.GetConnectedNetwork", "entityOrId:any;actorId?:string|nil", "table", "get connected network.")]
+    [LuaBinding("IO.GetMinDistanceToNetwork", "entityIdList:any;x:number;y:number;z:number", "number", "get min distance to network.")]
+    [LuaBinding("IO.GetTickCount", "", "integer", "get tick count.")]
+    [LuaBinding("IO.StepTick", "", "integer", "step tick.")]
+    [LuaBinding("IO.GetWireCount", "", "integer", "get wire count.")]
+    [LuaBinding("IO.Subscribe", "entityOrId:any;channel:string", "boolean", "subscribe.")]
+    [LuaBinding("IO.Unsubscribe", "entityOrId:any;channel:string", "boolean", "unsubscribe.")]
+    [LuaBinding("IO.UnsubscribeAll", "entityOrId:any", "void", "unsubscribe all.")]
+    [LuaBinding("IO.GetSubscriptions", "entityOrId:any", "string[]", "get subscriptions.")]
+    [LuaBinding("IO.Publish", "entityOrId:any;channel:string;payload?:any|nil;opts?:any|nil", "boolean", "publish.")]
+    [LuaBinding("IO.SilenceChannel", "ch:string", "void", "silence channel.")]
+    [LuaBinding("IO.UnsilenceChannel", "arg1:string", "void", "unsilence channel.")]
+    [LuaBinding("IO.IsChannelSilenced", "arg1:string", "boolean", "is channel silenced.")]
     public void BindLua(LuaState lua, WireOverlayRenderer? overlay = null)
     {
         ArgumentNullException.ThrowIfNull(lua);

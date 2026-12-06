@@ -159,6 +159,18 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
         return new DefaultWorldRuntime(streamer);
     }
 
+    [LuaBindingGroup("World")]
+    [LuaBinding("World.GetTerrainHeight", "x:number;z:number", "number", "get terrain height.")]
+    [LuaBinding("World.GetHeight", "", "integer", "get height.")]
+    [LuaBinding("World.GetSeaLevel", "", "number", "get sea level.")]
+    [LuaBinding("World.GetActiveChunkCount", "", "integer", "get active chunk count.")]
+    [LuaBinding("World.GetTriangleCount", "", "integer", "get triangle count.")]
+    [LuaBinding("World.GetRenderDistance", "", "integer", "get render distance.")]
+    [LuaBinding("World.SetRenderDistance", "radius:integer", "void", "set render distance.")]
+    [LuaBinding("World.GetDrawCallCount", "", "integer", "get draw call count.")]
+    [LuaBinding("World.GetAtlasTileCount", "", "integer", "get atlas tile count.")]
+    [LuaBinding("World.SetMaterialTint", "mat:string;r:integer;g:integer;b:integer", "void", "set material tint.")]
+    [LuaBinding("World.ClearMaterialTint", "mat:string", "void", "clear material tint.")]
     private static void BindWorldLuaHelpers(LuaState lua, OctreeChunkStreamer streamer)
     {
         lua.RegisterFunction("World.GetTerrainHeight", new Func<float, float, float>((x, z) =>

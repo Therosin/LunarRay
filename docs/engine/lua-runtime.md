@@ -5,6 +5,38 @@ description: Namespaces, environments, main-thread enforcement, node script bind
 
 # Lua runtime
 
+## Exporting binding metadata
+
+The executable can export its compiled binding metadata without opening a window or
+initializing the game. Run these commands from a directory where you can write files:
+
+```sh
+LunarRay --lua-bindings luals --out LunarRay.d.lua
+LunarRay --lua-bindings json --out LunarRay.bindings.json
+```
+
+Put the LuaLS file in the Lua workspace, or add it to the language server's library
+paths. JSON uses a versioned schema with groups, owners, functions, parameter types,
+return types and registered userdata members. The default scope is `host`; use
+`--binding-scope sandbox` for the restricted VM, or `all` for both. The two VMs have
+different globals, so prefer separate LuaLS files when editing sandbox programs.
+
+Maintain the repeatable `[LuaBinding]` attributes on the owning `[LuaBindingGroup]`
+method when changing a Lua registration. Add `[LuaBindingType(typeof(...))]` for
+registered userdata; its public members are reflected from the compiled type. The
+parameter format is `name:type;optional?:type`, and return types use LuaLS syntax.
+For example:
+
+```csharp
+[LuaBindingGroup("Example")]
+[LuaBinding("Example.Ping", "name:string", "boolean", "Check a named target.")]
+public void BindLua(LuaState lua) { /* register Example.Ping */ }
+```
+
+`DynValue` is recorded as `any` unless a narrower shape is specified. Attributes are
+maintained alongside the registrations; adding a runtime binding without its metadata
+will not automatically add it to either export.
+
 LunarRay uses a single **main-thread Lua VM** (`LuaState`) with **per-script /
 per-system environments** (`LuaScriptContainer`, exposed as namespaces).
 

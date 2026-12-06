@@ -40,6 +40,11 @@ public static class TaskManager
     }
 
     // ---- Lua binding (friendly names) ----
+    [LuaBindingGroup("Tasks")]
+    [LuaBinding("Tasks.set_timeout", "fn:function;ms:integer", "integer", "set timeout.")]
+    [LuaBinding("Tasks.set_interval", "fn:function;ms:integer", "integer", "set interval.")]
+    [LuaBinding("Tasks.on_frame", "fn:function", "integer", "on frame.")]
+    [LuaBinding("Tasks.cancel", "id:integer", "void", "cancel.")]
     internal static void BindLua(LuaState lua)
     {
         if (lua == null) throw new ArgumentNullException(nameof(lua));

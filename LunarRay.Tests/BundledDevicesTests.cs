@@ -146,7 +146,7 @@ public sealed class BundledDevicesTests
 
             // WiringTool StarMade toggle + auto-hide on leaving 40m range + NPC inspect denial
             var res = lua.Global.DoString($$"""
-                local WiringTool = require("Devices.WiringTool")
+                local WiringTool = require("Core.Devices.WiringTool")
 
                 -- Show player network
                 local okShow, state1 = WiringTool.ToggleNetworkForEntity("{{door.EntityId}}", "player:Player01")
@@ -314,7 +314,7 @@ public sealed class BundledDevicesTests
                     end
                 end
 
-                local Devices = require("Devices")
+                local Devices = require("Core.Devices")
                 Devices.Shutdown()
                 Devices.Init()
                 local countAfterInit = #registered

@@ -29,6 +29,14 @@ public readonly record struct CaveSample(
     string? FluidId,
     float AquiferTopY);
 
+public readonly record struct CaveHydrologySummary(
+    int TotalChambers,
+    int OceanFloodedChambers,
+    int ContainedLakeChambers,
+    int DryChambers,
+    int SpringCount,
+    bool AllLakesWithinSpillBounds);
+
 /// <summary>
 /// Deterministic, region-cached 3D cave and aquifer solver.
 /// Combines macro cave seeds (guided by biome rules and template hints) and
@@ -281,6 +289,19 @@ public static class CaveMacroWorld
                         }
                     }
                 }
+
+                for (int i = 0; i < net.Springs.Count; i++)
+                {
+                    var spring = net.Springs[i];
+                    if (MathF.Abs(worldX - spring.Position.X) <= 0.65f
+                        && MathF.Abs(worldY - spring.Position.Y) <= 0.65f
+                        && MathF.Abs(worldZ - spring.Position.Z) <= 0.65f)
+                    {
+                        carvedByGraph = true;
+                        aquiferFluid = spring.FluidId;
+                        aquiferTopY = MathF.Max(aquiferTopY, spring.Position.Y + 0.5f);
+                    }
+                }
             }
         }
 
@@ -330,18 +351,23 @@ public static class CaveMacroWorld
         if (!carvedByGraph && !carvedByNoise)
             return default;
 
-        // If noise carved near an aquifer seed or deep lava zone, check local aquifer envelope.
+        // Deep cave floor hydrostatic table: one flat, constant elevation per cave region
+        // (resting on the solid bedrock floor at caves.MinY) so pools settle naturally in depressions
+        // without stepped surfaces, floating shelves, or mid-tunnel vertical walls.
         if (aquiferFluid is null && caves.AquiferChance > 0.01f && depthBelowSurface > 8f)
         {
-            float aqField = Noise3D(worldX * 0.018f, worldY * 0.012f, worldZ * 0.018f, seed ^ 0x3A2E19F1);
-            if (aqField > (1.0f - (caves.AquiferChance * 0.45f)))
+            float flatBasinTopY = MathF.Floor(caves.MinY) + 3.5f;
+            if (worldY <= flatBasinTopY)
             {
-                bool useLava = caves.AllowLava && worldY <= caves.LavaMaxY &&
-                               Noise3D(worldX * 0.02f, worldY * 0.02f, worldZ * 0.02f, seed ^ 0x7F4A7C15) > 0.55f;
-                aquiferFluid = useLava ? "lava" : "water";
-                aquiferTopY = MathF.Floor(worldY / 6f) * 6f + 2.5f;
-                if (worldY > aquiferTopY)
-                    aquiferFluid = null;
+                int rx = FloorDiv((int)MathF.Floor(worldX), RegionWorldSize);
+                int rz = FloorDiv((int)MathF.Floor(worldZ), RegionWorldSize);
+                float regionRoll = (HashCoords(seed ^ 0x3A2E19F1, rx, rz) & 0xFFFF) / 65535f;
+                if (regionRoll < caves.AquiferChance)
+                {
+                    bool useLava = caves.AllowLava && flatBasinTopY <= caves.LavaMaxY;
+                    aquiferFluid = useLava ? "lava" : "water";
+                    aquiferTopY = flatBasinTopY;
+                }
             }
         }
 
@@ -516,21 +542,94 @@ public static class CaveMacroWorld
                     ? 3.2f + (rng.Next01() * 2.5f)
                     : 4.5f + (rng.Next01() * 5.5f);
 
-                string? fluidId = null;
-                float aquiferTopY = float.NegativeInfinity;
-                if (!isSurfaceOpening && wy < OctreeBiomeTerrainGenerator.SeaLevel && rng.Next01() < caves.AquiferChance)
-                {
-                    bool useLava = caves.AllowLava && wy <= caves.LavaMaxY && rng.Next01() < 0.45f;
-                    fluidId = useLava ? "lava" : "water";
-                    aquiferTopY = wy - (radius * 0.25f);
-                }
+                // Stage 1 (Geology): record chamber geometry and hydrological supply eligibility;
+                // actual fluid placement is solved in Stage 2 (SolveRegionHydrology) once cave connectivity is known.
+                bool wantsAquifer = !isSurfaceOpening
+                    && wy < OctreeBiomeTerrainGenerator.SeaLevel
+                    && rng.Next01() < caves.AquiferChance;
+                bool prefersLava = wantsAquifer
+                    && caves.AllowLava
+                    && wy <= caves.LavaMaxY
+                    && rng.Next01() < 0.45f;
 
-                seeds.Add(new CaveSeedNode(new Vector3(wx, wy, wz), radius, isSurfaceOpening, fluidId, aquiferTopY));
+                seeds.Add(new CaveSeedNode(
+                    new Vector3(wx, wy, wz),
+                    radius,
+                    isSurfaceOpening,
+                    surfaceH,
+                    wantsAquifer,
+                    prefersLava,
+                    fluidId: null,
+                    aquiferTopY: float.NegativeInfinity,
+                    spillY: float.PositiveInfinity,
+                    isOceanConnected: false));
             }
         }
 
         return seeds;
     }
+
+    public static CaveHydrologySummary GetRegionHydrologySummary(
+        int seed,
+        int regionX,
+        int regionZ,
+        IBiomeProvider provider,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        TemplateCatalog templateCatalog,
+        StampCatalog? stampCatalog = null)
+    {
+        int providerToken = RuntimeHelpers.GetHashCode(provider);
+        int worldHeight = OctreeBiomeTerrainGenerator.WorldHeight;
+        int seaKey = (int)MathF.Round(OctreeBiomeTerrainGenerator.SeaLevel);
+        var net = GetOrBuildNetwork(
+            new CaveRegionKey(seed, regionX, regionZ, worldHeight, seaKey, providerToken),
+            provider,
+            biomeCatalog,
+            templateCatalog,
+            stampCatalog);
+
+        int ocean = 0;
+        int lakes = 0;
+        int dry = 0;
+        bool allWithinSpill = true;
+
+        for (int i = 0; i < net.Seeds.Count; i++)
+        {
+            var s = net.Seeds[i];
+            if (s.IsOceanConnected)
+            {
+                ocean++;
+            }
+            else if (s.FluidId is not null)
+            {
+                lakes++;
+                if (s.AquiferTopY > s.SpillY + 0.01f)
+                    allWithinSpill = false;
+            }
+            else
+            {
+                dry++;
+            }
+        }
+
+        return new CaveHydrologySummary(
+            TotalChambers: net.Seeds.Count,
+            OceanFloodedChambers: ocean,
+            ContainedLakeChambers: lakes,
+            DryChambers: dry,
+            SpringCount: net.Springs.Count,
+            AllLakesWithinSpillBounds: allWithinSpill);
+    }
+
+    private readonly record struct RawConnectorEdge(
+        int LocalA,
+        int LocalB,
+        CaveSeedNode? RemoteB,
+        Vector3 Mid,
+        float RadiusA,
+        float RadiusM,
+        float RadiusB,
+        bool IsSurfaceOpening);
 
     private static CaveRegionNetwork BuildRegionNetwork(
         CaveRegionKey key,
@@ -539,35 +638,35 @@ public static class CaveMacroWorld
         TemplateCatalog templateCatalog,
         StampCatalog? stampCatalog)
     {
-        var seeds = GetOrBuildSeeds(key, provider, biomeCatalog, templateCatalog, stampCatalog);
-        if (seeds.Count == 0)
+        var rawSeeds = GetOrBuildSeeds(key, provider, biomeCatalog, templateCatalog, stampCatalog);
+        if (rawSeeds.Count == 0)
             return CaveRegionNetwork.Empty;
 
-        var segments = new List<CaveConnectorSegment>(seeds.Count * 2);
+        var rawEdges = new List<RawConnectorEdge>(rawSeeds.Count * 2);
         var rng = new DeterministicRng(HashCoords(key.Seed ^ 0x517CC1B7, key.RegionX, key.RegionZ));
 
-        // 1. Connect seeds within the region via Prim's MST for guaranteed backbone connectivity.
-        var connected = new bool[seeds.Count];
+        // Stage 1 (Geology): connect chambers via Prim's MST + cross-region links without artificial barriers.
+        var connected = new bool[rawSeeds.Count];
         connected[0] = true;
         int connectedCount = 1;
 
-        while (connectedCount < seeds.Count)
+        while (connectedCount < rawSeeds.Count)
         {
             int bestFrom = -1;
             int bestTo = -1;
             float bestDistSq = float.MaxValue;
 
-            for (int i = 0; i < seeds.Count; i++)
+            for (int i = 0; i < rawSeeds.Count; i++)
             {
                 if (!connected[i])
                     continue;
 
-                for (int j = 0; j < seeds.Count; j++)
+                for (int j = 0; j < rawSeeds.Count; j++)
                 {
                     if (connected[j])
                         continue;
 
-                    float dSq = Vector3.DistanceSquared(seeds[i].Center, seeds[j].Center);
+                    float dSq = Vector3.DistanceSquared(rawSeeds[i].Center, rawSeeds[j].Center);
                     if (dSq < bestDistSq)
                     {
                         bestDistSq = dSq;
@@ -584,14 +683,200 @@ public static class CaveMacroWorld
             connectedCount++;
 
             if (bestDistSq <= 88f * 88f)
-                AddConnector(segments, seeds[bestFrom], seeds[bestTo], rng);
+                AddRawConnector(rawEdges, bestFrom, bestTo, remoteB: null, rawSeeds[bestFrom], rawSeeds[bestTo], rng);
         }
 
-        // 2. Add a couple of cross-region links (+X and +Z) so cave networks span region borders.
-        LinkNeighborRegion(key, key.RegionX + 1, key.RegionZ, seeds, segments, rng, provider, biomeCatalog, templateCatalog, stampCatalog);
-        LinkNeighborRegion(key, key.RegionX, key.RegionZ + 1, seeds, segments, rng, provider, biomeCatalog, templateCatalog, stampCatalog);
+        LinkNeighborRegion(key, key.RegionX + 1, key.RegionZ, rawSeeds, rawEdges, rng, provider, biomeCatalog, templateCatalog, stampCatalog);
+        LinkNeighborRegion(key, key.RegionX, key.RegionZ + 1, rawSeeds, rawEdges, rng, provider, biomeCatalog, templateCatalog, stampCatalog);
 
-        return new CaveRegionNetwork(seeds, segments);
+        // Stage 2 (Macro Hydrology): evaluate ocean connectivity, natural containment (spillY),
+        // contained underground lake tables, and bounded discrete springs on the solved cave graph.
+        return SolveRegionHydrology(rawSeeds, rawEdges, OctreeBiomeTerrainGenerator.SeaLevel);
+    }
+
+    private static CaveRegionNetwork SolveRegionHydrology(
+        IReadOnlyList<CaveSeedNode> rawSeeds,
+        List<RawConnectorEdge> rawEdges,
+        float seaLevel)
+    {
+        int n = rawSeeds.Count;
+        var isOcean = new bool[n];
+        var spillY = new float[n];
+        var fluidIds = new string?[n];
+        var waterTables = new float[n];
+        var adj = new List<int>[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            spillY[i] = float.PositiveInfinity;
+            waterTables[i] = float.NegativeInfinity;
+            adj[i] = new List<int>(4);
+        }
+
+        // 2a. Build adjacency & seed ocean-connected openings (surface openings below sea level).
+        var bfs = new Queue<int>();
+        for (int i = 0; i < n; i++)
+        {
+            var s = rawSeeds[i];
+            bool opensUnderOcean = s.SurfaceHeight < seaLevel
+                && (s.IsSurfaceOpening || (s.Center.Y + s.Radius >= s.SurfaceHeight - 1.5f));
+            if (opensUnderOcean)
+            {
+                isOcean[i] = true;
+                bfs.Enqueue(i);
+            }
+        }
+
+        for (int e = 0; e < rawEdges.Count; e++)
+        {
+            var edge = rawEdges[e];
+            if (edge.LocalB >= 0)
+            {
+                adj[edge.LocalA].Add(edge.LocalB);
+                adj[edge.LocalB].Add(edge.LocalA);
+            }
+            else if (edge.RemoteB is CaveSeedNode remote)
+            {
+                bool remoteOpensOcean = remote.SurfaceHeight < seaLevel
+                    && (remote.IsSurfaceOpening || (remote.Center.Y + remote.Radius >= remote.SurfaceHeight - 1.5f));
+                if (remoteOpensOcean && !isOcean[edge.LocalA])
+                {
+                    isOcean[edge.LocalA] = true;
+                    bfs.Enqueue(edge.LocalA);
+                }
+            }
+        }
+
+        // Propagate ocean flooding across connected cave components.
+        while (bfs.Count > 0)
+        {
+            int cur = bfs.Dequeue();
+            var neighbors = adj[cur];
+            for (int k = 0; k < neighbors.Count; k++)
+            {
+                int nb = neighbors[k];
+                if (!isOcean[nb])
+                {
+                    isOcean[nb] = true;
+                    bfs.Enqueue(nb);
+                }
+            }
+        }
+
+        // 2b. Compute lowest outgoing escape sill (spillY) for every chamber from its incident tunnels.
+        void ApplyExitSpill(int idx, Vector3 fromCenter, float fromRadius, Vector3 mid, float midRadius, Vector3 toCenter, float toRadius)
+        {
+            float fromFloor = fromCenter.Y - fromRadius;
+            float toFloor = toCenter.Y - toRadius;
+            // Only exits that lead to a lower floor can drain this chamber.
+            if (toFloor < fromFloor + 0.5f)
+            {
+                float sill = MathF.Max(fromCenter.Y - fromRadius, mid.Y - midRadius);
+                if (sill < spillY[idx])
+                    spillY[idx] = sill;
+            }
+        }
+
+        for (int e = 0; e < rawEdges.Count; e++)
+        {
+            var edge = rawEdges[e];
+            var nodeA = rawSeeds[edge.LocalA];
+            var nodeB = edge.LocalB >= 0 ? rawSeeds[edge.LocalB] : edge.RemoteB!.Value;
+
+            ApplyExitSpill(edge.LocalA, nodeA.Center, edge.RadiusA, edge.Mid, edge.RadiusM, nodeB.Center, edge.RadiusB);
+            if (edge.LocalB >= 0)
+                ApplyExitSpill(edge.LocalB, nodeB.Center, edge.RadiusB, edge.Mid, edge.RadiusM, nodeA.Center, edge.RadiusA);
+        }
+
+        // Dry surface openings above sea level also cap containment below the opening mouth.
+        for (int i = 0; i < n; i++)
+        {
+            var s = rawSeeds[i];
+            if (s.IsSurfaceOpening && s.SurfaceHeight >= seaLevel)
+            {
+                float openingFloor = s.Center.Y - (s.Radius * 0.5f);
+                if (openingFloor < spillY[i])
+                    spillY[i] = openingFloor;
+            }
+        }
+
+        // 2c. Solve each chamber's hydrostatic fluid table.
+        float flatSeaTable = MathF.Floor(seaLevel) + 0.5f;
+        var solvedSeeds = new CaveSeedNode[n];
+        for (int i = 0; i < n; i++)
+        {
+            var s = rawSeeds[i];
+            if (isOcean[i])
+            {
+                fluidIds[i] = "water";
+                waterTables[i] = flatSeaTable;
+            }
+            else if (s.WantsAquifer)
+            {
+                float chamberFloor = s.Center.Y - s.Radius;
+                float desiredTop = MathF.Floor(s.Center.Y - (s.Radius * 0.25f)) + 0.5f;
+                float maxContainedTop = float.IsPositiveInfinity(spillY[i])
+                    ? desiredTop
+                    : MathF.Floor(spillY[i] - 0.5f) + 0.5f;
+
+                float solvedTop = MathF.Min(desiredTop, maxContainedTop);
+                if (solvedTop >= chamberFloor + 1.25f)
+                {
+                    fluidIds[i] = s.PrefersLava ? "lava" : "water";
+                    waterTables[i] = solvedTop;
+                }
+            }
+
+            solvedSeeds[i] = new CaveSeedNode(
+                s.Center,
+                s.Radius,
+                s.IsSurfaceOpening,
+                s.SurfaceHeight,
+                s.WantsAquifer,
+                s.PrefersLava,
+                fluidIds[i],
+                waterTables[i],
+                spillY[i],
+                isOcean[i]);
+        }
+
+        // 2d. Emit discrete, bounded 1-voxel springs at selected elevated chambers that drain into lower chambers,
+        // and build final tunnel segments carrying fluid only up to shared hydrostatic tables.
+        var segments = new List<CaveConnectorSegment>(rawEdges.Count * 2);
+        var springs = new List<CaveSpringPoint>();
+        var springPlacedForChamber = new bool[n];
+
+        for (int e = 0; e < rawEdges.Count; e++)
+        {
+            var edge = rawEdges[e];
+            var a = solvedSeeds[edge.LocalA];
+            var b = edge.LocalB >= 0 ? solvedSeeds[edge.LocalB] : edge.RemoteB!.Value;
+
+            bool sharedFluid = a.FluidId is not null
+                && b.FluidId is not null
+                && string.Equals(a.FluidId, b.FluidId, StringComparison.OrdinalIgnoreCase);
+            string? segFluid = sharedFluid ? a.FluidId : null;
+            float segTopY = sharedFluid ? MathF.Min(a.AquiferTopY, b.AquiferTopY) : float.NegativeInfinity;
+
+            segments.Add(new CaveConnectorSegment(a.Center, edge.Mid, edge.RadiusA, edge.RadiusM, edge.IsSurfaceOpening, segFluid, segTopY));
+            segments.Add(new CaveConnectorSegment(edge.Mid, b.Center, edge.RadiusM, edge.RadiusB, edge.IsSurfaceOpening, segFluid, segTopY));
+
+            // If an upper aquifer-eligible chamber drains into a significantly lower dry chamber,
+            // place a single discrete spring voxel on the upper sill so waterfalls are intentional and bounded.
+            if (a.WantsAquifer && !a.IsOceanConnected && a.FluidId is null && !springPlacedForChamber[edge.LocalA]
+                && b.Center.Y < a.Center.Y - 4.0f)
+            {
+                var dir = Vector3.Normalize(edge.Mid - a.Center);
+                var springPos = new Vector3(
+                    MathF.Floor(a.Center.X + dir.X * (edge.RadiusA * 0.6f)) + 0.5f,
+                    MathF.Floor(MathF.Max(a.Center.Y - edge.RadiusA + 0.5f, edge.Mid.Y - edge.RadiusM + 0.5f)) + 0.5f,
+                    MathF.Floor(a.Center.Z + dir.Z * (edge.RadiusA * 0.6f)) + 0.5f);
+                springs.Add(new CaveSpringPoint(springPos, a.PrefersLava ? "lava" : "water"));
+                springPlacedForChamber[edge.LocalA] = true;
+            }
+        }
+
+        return new CaveRegionNetwork(solvedSeeds, segments, springs);
     }
 
     private static void LinkNeighborRegion(
@@ -599,7 +884,7 @@ public static class CaveMacroWorld
         int neighborRx,
         int neighborRz,
         IReadOnlyList<CaveSeedNode> localSeeds,
-        List<CaveConnectorSegment> segments,
+        List<RawConnectorEdge> rawEdges,
         DeterministicRng rng,
         IBiomeProvider provider,
         IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
@@ -630,11 +915,14 @@ public static class CaveMacroWorld
         }
 
         if (bestA >= 0 && bestB >= 0)
-            AddConnector(segments, localSeeds[bestA], neighborSeeds[bestB], rng);
+            AddRawConnector(rawEdges, bestA, localB: -1, neighborSeeds[bestB], localSeeds[bestA], neighborSeeds[bestB], rng);
     }
 
-    private static void AddConnector(
-        List<CaveConnectorSegment> segments,
+    private static void AddRawConnector(
+        List<RawConnectorEdge> rawEdges,
+        int localA,
+        int localB,
+        CaveSeedNode? remoteB,
         CaveSeedNode a,
         CaveSeedNode b,
         DeterministicRng rng)
@@ -651,11 +939,7 @@ public static class CaveMacroWorld
         float rB = Math.Clamp(b.Radius * 0.45f, 2.0f, 3.8f);
 
         bool opening = a.IsSurfaceOpening || b.IsSurfaceOpening;
-        string? fluidId = a.FluidId ?? b.FluidId;
-        float aqY = MathF.Max(a.AquiferTopY, b.AquiferTopY);
-
-        segments.Add(new CaveConnectorSegment(a.Center, mid, rA, rM, opening, fluidId, aqY));
-        segments.Add(new CaveConnectorSegment(mid, b.Center, rM, rB, opening, fluidId, aqY));
+        rawEdges.Add(new RawConnectorEdge(localA, localB, remoteB, mid, rA, rM, rB, opening));
     }
 
     private static BiomeAssetDefinition ResolveBiome(
@@ -830,13 +1114,20 @@ public static class CaveMacroWorld
         int SeaLevelKey,
         int ProviderToken);
 
+    private readonly record struct CaveSpringPoint(Vector3 Position, string FluidId);
+
     private sealed class CaveRegionNetwork(
         IReadOnlyList<CaveSeedNode> seeds,
-        IReadOnlyList<CaveConnectorSegment> segments)
+        IReadOnlyList<CaveConnectorSegment> segments,
+        IReadOnlyList<CaveSpringPoint> springs)
     {
-        public static readonly CaveRegionNetwork Empty = new(Array.Empty<CaveSeedNode>(), Array.Empty<CaveConnectorSegment>());
+        public static readonly CaveRegionNetwork Empty = new(
+            Array.Empty<CaveSeedNode>(),
+            Array.Empty<CaveConnectorSegment>(),
+            Array.Empty<CaveSpringPoint>());
         public IReadOnlyList<CaveSeedNode> Seeds { get; } = seeds;
         public IReadOnlyList<CaveConnectorSegment> Segments { get; } = segments;
+        public IReadOnlyList<CaveSpringPoint> Springs { get; } = springs;
     }
 
     private readonly struct CaveSeedNode
@@ -844,17 +1135,37 @@ public static class CaveMacroWorld
         public readonly Vector3 Center;
         public readonly float Radius;
         public readonly bool IsSurfaceOpening;
+        public readonly float SurfaceHeight;
+        public readonly bool WantsAquifer;
+        public readonly bool PrefersLava;
         public readonly string? FluidId;
         public readonly float AquiferTopY;
+        public readonly float SpillY;
+        public readonly bool IsOceanConnected;
         private readonly float _minX, _minY, _minZ, _maxX, _maxY, _maxZ;
 
-        public CaveSeedNode(Vector3 center, float radius, bool isSurfaceOpening, string? fluidId, float aquiferTopY)
+        public CaveSeedNode(
+            Vector3 center,
+            float radius,
+            bool isSurfaceOpening,
+            float surfaceHeight,
+            bool wantsAquifer,
+            bool prefersLava,
+            string? fluidId,
+            float aquiferTopY,
+            float spillY,
+            bool isOceanConnected)
         {
             Center = center;
             Radius = radius;
             IsSurfaceOpening = isSurfaceOpening;
+            SurfaceHeight = surfaceHeight;
+            WantsAquifer = wantsAquifer;
+            PrefersLava = prefersLava;
             FluidId = fluidId;
             AquiferTopY = aquiferTopY;
+            SpillY = spillY;
+            IsOceanConnected = isOceanConnected;
             float pad = radius + 2.0f;
             _minX = center.X - pad;
             _minY = center.Y - pad;

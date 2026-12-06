@@ -853,6 +853,15 @@ public sealed class WorldPersistenceService
 
     // ==================== Lua Bindings (`Save.*`) ====================
 
+    [LuaBindingGroup("World persistence")]
+    [LuaBinding("Save.SaveWorld", "", "boolean, string|nil", "save world.")]
+    [LuaBinding("Save.LoadWorld", "worldId?:string|nil", "boolean, string|nil", "load world.")]
+    [LuaBinding("Save.NewGame", "worldId?:string|nil", "boolean, string|nil", "new game.")]
+    [LuaBinding("Save.GetDataDir", "", "string", "get data dir.")]
+    [LuaBinding("Save.GetWorldId", "", "string", "get world id.")]
+    [LuaBinding("Save.HasInitialData", "", "boolean", "has initial data.")]
+    [LuaBinding("Save.ListWorlds", "", "string[]", "list worlds.")]
+    [LuaBinding("Save.OnWorldLoaded", "fn:function", "function", "on world loaded.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);
@@ -975,6 +984,24 @@ public sealed class WorldPersistenceService
 
             SerializedIOValue? customSaveData = onSaveData.GetValueOrDefault(ent.EntityId);
 
+            Dictionary<string, SavedSurfaceOverride>? savedSurfaces = null;
+            if (ent.SurfaceOverrides is { Count: > 0 })
+            {
+                savedSurfaces = new Dictionary<string, SavedSurfaceOverride>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in ent.SurfaceOverrides)
+                {
+                    savedSurfaces[kv.Key] = new SavedSurfaceOverride
+                    {
+                        Texture = kv.Value.Texture,
+                        OffsetU = kv.Value.OffsetU,
+                        OffsetV = kv.Value.OffsetV,
+                        ScaleU = kv.Value.ScaleU,
+                        ScaleV = kv.Value.ScaleV,
+                        RotationDeg = kv.Value.RotationDeg,
+                    };
+                }
+            }
+
             file.Entities.Add(new SavedEntityEntry
             {
                 Id = ent.EntityId,
@@ -990,6 +1017,9 @@ public sealed class WorldPersistenceService
                 Color = [ent.Color.R, ent.Color.G, ent.Color.B, ent.Color.A],
                 IsEmissive = ent.IsEmissive,
                 VisualShape = ent.VisualShape,
+                VisualModel = ent.VisualModel,
+                VisualMtlOverride = ent.VisualMtlOverride,
+                SurfaceOverrides = savedSurfaces,
                 VisualScale = ToArr(ent.VisualScale),
                 VisualOffset = ToArr(ent.VisualOffset),
                 Tags = ent.Tags.Count > 0 ? ent.Tags.OrderBy(static t => t, StringComparer.OrdinalIgnoreCase).ToList() : null,
@@ -1118,6 +1148,31 @@ public sealed class WorldPersistenceService
 
             if (e.CustomAffordances is not null)
                 restored.CustomAffordances = e.CustomAffordances.Clone();
+
+            if (!string.IsNullOrWhiteSpace(e.VisualModel))
+            {
+                restored.VisualModel = e.VisualModel.Trim();
+                restored.DrawWireframeBorder = false;
+            }
+            if (!string.IsNullOrWhiteSpace(e.VisualMtlOverride))
+                restored.VisualMtlOverride = e.VisualMtlOverride.Trim();
+
+            if (e.SurfaceOverrides is { Count: > 0 })
+            {
+                foreach (var kv in e.SurfaceOverrides)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value.Texture))
+                    {
+                        restored.SetSurfaceOverride(kv.Key, new SurfaceTextureOverride(
+                            kv.Value.Texture,
+                            kv.Value.OffsetU,
+                            kv.Value.OffsetV,
+                            kv.Value.ScaleU,
+                            kv.Value.ScaleV,
+                            kv.Value.RotationDeg));
+                    }
+                }
+            }
 
             if (e.Ai is not null)
                 RestoreNpcAi(restored, e.Ai, _entities.Ai.ElapsedSec);
@@ -1547,6 +1602,9 @@ public sealed class WorldPersistenceService
         public byte[]? Color { get; set; }
         public bool IsEmissive { get; set; }
         public string? VisualShape { get; set; }
+        public string? VisualModel { get; set; }
+        public string? VisualMtlOverride { get; set; }
+        public Dictionary<string, SavedSurfaceOverride>? SurfaceOverrides { get; set; }
         public float[]? VisualScale { get; set; }
         public float[]? VisualOffset { get; set; }
         public List<string>? Tags { get; set; }
@@ -1564,6 +1622,16 @@ public sealed class WorldPersistenceService
         public float? AttachedLocalYawDeg { get; set; }
         public EntityAffordances? CustomAffordances { get; set; }
         public SavedNpcAiMeta? Ai { get; set; }
+    }
+
+    private sealed class SavedSurfaceOverride
+    {
+        public string Texture { get; set; } = string.Empty;
+        public float OffsetU { get; set; }
+        public float OffsetV { get; set; }
+        public float ScaleU { get; set; } = 1f;
+        public float ScaleV { get; set; } = 1f;
+        public float RotationDeg { get; set; }
     }
 
     private sealed class SavedNpcAiMeta

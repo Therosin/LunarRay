@@ -285,6 +285,13 @@ public sealed class PointLightManager
         return count;
     }
 
+    [LuaBindingGroup("Point lights")]
+    [LuaBinding("Lighting.CreatePointLight", "opts:any", "PointLightLuaHandle", "create point light.")]
+    [LuaBinding("Lighting.Get", "id:string", "PointLightLuaHandle|nil", "get.")]
+    [LuaBinding("Lighting.Count", "", "integer", "count.")]
+    [LuaBinding("Lighting.GetAll", "", "PointLightLuaHandle[]", "get all.")]
+    [LuaBinding("Lighting.Clear", "", "void", "clear.")]
+    [LuaBindingType(typeof(PointLightLuaHandle))]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

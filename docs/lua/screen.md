@@ -22,6 +22,7 @@ Coordinates are pixels from the top-left. The overlay draws after the 3D scene.
 | `Screen.Draw.Circle(cx, cy, r, color)` | Filled circle |
 | `Screen.Draw.CircleLines(cx, cy, r, color)` | Circle outline |
 | `Screen.Draw.Text(text, x, y, size, color)` | Text |
+| `Screen.Draw.Texture(spec, x, y, w, h, tint)` | Texture image or `#col,row@colsxrows` atlas slice (point-filtered) |
 | `Screen.Draw.MeasureText(text, size)` | → width in pixels |
 | `Screen.Draw.BeginScissor(x, y, w, h)` | Clip subsequent draws |
 | `Screen.Draw.EndScissor()` | End clip |
@@ -136,12 +137,14 @@ Input hooks: `OnPointerDown`, `OnPointerUp`, `OnPointerMove`, `OnPointerEnter`,
 |---|---|
 | `UI.Panel(o)` | Container; `direction`, `gap`, `padding`, `alignItems`, `justifyContent` |
 | `UI.Label(o)` | `text`, `align`; `:SetText` |
+| `UI.Image(o)` | Point-filtered image/sprite-sheet tile: `texture` (`"Textures/..."` or `"sheet.png#c,r@16x16"`), `tint`; `:SetTexture`, `:SetTint` |
 | `UI.Button(o)` | `text`; click emits `Click`; Enter/Space activates |
 | `UI.Toggle(o)` | `text`, `value`; emits `Change`; `:SetValue(v, silent?)` |
 | `UI.Slider(o)` | `min`, `max`, `step`, `value`; emits `Change` |
 | `UI.Input(o)` | `text`, `placeholder`, `historyEnabled`, `historyLimit`; emits `Submit`, `Change`; `:SetText`, `:Submit` |
-| `UI.TextBox(o)` | `text`, `wordWrap`, `maxLines`; `:AddText`, `:ClearText`, `:ScrollToBottom` |
+| `UI.TextBox(o)` | `text`, `wordWrap`, `maxLines`; `:AddText`, `:ClearText`, `:ScrollToTop`, `:ScrollToBottom` |
 | `UI.TextArea(o)` | Editable multi-line code/text editor: `text`, `showLineNumbers`, `tabSpaces`; `:GetText`, `:SetText`; emits `Change`; supports arrow/Home/End navigation, `Tab` indent, mouse-wheel scroll, and `Ctrl+C`/`Ctrl+V` clipboard |
+| `UI.ScrollView(o)` | Vertical scrollable container with clipped children, mouse-wheel scrolling (`scrollSpeed`), scrollbar thumb overlay, `:ScrollToTop`, `:ScrollToBottom` |
 | `UI.Window(o)` | `title`, `visible`, `closeable`, `resizable`, `draggable`, `titleHeight` |
 
 Panel convenience methods add and return a child:
@@ -167,7 +170,9 @@ Flex-like layout with percentage strings supported for some sizes:
   flexShrink = 1,
   position = "relative",    -- relative | absolute
   overflow = "hidden",      -- visible | hidden
-  left = 0, top = 0,
+  alignX = "center",        -- optional root alignment: left | center | right | end
+  alignY = "center",        -- optional root alignment: top | center | bottom | end
+  left = 0, top = 0, right = nil, bottom = nil,
   width = 320,              -- number or "50%"
   height = 200,
   minWidth = 200, maxWidth = 640,
@@ -222,6 +227,8 @@ events = {
 
 `Window` emits `Closing` (can call `e:PreventDefault()`), `Closed`, `Dragged` and
 `Resized`.
+
+All roots also emit `ViewportResize` (`{ width, height }`) automatically whenever the OS window resizes, keeping centered/anchored HUDs and menus responsive.
 
 ### Raylib adapter
 

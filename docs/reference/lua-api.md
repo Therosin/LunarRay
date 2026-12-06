@@ -5,7 +5,8 @@ description: Every bound namespace and call on one page, with links to the detai
 
 # Lua API index
 
-A lookup sheet. Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
+A lookup sheet generated against the engine's CLI binding catalog (`LunarRay --lua-bindings json --binding-scope all`, or `luals` for EmmyLua stubs — **31** groups, **13** registered Lua types).
+Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
 [IO Network & Messaging](/lua/io), [Sandbox](/lua/sandbox), [Player](/lua/player),
 [Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),
 [Files](/lua/files), [Events](/lua/block-events), [Commands](/lua/commands).
@@ -32,6 +33,28 @@ Log.OnMessage(fn(level, source, message)) -> unsubscribe
 Script.LoadScript(path) -> value
 Script.ReloadScript(path) -> value
 Script.LoadScriptFolder(path, recursive?) -> { count, loaded, errors }
+```
+
+## Game Lifecycle & Settings
+
+```lua
+Game.GetState() -> "menu" | "loading" | "playing" | "paused"
+Game.IsWorldLoaded() -> bool
+Game.IsPaused() / Game.SetPaused(bool) / Game.TogglePause()
+Game.IsEditMode() -> bool                  -- alias World.IsEditMode()
+Game.ListWorlds() -> string[]
+Game.LoadWorld(opts?)                      -- opts?: { worldId?, newGame?, seed?, height?, ... }
+Game.SaveWorld() -> bool
+Game.ReturnToMenu()
+Game.Quit()
+
+Settings.Get(section, key) -> any
+Settings.Set(section, key, value) -> bool
+Settings.Save() -> bool                    -- writes <data_dir>/user.toml partial overrides
+Settings.Reset() -> bool                   -- restores engine.toml defaults & clears user.toml
+Settings.GetUserConfigPath() -> string
+Settings.GetKeyBindings() -> table
+Settings.PollPressedChord() -> string?     -- next non-modifier key/mouse chord pressed this frame
 ```
 
 ## Save
@@ -166,6 +189,12 @@ Entities.GetAll() / QueryRadius(x, y, z, r) / FindByPrefab(id) / FindByTag(tag)
 Entities.Interact(entityOrId, actorId?) -> ok, err?
 Entities.SnapToGrid(x, y, z, nx?, ny?, nz?) -> gx, gy, gz
 Entities.GetPrefabIds() -> string[]
+-- EntityLuaHandle visual & Texture Mode overrides:
+--   ent:SetColor(r, g, b, a?) / SetEmissive(bool) / SetVisualLabel(label?)
+--   ent:SetVisualTexture(tex?, activeTex?) / SetVisualScale(sx,sy,sz) / SetVisualOffset(ox,oy,oz)
+--   ent:SetSurfaceOverride(slot, tex, offU?, offV?, scaleU?, scaleV?, rotDeg?)
+--   ent:GetSurfaceOverride(slot) -> table? | ent:ResolveSurfaceOverride(face) -> table?
+--   ent:ClearSurfaceOverride(slot?) -> bool | ent:ResolveLocalFace(nx, ny, nz) -> string
 ```
 
 ## Brushes
@@ -212,7 +241,8 @@ Sandbox.Destroy(id) -> bool
 Sandbox.Count() -> int
 Sandbox.TickAll() -> int
 -- vm: IsValid, GetId, GetStatus, GetLastError, GetSource, Load, Call, Step,
---     Stop, Reset, GetLogs, ClearLogs, ClearMemory, AttachEntityIO, SetCapability, Destroy
+--     Stop, Reset, GetLogs, ClearLogs, GetMemoryKeys, GetMemoryValue,
+--     ClearMemory, AttachEntityIO, SetCapability, Destroy
 ```
 
 ## Player
@@ -284,6 +314,7 @@ Screen.Draw.Line(x1, y1, x2, y2, thickness, color)
 Screen.Draw.Circle(cx, cy, r, color)
 Screen.Draw.CircleLines(cx, cy, r, color)
 Screen.Draw.Text(text, x, y, size, color)
+Screen.Draw.Texture(spec, x, y, w, h, tint) -- supports #col,row@colsxrows atlas slices
 Screen.Draw.MeasureText(text, size) -> width
 Screen.Draw.PushScissor(x, y, w, h) -> bool / PopScissor()
 Screen.Draw.BeginScissor(x, y, w, h) / BeginScissorMode
@@ -354,27 +385,44 @@ token:OnAcquire(fn) / OnRelease(fn) / OnChanged(fn(active, count))
 ## Content script context
 
 ```lua
+-- Block/cover/resource/effect callbacks:
+--   on_before_place, on_place, on_before_destroy, on_destroy, on_update (cellular sim)
 ctx.EventName, ctx.BlockId, ctx.ResourceId, ctx.CoverId, ctx.EffectId
-ctx.WorldX, ctx.WorldY, ctx.WorldZ, ctx.Face
+ctx.WorldX, ctx.WorldY, ctx.WorldZ, ctx.CellX, ctx.CellY, ctx.CellZ
+ctx.Face, ctx.FluidLevel, ctx.SubmergedFluidId
 ctx.Cancel = true
 ctx:Log(message)
+ctx:GetNeighbor(dx, dy, dz) -> neighborTable?
+ctx:SetBlock(dx, dy, dz, blockId, fluidLevel?) / Clear(dx, dy, dz)
+ctx:SetCover(dx, dy, dz, coverId?) / SetEffect(dx, dy, dz, effectId?)
+ctx:Schedule(dx, dy, dz, delaySeconds) / ScheduleSelf(delaySeconds)
+ctx:StepFluid(maxSpreadDist?, minFalloff?)
 ```
 
 ## Bundled Lua libraries
 
 ```lua
-require("lib.LunarUI")      -- UI, Color, Theme, Element, Panel, Label, Button,
-                            -- Toggle, Slider, Input, TextBox, TextArea, Window
-require("lib.EventManager") -- EventManager.New() host pub/sub bus
-require("lib.ParseArgs")    -- parseArgs(str) -> ArgParser
-require("lib.Predicates")   -- all, any, never, state, ...
-require("lib.Inspect")      -- Inspect(value) -> string
-require("Core.Command")     -- Command { ... }
+require("lib.LunarUI")              -- UI, Color, Theme, Element, Panel, Label, Image, Button,
+                                    -- Toggle, Slider, Input, TextBox, TextArea, ScrollView, Window
+require("lib.EventManager")         -- EventManager.New() host pub/sub bus
+require("lib.ParseArgs")            -- parseArgs(str) -> ArgParser
+require("lib.Predicates")           -- all, any, never, state, ...
+require("lib.Inspect")              -- Inspect(value) -> string
+require("Core.Command")             -- Command { ... }
 require("Core.Command.Manager")
+require("Core.Inventory")           -- Persisted inventory & equipment
+require("Core.Hotbar")              -- Persisted 9-slot hotbar
+require("Core.Stats")               -- Persisted actor stats + equipment modifiers
+require("Core.Build")               -- Opt-in Build pack (Catalog, GridBuilder, TextureMode)
+require("Core.Build.TextureMode")   -- Cube 2-style live per-face texturing mode
+require("Core.Devices")             -- Opt-in devices & StarMade wiring UX
 require("GUI.Console")
-require("Devices")          -- optional bundled devices & StarMade wiring UX
+require("GUI.Hotbar")
+require("GUI.BuildCatalog")
+require("GUI.TextureModeHud")
+require("GUI.MainMenu") / LoadingScreen / PauseMenu / SettingsMenu
 require("GUI.DeviceEditor.PortPicker")
 require("GUI.DeviceEditor.CodeTerminal")
 ```
 
-See [LunarUI](/lua/screen#lunalui) and [Commands](/lua/commands).
+See [LunarUI](/lua/screen#lunarui) and [Commands](/lua/commands).

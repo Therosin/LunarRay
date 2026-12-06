@@ -1,0 +1,18 @@
+name: Sheltered Bay
+description: Curved coastal inlet carving a calm lagoon and sandy cove.
+category: Coastal
+stamp:
+  source: World/Stamps/sheltered_bay.png
+  operation: subtract
+  strength: 0.88
+  amplitude: 18.0
+  worldSize: 140
+  cellSpacing: 195
+  spawnChance: 0.56
+  edgeFade: 0.22
+  warpStrength: 0.14
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.30]
+  verticalScale: [0.80, 1.20]
+  weight: 1.2

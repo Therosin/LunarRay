@@ -270,6 +270,14 @@ public sealed class RestrictedLuaInstance : IDisposable
     /// Mounts the safe 'io' capability bound to a specific entity's ports & channel messaging,
     /// and optionally subscribes to OnInputChanged / OnMessageReceived for automatic callback dispatch.
     /// </summary>
+    [LuaBindingGroup("Sandbox entity IO", Scope = "sandbox")]
+    [LuaBinding("io.read", "port:string", "any", "Read an input.")]
+    [LuaBinding("io.readAll", "port:string", "table", "Read all input values.")]
+    [LuaBinding("io.write", "port:string;value:any", "boolean", "Set an output.")]
+    [LuaBinding("io.ports", "", "table", "List input and output ports.")]
+    [LuaBinding("io.subscribe", "channel:string", "boolean", "Subscribe to a channel.")]
+    [LuaBinding("io.unsubscribe", "channel:string", "boolean", "Unsubscribe from a channel.")]
+    [LuaBinding("io.publish", "channel:string;payload:any;opts:table", "boolean", "Publish a message.")]
     public void AttachEntityIO(IONetworkManager ioNetwork, EntityNode entity)
     {
         EnsureNotDisposed();
@@ -522,6 +530,15 @@ public sealed class RestrictedLuaInstance : IDisposable
         return new SandboxRunResult(false, false, Status, _activeCallSlices, message);
     }
 
+    [LuaBindingGroup("Sandbox runtime", Scope = "sandbox")]
+    [LuaBinding("print", "...:any", "void", "Write to sandbox log.")]
+    [LuaBinding("clock", "", "number", "Get elapsed sandbox time in seconds.")]
+    [LuaBinding("memory.get", "key:string", "any", "Get stored memory.")]
+    [LuaBinding("memory.set", "key:string;value:any", "void", "Set or delete stored memory.")]
+    [LuaBinding("memory.delete", "key:string", "boolean", "Delete stored memory.")]
+    [LuaBinding("memory.clear", "", "void", "Clear stored memory.")]
+    [LuaBinding("memory.count", "", "integer", "Count memory entries.")]
+    [LuaBinding("memory.keys", "", "string[]", "List memory keys.")]
     private Script CreateFreshVm()
     {
         var vm = new Script(

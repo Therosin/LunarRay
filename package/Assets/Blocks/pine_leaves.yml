@@ -1,0 +1,11 @@
+id: pine_leaves
+name: Pine Needles
+baseMaterial: leaves
+opacity: cutout
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: none
+biomeBlend: false
+textures:
+  all: Textures/Foliage/default_pine_needles.png

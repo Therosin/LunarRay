@@ -172,6 +172,12 @@ public sealed class BrushRegistry
         return result;
     }
 
+    [LuaBindingGroup("Brushes")]
+    [LuaBinding("Brushes.Count", "", "integer", "count.")]
+    [LuaBinding("Brushes.GetAll", "", "table[]", "get all.")]
+    [LuaBinding("Brushes.GetQuickSlots", "", "table[]", "get quick slots.")]
+    [LuaBinding("Brushes.Resolve", "spec:string", "table", "resolve.")]
+    [LuaBinding("Brushes.Register", "label:string;explicitSpec?:string|nil", "any", "register.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

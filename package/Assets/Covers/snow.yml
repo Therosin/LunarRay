@@ -3,7 +3,7 @@ name: Snow Cover
 feather: medium
 biomeBlend: true
 overlay:
-  top: .local/textures/modern/default_snow.png
-  sides: .local/textures/modern/default_snow_side.png
+  top: Textures/Covers/default_snow.png
+  sides: Textures/Covers/default_snow_side.png
 foliageDensity: 0
 foliage: []

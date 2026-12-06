@@ -11,6 +11,11 @@ visual:
   color: [176, 108, 138, 255]
   emissive: true
   wireframe_border: true
+  texture: Textures/Blocks/SM0201/t001.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [1, 11]
+  activeTile: [2, 11]
 io:
   inputs:
     in:
@@ -24,7 +29,7 @@ io:
       default: true
       anchor: [0.35, 0.4, 0.0]
 script:
-  file: Devices/Prefabs/LogicGate.lua
+  file: Core/Devices/Prefabs/LogicGate.lua
   events:
     on_spawn: on_spawn
     on_input_changed: on_input_changed

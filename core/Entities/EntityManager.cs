@@ -22,6 +22,7 @@ using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
+using LunarRay.Core.Rendering;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
@@ -481,7 +482,13 @@ public sealed class EntityManager
             IsSolid = isSolid,
             Color = color,
             IsEmissive = isEmissive,
+            DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(prefab?.Visual?.Model ?? (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model : null)),
             VisualShape = string.IsNullOrWhiteSpace(visualShape) ? "box" : visualShape,
+            VisualTexture = prefab?.Visual?.ResolveTextureSpec(),
+            VisualActiveTexture = prefab?.Visual?.ResolveActiveTextureSpec(),
+            VisualLabel = string.IsNullOrWhiteSpace(prefab?.Visual?.Label) ? null : prefab!.Visual!.Label!.Trim(),
+            VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model) ? prefab!.Visual!.Model!.Trim() : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null),
+            VisualMtlOverride = string.IsNullOrWhiteSpace(prefab?.Visual?.Mtl) ? null : prefab!.Visual!.Mtl!.Trim(),
             VisualScale = visualScale,
             VisualOffset = visualOffset,
             VoxelVisuals = prefab is not null && prefab.Voxels.Count > 0 ? prefab.Voxels : null,
@@ -993,6 +1000,26 @@ public sealed class EntityManager
         return null;
     }
 
+    [LuaBindingGroup("Entities and world raycasts")]
+    [LuaBinding("Entities.Spawn", "prefabId:string;x:number;y:number;z:number;opts?:any|nil", "EntityLuaHandle", "spawn.")]
+    [LuaBinding("Entities.SpawnBuildableGrid", "brushSpec:string;x:number;y:number;z:number;opts?:any|nil", "EntityLuaHandle", "spawn buildable grid.")]
+    [LuaBinding("Entities.SpawnModelYaml", "yamlText:string;x:number;y:number;z:number;opts?:any|nil", "EntityLuaHandle", "spawn model yaml.")]
+    [LuaBinding("Entities.AttachToGrid", "childOrId:any;gridOrId:any;sx:integer;sy:integer;sz:integer;opts?:any|nil", "boolean", "attach to grid.")]
+    [LuaBinding("Entities.Destroy", "entityOrId:any", "boolean", "destroy.")]
+    [LuaBinding("Entities.Get", "entityId:string", "EntityLuaHandle|nil", "get.")]
+    [LuaBinding("Entities.Count", "", "integer", "count.")]
+    [LuaBinding("Entities.GetAll", "", "EntityLuaHandle[]", "get all.")]
+    [LuaBinding("Entities.QueryRadius", "x:number;y:number;z:number;radius:number", "EntityLuaHandle[]", "query radius.")]
+    [LuaBinding("Entities.FindByPrefab", "prefabId:string", "EntityLuaHandle[]", "find by prefab.")]
+    [LuaBinding("Entities.FindByTag", "tag:string", "EntityLuaHandle[]", "find by tag.")]
+    [LuaBinding("Entities.Interact", "entityOrId:any;actorId?:string|nil", "boolean, string|nil", "interact.")]
+    [LuaBinding("Entities.SnapToGrid", "x:number;y:number;z:number;nx?:number|nil;ny?:number|nil;nz?:number|nil", "number, number, number", "snap to grid.")]
+    [LuaBinding("Entities.GetPrefabIds", "", "string[]", "get prefab ids.")]
+    [LuaBinding("World.Raycast", "ox:number;oy:number;oz:number;dx:number;dy:number;dz:number;maxDist?:number|nil;opts?:any|nil", "any", "raycast.")]
+    [LuaBinding("World.RaycastFromCamera", "maxDist?:number|nil;opts?:any|nil", "any", "raycast from camera.")]
+    [LuaBindingType(typeof(EntityLuaHandle))]
+    [LuaBindingType(typeof(EntityScriptContext))]
+    [LuaBindingType(typeof(AiActionView))]
     public void BindLua(
         LuaState lua,
         OctreeChunkStreamer? streamer = null,
@@ -1289,7 +1316,7 @@ public sealed class EntityManager
             ? new VoxelGridCell(ac[0], ac[1], ac[2])
             : null;
 
-        if (!string.IsNullOrWhiteSpace(prefab.Model))
+        if (!string.IsNullOrWhiteSpace(prefab.Model) && !ModelAssetCache.IsSupportedModelExtension(prefab.Model))
         {
             string path = prefab.Model.Trim();
             var fileSystem = AssetLoader.MountedFileSystem;
@@ -1343,11 +1370,46 @@ public sealed class EntityManager
         if (prefab.Voxels is { Count: > 0 })
             entity.VoxelVisuals = prefab.Voxels;
 
+        string? modelPath = prefab.Visual?.Model;
+        if (string.IsNullOrWhiteSpace(modelPath) && ModelAssetCache.IsSupportedModelExtension(prefab.Model))
+            modelPath = prefab.Model;
+
         if (prefab.Visual is not null)
         {
             entity.VisualShape = string.IsNullOrWhiteSpace(prefab.Visual.Shape) ? "box" : prefab.Visual.Shape.Trim();
             entity.IsEmissive = prefab.Visual.Emissive;
-            entity.DrawWireframeBorder = prefab.Visual.WireframeBorder;
+            entity.DrawWireframeBorder = prefab.Visual.WireframeBorder ?? string.IsNullOrWhiteSpace(modelPath);
+            entity.VisualTexture = prefab.Visual.ResolveTextureSpec();
+            entity.VisualActiveTexture = prefab.Visual.ResolveActiveTextureSpec();
+            entity.VisualLabel = string.IsNullOrWhiteSpace(prefab.Visual.Label) ? null : prefab.Visual.Label.Trim();
+            entity.VisualModel = string.IsNullOrWhiteSpace(modelPath) ? null : modelPath.Trim();
+            entity.VisualMtlOverride = string.IsNullOrWhiteSpace(prefab.Visual.Mtl) ? null : prefab.Visual.Mtl.Trim();
+
+            if (prefab.Visual.Scale is { Length: >= 3 } vs)
+                entity.VisualScale = new Vector3(vs[0], vs[1], vs[2]);
+            else if (prefab.Visual.Scale is { Length: 1 } vs1)
+                entity.VisualScale = new Vector3(vs1[0], vs1[0], vs1[0]);
+
+            if (prefab.Visual.Offset is { Length: >= 3 } vo)
+                entity.VisualOffset = new Vector3(vo[0], vo[1], vo[2]);
+
+            if (prefab.Visual.MaterialColors is { Count: > 0 } matColors)
+            {
+                var dict = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in matColors)
+                {
+                    if (kv.Value is { Length: >= 3 } rgba)
+                    {
+                        dict[kv.Key] = new Color(
+                            Math.Clamp(rgba[0], 0, 255),
+                            Math.Clamp(rgba[1], 0, 255),
+                            Math.Clamp(rgba[2], 0, 255),
+                            rgba.Length >= 4 ? Math.Clamp(rgba[3], 0, 255) : 255);
+                    }
+                }
+                if (dict.Count > 0)
+                    entity.VisualMaterialColors = dict;
+            }
 
             if (prefab.Visual.Color is { Length: >= 3 } c)
             {
@@ -1357,6 +1419,11 @@ public sealed class EntityManager
                     Math.Clamp(c[2], 0, 255),
                     c.Length >= 4 ? Math.Clamp(c[3], 0, 255) : 255);
             }
+        }
+        else if (!string.IsNullOrWhiteSpace(modelPath))
+        {
+            entity.VisualModel = modelPath.Trim();
+            entity.DrawWireframeBorder = false;
         }
         else if (prefab.Voxels is { Count: > 0 })
         {
@@ -1372,6 +1439,23 @@ public sealed class EntityManager
                 ? new Vector3(o[0], o[1], o[2])
                 : new Vector3(0f, size.Y * 0.5f, 0f);
             entity.SetLocalBounds(size, offset);
+        }
+        else if (!string.IsNullOrWhiteSpace(entity.VisualModel))
+        {
+            var modelAsset = ModelAssetCache.Shared.GetOrLoad(
+                entity.VisualModel,
+                ensureGpu: false,
+                entity.VisualMtlOverride,
+                entity.VisualMaterialColors);
+            if (modelAsset is not null)
+            {
+                var span = modelAsset.BoundsMax - modelAsset.BoundsMin;
+                var scaled = new Vector3(
+                    MathF.Max(0.2f, span.X * entity.VisualScale.X),
+                    MathF.Max(0.2f, span.Y * entity.VisualScale.Y),
+                    MathF.Max(0.2f, span.Z * entity.VisualScale.Z));
+                entity.SetLocalBounds(scaled, new Vector3(0f, scaled.Y * 0.5f, 0f));
+            }
         }
         else if (prefab.Voxels is { Count: > 0 })
         {

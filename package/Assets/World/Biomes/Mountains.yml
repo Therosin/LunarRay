@@ -13,11 +13,14 @@ templates:
   - Alpine Range
   - Mountain Pass
   - Rising Ridgeline
+  - Glacial Trough
 stampCategories:
   - Alpine
 stamps:
   - Alpine Peak
-  - Volcano Caldera
+  - Glacial Valley
+  - Mountain Cirque
+  - Jagged Ridge
 symbolHeights:
   ".": 8
   "0": 20
@@ -36,6 +39,11 @@ terrain:
   terraces: 0
 rules: []
 surfaceLayers:
+  - block: ice
+    minHeight: 58
+    maxSlope: 0.85
+    noiseMin: 0.62
+    noiseScale: 18
   - block: stone
     cover: snow
     minHeight: 46

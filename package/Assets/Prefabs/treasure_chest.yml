@@ -1,0 +1,39 @@
+id: treasure_chest
+name: Supply Chest
+kind: entity
+solid: true
+tags: [container, reward]
+bounds:
+  size: [0.9, 0.8, 0.9]
+  offset: [0.0, 0.4, 0.0]
+visual:
+  shape: box
+  color: [195, 145, 70, 255]
+  emissive: false
+  wireframe_border: true
+  texture: Textures/Blocks/SM0201/t001.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [14, 3]
+affordances:
+  reward: 0.90
+  curiosity: 0.75
+  interaction: 0.85
+script:
+  events:
+    on_spawn: on_spawn
+    on_interact: on_interact
+  source: |
+    function on_spawn(ctx)
+      ctx.state.opened = false
+    end
+
+    function on_interact(ctx)
+      ctx.state.opened = not ctx.state.opened
+      ctx.entity:EmitStimulus("chest_opened", {
+        radius = 22,
+        intensity = 0.85,
+        loud = true,
+        tags = { "reward", "discovery" }
+      })
+    end

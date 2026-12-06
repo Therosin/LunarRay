@@ -19,9 +19,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 using System.Text;
 using LunarRay.Core.Rendering;
+using LunarRay.Core.World.Content;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
@@ -53,6 +55,7 @@ public interface IScreenDrawBackend
     void DrawCircleLines(float cx, float cy, float radius, Color color);
     void DrawText(string text, int x, int y, int fontSize, Color color);
     int MeasureText(string text, int fontSize);
+    void DrawTexture(string textureSpec, float x, float y, float width, float height, Color tint) { }
     void BeginScissor(int x, int y, int width, int height);
     void EndScissor();
     bool PushScissor(int x, int y, int width, int height)
@@ -91,6 +94,7 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
     private readonly List<string> _keyScratch = new(8);
     private readonly StringBuilder _textScratch = new(32);
     private readonly ScissorStack _scissors = new();
+    private readonly Dictionary<string, Texture2D?> _textureCache = new(StringComparer.OrdinalIgnoreCase);
 
     public ScissorStack Scissors => _scissors;
 
@@ -140,6 +144,68 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
         if (string.IsNullOrEmpty(text)) return 0;
         if (!Raylib.IsWindowReady()) return text.Length * Math.Max(1, (int)MathF.Round(fontSize * 0.55f));
         return Raylib.MeasureText(text, Math.Max(1, fontSize));
+    }
+
+    public void DrawTexture(string textureSpec, float x, float y, float width, float height, Color tint)
+    {
+        if (!Raylib.IsWindowReady() || string.IsNullOrWhiteSpace(textureSpec) || width <= 0f || height <= 0f)
+            return;
+
+        var atlasRef = TextureAtlasRef.Parse(textureSpec);
+        if (string.IsNullOrWhiteSpace(atlasRef.FilePath))
+            return;
+
+        if (!_textureCache.TryGetValue(atlasRef.FilePath, out var cached))
+        {
+            cached = LoadUiTexture(atlasRef.FilePath);
+            _textureCache[atlasRef.FilePath] = cached;
+        }
+
+        if (cached is not Texture2D tex || tex.Id == 0 || tex.Width <= 0 || tex.Height <= 0)
+            return;
+
+        Rectangle src;
+        if (atlasRef.IsAtlasTile)
+        {
+            float tileW = (float)tex.Width / atlasRef.Cols;
+            float tileH = (float)tex.Height / atlasRef.Rows;
+            src = new Rectangle(atlasRef.Col * tileW, atlasRef.Row * tileH, tileW, tileH);
+        }
+        else
+        {
+            src = new Rectangle(0f, 0f, tex.Width, tex.Height);
+        }
+
+        Raylib.DrawTexturePro(tex, src, new Rectangle(x, y, width, height), Vector2.Zero, 0f, tint);
+    }
+
+    private static Texture2D? LoadUiTexture(string relativePath)
+    {
+        string normalized = relativePath.Replace('\\', '/').TrimStart('/');
+        string[] candidates =
+        [
+            normalized,
+            Path.Combine("Assets", normalized),
+            Path.Combine(Directory.GetCurrentDirectory(), "Assets", normalized),
+            Path.Combine(AppContext.BaseDirectory, "Assets", normalized),
+            Path.Combine(Directory.GetCurrentDirectory(), "package", "Assets", normalized),
+        ];
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            string full = candidates[i];
+            if (!File.Exists(full))
+                continue;
+
+            var tex = Raylib.LoadTexture(full);
+            if (tex.Id != 0)
+            {
+                Raylib.SetTextureFilter(tex, TextureFilter.Point);
+                return tex;
+            }
+        }
+
+        return null;
     }
 
     public void BeginScissor(int x, int y, int width, int height)
@@ -286,6 +352,41 @@ public sealed class ScreenOverlay
         CursorGate.BindToken(_legacyCursorToken);
     }
 
+    [LuaBindingGroup("Screen")]
+    [LuaBinding("Screen.Draw.Rect", "x:number;y:number;w:number;h:number;c:any", "void", "rect.")]
+    [LuaBinding("Screen.Draw.RectangleRec", "rectDv:any;c:any", "void", "rectangle rec.")]
+    [LuaBinding("Screen.Draw.RectLines", "x:number;y:number;w:number;h:number;thick:number;c:any", "void", "rect lines.")]
+    [LuaBinding("Screen.Draw.RectangleLinesEx", "rectDv:any;thick:number;c:any", "void", "rectangle lines ex.")]
+    [LuaBinding("Screen.Draw.Line", "x1:number;y1:number;x2:number;y2:number;thick:number;c:any", "void", "line.")]
+    [LuaBinding("Screen.Draw.Circle", "cx:number;cy:number;r:number;c:any", "void", "circle.")]
+    [LuaBinding("Screen.Draw.CircleLines", "cx:number;cy:number;r:number;c:any", "void", "circle lines.")]
+    [LuaBinding("Screen.Draw.Text", "text:string;x:number;y:number;size:number;c:any", "void", "text.")]
+    [LuaBinding("Screen.Draw.MeasureText", "text:string;size:number", "integer", "measure text.")]
+    [LuaBinding("Screen.Draw.Texture", "spec:string;x:number;y:number;w:number;h:number;tint:any", "void", "texture.")]
+    [LuaBinding("Screen.Draw.PushScissor", "x:number;y:number;w:number;h:number", "boolean", "push scissor.")]
+    [LuaBinding("Screen.Draw.PopScissor", "", "void", "pop scissor.")]
+    [LuaBinding("Screen.Draw.BeginScissor", "x:number;y:number;w:number;h:number", "void", "begin scissor.")]
+    [LuaBinding("Screen.Draw.BeginScissorMode", "x:number;y:number;w:number;h:number", "void", "begin scissor mode.")]
+    [LuaBinding("Screen.Draw.EndScissor", "", "void", "end scissor.")]
+    [LuaBinding("Screen.Draw.EndScissorMode", "", "void", "end scissor mode.")]
+    [LuaBinding("Screen.GetWidth", "", "integer", "get width.")]
+    [LuaBinding("Screen.GetHeight", "", "integer", "get height.")]
+    [LuaBinding("Screen.GetSize", "", "integer, integer", "get size.")]
+    [LuaBinding("Screen.WorldToScreen", "wx:number;wy:number;wz:number", "number, number, boolean", "world to screen.")]
+    [LuaBinding("Screen.OnDraw", "fn:function;afterUI?:boolean|nil", "function", "on draw.")]
+    [LuaBinding("Screen.SetCursorUnlocked", "bool:boolean", "void", "set cursor unlocked.")]
+    [LuaBinding("Screen.IsCursorUnlocked", "", "boolean", "is cursor unlocked.")]
+    [LuaBinding("Screen.IsPointerOverUI", "", "boolean", "is pointer over ui.")]
+    [LuaBinding("Screen.IsKeyboardCaptured", "", "boolean", "is keyboard captured.")]
+    [LuaBinding("Screen.IsTextInputActive", "", "boolean", "is text input active.")]
+    [LuaBinding("Screen.AddRoot", "root:any", "any", "add root.")]
+    [LuaBinding("Screen.RemoveRoot", "root:any", "boolean", "remove root.")]
+    [LuaBinding("Screen.ClearRoots", "", "void", "clear roots.")]
+    [LuaBinding("Screen.ClearFocus", "", "void", "clear focus.")]
+    [LuaBinding("Screen.Focus", "element:any", "void", "focus.")]
+    [LuaBinding("Screen.RootCount", "", "integer", "root count.")]
+    [LuaBinding("Screen.GetClipboard", "", "string", "get clipboard.")]
+    [LuaBinding("Screen.SetClipboard", "text:string", "void", "set clipboard.")]
     public void BindLua(LuaState lua)
     {
         _lua = lua ?? throw new ArgumentNullException(nameof(lua));
@@ -325,6 +426,9 @@ public sealed class ScreenOverlay
 
         lua.RegisterFunction("Screen.Draw.MeasureText", new Func<string, float, int>((text, size) =>
             _backend.MeasureText(text ?? string.Empty, Math.Max(1, (int)MathF.Floor(size)))));
+
+        lua.RegisterFunction("Screen.Draw.Texture", new Action<string, float, float, float, float, DynValue>((spec, x, y, w, h, tint) =>
+            _backend.DrawTexture(spec ?? string.Empty, x, y, w, h, ParseColor(tint))));
 
         lua.RegisterFunction("Screen.Draw.PushScissor", new Func<float, float, float, float, bool>((x, y, w, h) =>
             _backend.PushScissor((int)MathF.Floor(x), (int)MathF.Floor(y), (int)MathF.Ceiling(w), (int)MathF.Ceiling(h))));

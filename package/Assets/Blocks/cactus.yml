@@ -1,0 +1,13 @@
+id: cactus
+name: Cactus
+baseMaterial: leaves
+opacity: opaque
+collision: solid
+canHostCover: false
+canContainResource: false
+feather: none
+biomeBlend: false
+textures:
+  top: Textures/Blocks/default_cactus_top.png
+  bottom: Textures/Blocks/default_cactus_top.png
+  sides: Textures/Blocks/default_cactus_side.png

@@ -97,6 +97,16 @@ public class LuaState : IDisposable
     public string? FileSystemRoot { get; set; }
     public event Action<string>? OnScriptReloaded;
 
+    [LuaBindingGroup("Lua runtime")]
+    [LuaBinding("Script.LoadScript", "path:string", "any", "load script.")]
+    [LuaBinding("Script.ReloadScript", "path:string", "any", "reload script.")]
+    [LuaBinding("Script.LoadScriptFolder", "path:string;recursive?:boolean|nil", "any", "load script folder.")]
+    [LuaBinding("Log.OnMessage", "fn:function", "function", "on message.")]
+    [LuaBinding("LogWarning", "message:string", "void", "log warning.")]
+    [LuaBinding("LogError", "message:string", "void", "log error.")]
+    [LuaBinding("LogDebug", "message:string", "void", "log debug.")]
+    [LuaBinding("print", "...:any", "void", "Write to the engine log.")]
+    [LuaBinding("require", "module:string", "any", "require.")]
     public LuaState(IEnumerable<string>? modulePaths = null, string? filesystemRoot = null)
     {
         ModulePaths = modulePaths?.ToList() ?? new List<string> { "?/init.lua", "?.lua", "scripts/?/init.lua", "scripts/?.lua" };

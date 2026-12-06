@@ -329,14 +329,41 @@ public sealed class LayeredTextureCompositor : IDisposable
             return true;
 
         image = default;
-        if (!AssetLoader.Exists(assetPath))
+        var atlasRef = TextureAtlasRef.Parse(assetPath);
+        if (string.IsNullOrWhiteSpace(atlasRef.FilePath))
             return false;
 
-        var bytes = AssetLoader.ReadAllBytes(assetPath);
+        if (atlasRef.IsAtlasTile)
+        {
+            if (!TryGetSourceImage(atlasRef.FilePath, out var sheet))
+                return false;
+
+            float tileW = (float)sheet.Width / atlasRef.Cols;
+            float tileH = (float)sheet.Height / atlasRef.Rows;
+            if (tileW < 1f || tileH < 1f)
+                return false;
+
+            var cropRect = new Rectangle(
+                atlasRef.Col * tileW,
+                atlasRef.Row * tileH,
+                tileW,
+                tileH);
+            image = Raylib.ImageFromImage(sheet, cropRect);
+            if (image.Width <= 0 || image.Height <= 0)
+                return false;
+
+            _sourceImageCache[assetPath] = image;
+            return true;
+        }
+
+        if (!AssetLoader.Exists(atlasRef.FilePath))
+            return false;
+
+        var bytes = AssetLoader.ReadAllBytes(atlasRef.FilePath);
         if (bytes.Length == 0)
             return false;
 
-        var ext = Path.GetExtension(assetPath);
+        var ext = Path.GetExtension(atlasRef.FilePath);
         image = Raylib.LoadImageFromMemory(ext, bytes);
         if (image.Width <= 0 || image.Height <= 0)
             return false;

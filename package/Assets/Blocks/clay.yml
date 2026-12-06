@@ -1,0 +1,11 @@
+id: clay
+name: Clay
+baseMaterial: dirt
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: short
+biomeBlend: true
+textures:
+  all: Textures/Blocks/default_clay.png

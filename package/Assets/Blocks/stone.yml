@@ -8,4 +8,4 @@ canContainResource: true
 feather: short
 biomeBlend: false
 textures:
-  all: .local/textures/modern/default_stone.png
+  all: Textures/Blocks/default_stone.png

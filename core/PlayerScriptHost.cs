@@ -172,6 +172,9 @@ public sealed class PlayerScriptHost
         return TryLoadFromSource(lua, playerId, code, $"scripts/{scriptPath}");
     }
 
+    [LuaBindingGroup("Player script context")]
+    [LuaBindingType(typeof(PlayerScriptContext))]
+    [LuaBindingType(typeof(PlayerInputSnapshot))]
     public static PlayerScriptHost? TryLoadFromSource(LuaState lua, string playerId, string sourceCode, string label = "player.lua")
     {
         if (lua is null || string.IsNullOrWhiteSpace(sourceCode))

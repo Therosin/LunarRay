@@ -9,10 +9,18 @@ macroWarpStrength: 7.0
 templateScatterCount: 6
 templateCategories:
   - Foothills
+  - Temperate
 templates:
   - Rising Ridgeline
   - Mountain Pass
   - Broad Valley
+  - Woodland Clearing
+stampCategories:
+  - Temperate
+stamps:
+  - Rolling Hills
+  - Escarpment
+  - River Valley
 symbolHeights:
   ".": 2
   "0": 10

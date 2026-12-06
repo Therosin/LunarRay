@@ -1,0 +1,18 @@
+name: River Valley
+description: Winding temperate river valley carving a shallow alluvial corridor.
+category: Temperate
+stamp:
+  source: World/Stamps/river_valley.png
+  operation: subtract
+  strength: 0.80
+  amplitude: 14.0
+  worldSize: 160
+  cellSpacing: 210
+  spawnChance: 0.58
+  edgeFade: 0.20
+  warpStrength: 0.16
+  rotation: random
+  mirror: true
+  horizontalScale: [0.90, 1.40]
+  verticalScale: [0.80, 1.15]
+  weight: 1.2

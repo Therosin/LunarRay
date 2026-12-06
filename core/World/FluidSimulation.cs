@@ -87,206 +87,256 @@ public sealed class FluidSimulation
         int processed = 0;
         int mutated = 0;
         int deferBudget = _frontier.Count;
-        Span<bool> hasDrop = stackalloc bool[4];
 
         while (processed < MaxCellsPerTick && deferBudget-- > 0 && _frontier.Count > 0)
         {
             var cell = _frontier.Dequeue();
             _queued.Remove(cell);
 
-            if (!streamer.TryInspectVoxelAt(cell.X, cell.Y, cell.Z, out var isSolid, out var blockId, out var fluidLevel, out var submergedFluidId))
-                continue;
+            int cellMutated = StepCell(
+                cell.X,
+                cell.Y,
+                cell.Z,
+                _tickCounter,
+                enforceViscosityTick: true,
+                streamer,
+                registry,
+                (sx, sy, sz) => ScheduleCellAndNeighbors(sx, sy, sz),
+                out bool wasFluidCell,
+                out bool deferredForViscosity);
 
-            BlockDefinition? pureDef = null;
-            BlockDefinition? subDef = null;
-            bool isPureFluid = isSolid && registry.TryGetBlock(blockId, out pureDef) && pureDef.IsFluid;
-            bool isSubmergedFeeder = !isPureFluid
-                && isSolid
-                && !string.IsNullOrWhiteSpace(submergedFluidId)
-                && registry.TryGetBlock(submergedFluidId, out subDef)
-                && subDef.IsFluid;
-
-            if (!isPureFluid && !isSubmergedFeeder)
-                continue;
-
-            BlockDefinition blockDef = isPureFluid ? pureDef! : subDef!;
-            var fluid = blockDef.Fluid ?? new FluidProperties();
-            int viscosity = Math.Max(1, fluid.Viscosity);
-            if ((_tickCounter % viscosity) != 0)
+            if (deferredForViscosity)
             {
-                // Re-queue slower viscous fluids (e.g. lava) until their tick cadence hits
                 Enqueue(cell);
                 continue;
             }
 
-            processed++;
-            int maxLevel = Math.Clamp(fluid.MaxLevel, 1, 7);
-            int spreadRange = Math.Clamp(fluid.SpreadRange, 1, 7);
-            int stepDrop = Math.Max(1, (int)MathF.Ceiling((float)maxLevel / spreadRange));
-
-            // 0. Drainage / level recomputation for flowing (non-source) fluid cells
-            if (isPureFluid && fluidLevel > 0)
-            {
-                int expectedLevel = ComputeExpectedFlowingLevel(streamer, registry, cell.X, cell.Y, cell.Z, blockDef.Id, fluid, maxLevel, stepDrop, out bool promoteToSource);
-                if (promoteToSource)
-                {
-                    if (streamer.TrySetFluidVoxelAt(cell.X, cell.Y, cell.Z, blockDef.Id, 0))
-                    {
-                        mutated++;
-                        fluidLevel = 0;
-                        ScheduleCellAndNeighbors(cell.X, cell.Y, cell.Z);
-                    }
-                }
-                else if (expectedLevel <= 0)
-                {
-                    // Feeder is gone -> drain this flowing cell back to air and cascade to neighbors
-                    if (streamer.TryClearVoxelAt(cell.X, cell.Y, cell.Z))
-                    {
-                        mutated++;
-                        ScheduleCellAndNeighbors(cell.X, cell.Y, cell.Z);
-                    }
-                    continue;
-                }
-                else if (expectedLevel != fluidLevel)
-                {
-                    if (streamer.TrySetFluidVoxelAt(cell.X, cell.Y, cell.Z, blockDef.Id, (byte)expectedLevel))
-                    {
-                        mutated++;
-                        fluidLevel = (byte)expectedLevel;
-                        ScheduleCellAndNeighbors(cell.X, cell.Y, cell.Z);
-                    }
-                }
-            }
-
-            bool isSource = isSubmergedFeeder || fluidLevel == 0;
-            int effectiveLevel = isSource ? maxLevel : Math.Clamp((int)fluidLevel, 1, maxLevel);
-
-            // 1. Gravity flow straight downward into air (or opposing fluid) below
-            bool fellIntoAir = false;
-            if (!isSubmergedFeeder && cell.Y > 0 && streamer.TryInspectVoxelAt(cell.X, cell.Y - 1, cell.Z, out bool belowSolid, out var belowBlock, out var belowLevel, out _))
-            {
-                if (!belowSolid)
-                {
-                    fellIntoAir = true;
-                    if (streamer.TrySetFluidVoxelAt(cell.X, cell.Y - 1, cell.Z, blockDef.Id, (byte)maxLevel))
-                    {
-                        mutated++;
-                        ScheduleCellAndNeighbors(cell.X, cell.Y - 1, cell.Z);
-                    }
-                    // Falling non-source streams drop straight down until they hit a floor
-                    if (!isSource)
-                        continue;
-                }
-                else if (string.Equals(belowBlock, blockDef.Id, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (belowLevel > 0 && belowLevel < maxLevel)
-                    {
-                        if (streamer.TrySetFluidVoxelAt(cell.X, cell.Y - 1, cell.Z, blockDef.Id, (byte)maxLevel))
-                        {
-                            mutated++;
-                            ScheduleCellAndNeighbors(cell.X, cell.Y - 1, cell.Z);
-                        }
-                    }
-                    // Flowing waterfall into fluid below doesn't fan out midair
-                    if (!isSource)
-                        continue;
-                }
-                else if (registry.TryGetBlock(belowBlock, out var belowDef) && belowDef.IsFluid)
-                {
-                    // Opposing fluid reaction (e.g. water meeting lava -> stone/cobble)
-                    string reactionBlock = belowLevel == 0 ? "stone" : "cobble";
-                    if (streamer.TrySetSolidBlockAt(cell.X, cell.Y - 1, cell.Z, reactionBlock))
-                    {
-                        mutated++;
-                        ScheduleCellAndNeighbors(cell.X, cell.Y - 1, cell.Z);
-                    }
-                }
-            }
-
-            // 2. Horizontal spread across the 4 cardinal neighbors
-            int nextLevel = effectiveLevel - stepDrop;
-            if (nextLevel <= 0)
+            if (!wasFluidCell)
                 continue;
 
-            // Check if any cardinal neighbor leads to a nearby downhill drop (Minecraft/Minetest slope seeking)
-            hasDrop.Clear();
-            bool anyDownhillDrop = false;
-            ReadOnlySpan<(int Dx, int Dz)> dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-            if (!fellIntoAir && !isSubmergedFeeder)
+            processed++;
+            mutated += cellMutated;
+        }
+
+        return mutated;
+    }
+
+    /// <summary>
+    /// Native cellular fluid step for a single voxel coordinate.
+    /// Shared by both the legacy <see cref="FluidSimulation"/> tick loop and Lua <c>ctx:StepFluid()</c>
+    /// handlers dispatched through <see cref="VoxelUpdateSystem"/>.
+    /// </summary>
+    internal static int StepCell(
+        int cellX,
+        int cellY,
+        int cellZ,
+        int tickCounter,
+        bool enforceViscosityTick,
+        OctreeChunkStreamer streamer,
+        WorldContentRegistry registry,
+        Action<int, int, int> scheduleCellAndNeighbors,
+        out bool wasFluidCell,
+        out bool deferredForViscosity)
+    {
+        wasFluidCell = false;
+        deferredForViscosity = false;
+
+        if (!streamer.TryInspectVoxelAt(cellX, cellY, cellZ, out var isSolid, out var blockId, out var fluidLevel, out var submergedFluidId))
+            return 0;
+
+        BlockDefinition? pureDef = null;
+        BlockDefinition? subDef = null;
+        bool isPureFluid = isSolid && registry.TryGetBlock(blockId, out pureDef) && pureDef.IsFluid;
+        bool isSubmergedFeeder = !isPureFluid
+            && isSolid
+            && !string.IsNullOrWhiteSpace(submergedFluidId)
+            && registry.TryGetBlock(submergedFluidId, out subDef)
+            && subDef.IsFluid;
+
+        if (!isPureFluid && !isSubmergedFeeder)
+            return 0;
+
+        wasFluidCell = true;
+        BlockDefinition blockDef = isPureFluid ? pureDef! : subDef!;
+        var fluid = blockDef.Fluid ?? new FluidProperties();
+        if (enforceViscosityTick)
+        {
+            int viscosity = Math.Max(1, fluid.Viscosity);
+            if ((tickCounter % viscosity) != 0)
             {
-                for (int d = 0; d < 4; d++)
+                deferredForViscosity = true;
+                return 0;
+            }
+        }
+
+        int mutated = 0;
+        int maxLevel = Math.Clamp(fluid.MaxLevel, 1, 7);
+        int spreadRange = Math.Clamp(fluid.SpreadRange, 1, 7);
+        int stepDrop = Math.Max(1, (int)MathF.Ceiling((float)maxLevel / spreadRange));
+        Span<bool> hasDrop = stackalloc bool[4];
+
+        // 0. Drainage / level recomputation for flowing (non-source) fluid cells
+        if (isPureFluid && fluidLevel > 0)
+        {
+            int expectedLevel = ComputeExpectedFlowingLevel(streamer, registry, cellX, cellY, cellZ, blockDef.Id, fluid, maxLevel, stepDrop, out bool promoteToSource);
+            if (promoteToSource)
+            {
+                if (streamer.TrySetFluidVoxelAt(cellX, cellY, cellZ, blockDef.Id, 0))
                 {
-                    int nx = cell.X + dirs[d].Dx;
-                    int nz = cell.Z + dirs[d].Dz;
-                    if (HasNearbyDownhillDrop(streamer, registry, nx, cell.Y, nz, blockDef.Id, maxSearchSteps: 2))
+                    mutated++;
+                    fluidLevel = 0;
+                    scheduleCellAndNeighbors(cellX, cellY, cellZ);
+                }
+            }
+            else if (expectedLevel <= 0)
+            {
+                // Feeder is gone -> drain this flowing cell back to air and cascade to neighbors
+                if (streamer.TryClearVoxelAt(cellX, cellY, cellZ))
+                {
+                    mutated++;
+                    scheduleCellAndNeighbors(cellX, cellY, cellZ);
+                }
+                return mutated;
+            }
+            else if (expectedLevel != fluidLevel)
+            {
+                if (streamer.TrySetFluidVoxelAt(cellX, cellY, cellZ, blockDef.Id, (byte)expectedLevel))
+                {
+                    mutated++;
+                    fluidLevel = (byte)expectedLevel;
+                    scheduleCellAndNeighbors(cellX, cellY, cellZ);
+                }
+            }
+        }
+
+        bool isSource = isSubmergedFeeder || fluidLevel == 0;
+        int effectiveLevel = isSource ? maxLevel : Math.Clamp((int)fluidLevel, 1, maxLevel);
+
+        // 1. Gravity flow straight downward into air (or opposing fluid) below
+        bool fellIntoAir = false;
+        if (!isSubmergedFeeder && cellY > 0 && streamer.TryInspectVoxelAt(cellX, cellY - 1, cellZ, out bool belowSolid, out var belowBlock, out var belowLevel, out _))
+        {
+            if (!belowSolid)
+            {
+                fellIntoAir = true;
+                if (streamer.TrySetFluidVoxelAt(cellX, cellY - 1, cellZ, blockDef.Id, (byte)maxLevel))
+                {
+                    mutated++;
+                    scheduleCellAndNeighbors(cellX, cellY - 1, cellZ);
+                }
+                // Falling non-source streams drop straight down until they hit a floor
+                if (!isSource)
+                    return mutated;
+            }
+            else if (string.Equals(belowBlock, blockDef.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                if (belowLevel > 0 && belowLevel < maxLevel)
+                {
+                    if (streamer.TrySetFluidVoxelAt(cellX, cellY - 1, cellZ, blockDef.Id, (byte)maxLevel))
                     {
-                        hasDrop[d] = true;
-                        anyDownhillDrop = true;
+                        mutated++;
+                        scheduleCellAndNeighbors(cellX, cellY - 1, cellZ);
+                    }
+                }
+                // Flowing waterfall into fluid below doesn't fan out midair
+                if (!isSource)
+                    return mutated;
+            }
+            else if (registry.TryGetBlock(belowBlock, out var belowDef) && belowDef.IsFluid)
+            {
+                // Opposing fluid reaction (e.g. water meeting lava -> stone/cobble)
+                string reactionBlock = belowLevel == 0 ? "stone" : "cobble";
+                if (streamer.TrySetSolidBlockAt(cellX, cellY - 1, cellZ, reactionBlock))
+                {
+                    mutated++;
+                    scheduleCellAndNeighbors(cellX, cellY - 1, cellZ);
+                }
+            }
+        }
+
+        // 2. Horizontal spread across the 4 cardinal neighbors
+        int nextLevel = effectiveLevel - stepDrop;
+        if (nextLevel <= 0)
+            return mutated;
+
+        // Check if any cardinal neighbor leads to a nearby downhill drop (Minecraft/Minetest slope seeking)
+        hasDrop.Clear();
+        bool anyDownhillDrop = false;
+        ReadOnlySpan<(int Dx, int Dz)> dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        if (!fellIntoAir && !isSubmergedFeeder)
+        {
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = cellX + dirs[d].Dx;
+                int nz = cellZ + dirs[d].Dz;
+                if (HasNearbyDownhillDrop(streamer, registry, nx, cellY, nz, blockDef.Id, maxSearchSteps: 2))
+                {
+                    hasDrop[d] = true;
+                    anyDownhillDrop = true;
+                }
+            }
+        }
+
+        for (int d = 0; d < 4; d++)
+        {
+            // Flowing streams (non-source) prefer pouring toward downhill drops when one exists nearby
+            if (anyDownhillDrop && !isSource && !hasDrop[d])
+                continue;
+
+            int nx = cellX + dirs[d].Dx;
+            int nz = cellZ + dirs[d].Dz;
+
+            if (!streamer.TryInspectVoxelAt(nx, cellY, nz, out bool nSolid, out var nBlock, out var nLevel, out _))
+                continue;
+
+            if (!nSolid)
+            {
+                byte targetLevel = (byte)nextLevel;
+                if (fluid.Renewable && IsSupportedForSource(streamer, registry, nx, cellY, nz, blockDef.Id)
+                    && CountAdjacentSources(streamer, nx, cellY, nz, blockDef.Id) >= 2)
+                {
+                    targetLevel = 0; // Renewable source promotion!
+                }
+
+                if (streamer.TrySetFluidVoxelAt(nx, cellY, nz, blockDef.Id, targetLevel))
+                {
+                    mutated++;
+                    scheduleCellAndNeighbors(nx, cellY, nz);
+                }
+            }
+            else if (string.Equals(nBlock, blockDef.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                if (nLevel > 0)
+                {
+                    bool canRenew = fluid.Renewable
+                        && IsSupportedForSource(streamer, registry, nx, cellY, nz, blockDef.Id)
+                        && CountAdjacentSources(streamer, nx, cellY, nz, blockDef.Id) >= 2;
+                    if (canRenew)
+                    {
+                        if (streamer.TrySetFluidVoxelAt(nx, cellY, nz, blockDef.Id, 0))
+                        {
+                            mutated++;
+                            scheduleCellAndNeighbors(nx, cellY, nz);
+                        }
+                    }
+                    else if (nLevel < nextLevel)
+                    {
+                        if (streamer.TrySetFluidVoxelAt(nx, cellY, nz, blockDef.Id, (byte)nextLevel))
+                        {
+                            mutated++;
+                            scheduleCellAndNeighbors(nx, cellY, nz);
+                        }
                     }
                 }
             }
-
-            for (int d = 0; d < 4; d++)
+            else if (registry.TryGetBlock(nBlock, out var nDef) && nDef.IsFluid)
             {
-                // Flowing streams (non-source) prefer pouring toward downhill drops when one exists nearby
-                if (anyDownhillDrop && !isSource && !hasDrop[d])
-                    continue;
-
-                int nx = cell.X + dirs[d].Dx;
-                int nz = cell.Z + dirs[d].Dz;
-
-                if (!streamer.TryInspectVoxelAt(nx, cell.Y, nz, out bool nSolid, out var nBlock, out var nLevel, out _))
-                    continue;
-
-                if (!nSolid)
+                // Horizontal opposing-fluid collision (e.g. water meets lava -> cobble/stone)
+                string reactionBlock = nLevel == 0 ? "stone" : "cobble";
+                if (streamer.TrySetSolidBlockAt(nx, cellY, nz, reactionBlock))
                 {
-                    byte targetLevel = (byte)nextLevel;
-                    if (fluid.Renewable && IsSupportedForSource(streamer, registry, nx, cell.Y, nz, blockDef.Id)
-                        && CountAdjacentSources(streamer, nx, cell.Y, nz, blockDef.Id) >= 2)
-                    {
-                        targetLevel = 0; // Renewable source promotion!
-                    }
-
-                    if (streamer.TrySetFluidVoxelAt(nx, cell.Y, nz, blockDef.Id, targetLevel))
-                    {
-                        mutated++;
-                        ScheduleCellAndNeighbors(nx, cell.Y, nz);
-                    }
-                }
-                else if (string.Equals(nBlock, blockDef.Id, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (nLevel > 0)
-                    {
-                        bool canRenew = fluid.Renewable
-                            && IsSupportedForSource(streamer, registry, nx, cell.Y, nz, blockDef.Id)
-                            && CountAdjacentSources(streamer, nx, cell.Y, nz, blockDef.Id) >= 2;
-                        if (canRenew)
-                        {
-                            if (streamer.TrySetFluidVoxelAt(nx, cell.Y, nz, blockDef.Id, 0))
-                            {
-                                mutated++;
-                                ScheduleCellAndNeighbors(nx, cell.Y, nz);
-                            }
-                        }
-                        else if (nLevel < nextLevel)
-                        {
-                            if (streamer.TrySetFluidVoxelAt(nx, cell.Y, nz, blockDef.Id, (byte)nextLevel))
-                            {
-                                mutated++;
-                                ScheduleCellAndNeighbors(nx, cell.Y, nz);
-                            }
-                        }
-                    }
-                }
-                else if (registry.TryGetBlock(nBlock, out var nDef) && nDef.IsFluid)
-                {
-                    // Horizontal opposing-fluid collision (e.g. water meets lava -> cobble/stone)
-                    string reactionBlock = nLevel == 0 ? "stone" : "cobble";
-                    if (streamer.TrySetSolidBlockAt(nx, cell.Y, nz, reactionBlock))
-                    {
-                        mutated++;
-                        ScheduleCellAndNeighbors(nx, cell.Y, nz);
-                    }
+                    mutated++;
+                    scheduleCellAndNeighbors(nx, cellY, nz);
                 }
             }
         }

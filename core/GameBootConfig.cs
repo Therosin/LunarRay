@@ -35,11 +35,13 @@ public sealed class GameBootConfig
 
     private static readonly Logger _logger = new("GameBoot");
 
-    private DynValue? _onWorldReadyCallback;
+    private DynValue? _onInitPreloadedCallback;
     private LuaState? _lua;
 
     public string WindowTitle { get; init; } = "LunarRay - Octree World Engine";
     public string PlayerScript { get; init; } = "Core/Player.lua";
+    public string MainScript { get; init; } = "main.lua";
+    public bool DeferWorldLoad { get; init; }
     public string WorldId { get; init; } = "default";
     public int WorldSeed { get; init; } = 1337;
     public int WorldHeight { get; init; } = 256;
@@ -133,18 +135,79 @@ public sealed class GameBootConfig
         }
     }
 
-    public void InvokeOnWorldReady()
+    /// <summary>
+    /// Fires <c>OnInitPreloaded()</c> (either returned by <c>init.lua</c> as <c>on_init_preloaded</c>
+    /// or defined as a global Lua function <c>OnInitPreloaded</c>) after VFS, Window, Audio,
+    /// <c>Screen</c>, <c>Settings</c>, and <c>Game</c> are ready — before any world is loaded.
+    /// </summary>
+    public void InvokeOnInitPreloaded()
     {
-        if (_onWorldReadyCallback is null || _lua is null || _onWorldReadyCallback.Type != DataType.Function)
+        if (_lua is null)
             return;
 
+        if (_onInitPreloadedCallback is not null && _onInitPreloadedCallback.Type == DataType.Function)
+        {
+            TryCallLua(_onInitPreloadedCallback, "init.lua on_init_preloaded()");
+            return;
+        }
+
+        var globalFn = _lua.Global.Globals.Get("OnInitPreloaded");
+        if (globalFn.Type == DataType.Function)
+            TryCallLua(globalFn, "OnInitPreloaded()");
+    }
+
+    /// <summary>
+    /// Executes <see cref="MainScript"/> (default <c>main.lua</c>) in the shared global Lua environment
+    /// (preserving all globals/state created by <c>init.lua</c>) and then invokes <c>OnInitAllLoaded()</c>.
+    /// </summary>
+    public bool RunMainScriptAndInvokeAllLoaded(LuaState lua, string? mainScriptOverride = null)
+    {
+        string scriptName = !string.IsNullOrWhiteSpace(mainScriptOverride)
+            ? mainScriptOverride.Trim()
+            : MainScript;
+
+        var scriptsVfs = LuaFSBinder.UseVFS("scripts");
+        if (scriptsVfs is not null && !string.IsNullOrWhiteSpace(scriptName) && scriptsVfs.Exists(scriptName))
+        {
+            try
+            {
+                string code = scriptsVfs.ReadAllText(scriptName);
+                lua.Global.DoString(code, $"Scripts/{scriptName}");
+                _logger.LogInfo($"Executed main script 'Scripts/{scriptName}' in shared Lua environment.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Main script 'Scripts/{scriptName}' failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        var allLoadedFn = lua.Global.Globals.Get("OnInitAllLoaded");
+        if (allLoadedFn.Type == DataType.Function)
+            TryCallLua(allLoadedFn, "OnInitAllLoaded()");
+
+        return true;
+    }
+
+    /// <summary>
+    /// Invokes global <c>OnWorldUnloading()</c> when returning to the main menu so gameplay UI/systems tear down cleanly.
+    /// </summary>
+    public static void InvokeOnWorldUnloading(LuaState lua)
+    {
+        var fn = lua.Global.Globals.Get("OnWorldUnloading");
+        if (fn.Type == DataType.Function)
+            TryCallLua(fn, "OnWorldUnloading()");
+    }
+
+    private static void TryCallLua(DynValue fn, string label)
+    {
         try
         {
-            _onWorldReadyCallback.Function.Call();
+            fn.Function.Call();
         }
         catch (Exception ex)
         {
-            _logger.LogError($"init.lua on_world_ready() failed: {ex.Message}");
+            _logger.LogError($"{label} failed: {ex.Message}");
         }
     }
 
@@ -173,6 +236,8 @@ public sealed class GameBootConfig
     {
         string title = settings.WindowTitle;
         string playerScript = settings.PlayerScript;
+        string mainScript = "main.lua";
+        bool deferWorldLoad = false;
         string worldId = string.IsNullOrWhiteSpace(settings.WorldId) ? "default" : settings.WorldId.Trim();
         int seed = settings.WorldSeed;
         int chunkDepth = 4;
@@ -183,14 +248,18 @@ public sealed class GameBootConfig
         string[] biomes = Array.Empty<string>();
         float spawnX = 24f;
         float spawnZ = 24f;
-        DynValue? onWorldReady = null;
+        DynValue? onInitPreloaded = null;
 
         if (returned.Type == DataType.Table && returned.Table is Table root)
         {
+            if (TryGetBool(root, "defer_world_load", out var rootDefer)) deferWorldLoad = rootDefer;
+
             if (TryGetTable(root, "game", out var gameTbl))
             {
                 if (TryGetString(gameTbl, "title", out var t)) title = t;
                 if (TryGetString(gameTbl, "player_script", out var ps)) playerScript = ps;
+                if (TryGetString(gameTbl, "main_script", out var ms)) mainScript = ms;
+                if (TryGetBool(gameTbl, "defer_world_load", out var gd)) deferWorldLoad = gd;
             }
 
             if (TryGetTable(root, "world", out var worldTbl))
@@ -223,9 +292,9 @@ public sealed class GameBootConfig
                 }
             }
 
-            var readyVal = root.Get("on_world_ready");
-            if (readyVal.Type == DataType.Function)
-                onWorldReady = readyVal;
+            var preloadedVal = root.Get("on_init_preloaded");
+            if (preloadedVal.Type == DataType.Function)
+                onInitPreloaded = preloadedVal;
         }
 
         int chunkRes = 1 << chunkDepth;
@@ -234,12 +303,14 @@ public sealed class GameBootConfig
             ? Math.Clamp(explicitSeaLevel.Value, 4f, finalHeight - 32f)
             : ComputeDefaultSeaLevel(finalHeight);
 
-        _logger.LogInfo($"Executed boot script '{sourceLabel}': WorldHeight={finalHeight}, SeaLevel={finalSeaLevel:F0}, ChunkDepth={chunkDepth} ({chunkRes}^3), Biomes={(biomes.Length == 0 ? "<auto>" : string.Join(",", biomes))}");
+        _logger.LogInfo($"Executed boot script '{sourceLabel}': WorldHeight={finalHeight}, SeaLevel={finalSeaLevel:F0}, ChunkDepth={chunkDepth} ({chunkRes}^3), DeferWorldLoad={deferWorldLoad}, MainScript={mainScript}, Biomes={(biomes.Length == 0 ? "<auto>" : string.Join(",", biomes))}");
 
         return new GameBootConfig
         {
             WindowTitle = title,
             PlayerScript = playerScript,
+            MainScript = mainScript,
+            DeferWorldLoad = deferWorldLoad,
             WorldId = worldId,
             WorldSeed = seed,
             WorldHeight = finalHeight,
@@ -252,7 +323,7 @@ public sealed class GameBootConfig
             SpawnZ = spawnZ,
             LoadedFromInitLua = true,
             InitScriptPath = sourceLabel,
-            _onWorldReadyCallback = onWorldReady,
+            _onInitPreloadedCallback = onInitPreloaded,
             _lua = lua,
         };
     }

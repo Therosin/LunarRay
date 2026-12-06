@@ -5,62 +5,120 @@ description: The exact order of startup, what init.lua can override, and how to 
 
 # Boot & lifecycle
 
-## Startup order
+## Startup order (two-stage shared Lua boot)
+
+LunarRay supports both single-stage direct world boot and two-stage **deferred world loading** (`defer_world_load = true`) so a main menu and settings screen can run before generating or loading any world:
 
 ```text
-engine.toml
+engine.toml + <data_dir>/user.toml (layered Settings.*)
   ↓
-Lua state + bindings (FS, Assets, Tasks, Tokens, GameKeys, Conditions, Input, Screen)
+Lua state + pre-world bindings (FS, Assets, Audio, Screen, Settings, Game, Input, Tasks, Tokens, GameKeys, Conditions)
   ↓
 VFS mount: scripts/, assets/
   ↓
-Scripts/init.lua                                ← returns overrides
+Scripts/init.lua                                ← returns config table + defines Stage 1 hooks
   ↓
-window created (title from overrides)
+window created (title & graphics settings applied)
   ↓
-world runtime (biomes, content, streamer)
+[If defer_world_load = true]
+  State = "menu" → OnInitPreloaded()            ← show GUI.MainMenu (world not loaded yet)
+  ↓ (Game.LoadWorld(...) triggered from menu)
+[World Load / New Game]
+  world runtime (biomes, content, streamer, macro hydrology, entities, player, IO, sandboxes)
   ↓
-scene tree (managers, world, player, NPCs)
+Scripts/main.lua (same shared global Lua env!)
   ↓
-player bound to the world and the Lua controller
+OnInitAllLoaded()                               ← World, Content, Entities, IO, and Player are live
   ↓
-init.lua on_world_ready()                       ← Player and World are live
-  ↓
-main loop
+main loop  (Esc toggles pause / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
 ```
 
-`init.lua` runs **before the window exists**. That is why it can only return data — do
-not try to open windows, query the player or draw there. Put that work in
-`on_world_ready`.
+If `defer_world_load = false` (or omitted), the engine creates/loads the world immediately after window creation and runs `Scripts/main.lua` (`OnInitAllLoaded`) or `init.lua`'s `on_world_ready()`.
 
-## What `init.lua` returns
+## What `init.lua` & `main.lua` look like
 
 ```lua
+-- Scripts/init.lua (Stage 1: runs BEFORE world creation, shared global Lua environment)
+AppState = { booted = true }
+
+function OnInitPreloaded()
+  require("GUI.MainMenu").Show()
+end
+
+function OnGameStateChanged(state) -- "menu" | "loading" | "playing" | "paused"
+  if state == "playing" or state == "menu" then
+    require("GUI.LoadingScreen").Hide()
+  end
+end
+
+function OnReturnToMenu()
+  require("GUI.MainMenu").Show()
+end
+
 return {
   game = {
-    title = "My Game",
+    title = "LunarRay - Octree World Engine",
     player_script = "Core/Player.lua",
+    main_script = "main.lua",
+    defer_world_load = true,
   },
 
   world = {
-    seed = 1337,
     chunk_depth = 4,
-    height = 256,
-    sea_level = 85,
-    biome_region_size = 256,
     organic_biomes = true,
-    biomes = {},                   -- empty = auto-discover
+    biomes = {},                   -- empty = auto-discover Assets/World/Biomes/*.yml
     spawn = { x = 24, z = 24 },
   },
-
-  on_world_ready = function()
-    -- world, content and Player are available here
-  end,
 }
 ```
 
-Anything omitted inherits `engine.toml`. The complete field list is in
-[Your first game](/guide/first-game#every-boot-field).
+```lua
+-- Scripts/main.lua (Stage 2: runs AFTER world creation in the SAME Lua environment)
+function OnInitAllLoaded()
+  Script.LoadScriptFolder("Commands")
+  require("GUI.Console").Init({ visible = false })
+  require("Core.Devices").Init()
+  require("Core.Build").Init()
+  require("GUI.PauseMenu").Init()
+end
+
+function OnPauseChanged(paused)
+  require("GUI.PauseMenu").SetVisible(paused == true)
+end
+
+function OnWorldUnloading()
+  require("GUI.PauseMenu").Destroy()
+  require("Core.Build").Shutdown()
+  require("Core.Devices").Shutdown()
+  require("GUI.Console").Destroy()
+end
+```
+
+Anything omitted from `init.lua` inherits `engine.toml` and `<data_dir>/user.toml`.
+
+## `Game` lifecycle & `Settings` APIs
+
+```lua
+-- Game state & world switching
+Game.GetState() -> "menu" | "loading" | "playing" | "paused"
+Game.IsWorldLoaded() -> bool
+Game.ListWorlds() -> string[]
+Game.LoadWorld(opts?)             -- { worldId?, newGame?, seed?, height?, seaLevel?, ... }
+Game.SaveWorld() -> bool
+Game.SetPaused(bool) / IsPaused() / TogglePause()
+Game.IsEditMode() -> bool         -- alias World.IsEditMode()
+Game.ReturnToMenu()
+Game.Quit()
+
+-- Layered engine.toml + user.toml configuration & live rebinding
+Settings.Get(section, key) -> any
+Settings.Set(section, key, value) -> bool   -- applies immediately to live subsystems
+Settings.Save() -> bool                     -- persists partial overrides to user.toml
+Settings.Reset() -> bool                    -- reverts to engine.toml defaults
+Settings.GetUserConfigPath() -> string
+Settings.GetKeyBindings() -> { { action, chord }, ... }
+Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for UI rebind
+```
 
 ## The main loop
 

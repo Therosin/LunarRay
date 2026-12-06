@@ -6,7 +6,7 @@ maxYield: 2
 allowedBlocks:
   - stone
 overlay:
-  all: .local/textures/modern/default_mineral_copper.png
+  all: Textures/Resources/default_mineral_copper.png
 script:
   source: |
     function on_destroy(ctx)

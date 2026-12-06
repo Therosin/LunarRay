@@ -31,10 +31,15 @@ stamp  +  template  →  biome region  →  streamed world
    (falling back to `terrain` values for unknown symbols).
 4. **Stamps** — heightfield images are added/subtracted/blended over the region.
 5. **Weathering** — micro-detail noise and `rules` shape valleys, plateaus and canyons.
-6. **Surface painting** — `surfaceLayers` choose block, cover, ore and strata by elevation,
-   slope and noise.
-7. **Octree sampling** — chunks sample the macro height at their columns and build the
-   octree. Chunks stream in and out around the player.
+6. **Surface painting & Macro Hydrology** — `surfaceLayers` choose block, cover, ore and
+   strata by elevation, slope and noise. A dedicated **Macro Hydrology** solver computes
+   ocean-connected cave flooding, natural `spillY` basin water/lava containment, and bounded
+   1-voxel springs at region generation time before fluid cells enter `VoxelUpdateSystem`.
+7. **Octree sampling & Props** — chunks sample the macro height at their columns, build
+   the octree cleanly with zero allocation spikes, and scatter deterministic biome props
+   (both voxel models and collapsed `.obj`/`.glb` 3D meshes). Chunks stream in and out around
+   the player; pressing <kbd>F1</kbd> toggles the zero-allocation Dev HUD with per-phase
+   frame timings (`Update`, `Sim`, `Remesh`, `Entities`, `Draw`).
 
 Nothing is stored as a fixed heightmap. The same seed and the same asset files always
 produce the same world, which is what makes the validation hashes meaningful.

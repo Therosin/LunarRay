@@ -8,9 +8,18 @@ macroSmoothPasses: 3
 macroWarpStrength: 9.0
 templateScatterCount: 5
 templateCategories:
+  - Coastal
   - Arctic
 templates:
+  - Coastal Peninsula
+  - Archipelago Chain
   - Coastal Arctic
+stampCategories:
+  - Coastal
+stamps:
+  - Coastal Headland
+  - Sheltered Bay
+  - Coastal Cliff
 symbolHeights:
   ".": -5
   "0": -2
@@ -53,3 +62,23 @@ props:
     scaleMin: 0.80
     scaleMax: 1.15
     minSpacing: 8.0
+  - id: reed_clump
+    model: Prefabs/Props/reed_clump.yml
+    density: 0.38
+    minHeight: 0.2
+    maxHeight: 3.5
+    maxSlope: 0.45
+    voxelScale: 0.72
+    scaleMin: 0.80
+    scaleMax: 1.25
+    minSpacing: 6.0
+  - id: shrub
+    model: Prefabs/Props/shrub.yml
+    density: 0.24
+    minHeight: 2.0
+    maxHeight: 22.0
+    maxSlope: 0.55
+    voxelScale: 0.68
+    scaleMin: 0.78
+    scaleMax: 1.20
+    minSpacing: 6.5

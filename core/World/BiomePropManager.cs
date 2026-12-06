@@ -21,6 +21,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using LunarRay.Assets;
 using LunarRay.Core.Entities;
+using LunarRay.Core.Rendering;
 using LunarRay.FileSystem;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
@@ -75,11 +76,13 @@ public sealed class BiomePropManager : IDisposable
         public bool GpuBuilt { get; set; }
         public bool HasCutout { get; set; }
         public bool HasTranslucent { get; set; }
+        public bool OwnsGpuMeshes { get; set; } = true;
         public OctreeMesher.MeshResult? CpuMesh { get; set; }
+        public LoadedModelAsset? ModelAsset { get; set; }
 
         public void UnloadGpu()
         {
-            if (GpuMeshes.Count > 0 && Raylib.IsWindowReady())
+            if (OwnsGpuMeshes && GpuMeshes.Count > 0 && Raylib.IsWindowReady())
             {
                 for (int i = 0; i < GpuMeshes.Count; i++)
                     Raylib.UnloadMesh(GpuMeshes[i].Mesh);
@@ -396,6 +399,9 @@ public sealed class BiomePropManager : IDisposable
         if (!TryFindPropById(propId.Trim(), out var prop) || _removedPropIds.Contains(prop.Id))
             return null;
 
+        if (ModelAssetCache.IsSupportedModelExtension(prop.ModelPath))
+            return null;
+
         if (!AssetLoader.Exists(prop.ModelPath))
             return null;
 
@@ -695,6 +701,20 @@ public sealed class BiomePropManager : IDisposable
         return transforms.Count;
     }
 
+    [LuaBindingGroup("World props")]
+    [LuaBinding("World.Props.IsEnabled", "", "boolean", "is enabled.")]
+    [LuaBinding("World.Props.SetEnabled", "v:boolean", "void", "set enabled.")]
+    [LuaBinding("World.Props.GetRenderDistance", "", "number", "get render distance.")]
+    [LuaBinding("World.Props.SetRenderDistance", "d:number", "void", "set render distance.")]
+    [LuaBinding("World.Props.GetRemovedCount", "", "integer", "get removed count.")]
+    [LuaBinding("World.Props.GetActiveChunkCount", "", "integer", "get active chunk count.")]
+    [LuaBinding("World.Props.GetVisibleCount", "", "integer", "get visible count.")]
+    [LuaBinding("World.Props.Remove", "propId:string", "boolean", "remove.")]
+    [LuaBinding("World.Props.Restore", "arg1:string", "boolean", "restore.")]
+    [LuaBinding("World.Props.GetInChunk", "cx:integer;cz:integer", "table[]", "get in chunk.")]
+    [LuaBinding("World.Props.QueryRadius", "x:number;y:number;z:number;r:number", "table[]", "query radius.")]
+    [LuaBinding("World.Props.Raycast", "ox:number;oy:number;oz:number;dx:number;dy:number;dz:number;maxDist?:number|nil", "any", "raycast.")]
+    [LuaBinding("World.Props.ConvertToEntity", "propId:string;ownerId?:string|nil", "any", "convert to entity.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);
@@ -897,7 +917,7 @@ public sealed class BiomePropManager : IDisposable
         string key = modelPath.Trim();
         if (_prototypes.TryGetValue(key, out var existing))
         {
-            if (ensureGpu && !existing.GpuBuilt && existing.CpuMesh is not null && _streamer is not null && Raylib.IsWindowReady())
+            if (ensureGpu && !existing.GpuBuilt && (existing.CpuMesh is not null || existing.ModelAsset is not null) && _streamer is not null && Raylib.IsWindowReady())
             {
                 UploadPrototypeGpu(existing);
             }
@@ -909,6 +929,29 @@ public sealed class BiomePropManager : IDisposable
 
         try
         {
+            if (ModelAssetCache.IsSupportedModelExtension(key))
+            {
+                var modelAsset = ModelAssetCache.Shared.GetOrLoad(key, ensureGpu: ensureGpu && _streamer is not null && Raylib.IsWindowReady())
+                    ?? throw new FileNotFoundException("3D model is missing or unreadable from the mounted assets.", key);
+
+                var modelProto = new PropPrototype
+                {
+                    ModelPath = key,
+                    ModelOriginOffset = modelAsset.OriginOffset,
+                    LocalMin = modelAsset.OriginOffset + modelAsset.BoundsMin,
+                    LocalMax = modelAsset.OriginOffset + modelAsset.BoundsMax,
+                    HorizontalRadius = modelAsset.HorizontalRadius,
+                    OwnsGpuMeshes = false,
+                    ModelAsset = modelAsset,
+                };
+
+                if (ensureGpu && _streamer is not null && Raylib.IsWindowReady())
+                    UploadPrototypeGpu(modelProto);
+
+                _prototypes[key] = modelProto;
+                return modelProto;
+            }
+
             var modelData = VoxelModelLoader.LoadFromAssetsVfs(key)
                 ?? throw new FileNotFoundException("Model is missing from the mounted assets.", key);
 
@@ -953,7 +996,53 @@ public sealed class BiomePropManager : IDisposable
 
     private void UploadPrototypeGpu(PropPrototype proto)
     {
-        if (_streamer is null || proto.CpuMesh is null || !Raylib.IsWindowReady())
+        if (_streamer is null || !Raylib.IsWindowReady())
+            return;
+
+        if (proto.ModelAsset is not null)
+        {
+            proto.UnloadGpu();
+            Material litMat = _streamer.TryGetVertexColorLitMaterial(out var streamerMat)
+                ? streamerMat
+                : Raylib.LoadMaterialDefault();
+
+            var reloaded = ModelAssetCache.Shared.GetOrLoad(proto.ModelPath, ensureGpu: true, litShader: litMat.Shader);
+            if (reloaded is null || !reloaded.GpuReady)
+                return;
+
+            if (reloaded.IsObjFormat)
+            {
+                for (int i = 0; i < reloaded.ObjSubMeshes.Count; i++)
+                {
+                    var sm = reloaded.ObjSubMeshes[i];
+                    var mat = litMat;
+                    if (sm.Texture is { Id: > 0 } tex)
+                        Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
+                    proto.GpuMeshes.Add(new OctreeChunkStreamer.VoxelGpuMeshEntry(sm.Mesh, mat, UsesAtlas: false, VoxelOpacity.Opaque));
+                }
+            }
+            else if (reloaded.HasRaylibModel)
+            {
+                unsafe
+                {
+                    var m = reloaded.RaylibModel;
+                    if (m.Meshes is not null)
+                    {
+                        for (int i = 0; i < m.MeshCount; i++)
+                        {
+                            int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
+                            var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : litMat;
+                            proto.GpuMeshes.Add(new OctreeChunkStreamer.VoxelGpuMeshEntry(m.Meshes[i], mat, UsesAtlas: false, VoxelOpacity.Opaque));
+                        }
+                    }
+                }
+            }
+
+            proto.GpuBuilt = true;
+            return;
+        }
+
+        if (proto.CpuMesh is null)
             return;
 
         proto.UnloadGpu();

@@ -1,0 +1,11 @@
+id: sandstone
+name: Sandstone
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: short
+biomeBlend: false
+textures:
+  all: Textures/Blocks/default_sandstone.png

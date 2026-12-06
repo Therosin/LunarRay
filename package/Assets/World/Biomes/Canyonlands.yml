@@ -12,12 +12,17 @@ templateCategories:
 templates:
   - Canyon Gorge
   - Mesa Basin
+  - Dry Riverbed
+  - Badlands Terrace
 stampCategories:
   - Canyon
 stamps:
   - Canyon Fork
   - Tabletop Mesa
   - Butte Pillar
+  - Slot Canyon
+  - Sandstone Spire
+  - Badlands Erosion
 symbolHeights:
   ".": 2
   "0": 6
@@ -45,9 +50,9 @@ rules:
   - type: clamp_min
     height: 1.5
 surfaceLayers:
-  - block: stone
+  - block: desert_stone
     minSlope: 0.92
-    strataBlocks: [sand, sand, gravel, stone, stone, stone]
+    strataBlocks: [sandstone, sandstone, desert_stone, desert_sand, desert_stone, stone]
     allowOres: true
   - block: dirt
     cover: dry_grass
@@ -60,8 +65,30 @@ surfaceLayers:
     maxSlope: 0.85
     noiseMin: 0.68
     noiseScale: 18
+  - block: desert_sand
+    minHeight: 4
   - block: sand
 props:
+  - id: cactus
+    model: Prefabs/Props/cactus.yml
+    density: 0.28
+    minHeight: 3.0
+    maxHeight: 34.0
+    maxSlope: 0.48
+    voxelScale: 0.80
+    scaleMin: 0.80
+    scaleMax: 1.30
+    minSpacing: 8.5
+  - id: dead_tree
+    model: Prefabs/Props/dead_tree.yml
+    density: 0.14
+    minHeight: 4.0
+    maxHeight: 42.0
+    maxSlope: 0.52
+    voxelScale: 0.82
+    scaleMin: 0.80
+    scaleMax: 1.25
+    minSpacing: 12.0
   - id: boulder
     model: Prefabs/Props/boulder.yml
     density: 0.32

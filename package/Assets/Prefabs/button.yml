@@ -11,6 +11,11 @@ visual:
   color: [165, 92, 84, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Blocks/SM0201/t001.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [13, 10]
+  activeTile: [14, 10]
 io:
   outputs:
     out:
@@ -18,7 +23,7 @@ io:
       default: false
       anchor: [0.0, 0.25, 0.0]
 script:
-  file: Devices/Prefabs/Button.lua
+  file: Core/Devices/Prefabs/Button.lua
   events:
     on_spawn: on_spawn
     on_interact: on_interact

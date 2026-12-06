@@ -54,6 +54,7 @@ local remove = Screen.OnDraw(draw)   -- call remove() to unregister
 | `Screen.Draw.Circle` | `(cx, cy, radius, color)` |
 | `Screen.Draw.CircleLines` | `(cx, cy, radius, color)` |
 | `Screen.Draw.Text` | `(text, x, y, size, color)` |
+| `Screen.Draw.Texture` | `(spec, x, y, w, h, tint)` — renders PNGs or `#col,row@colsxrows` atlas slices |
 | `Screen.Draw.MeasureText` | `(text, size) -> width` |
 | `Screen.Draw.BeginScissor` | `(x, y, w, h)` |
 | `Screen.Draw.EndScissor` | `()` |
@@ -124,15 +125,26 @@ Screen.AddRoot(menu)
 |---|---|
 | `UI.Panel(opts)` | Layout container |
 | `UI.Label(opts)` | `text`, `align` |
+| `UI.Image(opts)` | `texture` (supports `#col,row@colsxrows` sprite sheets), `tint` |
 | `UI.Button(opts)` | `text`, `events.Click` |
 | `UI.Toggle(opts)` | `text`, `value`, `events.Change` |
 | `UI.Slider(opts)` | `min`, `max`, `step`, `value`, `events.Change` |
 | `UI.Input(opts)` | `text`, `placeholder`, `historyEnabled`, `events.Submit`, `events.Change` |
 | `UI.TextBox(opts)` | `text`, `wordWrap`, `maxLines`, scrolling |
+| `UI.TextArea(opts)` | Editable multi-line code editor (`showLineNumbers`, `tabSpaces`, clipboard, wheel scroll) |
+| `UI.ScrollView(opts)` | Clipped vertical scroll container with wheel scrolling & scrollbar thumb |
 | `UI.Window(opts)` | `title`, `visible`, `closeable`, `resizable`, `draggable` |
 
 Panels also have convenience methods: `:Row{}`, `:Column{}`, `:Panel{}`, `:Label{}`,
-`:Button{}`, `:Toggle{}`, `:Slider{}`, `:Input{}`, `:TextBox{}`, `:Window{}`.
+`:Image{}`, `:Button{}`, `:Toggle{}`, `:Slider{}`, `:Input{}`, `:TextBox{}`,
+`:TextArea{}`, `:ScrollView{}`, `:Window{}`.
+
+Roots also support viewport alignment (`alignX = "center"|"right"`, `alignY = "center"|"bottom"`)
+and receive `ViewportResize` (`{ width, height }`) whenever the OS window resizes. Bundled
+reference screens under `Scripts/GUI/` include `MainMenu.lua`, `LoadingScreen.lua`,
+`PauseMenu.lua`, `SettingsMenu.lua` (Graphics, Audio, click-to-rebind Controls, Simulation),
+`Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `DeviceEditor/CodeTerminal.lua`, and
+`DeviceEditor/PortPicker.lua`.
 
 ### Layout
 

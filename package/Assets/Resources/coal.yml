@@ -6,4 +6,4 @@ maxYield: 3
 allowedBlocks:
   - stone
 overlay:
-  all: .local/textures/modern/default_mineral_coal.png
+  all: Textures/Resources/default_mineral_coal.png

@@ -10,21 +10,21 @@ messaging**, and **isolated Lua sandboxes** — plus an optional bundled Lua dev
 combines them into a working logic and automation playground out of the box.
 
 ::: tip 100% opt-in
-The bundled devices live entirely in `package/Scripts/Devices/` and
-`package/Assets/Prefabs/`. Comment out `require("Devices").Init()` in `Scripts/init.lua`
+The bundled devices live entirely in `package/Scripts/Core/Devices/` and
+`package/Assets/Prefabs/`. Comment out `require("Core.Devices").Init()` in `Scripts/main.lua`
 and your game starts with a completely clean slate while keeping the `IO.*` and `Sandbox.*`
 engine APIs available.
 :::
 
 ## Enabling the bundled devices pack
 
-In `package/Scripts/init.lua`:
+In `package/Scripts/main.lua`:
 
 ```lua
-on_world_ready = function()
+function OnInitAllLoaded()
   Script.LoadScriptFolder("Commands")
   require("GUI.Console").Init({ visible = false })
-  require("Devices").Init()
+  require("Core.Devices").Init()
 end
 ```
 
@@ -112,16 +112,38 @@ Supported scopes:
 | `"radius"` | Subscribed entities within `range` metres |
 | `"global"` | All subscribed entities in the world |
 
+## Fiber-optic 3D wire overlay
+
+When wires are visible (<kbd>H</kbd>), `WireOverlayRenderer` renders tangent-aligned port plugs
+and a multi-layered 3D fiber-optic cable (dark outer cladding + illuminated inner core + subtle
+halo) whose visual behaviour encodes live signal activity at a capped half-logic-tick cadence:
+
+| Signal / State | Core Appearance | Animation |
+|---|---|---|
+| Connected, idle / `false` | Dim neutral fiber | None |
+| Constant `true` boolean | Illuminated cyan core | Gentle travelling wave |
+| Constant numerical value | Illuminated amber core | Gentle travelling wave |
+| Changing number / logic pulse | Bright amber/cyan pulse | Directional packets scaled by burst activity |
+| String / table data | Violet core | Distinct travelling packets |
+| Disconnected / invalid | Dim / red-amber indicator | Pulsing warning highlight |
+
+All glow is local to the cable geometry (zero dynamic scene lights per wire). Device prefabs
+also support idle ↔ active atlas tile swaps (`tile` vs. `activeTile` in `SM0201/t001.png` or
+custom sheets) whenever `SetEmissive(true/false)` changes state.
+
 ## Programmable blocks & the Code Terminal
 
 Aim at a `programmable_block` and press <kbd>E</kbd> (requires `program` permission) to
 open the **Code Terminal** window:
 
-- Edit multi-line Lua code in the built-in `LunarUI.TextArea` (supports cursor navigation,
-  indentation, mouse-wheel scrolling, and `Ctrl+C` / `Ctrl+V` clipboard support).
+- **Resizable layout:** Drag the window corner to grow or shrink the multi-line Lua editor
+  (`LunarUI.TextArea` with `flexGrow = 1`, cursor navigation, `Tab` indent, mouse-wheel scroll,
+  and `Ctrl+C` / `Ctrl+V` clipboard support).
+- **Live Memory Inspector:** The right-hand column lists every key stored via `memory.set(...)`;
+  click any key to inspect its scalar or nested table/array value pretty-printed with `lib.Inspect`.
 - Click **Save & Compile** to reload the isolated VM without losing `memory` entries.
 - Click **Run `main()`** (or pulse the `trigger` input port) to invoke `main()`.
-- Inspect live port values and the per-block `print()` / error log directly in the window.
+- Inspect live port values, output logs, and clear memory (**Reset Mem**) directly in the window.
 
 Inside a programmable block, scripts run in a **hard-sandboxed MoonSharp VM** with no
 access to host globals (`World`, `Entities`, `FS`, `os`, `io`, `require`, `debug`). Only

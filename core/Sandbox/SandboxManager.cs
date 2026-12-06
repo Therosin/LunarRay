@@ -50,6 +50,7 @@ public sealed class SandboxLuaHandle
     public string? GetLastError() => _instance.LastError;
     public string GetSource() => _instance.SourceCode;
 
+    [LuaMember("Load sandbox source.", Returns = "boolean, string|nil, string")]
     public DynValue Load(string source, string? chunkName = null)
     {
         EnsureValid();
@@ -60,6 +61,7 @@ public sealed class SandboxLuaHandle
             DynValue.NewString(res.Status.ToString().ToLowerInvariant()));
     }
 
+    [LuaMember("Call a sandbox function.", Returns = "boolean, string|nil, string")]
     public DynValue Call(string functionName, params DynValue[] args)
     {
         EnsureValid();
@@ -74,6 +76,7 @@ public sealed class SandboxLuaHandle
             DynValue.NewString(res.Status.ToString().ToLowerInvariant()));
     }
 
+    [LuaMember("Resume sandbox execution.", Returns = "boolean, string|nil, string")]
     public DynValue Step()
     {
         EnsureValid();
@@ -115,6 +118,22 @@ public sealed class SandboxLuaHandle
     {
         EnsureValid();
         _instance.ClearMemory();
+    }
+
+    public DynValue GetMemoryKeys()
+    {
+        EnsureValid();
+        var tbl = _hostLua.CreateTable();
+        int idx = 1;
+        foreach (var k in _instance.ExportMemory().Keys.OrderBy(static s => s, StringComparer.Ordinal))
+            tbl[idx++] = k;
+        return DynValue.NewTable(tbl);
+    }
+
+    public DynValue GetMemoryValue(string key)
+    {
+        EnsureValid();
+        return _instance.GetMemoryValue(key).ToDynValue(_hostLua.Global.Script);
     }
 
     public void SetCapability(string name, DynValue value)
@@ -308,6 +327,13 @@ public sealed class SandboxManager : IDisposable
         return true;
     }
 
+    [LuaBindingGroup("Sandbox management")]
+    [LuaBinding("Sandbox.Create", "opts?:any|nil", "SandboxLuaHandle", "create.")]
+    [LuaBinding("Sandbox.Get", "id:string", "SandboxLuaHandle|nil", "get.")]
+    [LuaBinding("Sandbox.Destroy", "id:string", "boolean", "destroy.")]
+    [LuaBinding("Sandbox.Count", "", "integer", "count.")]
+    [LuaBinding("Sandbox.TickAll", "", "integer", "tick all.")]
+    [LuaBindingType(typeof(SandboxLuaHandle))]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

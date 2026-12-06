@@ -71,4 +71,9 @@ public sealed record ChunkMeshPayload(
     int VertexCount,
     OctreeMesher.MeshResult? MeshData = null,
     EditableOctreeWorld? WorldData = null,
-    Dictionary<string, FoliageMeshData>? FoliageData = null);
+    Dictionary<string, FoliageMeshData>? FoliageData = null,
+    long Revision = 0,
+    IReadOnlyList<VoxelCellCoord>? InitialSimCells = null,
+    byte BoundaryOpenMask = 0,
+    byte BoundarySimMask = 0,
+    bool IsDirtyRemesh = false);

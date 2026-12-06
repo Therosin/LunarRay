@@ -1,0 +1,18 @@
+name: Lava Fissure
+description: Sharp tectonic volcanic rift cracking across basalt fields.
+category: Volcanic
+stamp:
+  source: World/Stamps/lava_fissure.png
+  operation: subtract
+  strength: 0.95
+  amplitude: 28.0
+  worldSize: 145
+  cellSpacing: 180
+  spawnChance: 0.58
+  edgeFade: 0.16
+  warpStrength: 0.14
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.85, 1.25]
+  weight: 1.2

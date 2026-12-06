@@ -118,15 +118,17 @@ darkenFactor: 0.72
 In the editor, <kbd>G</kbd> cycles effects on the targeted block (the key is named
 `edit_subdivide` in `engine.toml`, but it cycles effects in the default game).
 
-## Prefabs — authored voxel structures & entities
+## Prefabs — 3D models, voxel structures & entities
 
 Prefabs under `Assets/Prefabs/` come in two kinds:
 
 - **`kind: octree_stamp`** — voxel offsets relative to an origin (useful for terrain props
   and authored structures).
 - **`kind: entity`** — interactive world entities with optional solid collision, `access`
-  rules, typed `io` ports, flyweight Lua `script` callbacks, or an adaptive multi-resolution
-  **AssetStudio** voxel model (`palette` + `layers` + `voxel_scale`).
+  rules, typed `io` ports, flyweight Lua `script` callbacks, an adaptive multi-resolution
+  **AssetStudio** voxel model (`palette` + `layers` + `voxel_scale`), sprite-sheet box
+  textures (`atlasCols`/`tile`/`activeTile`), or a **3D mesh model** (`.obj`, `.glb`, `.gltf`,
+  `.iqm`, `.m3d`).
 
 ```yaml
 # Assets/Prefabs/boulder.yml
@@ -140,13 +142,43 @@ voxels:
   - { x: 0, y: 1, z: 0, block: stone, cover: grass }
 ```
 
+### 3D models (`.obj`, `.glb`, `.gltf`, `.iqm`, `.m3d`)
+
+Both `kind: entity` prefabs and Biome Props support 3D meshes under `Assets/Models/`:
+
+```yaml
+# Assets/Prefabs/autumn_birch.yml
+id: autumn_birch
+name: Autumn Birch
+kind: entity
+solid: true
+visual:
+  model: Models/Nature/BirchTree_1.obj
+  mtl: Models/Nature/BirchTree_Autumn.mtl   # optional shared .mtl override
+  scale: [1.5, 1.5, 1.5]
+  offset: [0.0, 0.0, 0.0]
+  materialColors:                           # optional per-material RGBA tint overrides
+    Green: [235, 120, 40, 255]
+```
+
+- **Wavefront `.obj` optimization:** Untextured solid `Kd` materials in an `.obj`/`.mtl`
+  (plus Blender `.001` duplicates) automatically collapse into a single vertex-colored mesh
+  using the engine's lit terrain shader (directional sun, shadow casting, and fog). Textured
+  materials (`map_Kd`) deduplicate by `(map_Kd, Kd, alpha)`.
+- **`.glb` / `.gltf` / `.iqm` / `.m3d` & animations:** Loaded via Raylib with automatic
+  bounding-box calculation and engine-side skeletal animation clip loading & validation
+  (`LoadModelAnimations`, `IsModelAnimationValid`, `UpdateModelAnimation`,
+  `UpdateModelAnimationBones`, `UnloadModelAnimations`).
+
 | Field | Meaning |
 |---|---|
 | `id`, `name`, `kind` | Identity; `kind` is `octree_stamp` or `entity` |
+| `visual.model` / `mtl` / `scale` / `offset` / `materialColors` | 3D `.obj`/`.glb`/`.gltf` model rendering & shared palette overrides |
+| `visual.texture` / `activeTexture` / `atlasCols` / `atlasRows` / `tile` / `activeTile` | Box/sprite-sheet textures (supports idle ↔ active state swaps) |
 | `voxels[].x/y/z` | Offset in cells (for `octree_stamp`) |
 | `voxels[].block` / `resource` / `cover` | Block, optional resource, and optional cover IDs |
-| `model` / `palette` / `layers` / `voxel_scale` | Multi-resolution AssetStudio voxel geometry for entities |
-| `io` / `access` / `solid` / `size` / `tags` | Entity IO ports, permissions, collision, and metadata |
+| `model` / `palette` / `layers` / `voxel_scale` | Multi-resolution AssetStudio voxel geometry for entities (or direct `.obj`/`.glb` path) |
+| `io` / `access` / `solid` / `bounds` / `tags` | Entity IO ports, permissions, collision, and metadata |
 | `script` | Optional Lua (flyweight per prefab for `entity` prefabs) |
 
 See [Entities, voxel prefabs & access](/guide/entities) and [AssetStudio](/tools/asset-studio)

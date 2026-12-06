@@ -10,12 +10,12 @@
 --]]
 
 -- GUI/Hotbar.lua
--- Retained LunarUI 9-slot bottom-center game hotbar HUD backed by lib.Hotbar, Build.Catalog, and lib.Inventory.
+-- Retained LunarUI 9-slot bottom-center game hotbar HUD backed by Core.Hotbar, Core.Build.Catalog, and Core.Inventory.
 
 local UI = require("lib.LunarUI")
-local HotbarData = require("lib.Hotbar")
-local Catalog = require("Build.Catalog")
-local Inventory = require("lib.Inventory")
+local HotbarData = require("Core.Hotbar")
+local Catalog = require("Core.Build.Catalog")
+local Inventory = require("Core.Inventory")
 
 local HotbarUI = {
     _root = nil,
@@ -26,7 +26,7 @@ local HotbarUI = {
     _unsubPlayerData = nil,
 }
 
-local SLOT_SIZE = 52
+local SLOT_SIZE = 56
 local SLOT_GAP = 6
 local BAR_PAD = 6
 
@@ -39,16 +39,14 @@ function HotbarUI.Init(actorId)
 
     local totalW = (HotbarData.SLOT_COUNT * SLOT_SIZE) + ((HotbarData.SLOT_COUNT - 1) * SLOT_GAP) + (BAR_PAD * 2)
     local totalH = SLOT_SIZE + 28 + (BAR_PAD * 2)
-    local sw = (Screen and Screen.GetWidth and Screen.GetWidth()) or 1280
-    local sh = (Screen and Screen.GetHeight and Screen.GetHeight()) or 720
 
     local root = UI.Panel({
         name = "lunar_hotbar_hud",
         pointerEvents = false,
         style = {
             position = "absolute",
-            left = math.floor((sw - totalW) * 0.5),
-            top = math.max(16, sh - totalH - 14),
+            alignX = "center",
+            bottom = 14,
             width = totalW,
             height = totalH,
             direction = "column",
@@ -77,38 +75,74 @@ function HotbarUI.Init(actorId)
 
     HotbarUI._slotPanels = {}
     for i = 1, HotbarData.SLOT_COUNT do
-        local slotPanel = row:Column({
+        local slotPanel = row:Panel({
             name = "hotbar_slot_" .. i,
             pointerEvents = false,
             style = {
                 width = SLOT_SIZE,
                 height = SLOT_SIZE,
-                padding = 3,
-                gap = 2,
+                padding = 0,
                 background = UI.Color(26, 32, 44, 230),
                 borderColor = UI.Theme.border,
                 borderWidth = 1,
             },
         })
+        local iconImg = slotPanel:Image({
+            name = "hotbar_icon_" .. i,
+            texture = "",
+            pointerEvents = false,
+            style = {
+                position = "absolute",
+                left = 4,
+                top = 4,
+                width = SLOT_SIZE - 8,
+                height = SLOT_SIZE - 8,
+            },
+        })
         local keyLbl = slotPanel:Label({
             text = tostring(i),
             pointerEvents = false,
-            style = { width = "100%", height = 12, fontSize = 10, color = UI.Theme.muted },
+            style = {
+                position = "absolute",
+                left = 5,
+                top = 3,
+                width = 16,
+                height = 12,
+                fontSize = 10,
+                color = UI.Color(245, 248, 255, 235),
+            },
         })
         local badgeLbl = slotPanel:Label({
             text = "",
             align = "center",
             pointerEvents = false,
-            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.text },
+            style = {
+                position = "absolute",
+                left = 4,
+                top = 19,
+                width = SLOT_SIZE - 8,
+                height = 18,
+                fontSize = 12,
+                color = UI.Theme.text,
+            },
         })
         local countLbl = slotPanel:Label({
             text = "",
             align = "end",
             pointerEvents = false,
-            style = { width = "100%", height = 12, fontSize = 10, color = UI.Theme.muted },
+            style = {
+                position = "absolute",
+                left = 4,
+                top = SLOT_SIZE - 15,
+                width = SLOT_SIZE - 8,
+                height = 12,
+                fontSize = 10,
+                color = UI.Color(245, 248, 255, 235),
+            },
         })
         HotbarUI._slotPanels[i] = {
             panel = slotPanel,
+            icon = iconImg,
             key = keyLbl,
             badge = badgeLbl,
             count = countLbl,
@@ -138,14 +172,6 @@ end
 function HotbarUI.Refresh()
     if not HotbarUI._root or HotbarUI._root.destroyed then return end
 
-    -- Keep centered at bottom if window resized
-    if Screen and Screen.GetWidth and Screen.GetHeight then
-        local sw, sh = Screen.GetWidth(), Screen.GetHeight()
-        local w = HotbarUI._root.style.width or 530
-        local h = HotbarUI._root.style.height or 92
-        HotbarUI._root:SetPosition(math.floor((sw - w) * 0.5), math.max(16, sh - h - 14))
-    end
-
     local actor = HotbarUI._actorId
     local activeIdx = HotbarData.GetActiveIndex(actor)
     local activeEntry = nil
@@ -168,7 +194,11 @@ function HotbarUI.Refresh()
                     235) or UI.Color(24, 30, 42, 220),
             })
 
-            ui.badge:SetText(entry and entry.shortLabel or "-")
+            local hasIcon = entry ~= nil and type(entry.icon) == "string" and entry.icon ~= ""
+            ui.icon:SetTexture(hasIcon and entry.icon or "")
+            ui.icon:SetVisible(hasIcon)
+            ui.badge:SetText(hasIcon and "" or (entry and entry.shortLabel or "-"))
+            ui.badge:SetVisible(not hasIcon)
             if entry then
                 local qty = Inventory.Count(actor, entry.id)
                 ui.count:SetText(qty > 0 and ("x" .. tostring(qty)) or "")

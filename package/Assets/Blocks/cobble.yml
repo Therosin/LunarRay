@@ -8,4 +8,4 @@ canContainResource: false
 feather: none
 biomeBlend: false
 textures:
-  all: .local/textures/modern/default_cobble.png
+  all: Textures/Blocks/default_cobble.png

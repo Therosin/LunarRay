@@ -33,6 +33,8 @@ public static class BiomeLuaBinder
         _provider = provider ?? NoOpBiomeProvider.Instance;
     }
 
+    [LuaBindingGroup("Biomes")]
+    [LuaBinding("World.Biomes.GetAt", "x:number;z:number", "string", "get at.")]
     public static bool BindLua(LuaState lua)
     {
         if (lua == null) throw new ArgumentNullException(nameof(lua));

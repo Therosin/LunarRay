@@ -32,6 +32,7 @@ For non-portable / installed builds, set `data_dir = "{AppData}/MyLunarGame"` (o
 
 ```text
 data/
+├── user.toml                       # Layered user overrides on top of engine.toml (via Settings.Save())
 ├── game_keys.json                  # Persistent GameKeys (Normal / Burned / Consumed)
 └── worlds/
     └── default/
@@ -40,7 +41,7 @@ data/
         │   └── c_0_4_0.lrch
         ├── grids/                  # Voxel-backed entities & buildable grids (.lrch)
         │   └── ent_000004.lrch
-        ├── entities.json           # Entities, tags, access profiles, ctx.state, grid attachments
+        ├── entities.json           # Entities, tags, access, VisualModel, SurfaceOverrides (null when unmodified), ctx.state, attachments
         ├── prop_deltas.json        # Only harvested/removed procedural prop IDs (absent when untouched)
         ├── io.json                 # Dynamic ports, wires, latched outputs, channel subscriptions
         └── sandboxes.json          # Programmable block VMs, budgets, Lua source & memory

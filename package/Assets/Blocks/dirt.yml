@@ -8,7 +8,7 @@ canContainResource: true
 feather: short
 biomeBlend: true
 textures:
-  all: .local/textures/modern/default_dirt.png
+  all: Textures/Blocks/default_dirt.png
 script:
   source: |
     function on_destroy(ctx)

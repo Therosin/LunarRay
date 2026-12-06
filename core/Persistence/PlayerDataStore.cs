@@ -297,6 +297,15 @@ public sealed class PlayerDataStore
         }
     }
 
+    [LuaBindingGroup("Player data")]
+    [LuaBinding("PlayerData.Get", "actorId:string;section?:string|nil", "any", "get.")]
+    [LuaBinding("PlayerData.Set", "actorId:string;section:string;value:any", "boolean", "set.")]
+    [LuaBinding("PlayerData.Patch", "actorId:string;section:string;patchVal:any", "any", "patch.")]
+    [LuaBinding("PlayerData.Delete", "actorId:string;section?:string|nil", "boolean", "delete.")]
+    [LuaBinding("PlayerData.Has", "actorId:string;section?:string|nil", "boolean", "has.")]
+    [LuaBinding("PlayerData.ListActors", "", "string[]", "list actors.")]
+    [LuaBinding("PlayerData.ListSections", "actorId:string", "string[]", "list sections.")]
+    [LuaBinding("PlayerData.OnChanged", "fn:function", "function", "on changed.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

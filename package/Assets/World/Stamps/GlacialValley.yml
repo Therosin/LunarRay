@@ -1,0 +1,18 @@
+name: Glacial Valley
+description: Broad U-shaped glacial trough with steep sculpted walls and flat floor.
+category: Alpine
+stamp:
+  source: World/Stamps/glacial_valley.png
+  operation: subtract
+  strength: 0.90
+  amplitude: 34.0
+  worldSize: 165
+  cellSpacing: 220
+  spawnChance: 0.55
+  edgeFade: 0.18
+  warpStrength: 0.12
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.80, 1.20]
+  weight: 1.2

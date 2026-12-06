@@ -39,16 +39,19 @@ LunarRay/
 
 | Path | Purpose |
 |---|---|
-| `init.lua` | Boot script: overrides + `on_world_ready` |
+| `init.lua` | Stage-1 boot script (`OnInitPreloaded`, `OnGameStateChanged`, `OnReturnToMenu`, config overrides) |
+| `main.lua` | Stage-2 gameplay entrypoint in the same shared Lua env (`OnInitAllLoaded`, `OnPauseChanged`, `OnWorldUnloading`) |
 | `Core/Player.lua` | Default movement controller |
-| `Core/Command/init.lua` | Command descriptor |
-| `Core/Command/Manager.lua` | Registry and dispatcher |
-| `Commands/*.lua` | Self-registering console commands (`spawn`, `wire`, `devices`, …) |
-| `Devices/` | Optional bundled devices pack (`init.lua`, `WiringTool.lua`, `Prefabs/*.lua`) |
-| `GUI/Console/init.lua` | Console window |
-| `GUI/DeviceEditor/` | `PortPicker.lua` & `CodeTerminal.lua` windows |
-| `GUI/Components/ActionBar.lua` | Reusable toolbar |
-| `lib/LunarUI.lua` | Retained UI library (including `TextArea`) |
+| `Core/Inventory.lua` | Persisted actor inventory & equipped gear |
+| `Core/Hotbar.lua` | Persisted 9-slot hotbar model |
+| `Core/Stats.lua` | Persisted actor stats & equipment modifiers |
+| `Core/Command/` | `init.lua` descriptor & `Manager.lua` registry/dispatcher |
+| `Core/Build/` | Opt-in build pack (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`) |
+| `Core/Devices/` | Opt-in devices pack (`init.lua`, `WiringTool.lua`, `Prefabs/*.lua`) |
+| `Content/` | Block/fluid simulation scripts (`Water.lua`, `Lava.lua`) |
+| `Commands/*.lua` | Self-registering console commands (`spawn`, `wire`, `devices`, `catalog`, `give`, …) |
+| `GUI/` | All menus, HUDs & windows (`MainMenu.lua`, `LoadingScreen.lua`, `PauseMenu.lua`, `SettingsMenu.lua`, `Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `Console/init.lua`, `DeviceEditor/`, `Components/`) |
+| `lib/LunarUI.lua` | Retained UI library (`Panel`, `Label`, `Image`, `Button`, `Toggle`, `Slider`, `Input`, `TextBox`, `TextArea`, `ScrollView`, `Window`) |
 | `lib/EventManager.lua` | Host-side pub/sub event bus |
 | `lib/ParseArgs.lua` | Argument parsing |
 | `lib/Predicates.lua` | Boolean combinators |
@@ -58,16 +61,17 @@ LunarRay/
 
 | Path | Contents |
 |---|---|
-| `Blocks/*.yml` | Block types |
+| `Blocks/*.yml` | Block types & fluid definitions |
 | `Covers/*.yml` | Surface covers + foliage |
 | `Resources/*.yml` | Ore/resource overlays |
 | `Effects/*.yml` | Surface effects |
-| `Prefabs/*.yml` | Authored voxel structures |
+| `Prefabs/*.yml` | Authored voxel structures, entities, devices & 3D model prefabs |
 | `Materials/<id>/material.yml` | Render material manifests |
+| `Models/` | `.obj` / `.mtl`, `.glb`, `.gltf`, `.iqm`, `.m3d` 3D meshes |
 | `World/Biomes/*.yml` | Biome rules |
 | `World/Templates/*.yaml` | 32×32 symbol fragments |
 | `World/Stamps/*.yml` + PNGs | Heightfield features |
-| `.local/textures/...` | Bundled texture pack |
+| `Textures/` | Block/device textures & sprite sheets |
 
 ## `package/data`
 
