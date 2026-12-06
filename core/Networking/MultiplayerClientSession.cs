@@ -27,6 +27,7 @@ public sealed class MultiplayerClientSession : IDisposable
     private readonly NetScope _sessionScope;
     private readonly BinarySyncScope _syncScope;
     private readonly ConcurrentDictionary<uint, SyncEntityState> _playerStates = new();
+    private readonly ConcurrentDictionary<uint, string> _playerNames = new();
     private uint _inputSeq;
     private bool _disposed;
 
@@ -34,6 +35,7 @@ public sealed class MultiplayerClientSession : IDisposable
     public NetExposeRuntime NetRuntime { get; }
     public WorldJoinResponse? LocalJoinInfo { get; private set; }
     public IReadOnlyDictionary<uint, SyncEntityState> PlayerStates => _playerStates;
+    public IReadOnlyDictionary<uint, string> PlayerNames => _playerNames;
 
     public event Action<PlayerLeftNotice>? OnPlayerLeft;
 
@@ -48,6 +50,20 @@ public sealed class MultiplayerClientSession : IDisposable
         _syncScope = NetRuntime.SyncStream.OpenScope();
 
         var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
+        sessionCh.OnJson("player_joined", (msg, json) =>
+        {
+            try
+            {
+                var joined = JsonSerializer.Deserialize<PlayerJoinedNotice>(json, JsonOpts);
+                if (joined is not null && !string.IsNullOrWhiteSpace(joined.DisplayName))
+                    _playerNames[joined.NetId] = joined.DisplayName;
+            }
+            catch
+            {
+                // Ignore malformed join notification.
+            }
+        });
+
         sessionCh.OnJson("player_left", (msg, json) =>
         {
             try
@@ -56,6 +72,7 @@ public sealed class MultiplayerClientSession : IDisposable
                 if (left is not null)
                 {
                     _playerStates.TryRemove(left.NetId, out _);
+                    _playerNames.TryRemove(left.NetId, out _);
                     OnPlayerLeft?.Invoke(left);
                 }
             }

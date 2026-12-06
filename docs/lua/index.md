@@ -39,6 +39,7 @@ Use `FS.*` for files and `Assets.*` for packaged data rather than Lua's own file
 | `World` | terrain, biomes, streaming stats, tints, unified raycast | [World](/lua/world) |
 | `Entities`, `Brushes`, `Access` | scripted entities, voxel grids, unlimited brushes, permissions | [Entities, Brushes & Access](/lua/entities) |
 | `IO`, `IO.WireOverlay` | typed ports, 2-phase logic ticks, 3D wires, channel pub/sub | [IO Network & Messaging](/lua/io) |
+| `Net` | dedicated/client queries, `Net.Expose` RPCs, properties, `Net.Channel` | [Networking & RPCs](/lua/networking) |
 | `Sandbox` | isolated budgeted Lua VMs for programmable blocks | [Sandbox](/lua/sandbox) |
 | `Player` | the local player handle | [Player](/lua/player) |
 | `Input`, `KeyBindingManager` | actions, chords, gates | [Input](/lua/input) |

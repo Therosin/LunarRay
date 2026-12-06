@@ -57,7 +57,7 @@ function OnGameStateChanged(state) -- "menu" | "loading" | "playing" | "paused"
   end
 end
 
-function OnLoadProgress(stage, progress, detail) -- "initializing" | "loading_world" | "scripts" | "streaming" | "ready"
+function OnLoadProgress(stage, progress, detail) -- "initializing" | "connecting" | "joining" | "loading_world" | "scripts" | "streaming" | "ready"
   require("GUI.LoadingScreen").SetProgress(stage, progress, detail)
 end
 
@@ -117,8 +117,9 @@ Game.GetState() -> "menu" | "loading" | "playing" | "paused"
 Game.GetLoadProgress() -> { stage, progress, detail, loadedChunks, targetChunks, playerChunkLoaded, isReady }
 Game.IsWorldLoaded() -> bool
 Game.ListWorlds() -> string[]
-Game.LoadWorld(opts?)             -- { worldId?, newGame?, seed?, height?, seaLevel?, ... }
-Game.SaveWorld() -> bool
+Game.LoadWorld(opts?)             -- { world_id?, new_world?, seed? }
+Game.ConnectServer(opts?)         -- { host?, port?, player_name?, key? }
+Game.SaveWorld() -> bool          -- returns false on remote clients
 Game.SetPaused(bool) / IsPaused() / TogglePause()
 Game.IsEditMode() -> bool         -- alias World.IsEditMode()
 Game.ReturnToMenu()

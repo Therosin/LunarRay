@@ -10,8 +10,10 @@
  */
 
 using System.Diagnostics;
+using System.Numerics;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
+using LunarRay.Core.Rendering;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
 
@@ -199,5 +201,262 @@ public sealed class ServerWorldHostTests
             if (Directory.Exists(tempData))
                 Directory.Delete(tempData, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_RosterSync_UpdatesPlayerNamesOnJoinBackfillAndDisconnect()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_roster_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "roster_test", seedOverride: 99, newWorld: true);
+
+            using var alicePeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            var joinAlice = alice.JoinAsync("Alice");
+            for (int i = 0; i < 20 && !joinAlice.IsCompleted; i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                Thread.Sleep(5);
+            }
+            var aliceInfo = joinAlice.GetAwaiter().GetResult();
+
+            // Bob joins later -> should receive Alice via backfill, and Alice should receive Bob live.
+            using var bobPeer = net.ConnectClient();
+            using var bob = new MultiplayerClientSession(bobPeer);
+            var joinBob = bob.JoinAsync("Bob");
+            for (int i = 0; i < 20 && (!joinBob.IsCompleted || !bob.PlayerNames.ContainsKey(aliceInfo.NetId)); i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(5);
+            }
+            var bobInfo = joinBob.GetAwaiter().GetResult();
+
+            Assert.AreEqual("Alice", alice.PlayerNames[aliceInfo.NetId]);
+            Assert.AreEqual("Bob", alice.PlayerNames[bobInfo.NetId]);
+            Assert.AreEqual("Alice", bob.PlayerNames[aliceInfo.NetId]);
+            Assert.AreEqual("Bob", bob.PlayerNames[bobInfo.NetId]);
+
+            // When Alice disconnects, Bob should prune Alice from PlayerNames and PlayerStates.
+            alicePeer.Dispose();
+            for (int i = 0; i < 10 && bob.PlayerNames.ContainsKey(aliceInfo.NetId); i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                bob.Pump();
+                Thread.Sleep(5);
+            }
+
+            Assert.IsFalse(bob.PlayerNames.ContainsKey(aliceInfo.NetId), "Expected departed player name to be removed.");
+            Assert.IsFalse(bob.PlayerStates.ContainsKey(aliceInfo.NetId), "Expected departed player state to be removed.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void RemotePlayerRenderer_SyncFromSession_InterpolatesWalksSnapsAndPrunes()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        string scriptsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_avatar_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 1,
+                ChunkLoadsPerTick = 32,
+                ChunkBackgroundSchedulesPerTick = 32,
+                ChunkGpuUploadsPerTick = 24,
+                AutosaveIntervalSeconds = 0,
+            };
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "avatar_test", seedOverride: 101, newWorld: true, isDedicated: true);
+
+            using var alicePeer = net.ConnectClient();
+            using var bobPeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            using var bob = new MultiplayerClientSession(bobPeer);
+
+            var joinAlice = alice.JoinAsync("Alice");
+            var joinBob = bob.JoinAsync("Bob");
+            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(5);
+            }
+            var aliceInfo = joinAlice.GetAwaiter().GetResult();
+            var bobInfo = joinBob.GetAwaiter().GetResult();
+
+            var loadSw = Stopwatch.StartNew();
+            while (loadSw.ElapsedMilliseconds < 12000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(10);
+            }
+            var snap = host.Streamer?.GetStreamingSnapshot() ?? [];
+            Assert.IsTrue(
+                host.IsPlayerChunkLoaded(alicePeer.LocalPeerId),
+                $"Expected Alice's spawn chunk to stream active within {loadSw.ElapsedMilliseconds}ms (pos=({aliceInfo.SpawnX:F1},{aliceInfo.SpawnY:F1},{aliceInfo.SpawnZ:F1}), multi={host.Streamer?.IsMultiChunkStreamingEnabled}, worlds={host.Streamer?.LoadedChunkWorldCount}, snap={snap.Count}, pendingLoads={host.Streamer?.PendingLoadCount}, pendingUploads={host.Streamer?.PendingUploadCount}, focus={host.Streamer?.FocusPosition}, taskRun={TaskManager.IsRunning}, states={string.Join(",", snap.Take(5).Select(s => $"{s.Coord}:{s.State}"))}).");
+
+            var renderer = new RemotePlayerRenderer();
+            renderer.SyncFromSession(bob, 0.016f);
+
+            Assert.IsFalse(renderer.Avatars.ContainsKey(bobInfo.NetId), "Local player must not spawn a remote avatar.");
+            Assert.IsTrue(renderer.Avatars.TryGetValue(aliceInfo.NetId, out var avatar));
+            Assert.AreEqual("Alice", avatar!.DisplayName);
+            float initialX = avatar.Position.X;
+
+            // Small movement steps should smoothly interpolate and advance WalkPhase
+            for (int step = 0; step < 6; step++)
+            {
+                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, sprint: true, dt: 0.05f);
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+                bob.Pump();
+                renderer.SyncFromSession(bob, 0.05f);
+            }
+
+            Assert.IsGreaterThan(initialX + 0.1f, avatar.Position.X, "Expected avatar position to advance toward remote target.");
+            Assert.IsGreaterThan(0f, avatar.WalkPhase, "Expected avatar walk cycle phase to advance while moving.");
+
+            // Move Alice > 8.5 units without syncing renderer -> next SyncFromSession must snap (>8 unit distance threshold)
+            for (int step = 0; step < 120; step++)
+            {
+                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, sprint: true, dt: 0.05f);
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+                bob.Pump();
+                var st = bob.PlayerStates[aliceInfo.NetId];
+                if (Vector3.Distance(avatar.Position, new Vector3(st.X!.Value, st.Y!.Value, st.Z!.Value)) > 8.5f)
+                    break;
+            }
+
+            Assert.IsGreaterThan(8f, Vector3.Distance(avatar.Position, new Vector3(
+                bob.PlayerStates[aliceInfo.NetId].X!.Value,
+                bob.PlayerStates[aliceInfo.NetId].Y!.Value,
+                bob.PlayerStates[aliceInfo.NetId].Z!.Value)));
+
+            renderer.SyncFromSession(bob, 0.016f);
+            Assert.AreEqual(0f, Vector3.Distance(avatar.Position, avatar.TargetPosition), 1e-4f, "Expected distant teleport to snap immediately.");
+
+            // Departing player avatar is pruned on next sync
+            alicePeer.Dispose();
+            net.PumpAll();
+            host.Tick(0.016f);
+            bob.Pump();
+            renderer.SyncFromSession(bob, 0.016f);
+            Assert.IsFalse(renderer.Avatars.ContainsKey(aliceInfo.NetId), "Expected disconnected player avatar to be pruned.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void MainMenuLua_RendersMultiplayerControlsAndInvokesConnectServer()
+    {
+        LuaMainThread.MarkMainThread();
+        string scriptsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+
+        using var lua = new LuaState();
+        var res = lua.Global.DoString("""
+            local addedRoots = {}
+            local connectCall = nil
+            Screen = {
+                AddRoot = function(r) table.insert(addedRoots, r); return r end,
+                RemoveRoot = function() end,
+                OnDraw = function() return function() end end,
+                GetWidth = function() return 1280 end,
+                GetHeight = function() return 720 end,
+            }
+            Game = {
+                ListWorlds = function() return { "default" } end,
+                GetState = function() return "menu" end,
+                ConnectServer = function(opts) connectCall = opts end,
+            }
+
+            local UI = require("lib.LunarUI")
+            local noopRenderer = {
+                fill = function() end,
+                border = function() end,
+                text = function() end,
+                measure = function(s, sz) return #(s or "") * ((sz or 14) * 0.5) end,
+                clip = function() return true end,
+                unclip = function() end,
+            }
+            local ctx = UI.Context({ renderer = noopRenderer })
+            local vp = { x = 0, y = 0, width = 1280, height = 720 }
+
+            local MainMenu = require("GUI.MainMenu")
+            MainMenu.Show()
+            assert(MainMenu._serverAddrInput ~= nil, "Expected _serverAddrInput widget")
+            assert(MainMenu._playerNameInput ~= nil, "Expected _playerNameInput widget")
+            assert(MainMenu._serverAddrInput.text == "127.0.0.1:27015", "Unexpected addr text: " .. tostring(MainMenu._serverAddrInput.text))
+            assert(MainMenu._playerNameInput.text == "Player", "Unexpected name text: " .. tostring(MainMenu._playerNameInput.text))
+
+            -- Render layout so bounds are resolved for widgets including Join Server button
+            ctx:Frame(addedRoots, vp, { x = 640, y = 360, down = false, wheel = 0, keys = {}, text = "" })
+
+            local function findButton(node, label)
+                if node.text == label then return node end
+                for _, child in ipairs(node.children or {}) do
+                    local found = findButton(child, label)
+                    if found then return found end
+                end
+                return nil
+            end
+
+            local joinBtn = findButton(MainMenu._root, "Join Server")
+            assert(joinBtn ~= nil and joinBtn.bounds ~= nil, "Expected Join Server button with computed bounds")
+
+            MainMenu._serverAddrInput:SetText("play.example.com:28000", true)
+            MainMenu._playerNameInput:SetText("Alice", true)
+
+            local cx = joinBtn.bounds.x + (joinBtn.bounds.width * 0.5)
+            local cy = joinBtn.bounds.y + (joinBtn.bounds.height * 0.5)
+            ctx:Frame(addedRoots, vp, { x = cx, y = cy, down = true, wheel = 0, keys = {}, text = "" })
+            ctx:Frame(addedRoots, vp, { x = cx, y = cy, down = false, wheel = 0, keys = {}, text = "" })
+
+            assert(connectCall ~= nil, "Expected Game.ConnectServer to be called on Join Server click")
+            assert(connectCall.host == "play.example.com", "Unexpected host: " .. tostring(connectCall.host))
+            assert(connectCall.port == 28000, "Unexpected port: " .. tostring(connectCall.port))
+            assert(connectCall.player_name == "Alice", "Unexpected player_name: " .. tostring(connectCall.player_name))
+            return true
+            """, "test_main_menu_multiplayer.lua");
+
+        Assert.IsTrue(res.Boolean);
     }
 }

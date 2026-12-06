@@ -1,0 +1,83 @@
+---
+title: Multiplayer & dedicated server
+description: Run the LunarRay dedicated server binary and join with graphical clients over UDP.
+---
+
+# Multiplayer & dedicated server
+
+LunarRay ships two binary targets built from the same solution (`LunarRay.sln`):
+
+- **`LunarRay`** — the graphical client (Raylib window, client-side terrain streaming, input capture, and UI).
+- **`LunarRay.Server`** — the headless dedicated server (authoritative world simulation, UDP transport, player physics, and disk persistence).
+
+---
+
+## Starting the dedicated server
+
+Build the solution once, then launch `LunarRay.Server`:
+
+```sh
+dotnet build LunarRay.sln
+dotnet run --project LunarRay.Server/LunarRay.Server.csproj -- --port 27015 --world default --seed 1337
+```
+
+Or run the compiled `LunarRay.Server` executable directly.
+
+### Command-line options
+
+| Flag | Default | Description |
+|---|---|---|
+| `--port <n>` | `27015` | UDP port to bind (`0` selects an ephemeral OS port) |
+| `--world <id>` | `"default"` | World directory name under the data directory |
+| `--seed <int>` | `init.lua` / `engine.toml` | Seed override when creating or configuring a world |
+| `--new-world` | `false` | Force creation of a fresh world save |
+| `--data-dir <path>` | `[storage].data_dir` | Override writable save/data directory |
+| `--tickrate <hz>` | `30` | Authoritative simulation ticks per second (clamped `5..120`) |
+| `--max-players <n>` | `16` | Maximum simultaneous UDP peers (clamped `1..128`) |
+| `--key <string>` | `"LunarRay:v1"` | Connection handshake key shared with joining clients |
+| `--smoke-test` | `false` | Boot the server, run 2 ticks, save cleanly, and exit `0` |
+
+Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and connected player transforms before exiting.
+
+---
+
+## Joining from the Main Menu
+
+1. Start `LunarRay.Server` (for example on `127.0.0.1:27015`).
+2. Launch one or more `LunarRay` client instances.
+3. In the **Multiplayer** section of the Main Menu:
+   - Enter the **Server** address (`host:port`, default `127.0.0.1:27015`).
+   - Enter your **Name** (default `Player`), used both for your persistent server actor profile (`player:<name>`) and in-world floating nametag.
+   - Click **Join Server**.
+
+You can also connect programmatically from Lua using [`Game.ConnectServer`](/lua/networking#client-connection-game-connectserver):
+
+```lua
+Game.ConnectServer({
+    host = "127.0.0.1",
+    port = 27015,
+    player_name = "Alice",
+})
+```
+
+---
+
+## What is replicated today
+
+The current multiplayer foundation includes:
+
+- **UDP transport & session handshake** over LiteNetLib with world metadata sync (`WorldId`, `Seed`, `WorldHeight`, `SeaLevel`, `ChunkDepth`, `BiomeRegionSize`, `OrganicBiomeBlending`, and spawn transform).
+- **Server-authoritative player movement & persistence:** clients stream movement/look input frames; the server steps player motion (`PlayerNode`), broadcasts compact binary transform deltas, gently reconciles client position, and saves/restores per-player coordinates on reconnect.
+- **Display-name roster sync:** joined players receive `"player_joined"` notifications (including existing connected peers on join) and remove departed players on `"player_left"`.
+- **Remote player avatars & nametags:** other players render in 3D as articulated blocky humanoid avatars (with walk-cycle limb swing and smooth interpolation) plus distance-culled 2D overhead nametags.
+- **Lua RPC & channel runtime:** `Net.Expose` (`ServerMethods`, `ClientMethods`, `ServerProperties`) and `Net.Channel` work identically across UDP sessions and local tests.
+
+---
+
+## Current scope & limitations
+
+- **Avatar placeholder:** remote players currently use procedural blocky humanoid geometry rather than external rigged meshes.
+- **World edits & entity deltas:** world terrain edits (`OctreeChunkStreamer`), block updates, and general engine entity state replication across peers are planned next and are not yet broadcast automatically — custom multiplayer gameplay mechanics should use `Net.Expose` or `Net.Channel` for now.
+- **Client saving:** local autosave and `Game.SaveWorld()` are disabled while connected as a remote client so remote sessions never overwrite local single-player saves.
+
+Next: [Networking & RPCs Lua API](/lua/networking) · [Engine networking architecture](/engine/networking).

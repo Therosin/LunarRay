@@ -55,6 +55,8 @@ public sealed record PlayerInputCommand(
     bool Crouch,
     float Dt);
 
+public sealed record PlayerJoinedNotice(long PeerId, uint NetId, string ActorId, string DisplayName);
+
 public sealed record PlayerLeftNotice(long PeerId, uint NetId, string ActorId);
 
 public sealed class ServerPlayerSession
@@ -62,6 +64,7 @@ public sealed class ServerPlayerSession
     public required long PeerId { get; init; }
     public required uint NetId { get; init; }
     public required string ActorId { get; init; }
+    public required string DisplayName { get; init; }
     public required PlayerNode Node { get; init; }
     public uint LastAckedSequence { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
@@ -424,11 +427,16 @@ public sealed class ServerWorldHost : IDisposable
             PeerId = msg.SenderPeerId,
             NetId = netId,
             ActorId = actorId,
+            DisplayName = safeName,
             Node = playerNode,
         };
         _players[msg.SenderPeerId] = session;
 
-        // Immediately send full initial snapshot to existing peers + newly joined client
+        // Broadcast display name roster and initial binary transform state
+        string joinedJson = JsonSerializer.Serialize(
+            new PlayerJoinedNotice(msg.SenderPeerId, netId, actorId, safeName),
+            JsonOpts);
+        _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_joined", joinedJson, NetDelivery.ReliableOrdered);
         _syncScope.Send(
             _transport.EverybodyPeerId,
             PlayerSyncStreamName,
@@ -438,6 +446,10 @@ public sealed class ServerWorldHost : IDisposable
         {
             if (other.PeerId != msg.SenderPeerId)
             {
+                string otherJson = JsonSerializer.Serialize(
+                    new PlayerJoinedNotice(other.PeerId, other.NetId, other.ActorId, other.DisplayName),
+                    JsonOpts);
+                _sessionScope.Emit(msg.SenderPeerId, SessionChannelName, "player_joined", otherJson, NetDelivery.ReliableOrdered);
                 _syncScope.Send(
                     msg.SenderPeerId,
                     PlayerSyncStreamName,

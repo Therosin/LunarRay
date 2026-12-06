@@ -7,15 +7,18 @@ description: Where scripts, assets, settings and documentation live.
 
 ```text
 LunarRay/
-├─ Program.cs                 entry point, main loop, editor input
+├─ Program.cs                 entry point, main loop, remote client loop, editor input
 ├─ engine.toml                configuration
-├─ LunarRay.csproj            .NET 10 project
+├─ LunarRay.csproj            .NET 10 graphical client project
+├─ LunarRay.Server/           headless dedicated server target sharing core/
 ├─ LunarRay.sln
 ├─ core/                      engine gameplay/engine classes
 │  ├─ World/                  octree, streaming, generation, meshing, brushes, voxel models
 │  ├─ Entities/               entity manager, voxel grids, flyweight prefab scripts
 │  ├─ Access/                 permissions & Lua access policies
 │  ├─ IO/                     typed ports, 2-phase logic ticks, pub/sub, 3D wire overlay
+│  ├─ Networking/             LiteNetLib/loopback transports, NetChannelBus, BinarySyncStream, Net.Expose, ServerWorldHost
+│  ├─ Rendering/              shaders, shadows, sky, remote player blocky avatar renderer
 │  ├─ Persistence/            .lrch binary octree codec, world save/load, InitialData
 │  ├─ Sandbox/                isolated budgeted MoonSharp sandboxes
 │  ├─ Node.cs, SceneNodes.cs  scene tree

@@ -7,7 +7,7 @@ description: Every bound namespace and call on one page, with links to the detai
 
 A lookup sheet generated against the engine's CLI binding catalog (`LunarRay --lua-bindings json --binding-scope all`, or `luals` for EmmyLua stubs — **31** groups, **13** registered Lua types).
 Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
-[IO Network & Messaging](/lua/io), [Sandbox](/lua/sandbox), [Player](/lua/player),
+[IO Network & Messaging](/lua/io), [Networking & RPCs](/lua/networking), [Sandbox](/lua/sandbox), [Player](/lua/player),
 [Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),
 [Files](/lua/files), [Events](/lua/block-events), [Commands](/lua/commands).
 
@@ -43,8 +43,9 @@ Game.IsWorldLoaded() -> bool
 Game.IsPaused() / Game.SetPaused(bool) / Game.TogglePause()
 Game.IsEditMode() -> bool                  -- alias World.IsEditMode()
 Game.ListWorlds() -> string[]
-Game.LoadWorld(opts?)                      -- opts?: { worldId?, newGame?, seed?, height?, ... }
-Game.SaveWorld() -> bool
+Game.LoadWorld(opts?)                      -- opts?: { world_id?, new_world?, seed? }
+Game.ConnectServer(opts?)                  -- opts?: { host?, port?, player_name?, key? }
+Game.SaveWorld() -> bool                   -- false when connected as a remote client
 Game.ReturnToMenu()
 Game.Quit()
 
@@ -397,6 +398,26 @@ ctx:SetBlock(dx, dy, dz, blockId, fluidLevel?) / Clear(dx, dy, dz)
 ctx:SetCover(dx, dy, dz, coverId?) / SetEffect(dx, dy, dz, effectId?)
 ctx:Schedule(dx, dy, dz, delaySeconds) / ScheduleSelf(delaySeconds)
 ctx:StepFluid(maxSpreadDist?, minFalloff?)
+```
+
+## Net
+
+```lua
+-- Constants (also exposed as Lua globals)
+-- Delivery: RELIABLE_ORDERED, RELIABLE_UNORDERED, SEQUENCED, UNRELIABLE
+-- Attach:   PRE_ATTACH, POST_ATTACH
+-- Types:    BOOL, INT, FLOAT, STRING, VEC3, ENTITYID, JSON
+
+Net.IsServer() / Net.IsClient() / Net.IsDedicated() -> bool
+Net.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
+Net.GetConnectedPeers() -> integer[]
+Net.Expose(spec) -> classTable             -- ServerMethods, ClientMethods, ServerProperties
+Net.BindEntity(entityId, instance, classOrName) -> instance
+Net.UnbindEntity(entityId) -> bool
+Net.SetProperty(entityId, key, value)      -- server only
+Net.GetProperty(entityId, key) -> any
+Net.SyncProperties(entityId, targetPeerId?) -- server only
+local ch = Net.Channel(name, owner?)       -- ch:On, Handle, Emit, Request, Off
 ```
 
 ## Bundled Lua libraries
