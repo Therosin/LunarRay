@@ -32,6 +32,16 @@ function OnGameStateChanged(state)
     end
 end
 
+-- Stage 3: invoked during deferred loading and chunk-burst warmup (progress in [0, 1]).
+function OnLoadProgress(stage, progress, detail)
+    local LoadingScreen = require("GUI.LoadingScreen")
+    LoadingScreen.SetProgress(stage, progress, detail)
+end
+
+-- Stage 4: invoked once the player's chunk and initial terrain ring have streamed and uploaded.
+function OnWorldReady(worldId)
+end
+
 function OnReturnToMenu()
     local MainMenu = require("GUI.MainMenu")
     MainMenu.Show()

@@ -74,6 +74,10 @@ public sealed class EntityNode : Node3D
     private int _surfaceOverrideRevision;
     private int _builtObjOverrideRevision = -1;
     private readonly List<(Mesh Mesh, Texture2D? Texture)> _objOverrideMeshes = [];
+    private int _builtVoxelOverrideRevision = -1;
+    private long _builtVoxelGridMeshRevision = -1;
+    private readonly List<(Mesh Mesh, Texture2D? Texture)> _voxelOverrideMeshes = [];
+    private readonly List<OctreeChunkStreamer.VoxelGpuMeshEntry> _voxelUnoverriddenMeshes = [];
     public Vector3 VisualScale { get; set; } = Vector3.One;
     public Vector3 VisualOffset { get; set; } = Vector3.Zero;
     public IReadOnlyList<PrefabVoxelEntry>? VoxelVisuals { get; internal set; }
@@ -247,7 +251,10 @@ public sealed class EntityNode : Node3D
                 var (min, max) = VoxelGrid.GetRenderBounds(Position, RotationEulerDeg.Y, Scale);
                 if (!frustum.IntersectsAabb(min, max)) return;
             }
-            RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
+            if (SurfaceOverrides is { Count: > 0 })
+                RenderStreamer.VoxelEntityDrawCalls += DrawVoxelGridWithSurfaceOverrides(RenderStreamer, RenderContentRegistry);
+            else
+                RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
             return;
         }
 
@@ -530,6 +537,7 @@ public sealed class EntityNode : Node3D
     public override void Unload()
     {
         UnloadObjOverrideMeshes();
+        UnloadVoxelGridOverrideMeshes();
         VoxelGrid?.Dispose();
         base.Unload();
     }
@@ -576,6 +584,11 @@ public sealed class EntityNode : Node3D
 
         if (removed)
             _surfaceOverrideRevision++;
+        if (SurfaceOverrides is null)
+        {
+            UnloadObjOverrideMeshes();
+            UnloadVoxelGridOverrideMeshes();
+        }
         return removed;
     }
 
@@ -910,6 +923,240 @@ public sealed class EntityNode : Node3D
             }
         }
 
+        UploadOverrideMeshBuckets(buckets, _objOverrideMeshes);
+    }
+
+    private int DrawVoxelGridWithSurfaceOverrides(OctreeChunkStreamer streamer, WorldContentRegistry? contentRegistry)
+    {
+        if (VoxelGrid is null || !Raylib.IsWindowReady())
+            return 0;
+
+        if (_builtVoxelOverrideRevision != _surfaceOverrideRevision || _builtVoxelGridMeshRevision != VoxelGrid.MeshRevision)
+            RebuildVoxelGridOverrideMeshes(streamer, contentRegistry);
+
+        float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
+        var srt = Matrix4x4.CreateTranslation(VoxelGrid.ModelOriginOffset)
+                * Matrix4x4.CreateScale(Scale * VoxelGrid.VoxelScale)
+                * Matrix4x4.CreateRotationY(rad)
+                * Matrix4x4.CreateTranslation(Position);
+        var transform = Matrix4x4.Transpose(srt);
+
+        int drawCalls = 0;
+
+        if (_voxelUnoverriddenMeshes.Count > 0)
+        {
+            bool hasAtlas = streamer.TryGetAtlasMaterial(out var atlasMaterial);
+            void DrawPass(VoxelOpacity targetOpacity)
+            {
+                for (int i = 0; i < _voxelUnoverriddenMeshes.Count; i++)
+                {
+                    var entry = _voxelUnoverriddenMeshes[i];
+                    if (entry.Opacity != targetOpacity)
+                        continue;
+                    if (entry.UsesAtlas)
+                    {
+                        if (hasAtlas)
+                        {
+                            Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
+                            drawCalls++;
+                        }
+                    }
+                    else
+                    {
+                        Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                        drawCalls++;
+                    }
+                }
+            }
+
+            streamer.SetTerrainAlphaCutoff(0.0f);
+            DrawPass(VoxelOpacity.Opaque);
+
+            bool hasCutout = false, hasTranslucent = false;
+            for (int i = 0; i < _voxelUnoverriddenMeshes.Count; i++)
+            {
+                if (_voxelUnoverriddenMeshes[i].Opacity == VoxelOpacity.Cutout) hasCutout = true;
+                else if (_voxelUnoverriddenMeshes[i].Opacity == VoxelOpacity.Translucent) hasTranslucent = true;
+            }
+
+            if (hasCutout)
+            {
+                Rlgl.DisableBackfaceCulling();
+                streamer.SetTerrainAlphaCutoff(0.45f);
+                DrawPass(VoxelOpacity.Cutout);
+                Rlgl.EnableBackfaceCulling();
+            }
+
+            if (hasTranslucent)
+            {
+                Rlgl.DisableBackfaceCulling();
+                Rlgl.DisableDepthMask();
+                streamer.SetTerrainAlphaCutoff(0.02f);
+                DrawPass(VoxelOpacity.Translucent);
+                Rlgl.EnableDepthMask();
+                Rlgl.EnableBackfaceCulling();
+            }
+
+            streamer.SetTerrainAlphaCutoff(0.0f);
+        }
+
+        if (_voxelOverrideMeshes.Count > 0)
+        {
+            Material baseMat = streamer.TryGetVertexColorLitMaterial(out var streamerMat)
+                ? streamerMat
+                : Raylib.LoadMaterialDefault();
+            for (int i = 0; i < _voxelOverrideMeshes.Count; i++)
+            {
+                var (mesh, tex) = _voxelOverrideMeshes[i];
+                var mat = baseMat;
+                if (tex is { Id: > 0 } validTex)
+                    Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, validTex);
+                Raylib.DrawMesh(mesh, mat, transform);
+                drawCalls++;
+            }
+        }
+
+        return drawCalls;
+    }
+
+    private void RebuildVoxelGridOverrideMeshes(OctreeChunkStreamer streamer, WorldContentRegistry? contentRegistry)
+    {
+        UnloadVoxelGridOverrideMeshes();
+        _builtVoxelOverrideRevision = _surfaceOverrideRevision;
+        _builtVoxelGridMeshRevision = VoxelGrid?.MeshRevision ?? 0;
+
+        if (VoxelGrid is null || !Raylib.IsWindowReady())
+            return;
+
+        var cpuMesh = VoxelGrid.BuildCpuMesh(contentRegistry);
+        var remaining = new OctreeMesher.MeshResult();
+        var buckets = new Dictionary<string, (Texture2D? Tex, List<float> Pos, List<float> Norm, List<float> Uv, List<byte> Col)>(StringComparer.Ordinal);
+
+        foreach (var (matId, srcVerts) in cpuMesh.VerticesByMaterial)
+        {
+            if (!cpuMesh.IndicesByMaterial.TryGetValue(matId, out var srcIndices) || srcIndices.Count < 3)
+                continue;
+
+            var srcNorms = cpuMesh.NormalsByMaterial[matId];
+            var srcUvs = cpuMesh.UVsByMaterial[matId];
+            cpuMesh.VertexAoByMaterial.TryGetValue(matId, out var srcAo);
+            cpuMesh.BlendMaterialsByMaterial.TryGetValue(matId, out var srcBlendMats);
+            cpuMesh.BlendWeightsByMaterial.TryGetValue(matId, out var srcBlendWeights);
+            var opacity = cpuMesh.OpacityByMaterial.TryGetValue(matId, out var op) ? op : VoxelOpacity.Opaque;
+
+            List<Vector3>? remVerts = null;
+            List<Vector3>? remNorms = null;
+            List<Vector2>? remUvs = null;
+            List<int>? remIndices = null;
+            List<string?>? remBlendMats = null;
+            List<float>? remBlendWeights = null;
+            List<float>? remAo = null;
+
+            for (int i = 0; i + 2 < srcIndices.Count; i += 3)
+            {
+                int i0 = srcIndices[i], i1 = srcIndices[i + 1], i2 = srcIndices[i + 2];
+                if (i0 >= srcVerts.Count || i1 >= srcVerts.Count || i2 >= srcVerts.Count)
+                    continue;
+
+                var triNorm = srcNorms[i0];
+                if (triNorm.LengthSquared() < 1e-6f)
+                {
+                    var cross = Vector3.Cross(srcVerts[i1] - srcVerts[i0], srcVerts[i2] - srcVerts[i0]);
+                    triNorm = cross.LengthSquared() > 1e-6f ? Vector3.Normalize(cross) : Vector3.UnitY;
+                }
+                string face = ResolveLocalFaceFromVector(triNorm);
+
+                if (TryResolveSurfaceOverride(face, out var ov)
+                    && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float u0, out float v0, out float u1, out float v1, out bool isAtlas))
+                {
+                    string bucketKey = $"tex:{ovTex.Id}";
+                    if (!buckets.TryGetValue(bucketKey, out var b))
+                    {
+                        if (!isAtlas)
+                            Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
+                        b = (ovTex, [], [], [], []);
+                        buckets[bucketKey] = b;
+                    }
+
+                    ReadOnlySpan<int> tri = [i0, i1, i2];
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int idx = tri[k];
+                        var p = srcVerts[idx];
+                        var n = srcNorms[idx];
+
+                        b.Pos.Add(p.X); b.Pos.Add(p.Y); b.Pos.Add(p.Z);
+                        b.Norm.Add(n.X); b.Norm.Add(n.Y); b.Norm.Add(n.Z);
+
+                        float lu = face switch
+                        {
+                            "top" or "bottom" => p.X,
+                            "front" => p.X,
+                            "back" => 1f - p.X,
+                            "left" => p.Z,
+                            _ => 1f - p.Z,
+                        };
+                        float lv = face switch
+                        {
+                            "top" or "bottom" => p.Z,
+                            _ => 1f - p.Y,
+                        };
+
+                        var uv = TransformFaceUv(lu, lv, ov, u0, v0, u1, v1, isAtlas);
+                        b.Uv.Add(uv.X);
+                        b.Uv.Add(uv.Y);
+
+                        float ao = srcAo is not null && idx < srcAo.Count ? srcAo[idx] : 1f;
+                        byte aoByte = (byte)Math.Clamp((int)MathF.Round(ao * 255f), 0, 255);
+                        b.Col.Add(aoByte); b.Col.Add(aoByte); b.Col.Add(aoByte); b.Col.Add(255);
+                    }
+                }
+                else
+                {
+                    if (remVerts is null)
+                    {
+                        remVerts = [];
+                        remNorms = [];
+                        remUvs = [];
+                        remIndices = [];
+                        remBlendMats = [];
+                        remBlendWeights = [];
+                        remAo = [];
+                        remaining.VerticesByMaterial[matId] = remVerts;
+                        remaining.NormalsByMaterial[matId] = remNorms;
+                        remaining.UVsByMaterial[matId] = remUvs;
+                        remaining.IndicesByMaterial[matId] = remIndices;
+                        remaining.BlendMaterialsByMaterial[matId] = remBlendMats;
+                        remaining.BlendWeightsByMaterial[matId] = remBlendWeights;
+                        remaining.VertexAoByMaterial[matId] = remAo;
+                        remaining.OpacityByMaterial[matId] = opacity;
+                    }
+
+                    ReadOnlySpan<int> tri = [i0, i1, i2];
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int idx = tri[k];
+                        remIndices!.Add(remVerts.Count);
+                        remVerts.Add(srcVerts[idx]);
+                        remNorms!.Add(srcNorms[idx]);
+                        remUvs!.Add(idx < srcUvs.Count ? srcUvs[idx] : Vector2.Zero);
+                        remBlendMats!.Add(srcBlendMats is not null && idx < srcBlendMats.Count ? srcBlendMats[idx] : null);
+                        remBlendWeights!.Add(srcBlendWeights is not null && idx < srcBlendWeights.Count ? srcBlendWeights[idx] : 0f);
+                        remAo!.Add(srcAo is not null && idx < srcAo.Count ? srcAo[idx] : 1f);
+                    }
+                }
+            }
+        }
+
+        UploadOverrideMeshBuckets(buckets, _voxelOverrideMeshes);
+        if (remaining.TotalVertexCount > 0)
+            _voxelUnoverriddenMeshes.AddRange(streamer.BuildGpuMeshesForOctree(remaining));
+    }
+
+    private static void UploadOverrideMeshBuckets(
+        Dictionary<string, (Texture2D? Tex, List<float> Pos, List<float> Norm, List<float> Uv, List<byte> Col)> buckets,
+        List<(Mesh Mesh, Texture2D? Texture)> destination)
+    {
         foreach (var b in buckets.Values)
         {
             int vc = b.Pos.Count / 3;
@@ -929,18 +1176,31 @@ public sealed class EntityNode : Node3D
             mesh.TangentsAs<float>().Clear();
 
             Raylib.UploadMesh(ref mesh, false);
-            _objOverrideMeshes.Add((mesh, b.Tex));
+            destination.Add((mesh, b.Tex));
         }
     }
 
-    private void UnloadObjOverrideMeshes()
+    private static void UnloadOverrideMeshPairs(List<(Mesh Mesh, Texture2D? Texture)> list)
     {
-        if (_objOverrideMeshes.Count > 0 && Raylib.IsWindowReady())
+        if (list.Count > 0 && Raylib.IsWindowReady())
         {
-            for (int i = 0; i < _objOverrideMeshes.Count; i++)
-                Raylib.UnloadMesh(_objOverrideMeshes[i].Mesh);
+            for (int i = 0; i < list.Count; i++)
+                Raylib.UnloadMesh(list[i].Mesh);
         }
-        _objOverrideMeshes.Clear();
+        list.Clear();
+    }
+
+    private void UnloadObjOverrideMeshes() => UnloadOverrideMeshPairs(_objOverrideMeshes);
+
+    private void UnloadVoxelGridOverrideMeshes()
+    {
+        UnloadOverrideMeshPairs(_voxelOverrideMeshes);
+        if (_voxelUnoverriddenMeshes.Count > 0 && Raylib.IsWindowReady())
+        {
+            for (int i = 0; i < _voxelUnoverriddenMeshes.Count; i++)
+                Raylib.UnloadMesh(_voxelUnoverriddenMeshes[i].Mesh);
+        }
+        _voxelUnoverriddenMeshes.Clear();
     }
 
     private static Color BoostEmissive(Color c)

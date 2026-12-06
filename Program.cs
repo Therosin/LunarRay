@@ -32,6 +32,7 @@ internal static class Program
     [System.STAThread]
     [LuaBindingGroup("Game lifecycle")]
     [LuaBinding("Game.GetState", "", "string", "get state.")]
+    [LuaBinding("Game.GetLoadProgress", "", "table", "get load progress.")]
     [LuaBinding("Game.IsWorldLoaded", "", "boolean", "is world loaded.")]
     [LuaBinding("Game.IsPaused", "", "boolean", "is paused.")]
     [LuaBinding("Game.IsEditMode", "", "boolean", "is edit mode.")]
@@ -147,10 +148,19 @@ internal static class Program
         var scenePreset = ResolveScenePreset(args, engineSettings);
         _logger.LogDebug($"Boot scene preset: {scenePreset}");
 
+        const int WarmupTargetRadius = 8;
+        const float WarmupTimeoutSeconds = 20f;
+
         GameLifecycleState gameState = GameLifecycleState.Menu;
         WorldSession? session = null;
         WorldLoadRequest? pendingLoad = null;
         int loadingFramesRendered = 0;
+        string loadStage = "idle";
+        float loadProgress = 0f;
+        string loadDetail = string.Empty;
+        OctreeChunkStreamer.WorldWarmupProgress lastWarmupProgress = default;
+        float warmupElapsedSec = 0f;
+        (int Loads, int BgLoads, int GpuUploads)? savedWarmupBudgets = null;
         bool quitRequested = false;
         bool saveOnQuit = engineSettings.SaveOnExit;
         bool editMode = false;
@@ -180,6 +190,41 @@ internal static class Program
             {
                 _logger.LogError($"Lua callback '{name}' failed: {ex.Message}");
             }
+        }
+
+        void EmitLoadProgress(string stage, float progress, string detail)
+        {
+            loadStage = stage;
+            loadProgress = Math.Clamp(progress, 0f, 1f);
+            loadDetail = detail;
+            InvokeLuaGlobal("OnLoadProgress", loadStage, loadProgress, loadDetail);
+        }
+
+        void RestoreWarmupBudgets()
+        {
+            if (savedWarmupBudgets is { } budgets && session?.Streamer is { } s)
+            {
+                s.MaxChunkLoadsPerTick = budgets.Loads;
+                s.MaxBackgroundLoadSchedulesPerTick = budgets.BgLoads;
+                s.MaxGpuUploadsPerTick = budgets.GpuUploads;
+            }
+            savedWarmupBudgets = null;
+        }
+
+        void FinishWorldLoadingIntoPlaying()
+        {
+            if (session is null)
+                return;
+
+            RestoreWarmupBudgets();
+            EmitLoadProgress("ready", 1f, "World ready");
+            InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId);
+            menuCursorClaim?.Dispose();
+            menuCursorClaim = null;
+            if (!engineSettings.CaptureCursorOnStart)
+                tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
+            gameState = GameLifecycleState.Playing;
+            InvokeLuaGlobal("OnGameStateChanged", "playing");
         }
 
         void SetPaused(bool paused)
@@ -212,6 +257,7 @@ internal static class Program
             if (session is null)
                 return;
 
+            RestoreWarmupBudgets();
             if (saveFirst)
                 session.Persistence.SaveWorld(out _);
 
@@ -241,13 +287,30 @@ internal static class Program
 
             pendingLoad = new WorldLoadRequest(resolvedId, seed ?? bootConfig.WorldSeed, newWorld);
             loadingFramesRendered = 0;
+            warmupElapsedSec = 0f;
+            lastWarmupProgress = default;
             gameState = GameLifecycleState.Loading;
             menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Loading");
             InvokeLuaGlobal("OnGameStateChanged", "loading");
+            EmitLoadProgress("initializing", 0.05f, "Preparing world...");
         }
 
         // Bind Game.* lifecycle API (available in init.lua, main.lua, and all GUI scripts)
         lua.RegisterFunction("Game.GetState", new Func<string>(() => gameState.ToString().ToLowerInvariant()));
+        lua.RegisterFunction("Game.GetLoadProgress", new Func<DynValue>(() =>
+        {
+            var tbl = new Table(lua.Global.Globals.OwnerScript)
+            {
+                ["stage"] = loadStage,
+                ["progress"] = loadProgress,
+                ["detail"] = loadDetail,
+                ["loadedChunks"] = lastWarmupProgress.LoadedChunks,
+                ["targetChunks"] = lastWarmupProgress.TargetChunks,
+                ["playerChunkLoaded"] = lastWarmupProgress.PlayerChunkLoaded,
+                ["isReady"] = lastWarmupProgress.IsReady,
+            };
+            return DynValue.NewTable(tbl);
+        }));
         lua.RegisterFunction("Game.IsWorldLoaded", new Func<bool>(() => session is not null));
         lua.RegisterFunction("Game.IsPaused", new Func<bool>(() => gameState == GameLifecycleState.Paused));
         lua.RegisterFunction("Game.IsEditMode", new Func<bool>(() => editMode));
@@ -357,6 +420,7 @@ internal static class Program
                 pendingLoad = null;
                 try
                 {
+                    EmitLoadProgress("loading_world", 0.10f, "Loading world state and entities...");
                     session = WorldSession.Create(
                         req,
                         resolvedDataDir,
@@ -374,6 +438,7 @@ internal static class Program
                         _logger.LogError($"World load failed: {loadErr}");
                         session?.Dispose();
                         session = null;
+                        savedWarmupBudgets = null;
                         gameState = GameLifecycleState.Menu;
                         menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Menu");
                         InvokeLuaGlobal("OnGameStateChanged", "menu");
@@ -381,18 +446,36 @@ internal static class Program
                     else
                     {
                         // Stage 2: run main.lua in shared Lua environment and fire OnInitAllLoaded()
+                        EmitLoadProgress("scripts", 0.25f, "Running world scripts...");
                         bootConfig.RunMainScriptAndInvokeAllLoaded(lua);
-                        menuCursorClaim?.Dispose();
-                        menuCursorClaim = null;
-                        if (!engineSettings.CaptureCursorOnStart)
-                            tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
-                        gameState = GameLifecycleState.Playing;
-                        InvokeLuaGlobal("OnGameStateChanged", "playing");
+
+                        if (session.Streamer is { } warmupStreamer)
+                        {
+                            savedWarmupBudgets = (
+                                warmupStreamer.MaxChunkLoadsPerTick,
+                                warmupStreamer.MaxBackgroundLoadSchedulesPerTick,
+                                warmupStreamer.MaxGpuUploadsPerTick);
+                            warmupStreamer.MaxChunkLoadsPerTick = Math.Max(warmupStreamer.MaxChunkLoadsPerTick, 32);
+                            warmupStreamer.MaxBackgroundLoadSchedulesPerTick = Math.Max(warmupStreamer.MaxBackgroundLoadSchedulesPerTick, 32);
+                            warmupStreamer.MaxGpuUploadsPerTick = Math.Max(warmupStreamer.MaxGpuUploadsPerTick, 24);
+                            warmupStreamer.FocusPosition = session.Player.Position;
+                            warmupElapsedSec = 0f;
+                            lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
+                            if (lastWarmupProgress.IsReady)
+                                FinishWorldLoadingIntoPlaying();
+                            else
+                                EmitLoadProgress("streaming", 0.25f, $"Streaming terrain (0/{lastWarmupProgress.TargetChunks} chunks)...");
+                        }
+                        else
+                        {
+                            FinishWorldLoadingIntoPlaying();
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError($"World load exception: {ex.Message}");
+                    RestoreWarmupBudgets();
                     session?.Dispose();
                     session = null;
                     gameState = GameLifecycleState.Menu;
@@ -401,9 +484,46 @@ internal static class Program
                 }
             }
 
-            // --- Menu / Loading Frame (no active 3D world yet) ---
+            // --- Menu / Loading Frame (including Stage 3 chunk-burst warmup before entering Playing) ---
             if (session is null || gameState is GameLifecycleState.Menu or GameLifecycleState.Loading)
             {
+                if (gameState == GameLifecycleState.Loading && session is not null && pendingLoad is null)
+                {
+                    if (session.Streamer is { } warmupStreamer)
+                    {
+                        warmupElapsedSec += dt;
+                        warmupStreamer.FocusPosition = session.Player.Position;
+                        warmupStreamer.Update(dt);
+
+                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
+                        lastWarmupProgress = wp;
+                        float overallProgress = 0.25f + (0.75f * wp.Progress01);
+                        EmitLoadProgress(
+                            "streaming",
+                            overallProgress,
+                            $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
+
+                        bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
+                            && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
+                        if (wp.IsReady || timedOut)
+                        {
+                            if (timedOut && !wp.IsReady)
+                            {
+                                _logger.LogWarning(
+                                    $"World load warmup timed out after {warmupElapsedSec:F1}s " +
+                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}).");
+                            }
+                            FinishWorldLoadingIntoPlaying();
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        FinishWorldLoadingIntoPlaying();
+                        continue;
+                    }
+                }
+
                 LuaMainThread.RunQueued();
                 audioManager.Update(dt, Vector3.Zero, Vector3.UnitZ, Vector3.UnitY);
 
@@ -1456,6 +1576,8 @@ internal static class Program
             player.Pitch = -0.14f;
             player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
             player.SnapToGround();
+            if (streamerNode is not null)
+                streamerNode.FocusPosition = player.Position;
             lua.RegisterType<PlayerScriptContext>();
             lua.Global.SetValue("Player", player.ScriptContext);
 
@@ -1552,6 +1674,8 @@ internal static class Program
                 cam.Position = restoredEye;
                 cam.Target = restoredEye + player.GetLookDirection();
                 session.Camera = cam;
+                if (streamerNode is not null)
+                    streamerNode.FocusPosition = player.Position;
             }
 
             return session;
