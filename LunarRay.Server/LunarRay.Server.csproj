@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LunarRay.Server</RootNamespace>
+    <AssemblyName>LunarRay.Server</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.0.0</Version>
+    <Authors>Theros</Authors>
+    <Company>SvalTek</Company>
+    <Description>LunarRay dedicated headless server binary</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LunarRay.csproj" />
+  </ItemGroup>
+
+</Project>
