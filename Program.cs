@@ -77,6 +77,8 @@ internal static class Program
         userSettings.BindLua(lua);
 
         LuaFSBinder.SetRoot(resolvedDataDir);
+        using var localPlayerIdentity = PlayerIdentity.LoadOrCreate(resolvedDataDir);
+        _logger.LogInfo($"Player identity: {localPlayerIdentity.PlayerId} ({localPlayerIdentity.FilePath})");
         TaskManager.BindLua(lua);
         Tokens.BindLua(lua);
         GameKeys.BindLua(lua);
@@ -567,7 +569,7 @@ internal static class Program
                     connectingPlayerName = req.PlayerName;
                     connectElapsedSec = 0f;
                     connectingTransport = LiteNetTransport.ConnectClient(req.Host, req.Port, req.Key);
-                    connectingClient = new MultiplayerClientSession(connectingTransport, lua);
+                    connectingClient = new MultiplayerClientSession(connectingTransport, lua, localPlayerIdentity);
                     EmitLoadProgress("connecting", 0.08f, $"Connecting to {req.Host}:{req.Port}...");
                 }
                 catch (Exception ex)

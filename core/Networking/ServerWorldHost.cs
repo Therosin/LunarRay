@@ -10,6 +10,7 @@
  */
 
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using LunarRay.Assets;
 using LunarRay.Core.Access;
@@ -25,7 +26,11 @@ using MoonSharp.Interpreter;
 
 namespace LunarRay.Core.Networking;
 
-public sealed record WorldJoinRequest(string? PlayerName, string? PlayerId = null);
+public sealed record AuthChallengeRequest(string PublicKey);
+
+public sealed record AuthChallengeResponse(string NonceBase64);
+
+public sealed record WorldJoinRequest(string? PlayerName, string? PublicKey = null, string? Signature = null);
 
 public sealed record WorldJoinResponse(
     long PeerId,
@@ -64,6 +69,7 @@ public sealed class ServerPlayerSession
 {
     public required long PeerId { get; init; }
     public required uint NetId { get; init; }
+    public required string PlayerId { get; init; }
     public required string ActorId { get; init; }
     public required string DisplayName { get; init; }
     public required PlayerNode Node { get; init; }
@@ -84,16 +90,25 @@ public sealed class ServerWorldHost : IDisposable
     public const string PlayerSyncStreamName = "players";
     public const float FullSyncIntervalSec = 1.0f;
     private const float StaleInputTimeoutSec = 0.35f;
+    private const double AuthChallengeTtlSeconds = 30.0;
+
+    private sealed record PendingAuthChallenge(byte[] Nonce, string PublicKeyBase64, DateTime IssuedUtc);
 
     private static readonly Logger _logger = new("ServerWorld");
-    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
 
     private readonly INetTransport _transport;
     private readonly NetScope _sessionScope;
     private readonly BinarySyncScope _syncScope;
     private readonly EngineSettings _settings;
     private readonly GameBootConfig _bootConfig;
+    private readonly IPlayerIdentityProvider _identityProvider;
     private readonly Dictionary<long, ServerPlayerSession> _players = new();
+    private readonly Dictionary<long, PendingAuthChallenge> _pendingChallenges = new();
     private uint _nextNetId = 100;
     private float _fullSyncTimer;
     private float _autosaveTimer;
@@ -136,11 +151,13 @@ public sealed class ServerWorldHost : IDisposable
         SandboxManager sandboxManager,
         PlayerDataStore playerDataStore,
         ConditionObserverHost conditionHost,
-        WorldStartupOptions worldOptions)
+        WorldStartupOptions worldOptions,
+        IPlayerIdentityProvider? identityProvider)
     {
         _transport = transport;
         _settings = settings;
         _bootConfig = bootConfig;
+        _identityProvider = identityProvider ?? new KeypairIdentityProvider();
         Lua = lua;
         NetRuntime = netRuntime;
         Persistence = persistence;
@@ -162,6 +179,7 @@ public sealed class ServerWorldHost : IDisposable
         _syncScope = NetRuntime.SyncStream.OpenScope();
 
         var sessionCh = _sessionScope.Channel(SessionChannelName, "server_session");
+        sessionCh.HandleJson("auth_challenge", HandleAuthChallenge);
         sessionCh.HandleJson("join", HandleJoinRequest);
         sessionCh.OnJson("input", HandleInputNotification);
 
@@ -177,7 +195,8 @@ public sealed class ServerWorldHost : IDisposable
         bool newWorld = false,
         bool isDedicated = true,
         bool enableScaffold = true,
-        string? serverScriptOverride = null)
+        string? serverScriptOverride = null,
+        IPlayerIdentityProvider? identityProvider = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         if (!transport.IsServer)
@@ -294,7 +313,8 @@ public sealed class ServerWorldHost : IDisposable
             sandboxManager,
             playerDataStore,
             conditionHost,
-            worldOptions);
+            worldOptions,
+            identityProvider);
         persistence.BeforeSave += host.CaptureConnectedPlayerTransforms;
 
         // Execute optional dedicated server entry script if present in scripts VFS
@@ -383,6 +403,41 @@ public sealed class ServerWorldHost : IDisposable
         return Persistence.SaveWorld(out error);
     }
 
+    private string HandleAuthChallenge(NetMessage msg, string json)
+    {
+        AuthChallengeRequest? req = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(json))
+                req = JsonSerializer.Deserialize<AuthChallengeRequest>(json, JsonOpts);
+        }
+        catch
+        {
+            req = null;
+        }
+
+        string? publicKey = req?.PublicKey?.Trim();
+        if (string.IsNullOrWhiteSpace(publicKey))
+            throw new InvalidOperationException("Auth challenge requires a client public key.");
+
+        if (_identityProvider is KeypairIdentityProvider
+            && !PlayerIdentity.IsValidPublicKey(publicKey, out _, out string? keyErr))
+        {
+            throw new InvalidOperationException(keyErr ?? "Invalid player identity public key.");
+        }
+
+        if (_pendingChallenges.Count > 256)
+        {
+            DateTime cutoff = DateTime.UtcNow.AddSeconds(-AuthChallengeTtlSeconds);
+            foreach (long stalePeer in _pendingChallenges.Where(kv => kv.Value.IssuedUtc < cutoff).Select(kv => kv.Key).ToArray())
+                _pendingChallenges.Remove(stalePeer);
+        }
+
+        byte[] nonce = RandomNumberGenerator.GetBytes(32);
+        _pendingChallenges[msg.SenderPeerId] = new PendingAuthChallenge(nonce, publicKey, DateTime.UtcNow);
+        return JsonSerializer.Serialize(new AuthChallengeResponse(Convert.ToBase64String(nonce)), JsonOpts);
+    }
+
     private string HandleJoinRequest(NetMessage msg, string json)
     {
         WorldJoinRequest? req = null;
@@ -401,8 +456,32 @@ public sealed class ServerWorldHost : IDisposable
             return JsonSerializer.Serialize(BuildJoinResponse(existing), JsonOpts);
         }
 
+        if (!_pendingChallenges.Remove(msg.SenderPeerId, out var challenge))
+            throw new InvalidOperationException("Missing auth challenge for peer; request auth_challenge before join.");
+
+        if ((DateTime.UtcNow - challenge.IssuedUtc).TotalSeconds > AuthChallengeTtlSeconds)
+            throw new InvalidOperationException("Auth challenge expired; retry join handshake.");
+
+        string? reqKey = req?.PublicKey?.Trim();
+        if (string.IsNullOrWhiteSpace(reqKey) || !string.Equals(reqKey, challenge.PublicKeyBase64, StringComparison.Ordinal))
+            throw new InvalidOperationException("Join public key does not match issued auth challenge.");
+
+        if (!_identityProvider.TryVerifyChallenge(
+            challenge.PublicKeyBase64,
+            challenge.Nonce,
+            req?.Signature ?? string.Empty,
+            out string verifiedPlayerId,
+            out string? authErr))
+        {
+            throw new InvalidOperationException(authErr ?? "Identity verification failed.");
+        }
+
+        if (_players.Values.Any(p => p.PeerId != msg.SenderPeerId && string.Equals(p.PlayerId, verifiedPlayerId, StringComparison.Ordinal)))
+            throw new InvalidOperationException($"Player identity '{verifiedPlayerId}' is already connected.");
+
         string safeName = SanitizePlayerName(req?.PlayerName, msg.SenderPeerId);
-        string actorId = ResolvePersistentActorId(req?.PlayerId, safeName, msg.SenderPeerId);
+        string safeIdentityId = SanitizePlayerName(verifiedPlayerId, msg.SenderPeerId);
+        string actorId = $"player:{safeIdentityId}";
         uint netId = ++_nextNetId;
 
         var playerNode = new PlayerNode(safeName)
@@ -446,6 +525,7 @@ public sealed class ServerWorldHost : IDisposable
         {
             PeerId = msg.SenderPeerId,
             NetId = netId,
+            PlayerId = verifiedPlayerId,
             ActorId = actorId,
             DisplayName = safeName,
             Node = playerNode,
@@ -556,6 +636,7 @@ public sealed class ServerWorldHost : IDisposable
 
     private void HandlePeerDisconnected(long peerId)
     {
+        _pendingChallenges.Remove(peerId);
         if (!_players.Remove(peerId, out var session))
             return;
 
@@ -636,19 +717,6 @@ public sealed class ServerWorldHost : IDisposable
         s.Node.Yaw,
         s.Node.Pitch,
         WorldOptions.Biomes?.ToArray());
-
-    private string ResolvePersistentActorId(string? requestedPlayerId, string safeDisplayName, long peerId)
-    {
-        if (!string.IsNullOrWhiteSpace(requestedPlayerId))
-        {
-            string cleanId = SanitizePlayerName(requestedPlayerId, peerId);
-            return $"player:{cleanId}";
-        }
-
-        string candidate = $"player:{safeDisplayName}";
-        bool collision = _players.Values.Any(p => string.Equals(p.ActorId, candidate, StringComparison.OrdinalIgnoreCase));
-        return collision ? $"player:{safeDisplayName}_{peerId}" : candidate;
-    }
 
     private void SavePlayerTransform(ServerPlayerSession s)
     {
@@ -735,6 +803,7 @@ public sealed class ServerWorldHost : IDisposable
         if (_settings.SaveOnExit)
             SaveWorld(out _);
 
+        _pendingChallenges.Clear();
         _syncScope.Dispose();
         _sessionScope.Dispose();
         NetRuntime.Dispose();

@@ -74,10 +74,12 @@ public sealed class ServerWorldHostTests
                 newWorld: true,
                 isDedicated: true);
 
+            using var aliceIdentity = PlayerIdentity.CreateEphemeral();
+            using var bobIdentity = PlayerIdentity.CreateEphemeral();
             using var alicePeer = net.ConnectClient();
             using var bobPeer = net.ConnectClient();
-            using var alice = new MultiplayerClientSession(alicePeer);
-            using var bob = new MultiplayerClientSession(bobPeer);
+            using var alice = new MultiplayerClientSession(alicePeer, identity: aliceIdentity);
+            using var bob = new MultiplayerClientSession(bobPeer, identity: bobIdentity);
 
             var joinAliceTask = alice.JoinAsync("Alice");
             var joinBobTask = bob.JoinAsync("Bob");
@@ -86,8 +88,8 @@ public sealed class ServerWorldHostTests
 
             Assert.AreEqual("mp_test", aliceJoin.WorldId);
             Assert.AreEqual(4242, aliceJoin.Seed);
-            Assert.AreEqual("player:Alice", aliceJoin.ActorId);
-            Assert.AreEqual("player:Bob", bobJoin.ActorId);
+            Assert.AreEqual($"player:{aliceIdentity.PlayerId}", aliceJoin.ActorId);
+            Assert.AreEqual($"player:{bobIdentity.PlayerId}", bobJoin.ActorId);
             Assert.AreNotEqual(aliceJoin.NetId, bobJoin.NetId);
 
             // Pump server ticks until Alice's spawn chunk loads so OctreeCollider steps her motion
@@ -130,9 +132,9 @@ public sealed class ServerWorldHostTests
             Assert.IsFalse(bob.PlayerStates.ContainsKey(aliceJoin.NetId), "Bob should remove Alice on player_left notification.");
             Assert.IsTrue(host.SaveWorld(out var saveErr), saveErr);
 
-            // Alice reconnects in a fresh session -> server restores saved position
+            // Alice reconnects in a fresh session using her same identity key -> server restores saved position
             using var alicePeer2 = net.ConnectClient();
-            using var alice2 = new MultiplayerClientSession(alicePeer2);
+            using var alice2 = new MultiplayerClientSession(alicePeer2, identity: aliceIdentity);
             var rejoinTask = alice2.JoinAsync("Alice");
             var rejoin = PumpAndCompleteJoin(rejoinTask, host, net, alice2);
             Assert.AreEqual(movedX, rejoin.SpawnX, 0.25f, "Expected rejoining player to spawn near disconnected X coordinate.");
@@ -181,7 +183,7 @@ public sealed class ServerWorldHostTests
             var join = PumpAndCompleteJoin(joinTask, host, null, client);
             Assert.AreEqual("udp_world", join.WorldId);
             Assert.AreEqual(777, join.Seed);
-            Assert.AreEqual("player:UdpTester", join.ActorId);
+            Assert.AreEqual($"player:{client.Identity.PlayerId}", join.ActorId);
 
             sw.Restart();
             while (!client.PlayerStates.ContainsKey(join.NetId) && sw.ElapsedMilliseconds < 2000)
@@ -688,8 +690,9 @@ public sealed class ServerWorldHostTests
             using var net = new LoopbackNetwork();
             using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "luasave_test", seedOverride: 606, newWorld: true, isDedicated: true);
 
+            using var aliceIdentity = PlayerIdentity.CreateEphemeral();
             using var alicePeer = net.ConnectClient();
-            using var alice = new MultiplayerClientSession(alicePeer);
+            using var alice = new MultiplayerClientSession(alicePeer, identity: aliceIdentity);
             var aliceInfo = PumpAndCompleteJoin(alice.JoinAsync("Alice"), host, net, alice);
 
             // Move Alice server-side and save exclusively via Lua Save.SaveWorld()
@@ -702,9 +705,9 @@ public sealed class ServerWorldHostTests
             net.PumpAll();
             host.Tick(0.016f);
 
-            // Create fresh persistence reader on same world directory to inspect saved PlayerDataStore via rejoin on new host
+            // Rejoin with the same keypair -> saved transform restores reliably
             using var alicePeer2 = net.ConnectClient();
-            using var alice2 = new MultiplayerClientSession(alicePeer2);
+            using var alice2 = new MultiplayerClientSession(alicePeer2, identity: aliceIdentity);
             var rejoin = PumpAndCompleteJoin(alice2.JoinAsync("Alice"), host, net, alice2);
             Assert.AreEqual(targetPos.X, rejoin.SpawnX, 0.05f);
             Assert.AreEqual(targetPos.Z, rejoin.SpawnZ, 0.05f);
@@ -765,5 +768,179 @@ public sealed class ServerWorldHostTests
         client.Dispose();
         Assert.IsTrue(SpinWait.SpinUntil(() => joinTask.IsCompleted, 1000), "Disposing MultiplayerClientSession must complete the pending JoinAsync task promptly.");
         Assert.IsTrue(joinTask.IsCanceled, $"Expected Canceled status on Dispose(), got {joinTask.Status}.");
+    }
+
+    [TestMethod]
+    public void PlayerIdentity_LoadOrCreate_PersistsAcrossRestartsAndVerifiesChallenge()
+    {
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_idkey_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            using var first = PlayerIdentity.LoadOrCreate(tempData);
+            StringAssert.StartsWith(first.PlayerId, "uid_");
+            Assert.IsNotNull(first.FilePath);
+            Assert.IsTrue(File.Exists(first.FilePath!));
+
+            using var reloaded = PlayerIdentity.LoadOrCreate(tempData);
+            Assert.AreEqual(first.PlayerId, reloaded.PlayerId);
+            Assert.AreEqual(first.PublicKeyBase64, reloaded.PublicKeyBase64);
+
+            byte[] nonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            string sig = reloaded.SignChallenge(nonce);
+            Assert.IsTrue(PlayerIdentity.VerifyChallenge(first.PublicKeyBase64, nonce, sig, out string verifiedId, out string? err), err);
+            Assert.AreEqual(first.PlayerId, verifiedId);
+
+            // Tampering with nonce or signature fails verification
+            nonce[0] ^= 0xFF;
+            Assert.IsFalse(PlayerIdentity.VerifyChallenge(first.PublicKeyBase64, nonce, sig, out _, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_AuthChallenge_RejectsForgedSignatureAndMissingChallenge()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_authrej_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "authrej_test", seedOverride: 808, newWorld: true, isDedicated: true);
+
+            using var claimedKey = PlayerIdentity.CreateEphemeral();
+            using var attackerKey = PlayerIdentity.CreateEphemeral();
+            using var roguePeer = net.ConnectClient();
+            using var bus = new NetChannelBus(roguePeer);
+            using var scope = bus.OpenScope();
+            var ch = scope.Channel(ServerWorldHost.SessionChannelName, "rogue");
+
+            var camelOpts = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            // 1. Direct join without requesting auth_challenge is rejected
+            string? unchallengedErr = null;
+            ch.RequestJson(roguePeer.ServerPeerId, "join",
+                System.Text.Json.JsonSerializer.Serialize(new WorldJoinRequest("Eve", claimedKey.PublicKeyBase64, "AAAA"), camelOpts),
+                (err, _) => unchallengedErr = err ?? string.Empty);
+
+            var sw = Stopwatch.StartNew();
+            while (unchallengedErr is null && sw.ElapsedMilliseconds < 2000)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                bus.Pump();
+                Thread.Sleep(5);
+            }
+            Assert.IsNotNull(unchallengedErr);
+            Assert.IsNotEmpty(unchallengedErr);
+
+            // 2. Fetch real challenge claiming claimedKey, sign with attackerKey -> rejected
+            string? challengeErr = null;
+            string? challengeJson = null;
+            ch.RequestJson(roguePeer.ServerPeerId, "auth_challenge",
+                System.Text.Json.JsonSerializer.Serialize(new AuthChallengeRequest(claimedKey.PublicKeyBase64), camelOpts),
+                (err, json) =>
+                {
+                    challengeErr = err;
+                    challengeJson = json;
+                });
+
+            sw.Restart();
+            while (challengeJson is null && challengeErr is null && sw.ElapsedMilliseconds < 2000)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                bus.Pump();
+                Thread.Sleep(5);
+            }
+            Assert.IsNull(challengeErr, $"Unexpected challenge error: {challengeErr}");
+            Assert.IsNotNull(challengeJson);
+            var challenge = System.Text.Json.JsonSerializer.Deserialize<AuthChallengeResponse>(challengeJson!, camelOpts);
+            byte[] nonce = Convert.FromBase64String(challenge!.NonceBase64);
+            string forgedSig = attackerKey.SignChallenge(nonce);
+
+            string? forgedErr = null;
+            ch.RequestJson(roguePeer.ServerPeerId, "join",
+                System.Text.Json.JsonSerializer.Serialize(new WorldJoinRequest("Eve", claimedKey.PublicKeyBase64, forgedSig), camelOpts),
+                (err, _) => forgedErr = err ?? string.Empty);
+
+            sw.Restart();
+            while (forgedErr is null && sw.ElapsedMilliseconds < 2000)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                bus.Pump();
+                Thread.Sleep(5);
+            }
+            Assert.IsNotNull(forgedErr);
+            Assert.IsNotEmpty(forgedErr);
+            Assert.IsEmpty(host.Players, "Forged signature must not create a player session.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_SameDisplayNameDifferentKeys_SeparateSaves_AndRenameKeepsSave()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_rename_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "rename_test", seedOverride: 909, newWorld: true, isDedicated: true);
+
+            using var idA = PlayerIdentity.CreateEphemeral();
+            using var idB = PlayerIdentity.CreateEphemeral();
+
+            using var pA = net.ConnectClient();
+            using var cA = new MultiplayerClientSession(pA, identity: idA);
+            var joinA = PumpAndCompleteJoin(cA.JoinAsync("Alice"), host, net, cA);
+            var posA = new Vector3(joinA.SpawnX + 12f, joinA.SpawnY + 1f, joinA.SpawnZ - 6f);
+            host.Players[pA.LocalPeerId].Node.Position = posA;
+            pA.Dispose();
+            net.PumpAll();
+            host.Tick(0.016f);
+
+            // Different key using same display name "Alice" does NOT load idA's saved coordinates
+            using var pB = net.ConnectClient();
+            using var cB = new MultiplayerClientSession(pB, identity: idB);
+            var joinB = PumpAndCompleteJoin(cB.JoinAsync("Alice"), host, net, cB);
+            Assert.AreNotEqual(joinA.ActorId, joinB.ActorId);
+            Assert.IsGreaterThan(5f, Vector3.Distance(posA, new Vector3(joinB.SpawnX, joinB.SpawnY, joinB.SpawnZ)));
+            pB.Dispose();
+            net.PumpAll();
+            host.Tick(0.016f);
+
+            // Original keypair reconnecting under a new display name retains idA's save
+            using var pA2 = net.ConnectClient();
+            using var cA2 = new MultiplayerClientSession(pA2, identity: idA);
+            var joinA2 = PumpAndCompleteJoin(cA2.JoinAsync("AliceRenamed"), host, net, cA2);
+            Assert.AreEqual(joinA.ActorId, joinA2.ActorId);
+            Assert.AreEqual(posA.X, joinA2.SpawnX, 0.05f);
+            Assert.AreEqual(posA.Z, joinA2.SpawnZ, 0.05f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
     }
 }

@@ -47,7 +47,7 @@ Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and conn
 2. Launch one or more `LunarRay` client instances.
 3. In the **Multiplayer** section of the Main Menu:
    - Enter the **Server** address (`host:port`, default `127.0.0.1:27015`).
-   - Enter your **Name** (default `Player`), used both for your persistent server actor profile (`player:<name>`) and in-world floating nametag.
+   - Enter your **Name** (default `Player`), used for your in-world floating nametag and roster display.
    - Click **Join Server**.
 
 You can also connect programmatically from Lua using [`Game.ConnectServer`](/lua/networking#client-connection-game-connectserver):
@@ -62,11 +62,28 @@ Game.ConnectServer({
 
 ---
 
+## Player identity & backing up your key
+
+On first launch, each client automatically generates a cryptographic ECDSA P-256 keypair saved at `<data_dir>/player_identity.key`. Your persistent server identity (`uid_<16-hex-chars>`) is derived from this public key and verified via challenge-response whenever you join a server.
+
+Because your save (`player:uid_...`), inventory, and server permissions/admin roles are tied to that cryptographic key rather than your display name:
+
+- **Renaming does not lose progress:** changing your display name keeps your saved position and account permissions.
+- **Impersonation & name collisions prevented:** another player picking the same display name cannot overwrite your save or inherit your permissions.
+
+::: warning Back up and restore `player_identity.key`
+Your `<data_dir>/player_identity.key` file **is** your multiplayer account identity:
+- If you reinstall LunarRay or move to another machine, copy your backed-up `player_identity.key` into the new `<data_dir>/` folder before joining servers so you retain your `uid_...` save and permissions/admin roles.
+- Keep `player_identity.key` private — anyone holding the file can authenticate as your identity.
+:::
+
+---
+
 ## What is replicated today
 
 The current multiplayer foundation includes:
 
-- **UDP transport & session handshake** over LiteNetLib with world metadata sync (`WorldId`, `Seed`, `WorldHeight`, `SeaLevel`, `ChunkDepth`, `BiomeRegionSize`, `OrganicBiomeBlending`, and spawn transform).
+- **UDP transport & signed join handshake** over LiteNetLib with cryptographic identity verification (`auth_challenge` + signature), world metadata sync (`WorldId`, `Seed`, `Biomes`, `WorldHeight`, `SeaLevel`, `ChunkDepth`, `BiomeRegionSize`, `OrganicBiomeBlending`, and spawn transform).
 - **Server-authoritative player movement & persistence:** clients stream movement/look input frames; the server steps player motion (`PlayerNode`), broadcasts compact binary transform deltas, gently reconciles client position, and saves/restores per-player coordinates on reconnect.
 - **Display-name roster sync:** joined players receive `"player_joined"` notifications (including existing connected peers on join) and remove departed players on `"player_left"`.
 - **Remote player avatars & nametags:** other players render in 3D as articulated blocky humanoid avatars (with walk-cycle limb swing and smooth interpolation) plus distance-culled 2D overhead nametags.

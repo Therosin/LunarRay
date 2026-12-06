@@ -82,7 +82,7 @@ The default `[storage].data_dir = "data"` resolves relative to the executable's
 directory, regardless of the working directory. An executable inside `package/`
 uses `package/data`. An executable elsewhere launched with `package/` as its
 working directory uses the `data` directory beside that executable. The directory
-can contain world saves, player data, shared GameKeys and custom files.
+can contain world saves, player data, `player_identity.key` (your cryptographic multiplayer keypair — back it up before reinstalling or changing machines), shared GameKeys, and custom files.
 
 ## `docs/`
 

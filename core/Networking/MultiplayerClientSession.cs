@@ -21,28 +21,45 @@ namespace LunarRay.Core.Networking;
 /// </summary>
 public sealed class MultiplayerClientSession : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
 
     private readonly INetTransport _transport;
     private readonly NetScope _sessionScope;
     private readonly BinarySyncScope _syncScope;
+    private readonly PlayerIdentity _identity;
+    private readonly bool _ownsIdentity;
     private readonly ConcurrentDictionary<uint, SyncEntityState> _playerStates = new();
     private readonly ConcurrentDictionary<uint, string> _playerNames = new();
-    private readonly ConcurrentDictionary<TaskCompletionSource<WorldJoinResponse>, byte> _pendingJoins = new();
+    private readonly ConcurrentDictionary<CancellationTokenSource, byte> _pendingJoinCancels = new();
     private uint _inputSeq;
     private bool _disposed;
 
     public LuaState Lua { get; }
     public NetExposeRuntime NetRuntime { get; }
+    public PlayerIdentity Identity => _identity;
     public WorldJoinResponse? LocalJoinInfo { get; private set; }
     public IReadOnlyDictionary<uint, SyncEntityState> PlayerStates => _playerStates;
     public IReadOnlyDictionary<uint, string> PlayerNames => _playerNames;
 
     public event Action<PlayerLeftNotice>? OnPlayerLeft;
 
-    public MultiplayerClientSession(INetTransport transport, LuaState? existingLua = null)
+    public MultiplayerClientSession(INetTransport transport, LuaState? existingLua = null, PlayerIdentity? identity = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        if (identity is null)
+        {
+            _identity = PlayerIdentity.CreateEphemeral();
+            _ownsIdentity = true;
+        }
+        else
+        {
+            _identity = identity;
+            _ownsIdentity = false;
+        }
         Lua = existingLua ?? new LuaState();
         NetRuntime = new NetExposeRuntime(_transport, isDedicated: false);
         NetRuntime.BindLua(Lua);
@@ -108,55 +125,89 @@ public sealed class MultiplayerClientSession : IDisposable
         string? playerName = null,
         int timeoutMs = 10_000,
         CancellationToken ct = default,
-        string? playerId = null)
+        PlayerIdentity? identityOverride = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var reqJson = JsonSerializer.Serialize(new WorldJoinRequest(playerName, playerId), JsonOpts);
+        var activeIdentity = identityOverride ?? _identity;
 
-        var tcs = new TaskCompletionSource<WorldJoinResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingJoins[tcs] = 0;
-        using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+        using var linkCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _pendingJoinCancels[linkCts] = 0;
 
         try
         {
-            if (_disposed)
-            {
-                tcs.TrySetCanceled(ct);
-                return await tcs.Task.ConfigureAwait(false);
-            }
+            var challenge = await RequestSessionJsonAsync<AuthChallengeRequest, AuthChallengeResponse>(
+                "auth_challenge",
+                new AuthChallengeRequest(activeIdentity.PublicKeyBase64),
+                timeoutMs,
+                "Auth challenge",
+                linkCts.Token).ConfigureAwait(false);
 
-            var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
-            sessionCh.RequestJson(
-                _transport.ServerPeerId,
+            if (string.IsNullOrWhiteSpace(challenge.NonceBase64))
+                throw new InvalidDataException("Server returned an empty auth challenge nonce.");
+
+            byte[] nonce = Convert.FromBase64String(challenge.NonceBase64);
+            string signature = activeIdentity.SignChallenge(nonce);
+
+            var parsed = await RequestSessionJsonAsync<WorldJoinRequest, WorldJoinResponse>(
                 "join",
-                reqJson,
-                (err, respJson) =>
-                {
-                    if (!string.IsNullOrEmpty(err))
-                    {
-                        tcs.TrySetException(new InvalidOperationException($"World join failed: {err}"));
-                        return;
-                    }
-                    try
-                    {
-                        var parsed = JsonSerializer.Deserialize<WorldJoinResponse>(respJson ?? "", JsonOpts)
-                            ?? throw new InvalidDataException("Empty join response.");
-                        LocalJoinInfo = parsed;
-                        tcs.TrySetResult(parsed);
-                    }
-                    catch (Exception ex)
-                    {
-                        tcs.TrySetException(ex);
-                    }
-                },
-                timeoutMs);
+                new WorldJoinRequest(playerName, activeIdentity.PublicKeyBase64, signature),
+                timeoutMs,
+                "World join",
+                linkCts.Token).ConfigureAwait(false);
 
-            return await tcs.Task.ConfigureAwait(false);
+            LocalJoinInfo = parsed;
+            return parsed;
         }
         finally
         {
-            _pendingJoins.TryRemove(tcs, out _);
+            _pendingJoinCancels.TryRemove(linkCts, out _);
         }
+    }
+
+    private async Task<TResp> RequestSessionJsonAsync<TReq, TResp>(
+        string eventName,
+        TReq payload,
+        int timeoutMs,
+        string operationName,
+        CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string reqJson = JsonSerializer.Serialize(payload, JsonOpts);
+        var tcs = new TaskCompletionSource<TResp>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+
+        if (_disposed || ct.IsCancellationRequested)
+        {
+            tcs.TrySetCanceled(ct);
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
+        sessionCh.RequestJson(
+            _transport.ServerPeerId,
+            eventName,
+            reqJson,
+            (err, respJson) =>
+            {
+                if (!string.IsNullOrEmpty(err))
+                {
+                    tcs.TrySetException(new InvalidOperationException($"{operationName} failed: {err}"));
+                    return;
+                }
+                try
+                {
+                    var parsed = JsonSerializer.Deserialize<TResp>(respJson ?? string.Empty, JsonOpts)
+                        ?? throw new InvalidDataException($"Empty {operationName} response.");
+                    tcs.TrySetResult(parsed);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            timeoutMs);
+
+        return await tcs.Task.ConfigureAwait(false);
     }
 
     public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f)
@@ -177,11 +228,16 @@ public sealed class MultiplayerClientSession : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var tcs in _pendingJoins.Keys)
-            tcs.TrySetCanceled();
-        _pendingJoins.Clear();
+        foreach (var cts in _pendingJoinCancels.Keys)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+        _pendingJoinCancels.Clear();
         _syncScope.Dispose();
         _sessionScope.Dispose();
         NetRuntime.Dispose();
+        if (_ownsIdentity)
+            _identity.Dispose();
     }
 }

@@ -53,40 +53,45 @@ Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEn
 
 ```text
 [LunarRay client]                                  [LunarRay.Server]
-LiteNetTransport.ConnectClient(host, port, key)    LiteNetTransport.StartServer(port, key, maxPeers)
+PlayerIdentity.LoadOrCreate(dataDir)               LiteNetTransport.StartServer(port, key, maxPeers)
+LiteNetTransport.ConnectClient(host, port, key)
   │                                                  │
   ▼ (wait ConnectedPeers.Count > 0)                  ▼
-MultiplayerClientSession.JoinAsync(playerName) ───▶ ServerWorldHost.HandleJoinRequest
-                                                     ├─ allocate NetId + PlayerNode
+MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 32B nonce)
+  └─ sign nonce + send signed WorldJoinRequest ──▶ ServerWorldHost.HandleJoinRequest
+                                                     ├─ IPlayerIdentityProvider.TryVerifyChallenge → uid_<hex>
+                                                     ├─ allocate NetId + PlayerNode (`player:uid_<hex>`)
                                                      ├─ restore saved transform from PlayerDataStore
                                                      ├─ emit "player_joined" + SyncEntityState backfill
-                                                     └─ return WorldJoinResponse (seed, height, spawn...)
+                                                     └─ return WorldJoinResponse (seed, biomes, height, spawn...)
   │
   ▼ WorldSession.Create(..., remoteJoin, remoteTransport, remoteClient)
-  ├─ skip local NewGame/LoadWorld & autosave
+  ├─ disable local chunk persistence loader/saver & local Save.* mutations
   ├─ warmup local octree chunks around remoteJoin spawn
   └─ per-frame loop:
-       ClientSession.Pump()
-       SendInput(forward, strafe, yaw, pitch, ...) ─▶ ServerWorldHost.HandleInputNotification
-       reconcile Player.Position ◀───────────────── BinarySyncStream delta broadcast
+       ClientSession.Pump() (disconnect → return cleanly to Main Menu)
+       SendInput(forward, strafe, yaw, pitch, ...) ─▶ HandleInputNotification → StepPlayers(serverDt)
+       reconcile Player.Position ◀───────────────── BinarySyncStream delta + periodic 1s full sync
        RemotePlayerRenderer.SyncFromSession/Draw3D/DrawNametags2D
 ```
 
 ### Key classes
 
-- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (round-robin focus across connected peers), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles join/input/disconnect, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:<displayName>`).
-- **`MultiplayerClientSession`** (`core/Networking/MultiplayerClientSession.cs`): Manages `"player_joined"` / `"player_left"` roster state (`PlayerNames`), `BinarySyncStream` transform merging (`PlayerStates`), `JoinAsync(...)`, `SendInput(...)`, and `Pump()`.
+- **`PlayerIdentity` & `IPlayerIdentityProvider`** (`core/Networking/PlayerIdentity.cs`): Generates and persists client ECDSA P-256 keypairs (`<data_dir>/player_identity.key`), derives deterministic `uid_<16hex>` IDs from public keys, and signs/verifies join challenges cleanly via `KeypairIdentityProvider`.
+- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (multi-player focus union via `SetFocusPositions`), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles signed join, server-tick player stepping, disconnect cleanup, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:uid_<hex>`).
+- **`MultiplayerClientSession`** (`core/Networking/MultiplayerClientSession.cs`): Manages `"player_joined"` / `"player_left"` roster state (`PlayerNames`), `BinarySyncStream` transform merging (`PlayerStates`), challenge-response `JoinAsync(...)`, `SendInput(...)`, and `Pump()`.
 - **`RemotePlayerRenderer`** (`core/Rendering/RemotePlayerRenderer.cs`): Maintains interpolated `RemotePlayerAvatarState` records keyed by `NetId`, advances walk-cycle phase (`WalkPhase`), snaps across teleports (>8 units), draws articulated blocky humanoid limbs/torso/head inside `BeginMode3D`, and renders distance-culled 2D overhead nametags after `EndMode3D`.
-- **`Program.cs` client loading state machine**: Transitions `Menu -> Loading` (`connecting` → `joining` → `loading_world` → `scripts` → `streaming`) asynchronously while keeping the UI responsive, then transfers `LiteNetTransport` and `MultiplayerClientSession` ownership into `WorldSession` (`IsRemoteClient = true`).
+- **`Program.cs` client loading state machine**: Loads `<data_dir>/player_identity.key`, transitions `Menu -> Loading` (`connecting` → `joining` → `loading_world` → `scripts` → `streaming`) asynchronously while keeping the UI responsive, then transfers `LiteNetTransport` and `MultiplayerClientSession` ownership into `WorldSession` (`IsRemoteClient = true`).
 
 ---
 
 ## Automated tests
 
-`LunarRay.Tests/ServerWorldHostTests.cs` verifies:
+`LunarRay.Tests/ServerWorldHostTests.cs` & `NetworkingAndRpcTests.cs` verify:
 
-- Two-client loopback join, authoritative movement, disconnect save, and reconnect position restoration.
-- Real UDP (`LiteNetTransport`) handshake and initial player sync frame delivery.
+- Keypair persistence across reloads and challenge verification (`PlayerIdentity`), plus rejection of forged signatures, missing challenges, and duplicate active keys.
+- Two-client loopback join, server-clock-bounded movement, periodic full snapshots, multi-player distant chunk retention, disconnect save, and reconnect position restoration by keypair `PlayerId`.
+- Real UDP (`LiteNetTransport`) handshake, oversized sequenced fragmentation safety, and initial player sync frame delivery.
 - Live `"player_joined"` broadcast, late-joiner roster backfill, and `"player_left"` pruning (`PlayerNames` + `PlayerStates`).
 - `RemotePlayerRenderer.SyncFromSession` interpolation, walk-phase advance, >8-unit snap, and disconnect pruning.
 - `MainMenu.lua` Multiplayer UI layout/bounds and `Game.ConnectServer` invocation.
