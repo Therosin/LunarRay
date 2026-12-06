@@ -12,6 +12,7 @@
 using System.Diagnostics;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
+using LunarRay.FileSystem;
 using LunarRay.Lua;
 
 namespace LunarRay.Server;
@@ -25,6 +26,9 @@ internal static class Program
     {
         int port = 27015;
         string worldId = "default";
+        int? seedOverride = null;
+        bool newWorld = false;
+        string? dataDirOverride = null;
         int tickRate = 30;
         int maxPlayers = 16;
         string key = "LunarRay:v1";
@@ -40,6 +44,16 @@ internal static class Program
                     break;
                 case "--world" when i + 1 < args.Length:
                     worldId = args[++i];
+                    break;
+                case "--seed" when i + 1 < args.Length && int.TryParse(args[i + 1], out int s):
+                    seedOverride = s;
+                    i++;
+                    break;
+                case "--new-world":
+                    newWorld = true;
+                    break;
+                case "--data-dir" when i + 1 < args.Length:
+                    dataDirOverride = args[++i];
                     break;
                 case "--tickrate" when i + 1 < args.Length && int.TryParse(args[i + 1], out int tr):
                     tickRate = Math.Clamp(tr, 5, 120);
@@ -63,16 +77,33 @@ internal static class Program
         Logger.ConfigureGlobalLogLevel(settings.LogLevel);
         var logger = new Logger("DedicatedServer");
 
-        LuaMainThread.MarkMainThread();
-        using var lua = new LuaState();
+        string scriptsPath = ResolveContentDir("Scripts");
+        string assetsPath = ResolveContentDir("Assets");
+        if (Directory.Exists(scriptsPath))
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+        if (Directory.Exists(assetsPath))
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string dataDir = !string.IsNullOrWhiteSpace(dataDirOverride)
+            ? Path.GetFullPath(dataDirOverride)
+            : ResolveDataDir(settings.DataDir);
+
         using var transport = LiteNetTransport.StartServer(port, key, maxPlayers);
-        using var netRuntime = new NetExposeRuntime(transport, isDedicated: true, msg => logger.LogError(msg));
-        netRuntime.BindLua(lua);
+        using var host = ServerWorldHost.Create(
+            transport,
+            settings,
+            dataDir,
+            worldId,
+            seedOverride,
+            newWorld,
+            isDedicated: true);
 
         transport.OnPeerConnected += peerId => logger.LogInfo($"Peer {peerId} connected (peers={transport.ConnectedPeers.Count}).");
         transport.OnPeerDisconnected += peerId => logger.LogInfo($"Peer {peerId} disconnected (peers={transport.ConnectedPeers.Count}).");
 
-        logger.LogInfo($"LunarRay Dedicated Server listening on UDP port {transport.LocalPort} (world='{worldId}', tickRate={tickRate}Hz, maxPlayers={maxPlayers}).");
+        logger.LogInfo(
+            $"LunarRay Dedicated Server listening on UDP port {transport.LocalPort} " +
+            $"(world='{host.Persistence.WorldId}', seed={host.WorldOptions.BiomeSeed}, tickRate={tickRate}Hz, maxPlayers={maxPlayers}).");
 
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -81,7 +112,8 @@ internal static class Program
             cts.Cancel();
         };
 
-        var tickIntervalMs = 1000.0 / tickRate;
+        float fixedDt = 1f / tickRate;
+        double tickIntervalMs = 1000.0 / tickRate;
         var sw = Stopwatch.StartNew();
         int ticks = 0;
 
@@ -89,8 +121,7 @@ internal static class Program
         {
             double frameStart = sw.Elapsed.TotalMilliseconds;
 
-            netRuntime.Pump();
-            LuaMainThread.RunQueued();
+            host.Tick(fixedDt);
             ticks++;
 
             if (smokeTest && ticks >= 2)
@@ -102,7 +133,44 @@ internal static class Program
                 Thread.Sleep(sleepMs);
         }
 
+        if (host.SaveWorld(out string? saveErr))
+            logger.LogInfo("Saved world state cleanly.");
+        else
+            logger.LogError($"Failed to save world state on exit: {saveErr}");
+
         logger.LogInfo("Dedicated server shutting down cleanly.");
         return 0;
+    }
+
+    private static string ResolveContentDir(string folderName)
+    {
+        string[] probeRoots =
+        [
+            AppContext.BaseDirectory,
+            Directory.GetCurrentDirectory(),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package")),
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package")),
+        ];
+
+        foreach (string root in probeRoots)
+        {
+            string candidate = Path.Combine(root, folderName);
+            if (Directory.Exists(candidate))
+                return candidate;
+        }
+        return Path.Combine(AppContext.BaseDirectory, folderName);
+    }
+
+    private static string ResolveDataDir(string configuredDir)
+    {
+        string raw = string.IsNullOrWhiteSpace(configuredDir) ? "data" : configuredDir.Trim();
+        if (Path.IsPathRooted(raw))
+            return raw;
+
+        string baseCandidate = Path.Combine(AppContext.BaseDirectory, raw);
+        string pkgCandidate = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package", raw));
+        return Directory.Exists(pkgCandidate) && !Directory.Exists(baseCandidate)
+            ? pkgCandidate
+            : baseCandidate;
     }
 }
