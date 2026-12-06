@@ -163,6 +163,46 @@ public class VoxelUpdateSystemTests
     }
 
     [TestMethod]
+    public void VoxelUpdateSystem_ResumesAndTicksCellsInsideRemoteAnchor_WhenFocusIsFarAway()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        var registry = WorldContentRegistry.LoadFromAssetsVfs();
+
+        var streamer = new OctreeChunkStreamer
+        {
+            ChunkResolution = 16,
+            CellSize = 1f,
+            ContentRegistry = registry,
+            AllowEmptyFocusIdle = false,
+            FocusPosition = new Vector3(500f, 5.5f, 500f),
+        };
+        streamer.VoxelSim.SimulationRadius = 12f;
+
+        for (int x = 4; x <= 8; x++)
+        {
+            for (int z = 4; z <= 8; z++)
+                Assert.IsTrue(streamer.TrySetSolidBlockAt(x, 4, z, "stone"));
+        }
+        Assert.IsTrue(streamer.TrySetFluidVoxelAt(6, 5, 6, "water", 0));
+        streamer.VoxelSim.Schedule(6, 5, 6, delaySec: 0.05);
+
+        // No anchor near (6,5,6) and FocusPosition is >500m away -> suspends instead of simulating.
+        streamer.Update(0.20f);
+        Assert.AreEqual(1, streamer.VoxelSim.SuspendedCount, "Cell outside focus and anchor regions should suspend.");
+
+        // Add an anchor at the remote region and step the streamer -> resumes and spreads water.
+        streamer.SetAnchor("remote_pump", new Vector3(6.5f, 5.5f, 6.5f), radiusChunks: 0, owner: "factory", persist: false);
+        for (int i = 0; i < 4; i++)
+            streamer.Update(0.20f);
+
+        Assert.AreEqual(0, streamer.VoxelSim.SuspendedCount, "Anchor region should resume suspended cells even with focus far away.");
+        Assert.IsTrue(streamer.TryInspectVoxelAt(7, 5, 6, out bool spreadSolid, out var spreadBlock, out _));
+        Assert.IsTrue(spreadSolid);
+        Assert.AreEqual("water", spreadBlock);
+    }
+
+    [TestMethod]
     public void DiscoverChunkSimulationCells_SettledBasinDormant_ExposedWaterAndAirMaskCorrect()
     {
         var assetsPath = TestPaths.FindAssetsPath();

@@ -21,6 +21,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using LunarRay.Assets;
 using LunarRay.Core;
@@ -102,6 +103,7 @@ public sealed class OctreeChunkStreamer : Node
     private OctreeBiomeTerrainGenerator.TerrainColumnCache _terrainColumns = new();
     private readonly List<Vector3> _multiFocusPositions = [];
     private readonly Dictionary<string, StreamingAnchor> _anchors = new(StringComparer.Ordinal);
+    private readonly List<SimulationInterestRegion> _voxelSimInterests = [];
     private readonly HashSet<(OctreeChunkCoord Coord, int Radius)> _lastStreamInterest = [];
     private bool _anchorsDirty;
     private int _lastStreamLoadRadius = -1;
@@ -742,7 +744,8 @@ public sealed class OctreeChunkStreamer : Node
         long tSim = System.Diagnostics.Stopwatch.GetTimestamp();
         if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)
         {
-            _voxelSim.Tick(dt, FocusPosition, this, ContentRegistry);
+            CollectVoxelSimulationInterests(_voxelSimInterests);
+            _voxelSim.Tick(dt, CollectionsMarshal.AsSpan(_voxelSimInterests), this, ContentRegistry);
         }
         long tRemesh = System.Diagnostics.Stopwatch.GetTimestamp();
         LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tRemesh).TotalMilliseconds;
@@ -1058,6 +1061,35 @@ public sealed class OctreeChunkStreamer : Node
 
         var coord = OctreeChunkCoord.FromWorldPosition(worldPoint, ChunkWorldSize);
         return _chunkWorlds.ContainsKey(coord);
+    }
+
+    public bool IsChunkActiveAt(Vector3 worldPoint)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return true;
+
+        var coord = OctreeChunkCoord.FromWorldPosition(worldPoint, ChunkWorldSize);
+        return _streamingState.TryGetChunk(coord, out var record)
+            && record.State == ChunkLifecycleState.Active;
+    }
+
+    private void CollectVoxelSimulationInterests(List<SimulationInterestRegion> target)
+    {
+        target.Clear();
+        float simRadius = _voxelSim.SimulationRadius;
+        if (_multiFocusPositions.Count > 0)
+        {
+            for (int i = 0; i < _multiFocusPositions.Count; i++)
+                target.Add(new SimulationInterestRegion(_multiFocusPositions[i], simRadius));
+        }
+        else if (!AllowEmptyFocusIdle)
+        {
+            target.Add(new SimulationInterestRegion(FocusPosition, simRadius));
+        }
+
+        float chunkSize = ChunkWorldSize;
+        foreach (var anchor in _anchors.Values)
+            target.Add(new SimulationInterestRegion(anchor.Position, MathF.Max((anchor.RadiusChunks + 1) * chunkSize, chunkSize)));
     }
 
     public bool TryGetLeafAtWorldPoint(Vector3 worldPoint, out EditableOctreeNode? leaf, out Vector3 leafMin, out float leafSize)

@@ -1125,7 +1125,7 @@ public sealed class ServerWorldHostTests
 
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 20000
-                && (!host.Streamer.IsChunkLoadedAt(new Vector3(24f, 90f, 24f))
+                && (!host.Streamer.IsChunkActiveAt(new Vector3(24f, 90f, 24f))
                     || (int)host.Lua.Global.Globals.Get("LoadedEvents").Number == 0))
             {
                 host.Tick(0.1f);
@@ -1201,6 +1201,38 @@ public sealed class ServerWorldHostTests
                     """);
                 Assert.IsTrue(res.Boolean);
             }
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_IdleTickInterval_PreservesFullIoLogicTicks()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_idleio_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "idle_io_world", seedOverride: 3434, newWorld: true, isDedicated: true, enableScaffold: false);
+
+            long ticksBefore = host.IoNetwork.TickCount;
+            // Simulate two 2 Hz idle server ticks (1.0s total) at default 20 Hz IO logic rate.
+            // Without catch-up expansion (cap 4/frame), at most 8 ticks would execute; with preservation 19-20 run.
+            host.Tick(0.5f);
+            host.Tick(0.5f);
+            long elapsedTicks = host.IoNetwork.TickCount - ticksBefore;
+
+            Assert.IsGreaterThanOrEqualTo(19L, elapsedTicks, "Idle world ticks (2 x 0.5s) at 20Hz IO logic rate should preserve accumulator without discarding ticks.");
+            Assert.IsLessThanOrEqualTo(20L, elapsedTicks, "Elapsed IO ticks across 1.0s at 20Hz should not exceed 20.");
         }
         finally
         {

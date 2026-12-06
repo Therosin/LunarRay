@@ -215,7 +215,7 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
 
         lua.RegisterFunction("World.IsChunkLoaded", new Func<float, float, float, bool>((x, y, z) =>
             float.IsFinite(x) && float.IsFinite(y) && float.IsFinite(z)
-            && streamer.IsChunkLoadedAt(new Vector3(x, y, z))));
+            && streamer.IsChunkActiveAt(new Vector3(x, y, z))));
         lua.RegisterFunction("World.GetWorldTime", new Func<double>(() => streamer.WorldTimeSeconds));
         lua.RegisterFunction("World.SetWorldTime", new Action<double>(seconds =>
         {

@@ -17,6 +17,12 @@ jobs:
     name: Verify Build & Tests
     runs-on: ubuntu-latest
     steps:
+      - name: Reject unsupported branch runs
+        if: github.ref_name != 'main' && github.ref_name != 'develop'
+        run: |
+          echo "::error::Rolling releases only support 'main' and 'develop' (got '${{ github.ref_name }}')."
+          exit 1
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-dotnet@v4
@@ -115,10 +121,13 @@ jobs:
             TAG="main-rolling"
             TITLE="LunarRay Rolling (main)"
             PRERELEASE_FLAG="--latest"
-          else
+          elif [ "${{ github.ref_name }}" = "develop" ]; then
             TAG="develop-rolling"
             TITLE="LunarRay Rolling (develop)"
             PRERELEASE_FLAG="--prerelease"
+          else
+            echo "::error::Rolling releases only support 'main' and 'develop' (got '${{ github.ref_name }}')."
+            exit 1
           fi
 
           git config user.name "github-actions[bot]"

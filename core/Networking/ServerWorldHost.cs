@@ -393,7 +393,8 @@ public sealed class ServerWorldHost : IDisposable
         SceneRoot.Update(worldDt);
         StepPlayers(playerDt);
         EntityManager.Tick(worldDt);
-        IoNetwork.Advance(worldDt);
+        int maxIoTicks = Math.Max(IONetworkManager.MaxCatchUpTicksPerFrame, (int)MathF.Ceiling(worldDt * IoNetwork.LogicTickHz) + 1);
+        IoNetwork.Advance(worldDt, maxIoTicks);
         SandboxManager.TickAll();
         Atmosphere.Update(worldDt);
         ConditionHost.Advance(worldDt * 1000.0);
