@@ -1873,12 +1873,17 @@ internal static class Program
             Container.Register(sandboxManager);
             Container.Register(playerDataStore);
 
-            persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
+            persistence.BindRuntime(isRemote ? null : streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
             persistence.BindLua(lua);
 
             if (isRemote)
             {
-                // Remote worlds are authoritative on the server; do not create or load local world files.
+                // Remote worlds are authoritative on the server; do not load or overwrite local chunks/world files.
+                if (streamerNode is not null)
+                {
+                    streamerNode.ChunkPersistenceLoader = null;
+                    streamerNode.ChunkPersistenceSaver = null;
+                }
             }
             else if (request.NewWorld)
             {

@@ -38,9 +38,9 @@ public sealed class ServerWorldHostTests
             var settings = EngineSettings.Default with
             {
                 RenderDistance = 1,
-                ChunkLoadsPerTick = 32,
-                ChunkBackgroundSchedulesPerTick = 32,
-                ChunkGpuUploadsPerTick = 24,
+                ChunkLoadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
                 AutosaveIntervalSeconds = 0,
             };
 
@@ -285,9 +285,9 @@ public sealed class ServerWorldHostTests
             var settings = EngineSettings.Default with
             {
                 RenderDistance = 1,
-                ChunkLoadsPerTick = 32,
-                ChunkBackgroundSchedulesPerTick = 32,
-                ChunkGpuUploadsPerTick = 24,
+                ChunkLoadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
                 AutosaveIntervalSeconds = 0,
             };
 
@@ -348,18 +348,13 @@ public sealed class ServerWorldHostTests
             Assert.IsGreaterThan(initialX + 0.1f, avatar.Position.X, "Expected avatar position to advance toward remote target.");
             Assert.IsGreaterThan(0f, avatar.WalkPhase, "Expected avatar walk cycle phase to advance while moving.");
 
-            // Move Alice > 8.5 units without syncing renderer -> next SyncFromSession must snap (>8 unit distance threshold)
-            for (int step = 0; step < 120; step++)
-            {
-                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, sprint: true, dt: 0.05f);
-                net.PumpAll();
-                host.Tick(0.05f);
-                alice.Pump();
-                bob.Pump();
-                var st = bob.PlayerStates[aliceInfo.NetId];
-                if (Vector3.Distance(avatar.Position, new Vector3(st.X!.Value, st.Y!.Value, st.Z!.Value)) > 8.5f)
-                    break;
-            }
+            // Teleport Alice +12 units vertically on server -> next SyncFromSession must snap (>8 unit distance threshold)
+            var aliceSession = host.Players[alicePeer.LocalPeerId];
+            aliceSession.Node.Position += new Vector3(0f, 12f, 0f);
+            net.PumpAll();
+            host.Tick(0.005f);
+            alice.Pump();
+            bob.Pump();
 
             Assert.IsGreaterThan(8f, Vector3.Distance(avatar.Position, new Vector3(
                 bob.PlayerStates[aliceInfo.NetId].X!.Value,
@@ -458,5 +453,231 @@ public sealed class ServerWorldHostTests
             """, "test_main_menu_multiplayer.lua");
 
         Assert.IsTrue(res.Boolean);
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_SimulationTime_BoundedByServerClock()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        string scriptsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_clock_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 1,
+                ChunkLoadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
+                AutosaveIntervalSeconds = 0,
+            };
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "clock_test", seedOverride: 303, newWorld: true, isDedicated: true);
+            using var alicePeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+
+            var joinTask = alice.JoinAsync("Alice");
+            for (int i = 0; i < 20 && !joinTask.IsCompleted; i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                Thread.Sleep(5);
+            }
+            var aliceInfo = joinTask.GetAwaiter().GetResult();
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 12000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                Thread.Sleep(10);
+            }
+            Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
+
+            float startX = host.Players[alicePeer.LocalPeerId].Node.Position.X;
+
+            // Flood 30 input packets claiming dt=0.1f before a single 0.05f server tick
+            for (int i = 0; i < 30; i++)
+                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, sprint: true, dt: 0.1f);
+
+            net.PumpAll();
+            host.Tick(0.05f);
+            alice.Pump();
+
+            float movedDist = host.Players[alicePeer.LocalPeerId].Node.Position.X - startX;
+            Assert.IsLessThan(1.0f, movedDist, $"Expected server-clock-bounded movement for one 0.05s tick (<1.0u), got {movedDist:F2}u (netId={aliceInfo.NetId}).");
+            Assert.IsGreaterThan(0.05f, movedDist, "Expected Alice to advance on latest valid input.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_PeriodicFullSnapshot_EmitsCompleteStateAfterInterval()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_fullsync_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "fullsync_test", seedOverride: 404, newWorld: true, isDedicated: true);
+
+            using var alicePeer = net.ConnectClient();
+            using var bobPeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            using var bob = new MultiplayerClientSession(bobPeer);
+
+            var joinAlice = alice.JoinAsync("Alice");
+            var joinBob = bob.JoinAsync("Bob");
+            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(5);
+            }
+            var aliceInfo = joinAlice.GetAwaiter().GetResult();
+            _ = joinBob.GetAwaiter().GetResult();
+
+            // Settle initial join broadcast so any prior LastSyncedState exists
+            for (int i = 0; i < 3; i++)
+            {
+                host.Tick(0.05f);
+                net.PumpAll();
+                alice.Pump();
+                bob.Pump();
+            }
+
+            SyncEntityState? observedFull = null;
+            using var inspectScope = bob.NetRuntime.SyncStream.OpenScope();
+            inspectScope.On("full_sync_probe", ServerWorldHost.PlayerSyncStreamName, (_, states) =>
+            {
+                foreach (var st in states)
+                {
+                    if (st.NetId == aliceInfo.NetId
+                        && st.X.HasValue && st.Y.HasValue && st.Z.HasValue
+                        && st.Yaw.HasValue && st.Pitch.HasValue && st.Flags.HasValue)
+                    {
+                        observedFull = st;
+                    }
+                }
+            });
+
+            // Advance past FullSyncIntervalSec with zero player input/movement
+            for (int i = 0; i < 25 && observedFull is null; i++)
+            {
+                host.Tick(0.05f);
+                net.PumpAll();
+                bob.Pump();
+            }
+
+            Assert.IsNotNull(observedFull, "Expected periodic full SyncEntityState snapshot containing all fields.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_MultiPlayerChunkInterest_RetainsDistantPlayerChunks()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        string scriptsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_multifocus_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 1,
+                ChunkLoadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
+                AutosaveIntervalSeconds = 0,
+            };
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "multifocus_test", seedOverride: 505, newWorld: true, isDedicated: true);
+
+            using var alicePeer = net.ConnectClient();
+            using var bobPeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            using var bob = new MultiplayerClientSession(bobPeer);
+
+            var joinAlice = alice.JoinAsync("Alice");
+            var joinBob = bob.JoinAsync("Bob");
+            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(5);
+            }
+            _ = joinAlice.GetAwaiter().GetResult();
+            _ = joinBob.GetAwaiter().GetResult();
+
+            // Place Bob far outside Alice's load + unload radius (> 20 chunks away)
+            var bobSession = host.Players[bobPeer.LocalPeerId];
+            float bobY = (host.Streamer?.SampleTerrainHeightAt(400f, 400f) ?? bobSession.Node.Position.Y) + 2f;
+            bobSession.Node.Position = new Vector3(400f, bobY, 400f);
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 20000
+                && (!host.IsPlayerChunkLoaded(alicePeer.LocalPeerId) || !host.IsPlayerChunkLoaded(bobPeer.LocalPeerId)))
+            {
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+                bob.Pump();
+                Thread.Sleep(10);
+            }
+
+            var snap = host.Streamer?.GetStreamingSnapshot() ?? [];
+            Assert.IsTrue(
+                host.IsPlayerChunkLoaded(alicePeer.LocalPeerId),
+                $"Expected Alice's chunk to load (pos={host.Players[alicePeer.LocalPeerId].Node.Position}, snap={snap.Count}, pendingLoads={host.Streamer?.PendingLoadCount}, states={string.Join(",", snap.Take(8).Select(s => $"{s.Coord}:{s.State}"))}).");
+            Assert.IsTrue(
+                host.IsPlayerChunkLoaded(bobPeer.LocalPeerId),
+                $"Expected distant Bob's chunk to load simultaneously (pos={host.Players[bobPeer.LocalPeerId].Node.Position}, aliceLoaded={host.IsPlayerChunkLoaded(alicePeer.LocalPeerId)}, snap={snap.Count}, pendingLoads={host.Streamer?.PendingLoadCount}, focus={host.Streamer?.FocusPosition}, states={string.Join(",", snap.Skip(Math.Max(0, snap.Count - 8)).Take(8).Select(s => $"{s.Coord}:{s.State}"))}).");
+
+            // Tick past multiple rescan cooldowns to confirm neither player's ring evicts the other
+            for (int i = 0; i < 20; i++)
+            {
+                host.Tick(0.1f);
+                net.PumpAll();
+            }
+
+            Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId), "Alice's chunk must remain loaded while Bob is far away.");
+            Assert.IsTrue(host.IsPlayerChunkLoaded(bobPeer.LocalPeerId), "Bob's distant chunk must remain loaded while Alice is far away.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
     }
 }

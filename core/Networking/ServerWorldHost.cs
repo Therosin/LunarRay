@@ -67,6 +67,9 @@ public sealed class ServerPlayerSession
     public required string DisplayName { get; init; }
     public required PlayerNode Node { get; init; }
     public uint LastAckedSequence { get; set; }
+    public PlayerInputCommand? LatestInput { get; set; }
+    public bool PendingJump { get; set; }
+    public float TimeSinceLastInputSec { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
 }
 
@@ -78,6 +81,8 @@ public sealed class ServerWorldHost : IDisposable
 {
     public const string SessionChannelName = "LunarRay:Session";
     public const string PlayerSyncStreamName = "players";
+    public const float FullSyncIntervalSec = 1.0f;
+    private const float StaleInputTimeoutSec = 0.35f;
 
     private static readonly Logger _logger = new("ServerWorld");
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -89,7 +94,7 @@ public sealed class ServerWorldHost : IDisposable
     private readonly GameBootConfig _bootConfig;
     private readonly Dictionary<long, ServerPlayerSession> _players = new();
     private uint _nextNetId = 100;
-    private int _focusRoundRobinIndex;
+    private float _fullSyncTimer;
     private float _autosaveTimer;
     private bool _disposed;
     private readonly WorldManagerNode? _worldManager;
@@ -322,32 +327,40 @@ public sealed class ServerWorldHost : IDisposable
     {
         if (_disposed) return;
 
+        float safeDt = Math.Clamp(dt, 0.0001f, 0.1f);
         NetRuntime.Pump();
         LuaMainThread.RunQueued();
 
         if (_players.Count > 0)
         {
-            var list = _players.Values.ToArray();
-            var focusPlayer = list[_focusRoundRobinIndex % list.Length];
-            _focusRoundRobinIndex = (_focusRoundRobinIndex + 1) % list.Length;
-            if (_worldManager is not null)
-                _worldManager.FallbackFocusPosition = focusPlayer.Node.Position;
-            if (Streamer is not null)
-                Streamer.FocusPosition = focusPlayer.Node.Position;
+            Vector3 firstPos = default;
+            bool hasFirst = false;
+            foreach (var p in _players.Values)
+            {
+                if (!hasFirst)
+                {
+                    firstPos = p.Node.Position;
+                    hasFirst = true;
+                }
+            }
+            if (_worldManager is not null && hasFirst)
+                _worldManager.FallbackFocusPosition = firstPos;
+            Streamer?.SetFocusPositions(_players.Values.Select(static p => p.Node.Position));
         }
 
-        SceneRoot.Update(dt);
-        EntityManager.Tick(dt);
-        IoNetwork.Advance(dt);
+        SceneRoot.Update(safeDt);
+        StepPlayers(safeDt);
+        EntityManager.Tick(safeDt);
+        IoNetwork.Advance(safeDt);
         SandboxManager.TickAll();
-        Atmosphere.Update(dt);
-        ConditionHost.Advance(dt * 1000.0);
+        Atmosphere.Update(safeDt);
+        ConditionHost.Advance(safeDt * 1000.0);
 
-        BroadcastPlayerSync();
+        BroadcastPlayerSync(safeDt);
 
         if (_settings.AutosaveIntervalSeconds > 0)
         {
-            _autosaveTimer += dt;
+            _autosaveTimer += safeDt;
             if (_autosaveTimer >= _settings.AutosaveIntervalSeconds)
             {
                 _autosaveTimer = 0f;
@@ -479,37 +492,59 @@ public sealed class ServerWorldHost : IDisposable
         if (cmd is null || cmd.Sequence <= session.LastAckedSequence)
             return;
 
-        float stepDt = Math.Clamp(cmd.Dt, 0.001f, 0.1f);
-        float fwdInput = Math.Clamp(cmd.MoveForward, -1f, 1f);
-        float rightInput = Math.Clamp(cmd.MoveRight, -1f, 1f);
         if (float.IsFinite(cmd.Yaw))
             session.Node.Yaw = cmd.Yaw;
         if (float.IsFinite(cmd.Pitch))
             session.Node.Pitch = Math.Clamp(cmd.Pitch, -1.52f, 1.52f);
 
-        float cosYaw = MathF.Cos(session.Node.Yaw);
-        float sinYaw = MathF.Sin(session.Node.Yaw);
-        var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
-        var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
-
-        var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
-        if (moveDir.LengthSquared() > 1f)
-            moveDir = Vector3.Normalize(moveDir);
-
-        float speed = session.Node.WalkSpeed * (cmd.Sprint ? session.Node.SprintMultiplier : 1f);
-        if (cmd.Crouch) speed *= 0.55f;
-
-        var vel = session.Node.Velocity;
-        vel.X = moveDir.X * speed;
-        vel.Z = moveDir.Z * speed;
-        if (cmd.Jump && session.Node.IsGrounded)
-            vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
-        else
-            vel.Y -= session.Node.Gravity * stepDt;
-
-        session.Node.Velocity = vel;
-        session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+        session.LatestInput = cmd;
+        if (cmd.Jump)
+            session.PendingJump = true;
+        session.TimeSinceLastInputSec = 0f;
         session.LastAckedSequence = cmd.Sequence;
+    }
+
+    private void StepPlayers(float stepDt)
+    {
+        if (_players.Count == 0)
+            return;
+
+        foreach (var session in _players.Values)
+        {
+            session.TimeSinceLastInputSec += stepDt;
+            bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+            var cmd = session.LatestInput;
+
+            float fwdInput = fresh ? Math.Clamp(cmd!.MoveForward, -1f, 1f) : 0f;
+            float rightInput = fresh ? Math.Clamp(cmd!.MoveRight, -1f, 1f) : 0f;
+            bool sprint = fresh && cmd!.Sprint;
+            bool crouch = fresh && cmd!.Crouch;
+            bool jump = session.PendingJump || (fresh && cmd!.Jump);
+            session.PendingJump = false;
+
+            float cosYaw = MathF.Cos(session.Node.Yaw);
+            float sinYaw = MathF.Sin(session.Node.Yaw);
+            var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
+            var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
+
+            var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
+            if (moveDir.LengthSquared() > 1f)
+                moveDir = Vector3.Normalize(moveDir);
+
+            float speed = session.Node.WalkSpeed * (sprint ? session.Node.SprintMultiplier : 1f);
+            if (crouch) speed *= 0.55f;
+
+            var vel = session.Node.Velocity;
+            vel.X = moveDir.X * speed;
+            vel.Z = moveDir.Z * speed;
+            if (jump && session.Node.IsGrounded)
+                vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
+            else
+                vel.Y -= session.Node.Gravity * stepDt;
+
+            session.Node.Velocity = vel;
+            session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+        }
     }
 
     private void HandlePeerDisconnected(long peerId)
@@ -525,16 +560,21 @@ public sealed class ServerWorldHost : IDisposable
         InvokeLuaGlobal("OnPlayerLeft", peerId, session.ActorId, (int)session.NetId);
     }
 
-    private void BroadcastPlayerSync()
+    private void BroadcastPlayerSync(float dt)
     {
         if (_players.Count == 0)
             return;
+
+        _fullSyncTimer += dt;
+        bool forceFullSnapshot = _fullSyncTimer >= FullSyncIntervalSec;
+        if (forceFullSnapshot)
+            _fullSyncTimer = 0f;
 
         var batch = new List<SyncEntityState>(_players.Count);
         foreach (var p in _players.Values)
         {
             var current = ToSyncState(p);
-            if (p.LastSyncedState is null)
+            if (forceFullSnapshot || p.LastSyncedState is null)
             {
                 batch.Add(current);
                 p.LastSyncedState = current;
