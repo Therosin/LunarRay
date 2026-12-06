@@ -32,7 +32,8 @@ public sealed class ObjAndModelAssetTests
     public void NaturePack_HasCollapsedCanonicalMtls_AndAll150ObjsParseWithOneVertexColorBatch()
     {
         string natureDir = GetNatureDir();
-        Assert.IsTrue(Directory.Exists(natureDir), $"Missing Nature models dir: {natureDir}");
+        if (!Directory.Exists(natureDir))
+            Assert.Inconclusive($"Skipping optional local Nature model pack test; directory not present: {natureDir}");
 
         string[] objFiles = Directory.GetFiles(natureDir, "*.obj").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         string[] mtlFiles = Directory.GetFiles(natureDir, "*.mtl").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -146,14 +147,36 @@ public sealed class ObjAndModelAssetTests
     [TestMethod]
     public void PrefabVisualSpec_DeserializesModelOverrides_AndAppliesToSpawnedEntity()
     {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"lunarray_prefab_model_{Guid.NewGuid():N}");
+        string modelDir = Path.Combine(tempRoot, "package", "Assets", "Models", "Test");
+        Directory.CreateDirectory(modelDir);
+        File.WriteAllText(
+            Path.Combine(modelDir, "TestTree.mtl"),
+            """
+            newmtl Orange
+            Kd 0.80 0.40 0.10
+            """);
+        File.WriteAllText(
+            Path.Combine(modelDir, "TestTree.obj"),
+            """
+            mtllib TestTree.mtl
+            o TestTree
+            v 0.0 0.0 0.0
+            v 1.0 0.0 0.0
+            v 0.5 3.0 1.0
+            vn 0.0 0.0 1.0
+            usemtl Orange
+            f 1//1 2//1 3//1
+            """);
+
         string yaml = """
             id: birch_autumn_prop
             name: Autumn Birch
             kind: entity
             solid: true
             visual:
-              model: Models/Nature/BirchTree_Autumn_1.obj
-              mtl: Models/Nature/BirchTree_Autumn.mtl
+              model: Models/Test/TestTree.obj
+              mtl: Models/Test/TestTree.mtl
               scale: [1.5, 1.5, 1.5]
               offset: [0.0, 0.25, 0.0]
               materialColors:
@@ -172,13 +195,12 @@ public sealed class ObjAndModelAssetTests
 
         // Spawn with OBJ mounted in cwd/package/Assets
         string origCwd = Directory.GetCurrentDirectory();
-        string repoRoot = Path.GetFullPath(Path.Combine(GetNatureDir(), "..", "..", "..", ".."));
-        Directory.SetCurrentDirectory(repoRoot);
+        Directory.SetCurrentDirectory(tempRoot);
         try
         {
             var entity = mgr.Spawn("birch_autumn_prop", new Vector3(10f, 5f, 12f), yawDeg: 45f);
-            Assert.AreEqual("Models/Nature/BirchTree_Autumn_1.obj", entity.VisualModel);
-            Assert.AreEqual("Models/Nature/BirchTree_Autumn.mtl", entity.VisualMtlOverride);
+            Assert.AreEqual("Models/Test/TestTree.obj", entity.VisualModel);
+            Assert.AreEqual("Models/Test/TestTree.mtl", entity.VisualMtlOverride);
             Assert.IsFalse(entity.DrawWireframeBorder);
             Assert.AreEqual(new Vector3(1.5f, 1.5f, 1.5f), entity.VisualScale);
             Assert.AreEqual(new Vector3(0f, 0.25f, 0f), entity.VisualOffset);
@@ -190,6 +212,8 @@ public sealed class ObjAndModelAssetTests
         finally
         {
             Directory.SetCurrentDirectory(origCwd);
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
         }
     }
 }
