@@ -35,6 +35,7 @@ while not close:
   resolve cursor leases (Alt hold, Tab latch)
   if gameplay input allowed: KeyBindingManager.Update()
   player input snapshot → Lua on_update(player, input, dt)
+  if remote client: ClientSession.Pump(), SendInput, position reconcile, RemotePlayers.SyncFromSession
   LuaMainThread.RunQueued()          # timer/background callbacks
   scene root.Update(dt)
   entityManager.Update(dt)           # entity scripts & next-tick grid pruning
@@ -47,12 +48,15 @@ while not close:
     BeginMode3D
       root.Draw(dt)                  # streamer draws chunks
       entityManager.Draw()           # entity boxes & voxel grid meshes
+      RemotePlayers.Draw3D()         # blocky humanoid avatars when connected remotely
       water, wire overlay, selection gizmos
     EndMode3D
-    underwater tint, crosshair, dev HUD
+    underwater tint, RemotePlayers.DrawNametags2D(camera), crosshair, dev HUD
     screenOverlay.RenderFrame()      # draw hooks + LunarUI roots
   EndDrawing
 ```
+
+For dedicated-server startup and multiplayer replication details, see [Networking & dedicated server](/engine/networking).
 
 ## Scene tree
 

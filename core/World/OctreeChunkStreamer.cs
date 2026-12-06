@@ -89,7 +89,8 @@ public sealed class OctreeChunkStreamer : Node
     // Cached streaming state to avoid redundant per-frame Voronoi/WFC column scans
     private readonly Dictionary<(int ChunkX, int ChunkZ), int> _columnSurfaceChunkYCache = new();
     private OctreeBiomeTerrainGenerator.TerrainColumnCache _terrainColumns = new();
-    private OctreeChunkCoord _lastStreamFocusCoord = new(int.MinValue, int.MinValue, int.MinValue);
+    private readonly List<Vector3> _multiFocusPositions = [];
+    private readonly HashSet<OctreeChunkCoord> _lastStreamFocusCoords = [];
     private int _lastStreamLoadRadius = -1;
     private bool _streamHasPendingWork = true;
     private float _streamRescanCooldown;
@@ -150,6 +151,22 @@ public sealed class OctreeChunkStreamer : Node
     public int MaxStreamChunkY { get; set; } = 3;
     public bool ClampVerticalStreaming { get; set; } = true;
     public Vector3 FocusPosition { get; set; } = Vector3.Zero;
+
+    public void SetFocusPositions(IEnumerable<Vector3>? positions)
+    {
+        _multiFocusPositions.Clear();
+        if (positions is not null)
+        {
+            foreach (var pos in positions)
+            {
+                if (float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z))
+                    _multiFocusPositions.Add(pos);
+            }
+        }
+        if (_multiFocusPositions.Count > 0)
+            FocusPosition = _multiFocusPositions[0];
+    }
+
     public int MaxChunkLoadsPerTick { get; set; } = 12;
     public int MaxChunkUnloadsPerTick { get; set; } = 8;
     public int MaxGpuUploadsPerTick { get; set; } = 8;
@@ -194,6 +211,79 @@ public sealed class OctreeChunkStreamer : Node
     public int PendingUploadCount => _meshPayloads.Count;
     public int UndoCount => _undoStack.Count;
     public int RedoCount => _redoStack.Count;
+
+    public readonly record struct WorldWarmupProgress(
+        bool PlayerChunkLoaded,
+        int LoadedChunks,
+        int TargetChunks,
+        int PendingLoads,
+        int PendingUploads,
+        float Progress01,
+        bool IsReady);
+
+    public WorldWarmupProgress GetWarmupProgress(Vector3 focusPos, int maxRadius = 8)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return new WorldWarmupProgress(true, 1, 1, 0, 0, 1f, true);
+
+        float chunkSize = ChunkWorldSize;
+        var focusCoord = OctreeChunkCoord.FromWorldPosition(focusPos, chunkSize);
+        int radius = Math.Clamp(Math.Min(LoadRadius, maxRadius), 1, Math.Max(1, LoadRadius));
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - radius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + radius;
+        bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
+
+        int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
+        int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
+        int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
+
+        int targetChunks = 0;
+        int loadedChunks = 0;
+        for (int x = -radius; x <= radius; x++)
+        {
+            for (int z = -radius; z <= radius; z++)
+            {
+                if ((x * x) + (z * z) > (radius * radius) + 1)
+                    continue;
+
+                int colMinY = minY;
+                int colMaxY = maxY;
+                if (smartVerticalBand)
+                {
+                    int colChunkX = focusCoord.X + x;
+                    int colChunkZ = focusCoord.Z + z;
+                    int surfaceChunkY = GetCachedColumnSurfaceChunkY(colChunkX, colChunkZ, chunkSize, minY, maxY);
+                    int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
+                    int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
+                    bool nearPlayer = (x * x) + (z * z) <= 9;
+                    colMinY = Math.Clamp(nearPlayer ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
+                    colMaxY = Math.Clamp(nearPlayer ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
+                }
+
+                for (int y = colMinY; y <= colMaxY; y++)
+                {
+                    targetChunks++;
+                    var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
+                    if (_streamingState.TryGetChunk(coord, out var rec) && rec.State == ChunkLifecycleState.Active)
+                        loadedChunks++;
+                }
+            }
+        }
+
+        bool realGen = _multiChunkStreamingEnabled
+            && _streamBiomeCatalog is not null
+            && _streamTemplateCatalog is not null;
+        var playerCoord = new OctreeChunkCoord(focusCoord.X, Math.Clamp(focusCoord.Y, minY, maxY), focusCoord.Z);
+        bool playerStateActive = _streamingState.TryGetChunk(playerCoord, out var playerRec)
+            && playerRec.State == ChunkLifecycleState.Active;
+        bool playerChunkLoaded = !realGen
+            ? playerStateActive
+            : (_chunkWorlds.ContainsKey(playerCoord) && playerStateActive);
+
+        float progress01 = targetChunks > 0 ? Math.Clamp((float)loadedChunks / targetChunks, 0f, 1f) : 1f;
+        bool isReady = playerChunkLoaded && (targetChunks == 0 || loadedChunks >= targetChunks);
+        return new WorldWarmupProgress(playerChunkLoaded, loadedChunks, targetChunks, PendingLoadCount, PendingUploadCount, progress01, isReady);
+    }
 
     public int LoadedVertexCount
     {
@@ -301,7 +391,7 @@ public sealed class OctreeChunkStreamer : Node
         ChunkResolution = 1 << _streamChunkDepth;
         _columnSurfaceChunkYCache.Clear();
         _terrainColumns = new();
-        _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
+        _lastStreamFocusCoords.Clear();
         _streamHasPendingWork = true;
         _multiChunkStreamingEnabled = true;
         _meshDirty = false;
@@ -1718,7 +1808,8 @@ public sealed class OctreeChunkStreamer : Node
             _streamingUnloadCandidates.Clear();
             _columnSurfaceChunkYCache.Clear();
             _terrainColumns = new();
-            _lastStreamFocusCoord = new OctreeChunkCoord(int.MinValue, int.MinValue, int.MinValue);
+            _multiFocusPositions.Clear();
+            _lastStreamFocusCoords.Clear();
             _streamHasPendingWork = true;
         }
     }
@@ -1909,14 +2000,41 @@ public sealed class OctreeChunkStreamer : Node
     private void EnqueueStreamingRequests(float dt)
     {
         float chunkSize = ChunkWorldSize;
-        var focusCoord = OctreeChunkCoord.FromWorldPosition(FocusPosition, chunkSize);
+        var focusCoordSet = new HashSet<OctreeChunkCoord>();
+        var focusCoords = new List<OctreeChunkCoord>();
+        if (_multiFocusPositions.Count > 0)
+        {
+            for (int i = 0; i < _multiFocusPositions.Count; i++)
+            {
+                var c = OctreeChunkCoord.FromWorldPosition(_multiFocusPositions[i], chunkSize);
+                if (focusCoordSet.Add(c))
+                    focusCoords.Add(c);
+            }
+        }
+        else
+        {
+            var single = OctreeChunkCoord.FromWorldPosition(FocusPosition, chunkSize);
+            focusCoordSet.Add(single);
+            focusCoords.Add(single);
+        }
 
-        bool focusMoved = focusCoord != _lastStreamFocusCoord;
+        bool focusMoved = focusCoords.Count != _lastStreamFocusCoords.Count;
+        if (!focusMoved)
+        {
+            for (int i = 0; i < focusCoords.Count; i++)
+            {
+                if (!_lastStreamFocusCoords.Contains(focusCoords[i]))
+                {
+                    focusMoved = true;
+                    break;
+                }
+            }
+        }
         bool radiusChanged = LoadRadius != _lastStreamLoadRadius;
         _streamRescanCooldown = MathF.Max(0f, _streamRescanCooldown - dt);
 
-        // Skip redundant O(R^2) ring scans & terrain queries when the camera hasn't changed chunks
-        // and all desired chunks inside the ring are already loaded!
+        // Skip redundant O(R^2) ring scans & terrain queries when focus set hasn't changed chunks
+        // and all desired chunks inside the ring(s) are already loaded!
         if (!focusMoved && !radiusChanged)
         {
             if (!_streamHasPendingWork)
@@ -1930,57 +2048,67 @@ public sealed class OctreeChunkStreamer : Node
             }
         }
 
-        _lastStreamFocusCoord = focusCoord;
+        _lastStreamFocusCoords.Clear();
+        for (int i = 0; i < focusCoords.Count; i++)
+            _lastStreamFocusCoords.Add(focusCoords[i]);
         _lastStreamLoadRadius = LoadRadius;
         _streamRescanCooldown = 0.08f;
 
-        int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - LoadRadius;
-        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + LoadRadius;
-        bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
-
-        int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
-        int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
-        int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
-
         var desired = new HashSet<OctreeChunkCoord>();
-        var candidates = new List<(OctreeChunkCoord Coord, int DistSq)>();
+        var minDistByCoord = new Dictionary<OctreeChunkCoord, int>();
 
-        for (int x = -LoadRadius; x <= LoadRadius; x++)
+        for (int fi = 0; fi < focusCoords.Count; fi++)
         {
-            for (int z = -LoadRadius; z <= LoadRadius; z++)
+            var focusCoord = focusCoords[fi];
+            int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - LoadRadius;
+            int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + LoadRadius;
+            bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
+
+            int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
+            int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
+            int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
+
+            for (int x = -LoadRadius; x <= LoadRadius; x++)
             {
-                if (_multiChunkStreamingEnabled && (x * x) + (z * z) > (LoadRadius * LoadRadius) + 1)
-                    continue;
-
-                int colMinY = minY;
-                int colMaxY = maxY;
-                if (smartVerticalBand)
+                for (int z = -LoadRadius; z <= LoadRadius; z++)
                 {
-                    int colChunkX = focusCoord.X + x;
-                    int colChunkZ = focusCoord.Z + z;
-                    int surfaceChunkY = GetCachedColumnSurfaceChunkY(colChunkX, colChunkZ, chunkSize, minY, maxY);
-                    int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
-                    int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
+                    if (_multiChunkStreamingEnabled && (x * x) + (z * z) > (LoadRadius * LoadRadius) + 1)
+                        continue;
 
-                    // Near the player (within 3 chunks horizontally), include both surface & player vertical band (for digging/flying).
-                    // Further out, stream only the visible terrain/water surface band so tall 256-512 worlds stream blazing fast!
-                    bool nearPlayer = (x * x) + (z * z) <= 9;
-                    colMinY = Math.Clamp(nearPlayer ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
-                    colMaxY = Math.Clamp(nearPlayer ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
-                }
+                    int colMinY = minY;
+                    int colMaxY = maxY;
+                    if (smartVerticalBand)
+                    {
+                        int colChunkX = focusCoord.X + x;
+                        int colChunkZ = focusCoord.Z + z;
+                        int surfaceChunkY = GetCachedColumnSurfaceChunkY(colChunkX, colChunkZ, chunkSize, minY, maxY);
+                        int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
+                        int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
 
-                for (int y = colMinY; y <= colMaxY; y++)
-                {
-                    var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
-                    desired.Add(coord);
+                        // Near the player (within 3 chunks horizontally), include both surface & player vertical band (for digging/flying).
+                        // Further out, stream only the visible terrain/water surface band so tall 256-512 worlds stream blazing fast!
+                        bool nearPlayer = (x * x) + (z * z) <= 9;
+                        colMinY = Math.Clamp(nearPlayer ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
+                        colMaxY = Math.Clamp(nearPlayer ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
+                    }
 
-                    int dy = y - Math.Clamp(focusCoord.Y, colMinY, colMaxY);
-                    int distSq = (x * x) + (z * z) + (dy * dy * 2);
-                    candidates.Add((coord, distSq));
+                    for (int y = colMinY; y <= colMaxY; y++)
+                    {
+                        var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
+                        desired.Add(coord);
+
+                        int dy = y - Math.Clamp(focusCoord.Y, colMinY, colMaxY);
+                        int distSq = (x * x) + (z * z) + (dy * dy * 2);
+                        if (!minDistByCoord.TryGetValue(coord, out int existingDist) || distSq < existingDist)
+                            minDistByCoord[coord] = distSq;
+                    }
                 }
             }
         }
 
+        var candidates = new List<(OctreeChunkCoord Coord, int DistSq)>(minDistByCoord.Count);
+        foreach (var kv in minDistByCoord)
+            candidates.Add((kv.Key, kv.Value));
         candidates.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
 
         int loadsQueued = 0;
@@ -2022,13 +2150,23 @@ public sealed class OctreeChunkStreamer : Node
 
             if (_multiChunkStreamingEnabled)
             {
-                int dx = record.Coord.X - focusCoord.X;
-                int dz = record.Coord.Z - focusCoord.Z;
-                if ((dx * dx) + (dz * dz) <= (unloadRadius * unloadRadius) + 1
-                    && record.Coord.Y >= minY && record.Coord.Y <= maxY)
+                bool keepForAnyFocus = false;
+                for (int fi = 0; fi < focusCoords.Count; fi++)
                 {
-                    continue;
+                    var fc = focusCoords[fi];
+                    int minY = ClampVerticalStreaming ? MinStreamChunkY : fc.Y - LoadRadius;
+                    int maxY = ClampVerticalStreaming ? MaxStreamChunkY : fc.Y + LoadRadius;
+                    int dx = record.Coord.X - fc.X;
+                    int dz = record.Coord.Z - fc.Z;
+                    if ((dx * dx) + (dz * dz) <= (unloadRadius * unloadRadius) + 1
+                        && record.Coord.Y >= minY && record.Coord.Y <= maxY)
+                    {
+                        keepForAnyFocus = true;
+                        break;
+                    }
                 }
+                if (keepForAnyFocus)
+                    continue;
             }
 
             if (record.State == ChunkLifecycleState.Active || record.State == ChunkLifecycleState.PendingGpuUpload)

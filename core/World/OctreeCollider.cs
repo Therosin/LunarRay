@@ -145,18 +145,12 @@ public static class OctreeCollider
         height = Math.Clamp(height, 0.5f, 4.0f);
         stepHeight = Math.Clamp(stepHeight, 0f, 1.5f);
 
-        // Safety floor while spawn/nearby chunk is still generating asynchronously
+        // Safety hold while spawn/nearby chunk is still streaming asynchronously.
+        // Never clamp Y up to surface terrain height, which would teleport underground/cave players to the surface.
         if (streamer is not null && !streamer.IsChunkLoadedAt(new Vector3(feetPos.X, MathF.Max(0.5f, feetPos.Y), feetPos.Z)))
         {
-            float fallbackY = streamer.SampleTerrainHeightAt(feetPos.X, feetPos.Z);
-            var safePos = new Vector3(
-                feetPos.X + (velocity.X * dt),
-                MathF.Max(feetPos.Y + (velocity.Y * dt), fallbackY),
-                feetPos.Z + (velocity.Z * dt));
-            bool safeGround = safePos.Y <= fallbackY + 0.05f;
-            var safeVel = safeGround && velocity.Y < 0f ? new Vector3(velocity.X, 0f, velocity.Z) : velocity;
-            var safeFluid = SampleFluid(streamer, safePos, height, height - 0.18f);
-            return new MoveAndSlideResult(safePos, safeVel, safeGround, false, false, 0f, safeFluid);
+            var safeFluid = SampleFluid(streamer, feetPos, height, height - 0.18f);
+            return new MoveAndSlideResult(feetPos, Vector3.Zero, wasGrounded, false, false, 0f, safeFluid);
         }
 
         var totalDisp = velocity * dt;

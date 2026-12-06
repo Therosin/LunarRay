@@ -288,6 +288,44 @@ public sealed class TextureModeAndPersistenceTests
     }
 
     [TestMethod]
+    public void VoxelGridEntity_SupportsSurfaceOverridesAndBumpsMeshRevisionOnVoxelEdits()
+    {
+        var reg = new WorldContentRegistry();
+        reg.RegisterBlock(new BlockDefinition { Id = "wood", Name = "Timber Block" });
+        var mgr = new EntityManager(reg, new AccessManager());
+
+        var gridEnt = mgr.SpawnBuildableGrid(
+            "wood",
+            Vector3.Zero,
+            voxelScale: 0.5f,
+            customName: "Timber Block Grid",
+            customId: "timber_grid_1");
+
+        Assert.IsNotNull(gridEnt.VoxelGrid);
+        long initialRev = gridEnt.VoxelGrid.MeshRevision;
+
+        gridEnt.SetSurfaceOverride("top", new SurfaceTextureOverride("Textures/Blocks/bones_front.png", 0.25f, 0.5f, 1.5f, 1.5f, 90f));
+        gridEnt.SetSurfaceOverride("sides", new SurfaceTextureOverride("Textures/Blocks/default_stone_brick.png"));
+
+        Assert.IsTrue(gridEnt.TryResolveSurfaceOverride("top", out var topOv));
+        Assert.AreEqual("Textures/Blocks/bones_front.png", topOv.Texture);
+        Assert.AreEqual(90f, topOv.RotationDeg);
+
+        Assert.IsTrue(gridEnt.TryResolveSurfaceOverride("front", out var sideOv));
+        Assert.AreEqual("Textures/Blocks/default_stone_brick.png", sideOv.Texture);
+
+        var cpuMesh = gridEnt.VoxelGrid.BuildCpuMesh(reg);
+        Assert.IsGreaterThan(0, cpuMesh.TotalTriangleCount, "Expected VoxelGrid CPU mesh to contain triangles for Texture Mode face partitioning.");
+
+        var nextCell = new VoxelGridCell(gridEnt.VoxelGrid.AnchorCell.X + 1, gridEnt.VoxelGrid.AnchorCell.Y, gridEnt.VoxelGrid.AnchorCell.Z);
+        Assert.IsTrue(gridEnt.VoxelGrid.PlaceVoxel(nextCell, new BrushSpec(1, "Wood", "wood")));
+        Assert.IsGreaterThan(initialRev, gridEnt.VoxelGrid.MeshRevision, "Expected voxel placement to bump MeshRevision so cached SurfaceOverride meshes rebuild.");
+
+        Assert.IsTrue(gridEnt.ClearSurfaceOverride(null));
+        Assert.IsNull(gridEnt.SurfaceOverrides);
+    }
+
+    [TestMethod]
     public void AssetLoaderBindLua_AssetsListReturnsLuaTable_CompatibleWithIpairsAndTextureMode()
     {
         LuaMainThread.MarkMainThread();

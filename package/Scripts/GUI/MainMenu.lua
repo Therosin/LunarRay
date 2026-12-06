@@ -21,7 +21,19 @@ local MainMenu = {
     _worldNameInput = nil,
     _seedInput = nil,
     _worldsLabel = nil,
+    _serverAddrInput = nil,
+    _playerNameInput = nil,
 }
+
+local function parseHostPort(raw)
+    local text = tostring(raw or ""):match("^%s*(.-)%s*$")
+    if text == "" then return "127.0.0.1", 27015 end
+    local h, p = text:match("^([^:]+):(%d+)$")
+    if h and p then
+        return h, math.max(1, math.min(65535, tonumber(p) or 27015))
+    end
+    return text, 27015
+end
 
 local function refreshWorldList()
     if not MainMenu._worldsLabel then return end
@@ -41,10 +53,10 @@ function MainMenu.Show()
                 position = "absolute",
                 alignX = "center",
                 alignY = "center",
-                width = 420,
-                height = 390,
+                width = 430,
+                height = 515,
                 direction = "column",
-                gap = 10,
+                gap = 9,
                 padding = 22,
                 background = UI.Color(16, 22, 32, 235),
                 borderColor = UI.Theme.accent,
@@ -70,13 +82,20 @@ function MainMenu.Show()
             style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
         })
 
+        local function inputText(widget, fallback)
+            if widget and type(widget.text) == "string" and widget.text ~= "" then
+                return widget.text
+            end
+            return fallback
+        end
+
         local worldRow = root:Row({ style = { width = "100%", height = 32, gap = 8 } })
         worldRow:Label({
             text = "World:",
             style = { width = 58, height = 28, fontSize = 14, color = UI.Theme.text },
         })
         MainMenu._worldNameInput = worldRow:Input({
-            value = "default",
+            text = "default",
             placeholder = "default",
             style = { flexGrow = 1, height = 30 },
         })
@@ -87,7 +106,7 @@ function MainMenu.Show()
             style = { width = 58, height = 28, fontSize = 14, color = UI.Theme.text },
         })
         MainMenu._seedInput = seedRow:Input({
-            value = "1337",
+            text = "1337",
             placeholder = "1337",
             style = { flexGrow = 1, height = 30 },
         })
@@ -97,8 +116,8 @@ function MainMenu.Show()
             style = { width = "100%", height = 38, borderColor = UI.Theme.accent },
         })
         playBtn:On("Click", function()
-            local wid = (MainMenu._worldNameInput and MainMenu._worldNameInput.value ~= "" and MainMenu._worldNameInput.value) or "default"
-            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.value) or 1337
+            local wid = inputText(MainMenu._worldNameInput, "default")
+            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or 1337
             MainMenu.Hide()
             LoadingScreen.Show("Loading world '" .. wid .. "'...")
             Game.LoadWorld({ world_id = wid, seed = seed, new_world = false })
@@ -109,11 +128,53 @@ function MainMenu.Show()
             style = { width = "100%", height = 34 },
         })
         newBtn:On("Click", function()
-            local wid = (MainMenu._worldNameInput and MainMenu._worldNameInput.value ~= "" and MainMenu._worldNameInput.value) or "default"
-            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.value) or math.random(1, 999999)
+            local wid = inputText(MainMenu._worldNameInput, "default")
+            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or math.random(1, 999999)
             MainMenu.Hide()
             LoadingScreen.Show("Generating new world '" .. wid .. "' (seed " .. tostring(seed) .. ")...")
             Game.LoadWorld({ world_id = wid, seed = seed, new_world = true })
+        end)
+
+        root:Label({
+            text = "Multiplayer",
+            align = "center",
+            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
+        })
+
+        local serverRow = root:Row({ style = { width = "100%", height = 30, gap = 8 } })
+        serverRow:Label({
+            text = "Server:",
+            style = { width = 58, height = 26, fontSize = 13, color = UI.Theme.text },
+        })
+        MainMenu._serverAddrInput = serverRow:Input({
+            text = "127.0.0.1:27015",
+            placeholder = "127.0.0.1:27015",
+            style = { flexGrow = 1, height = 28 },
+        })
+
+        local nameRow = root:Row({ style = { width = "100%", height = 30, gap = 8 } })
+        nameRow:Label({
+            text = "Name:",
+            style = { width = 58, height = 26, fontSize = 13, color = UI.Theme.text },
+        })
+        MainMenu._playerNameInput = nameRow:Input({
+            text = "Player",
+            placeholder = "Player",
+            style = { flexGrow = 1, height = 28 },
+        })
+
+        local joinBtn = root:Button({
+            text = "Join Server",
+            style = { width = "100%", height = 34, borderColor = UI.Theme.accent },
+        })
+        joinBtn:On("Click", function()
+            local host, port = parseHostPort(MainMenu._serverAddrInput and MainMenu._serverAddrInput.text)
+            local pname = inputText(MainMenu._playerNameInput, "Player")
+            MainMenu.Hide()
+            LoadingScreen.Show("Connecting to " .. host .. ":" .. tostring(port) .. "...")
+            if Game and Game.ConnectServer then
+                Game.ConnectServer({ host = host, port = port, player_name = pname })
+            end
         end)
 
         local settingsBtn = root:Button({

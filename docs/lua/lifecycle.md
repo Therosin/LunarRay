@@ -24,13 +24,19 @@ window created (title & graphics settings applied)
   State = "menu" → OnInitPreloaded()            ← show GUI.MainMenu (world not loaded yet)
   ↓ (Game.LoadWorld(...) triggered from menu)
 [World Load / New Game]
+  OnGameStateChanged("loading") → OnLoadProgress("loading_world", 0.10, ...)
   world runtime (biomes, content, streamer, macro hydrology, entities, player, IO, sandboxes)
   ↓
-Scripts/main.lua (same shared global Lua env!)
+  OnLoadProgress("scripts", 0.25, ...) → Scripts/main.lua (same shared global Lua env!)
   ↓
 OnInitAllLoaded()                               ← World, Content, Entities, IO, and Player are live
   ↓
-main loop  (Esc toggles pause / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
+[Chunk-Burst Warmup]
+  OnLoadProgress("streaming", 0.25..1.0, ...)    ← streams initial 8-chunk ring around player before stepping physics
+  ↓
+OnWorldReady(worldId)                           ← player chunk + initial ring are loaded & rendered
+  ↓
+OnGameStateChanged("playing") → main loop       (Esc toggles pause / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
 ```
 
 If `defer_world_load = false` (or omitted), the engine creates/loads the world immediately after window creation and runs `Scripts/main.lua` (`OnInitAllLoaded`) or `init.lua`'s `on_world_ready()`.
@@ -49,6 +55,13 @@ function OnGameStateChanged(state) -- "menu" | "loading" | "playing" | "paused"
   if state == "playing" or state == "menu" then
     require("GUI.LoadingScreen").Hide()
   end
+end
+
+function OnLoadProgress(stage, progress, detail) -- "initializing" | "connecting" | "joining" | "loading_world" | "scripts" | "streaming" | "ready"
+  require("GUI.LoadingScreen").SetProgress(stage, progress, detail)
+end
+
+function OnWorldReady(worldId) -- fired once the initial 8-chunk ring around the player is loaded
 end
 
 function OnReturnToMenu()
@@ -101,10 +114,12 @@ Anything omitted from `init.lua` inherits `engine.toml` and `<data_dir>/user.tom
 ```lua
 -- Game state & world switching
 Game.GetState() -> "menu" | "loading" | "playing" | "paused"
+Game.GetLoadProgress() -> { stage, progress, detail, loadedChunks, targetChunks, playerChunkLoaded, isReady }
 Game.IsWorldLoaded() -> bool
 Game.ListWorlds() -> string[]
-Game.LoadWorld(opts?)             -- { worldId?, newGame?, seed?, height?, seaLevel?, ... }
-Game.SaveWorld() -> bool
+Game.LoadWorld(opts?)             -- { world_id?, new_world?, seed? }
+Game.ConnectServer(opts?)         -- { host?, port?, player_name?, key? }
+Game.SaveWorld() -> bool          -- returns false on remote clients
 Game.SetPaused(bool) / IsPaused() / TogglePause()
 Game.IsEditMode() -> bool         -- alias World.IsEditMode()
 Game.ReturnToMenu()

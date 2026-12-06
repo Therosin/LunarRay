@@ -1,4 +1,8 @@
+using System.Numerics;
 using LunarRay.Core;
+using LunarRay.Core.World;
+using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Streaming;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -566,6 +570,123 @@ public class BootLifecycleAndUserSettingsTests
             CodeTerminal._window = nil
             return true
             """, "test_codeterminal_memory_inspector.lua");
+
+        Assert.IsTrue(res.Boolean);
+    }
+
+    [TestMethod]
+    public void OctreeCollider_MoveAndSlide_UnloadedChunkHoldsCavePositionInPlace()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        var catalog = BiomeAssetCatalog.LoadFromAssetsVfs();
+        var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
+        var provider = new RegionGridBiomeProvider(["Plains", "Highlands", "Islands"], regionSize: 256, seed: 1337);
+
+        var streamer = new OctreeChunkStreamer
+        {
+            BiomeProvider = provider,
+            LoadRadius = 2,
+            MinStreamChunkY = 0,
+            MaxStreamChunkY = 4,
+        };
+        streamer.ConfigureStreamingWorld(catalog, templates, worldSeed: 1337, chunkDepth: 4);
+
+        float surfaceY = streamer.SampleTerrainHeightAt(73.8f, 177.3f);
+        var cavePos = new Vector3(73.8f, MathF.Max(1.0f, surfaceY - 3.0f), 177.3f);
+        Assert.IsGreaterThan(cavePos.Y + 1.0f, surfaceY, "Test expects surface height above cave depth.");
+        Assert.IsFalse(streamer.IsChunkLoadedAt(cavePos), "Chunk must be unloaded before streaming.");
+
+        var result = OctreeCollider.MoveAndSlide(
+            streamer,
+            cavePos,
+            new Vector3(0f, -9.8f, 0f),
+            radius: 0.35f,
+            height: 1.8f,
+            stepHeight: 0.55f,
+            wasGrounded: true,
+            dt: 0.016f);
+
+        Assert.AreEqual(cavePos, result.Position, "Unloaded chunk safety must hold player in place instead of clamping up to surface height.");
+        Assert.AreEqual(Vector3.Zero, result.Velocity);
+    }
+
+    [TestMethod]
+    public void OctreeChunkStreamer_GetWarmupProgress_TracksLoadingUntilActive()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        var catalog = BiomeAssetCatalog.LoadFromAssetsVfs();
+        var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
+        var provider = new RegionGridBiomeProvider(["Plains", "Highlands", "Islands"], regionSize: 256, seed: 1337);
+
+        TaskManager.Start(targetFps: 120, backgroundWorkers: 2);
+
+        var focus = new Vector3(8f, 12f, 8f);
+        var streamer = new OctreeChunkStreamer
+        {
+            BiomeProvider = provider,
+            LoadRadius = 1,
+            MinStreamChunkY = 0,
+            MaxStreamChunkY = 1,
+            FocusPosition = focus,
+            MaxChunkLoadsPerTick = 32,
+            MaxBackgroundLoadSchedulesPerTick = 32,
+            MaxGpuUploadsPerTick = 32,
+        };
+        streamer.ConfigureStreamingWorld(catalog, templates, worldSeed: 1337, chunkDepth: 4);
+
+        var before = streamer.GetWarmupProgress(focus, maxRadius: 8);
+        Assert.IsFalse(before.IsReady);
+        Assert.IsFalse(before.PlayerChunkLoaded);
+        Assert.IsGreaterThan(0, before.TargetChunks);
+        Assert.AreEqual(0, before.LoadedChunks);
+
+        OctreeChunkStreamer.WorldWarmupProgress after = before;
+        for (int i = 0; i < 120; i++)
+        {
+            streamer.Update(0.016f);
+            after = streamer.GetWarmupProgress(focus, maxRadius: 8);
+            if (after.IsReady)
+                break;
+            Thread.Sleep(10);
+        }
+
+        Assert.IsTrue(after.PlayerChunkLoaded, "Expected player's chunk to load during warmup.");
+        Assert.IsTrue(after.IsReady, $"Expected warmup to reach IsReady (loaded {after.LoadedChunks}/{after.TargetChunks}).");
+        Assert.AreEqual(after.TargetChunks, after.LoadedChunks);
+        Assert.AreEqual(1f, after.Progress01, 1e-4f);
+    }
+
+    [TestMethod]
+    public void LoadingScreenLua_SetProgress_UpdatesBarWidthPercentageAndStatus()
+    {
+        LuaMainThread.MarkMainThread();
+        string scriptsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+
+        using var lua = new LuaState();
+        var res = lua.Global.DoString("""
+            Screen = {
+                AddRoot = function(r) return r end,
+                RemoveRoot = function() end,
+            }
+            local LoadingScreen = require("GUI.LoadingScreen")
+            LoadingScreen.Show("Preparing world...", "Loading World...")
+            assert(LoadingScreen._percentLabel.text == "0%", "Expected initial 0% label")
+
+            LoadingScreen.SetProgress("streaming", 0.5, "Streaming terrain (12/24 chunks)...")
+            assert(LoadingScreen._percentLabel.text == "50%", "Expected 50% label, got " .. tostring(LoadingScreen._percentLabel.text))
+            assert(LoadingScreen._barFill.style.width > 0, "Expected bar fill width > 0 at 50%")
+            assert(LoadingScreen._statusLabel.text == "Streaming terrain (12/24 chunks)...")
+
+            LoadingScreen.SetProgress("ready", 1.0, "World ready")
+            assert(LoadingScreen._percentLabel.text == "100%", "Expected 100% label")
+            LoadingScreen.Destroy()
+            return true
+            """, "test_loading_screen_progress.lua");
 
         Assert.IsTrue(res.Boolean);
     }

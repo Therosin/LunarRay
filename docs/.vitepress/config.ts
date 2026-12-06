@@ -47,6 +47,7 @@ const guideSidebar = [
       { text: 'Saves, persistence & InitialData', link: '/guide/persistence' },
       { text: 'Your player controller', link: '/guide/player' },
       { text: 'HUDs & in-game windows', link: '/guide/interface' },
+      { text: 'Multiplayer & dedicated server', link: '/guide/multiplayer' },
       { text: 'The console & commands', link: '/guide/console' }
     ]
   },
@@ -160,6 +161,7 @@ export default defineConfig({
             { text: 'World', link: '/lua/world' },
             { text: 'Entities, Brushes & Access', link: '/lua/entities' },
             { text: 'IO Network & Messaging', link: '/lua/io' },
+            { text: 'Networking & RPCs', link: '/lua/networking' },
             { text: 'Sandbox', link: '/lua/sandbox' },
             { text: 'PlayerData & 3D Preview', link: '/lua/playerdata' },
             { text: 'Atmosphere & Lighting', link: '/lua/atmosphere' },
@@ -210,6 +212,7 @@ export default defineConfig({
             { text: 'Chunk streaming', link: '/engine/streaming' },
             { text: 'Meshing & rendering', link: '/engine/rendering' },
             { text: 'Lua runtime', link: '/engine/lua-runtime' },
+            { text: 'Networking & dedicated server', link: '/engine/networking' },
             { text: 'NPC & AI', link: '/engine/npc-ai' },
             { text: 'Editor commands', link: '/engine/editor' },
             { text: 'Content pipeline', link: '/engine/content-pipeline' },

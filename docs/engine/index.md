@@ -14,7 +14,7 @@ C# / .NET contributor. You are comfortable with Raylib, octrees, threading and M
 
 ## What the engine is
 
-LunarRay is a .NET 9 application that:
+LunarRay is a .NET 10 application that:
 
 - runs one MoonSharp Lua VM for gameplay and tooling,
 - streams an editable octree world around a camera,
@@ -33,9 +33,9 @@ single-player world engine with an editor in the same process.
 | MoonSharp | 2.0.0 | Lua 5.2 VM |
 | YamlDotNet | 15.1.2 | Content and biome YAML |
 | Tomlyn | 0.15.0 | `engine.toml` |
-| MSTest | 4.0.1 | `LunarRay.Tests` |
+| MSTest | 4.5.3 | `LunarRay.Tests` |
 
-Target: `net9.0`, nullable enabled, unsafe allowed (Raylib interop).
+Target: `net10.0`, nullable enabled, unsafe allowed (Raylib interop).
 
 ## Top-level layout
 
