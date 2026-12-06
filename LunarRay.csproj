@@ -27,7 +27,7 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -41,7 +41,7 @@
 
   <!-- Tasks -->
 
-  <!-- Copy build output from bin/Debug/net9.0/ to project root /package/ -->
+  <!-- Copy build output from bin/Debug/net10.0/ to project root /package/ -->
   <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(SkipPackageCopy)' != 'true'">
     <!-- Create destination folder -->
     <MakeDir Directories="$(ProjectDir)package\" />

@@ -21,7 +21,7 @@ Unlike conventional voxel engines, LunarRay uses **adaptive octree geometry**, a
 - **Programmable worlds:** Connect devices through typed IO networks, channel-based pub/sub messaging, and isolated, resource-budgeted Lua sandboxes.
 - **Integrated authoring tools:** Design multi-resolution voxel prefabs with **AssetStudio**, sculpt worlds in real time with the in-game editor, and build interfaces with **LunarUI**.
 
-Built with **C# (.NET 9)**, **Raylib**, and **MoonSharp**, LunarRay is designed to stay lightweight, modular, and approachable while giving developers the freedom to build complex, interconnected systems.
+Built with **C# (.NET 10)**, **Raylib**, and **MoonSharp**, LunarRay is designed to stay lightweight, modular, and approachable while giving developers the freedom to build complex, interconnected systems.
 
 More than a voxel sandbox, LunarRay is a foundation for building your own sandbox — with your own rules, content, and identity.
 
@@ -33,7 +33,7 @@ More than a voxel sandbox, LunarRay is a foundation for building your own sandbo
 
 ### Prerequisites
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### Build & Run
 

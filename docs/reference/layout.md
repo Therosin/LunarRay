@@ -9,7 +9,7 @@ description: Where scripts, assets, settings and documentation live.
 LunarRay/
 ├─ Program.cs                 entry point, main loop, editor input
 ├─ engine.toml                configuration
-├─ LunarRay.csproj            .NET 9 project
+├─ LunarRay.csproj            .NET 10 project
 ├─ LunarRay.sln
 ├─ core/                      engine gameplay/engine classes
 │  ├─ World/                  octree, streaming, generation, meshing, brushes, voxel models

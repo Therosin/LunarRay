@@ -9,7 +9,7 @@ LunarRay is GPL-3.0. Source files carry the copyright header; keep it intact.
 
 ## Prerequisites
 
-- .NET 9 SDK
+- .NET 10 SDK
 - A GPU with OpenGL 3.3+ (Raylib)
 - Optional: bun, for the documentation site
 
