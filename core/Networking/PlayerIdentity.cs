@@ -156,9 +156,9 @@ public sealed class PlayerIdentity : IDisposable
             byte[] spki = Convert.FromBase64String(publicKeyBase64.Trim());
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(spki, out int read);
-            if (read != spki.Length || key.KeySize != 256)
+            if (read != spki.Length || !IsNistP256(key))
             {
-                error = "Unsupported player identity key format (expected ECDSA P-256 SPKI).";
+                error = "Unsupported player identity key format (expected ECDSA NIST P-256 SPKI).";
                 return false;
             }
             playerId = ComputePlayerIdFromSpki(spki);
@@ -198,9 +198,9 @@ public sealed class PlayerIdentity : IDisposable
             byte[] signature = Convert.FromBase64String(signatureBase64.Trim());
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(spki, out int read);
-            if (read != spki.Length || key.KeySize != 256)
+            if (read != spki.Length || !IsNistP256(key))
             {
-                error = "Unsupported player identity key format (expected ECDSA P-256 SPKI).";
+                error = "Unsupported player identity key format (expected ECDSA NIST P-256 SPKI).";
                 return false;
             }
 
@@ -218,6 +218,17 @@ public sealed class PlayerIdentity : IDisposable
             error = $"Invalid identity verification payload: {ex.Message}";
             return false;
         }
+    }
+
+    private const string NistP256Oid = "1.2.840.10045.3.1.7";
+
+    private static bool IsNistP256(ECDsa key)
+    {
+        if (key.KeySize != 256)
+            return false;
+        var curve = key.ExportParameters(false).Curve;
+        return curve.CurveType == ECCurve.ECCurveType.Named
+            && string.Equals(curve.Oid?.Value, NistP256Oid, StringComparison.Ordinal);
     }
 
     public static string ComputePlayerIdFromSpki(ReadOnlySpan<byte> spki)
@@ -248,8 +259,8 @@ public sealed class PlayerIdentity : IDisposable
         try
         {
             ecdsa.ImportPkcs8PrivateKey(pkcs8, out int read);
-            if (read != pkcs8.Length || ecdsa.KeySize != 256)
-                throw new InvalidDataException($"Invalid ECDSA P-256 key material in '{keyPath}'.");
+            if (read != pkcs8.Length || !IsNistP256(ecdsa))
+                throw new InvalidDataException($"Invalid ECDSA NIST P-256 key material in '{keyPath}'.");
             return new PlayerIdentity(ecdsa, keyPath);
         }
         catch

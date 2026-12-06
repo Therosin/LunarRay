@@ -1041,4 +1041,42 @@ public sealed class ServerWorldHostTests
                 Directory.Delete(tempData, recursive: true);
         }
     }
+
+    [TestMethod]
+    public void MultiplayerClientSession_ConcurrentJoinAsync_ThrowsInvalidOperationException()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var peer = net.ConnectClient();
+        using var client = new MultiplayerClientSession(peer);
+
+        var firstJoin = client.JoinAsync("Alice", timeoutMs: 30_000);
+        Assert.IsFalse(firstJoin.IsCompleted);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = client.JoinAsync("Alice", timeoutMs: 30_000).GetAwaiter().GetResult();
+        });
+        StringAssert.Contains(ex.Message, "already in progress");
+    }
+
+    [TestMethod]
+    public void PlayerIdentity_IsValidPublicKey_RejectsNonNistP256Curves()
+    {
+        using var p384 = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384);
+        string p384Spki = Convert.ToBase64String(p384.ExportSubjectPublicKeyInfo());
+        Assert.IsFalse(PlayerIdentity.IsValidPublicKey(p384Spki, out _, out string? err384));
+        StringAssert.Contains(err384 ?? string.Empty, "NIST P-256");
+
+        try
+        {
+            var secp256k1 = System.Security.Cryptography.ECCurve.CreateFromOid(new System.Security.Cryptography.Oid("1.3.132.0.10"));
+            using var k1 = System.Security.Cryptography.ECDsa.Create(secp256k1);
+            string k1Spki = Convert.ToBase64String(k1.ExportSubjectPublicKeyInfo());
+            Assert.IsFalse(PlayerIdentity.IsValidPublicKey(k1Spki, out _, out string? errK1));
+            StringAssert.Contains(errK1 ?? string.Empty, "NIST P-256");
+        }
+        catch (PlatformNotSupportedException) { }
+        catch (System.Security.Cryptography.CryptographicException) { }
+    }
 }

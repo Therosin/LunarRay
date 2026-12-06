@@ -342,6 +342,8 @@ public sealed class NetExposeRuntime : IDisposable
         {
             foreach (var kv in pendingProps)
             {
+                if (!_boundEntities.TryGetValue(entityId, out var currentEntry) || !ReferenceEquals(currentEntry, entry))
+                    break;
                 if (!entry.Schema.ServerProperties.TryGetValue(kv.Key, out var expectedType) || expectedType != kv.Value.FieldType)
                     continue;
 

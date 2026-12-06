@@ -36,6 +36,7 @@ public sealed class MultiplayerClientSession : IDisposable
     private readonly ConcurrentDictionary<uint, string> _playerNames = new();
     private readonly ConcurrentDictionary<CancellationTokenSource, byte> _pendingJoinCancels = new();
     private uint _inputSeq;
+    private int _joinInFlight;
     private bool _disposed;
 
     public LuaState Lua { get; }
@@ -128,6 +129,9 @@ public sealed class MultiplayerClientSession : IDisposable
         PlayerIdentity? identityOverride = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Interlocked.CompareExchange(ref _joinInFlight, 1, 0) != 0)
+            throw new InvalidOperationException("A join handshake is already in progress for this session.");
+
         var activeIdentity = identityOverride ?? _identity;
 
         using var linkCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -142,6 +146,9 @@ public sealed class MultiplayerClientSession : IDisposable
                 "Auth challenge",
                 linkCts.Token).ConfigureAwait(false);
 
+            if (_disposed || linkCts.IsCancellationRequested)
+                throw new OperationCanceledException(linkCts.Token);
+
             if (string.IsNullOrWhiteSpace(challenge.NonceBase64))
                 throw new InvalidDataException("Server returned an empty auth challenge nonce.");
 
@@ -155,12 +162,16 @@ public sealed class MultiplayerClientSession : IDisposable
                 "World join",
                 linkCts.Token).ConfigureAwait(false);
 
+            if (_disposed || linkCts.IsCancellationRequested)
+                throw new OperationCanceledException(linkCts.Token);
+
             LocalJoinInfo = parsed;
             return parsed;
         }
         finally
         {
             _pendingJoinCancels.TryRemove(linkCts, out _);
+            Volatile.Write(ref _joinInFlight, 0);
         }
     }
 

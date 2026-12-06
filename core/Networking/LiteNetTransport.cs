@@ -230,8 +230,11 @@ public sealed class LiteNetTransport : INetTransport
         if ((method == DeliveryMethod.Sequenced || method == DeliveryMethod.Unreliable)
             && frame.Length > peer.GetMaxSinglePacketSize(method))
         {
-            // Promote frames exceeding single-packet MTU to reliable unordered so LiteNetLib fragments cleanly instead of throwing.
-            peer.Send(frame, 0, DeliveryMethod.ReliableUnordered);
+            // Keep sequenced stream order intact across oversized fragmentation while promoting unreliable frames cleanly.
+            if (method == DeliveryMethod.Sequenced)
+                peer.Send(frame, channelNumber, DeliveryMethod.ReliableOrdered);
+            else
+                peer.Send(frame, 0, DeliveryMethod.ReliableUnordered);
             return;
         }
 

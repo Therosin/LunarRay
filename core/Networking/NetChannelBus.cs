@@ -107,6 +107,7 @@ public sealed class NetScope : IDisposable
     private readonly Action<Action> _post;
     private readonly Action<string> _log;
     private readonly Action<NetScope> _onDispose;
+    private readonly object _gate = new();
     private readonly Dictionary<int, Subscription> _subscriptions = new();
     private readonly Dictionary<Guid, PendingCall> _requests = new();
     private int _nextId;
@@ -125,42 +126,72 @@ public sealed class NetScope : IDisposable
 
     public int On(string owner, string channel, string eventName, bool response, Func<NetMessage, string, string?> handler)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        int id = ++_nextId;
+        int id;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            id = ++_nextId;
+        }
+
         var reg = _transport.Subscribe(channel, eventName, response, (msg, bytes) =>
         {
-            if (_disposed || !_subscriptions.ContainsKey(id))
-                return [];
+            lock (_gate)
+            {
+                if (_disposed || !_subscriptions.ContainsKey(id))
+                    return [];
+            }
             string? result = handler(msg, Encoding.UTF8.GetString(bytes));
             return response ? Encoding.UTF8.GetBytes(result ?? "null") : [];
         });
-        _subscriptions[id] = new Subscription { Owner = owner, Registration = reg };
+
+        bool attached = false;
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _subscriptions[id] = new Subscription { Owner = owner, Registration = reg };
+                attached = true;
+            }
+        }
+        if (!attached)
+        {
+            reg.Dispose();
+            ObjectDisposedException.ThrowIf(true, this);
+        }
         return id;
     }
 
     public void Off(string owner, int id)
     {
-        if (!_subscriptions.TryGetValue(id, out var sub) || !string.Equals(sub.Owner, owner, StringComparison.Ordinal))
-            return;
-        _subscriptions.Remove(id);
+        Subscription? sub;
+        lock (_gate)
+        {
+            if (!_subscriptions.TryGetValue(id, out sub) || !string.Equals(sub.Owner, owner, StringComparison.Ordinal))
+                return;
+            _subscriptions.Remove(id);
+        }
         sub.Registration.Dispose();
     }
 
     public void Emit(long targetPeerId, string channel, string eventName, string json, NetDelivery delivery = NetDelivery.ReliableOrdered)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_gate)
+            ObjectDisposedException.ThrowIf(_disposed, this);
         _transport.Send(targetPeerId, channel, eventName, Encoding.UTF8.GetBytes(json), delivery);
     }
 
     public void Request(string owner, long targetPeerId, string channel, string eventName, string json, int timeoutMs, Action<string?, string?> callback)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (timeoutMs < 1 || timeoutMs > 300_000)
             throw new ArgumentOutOfRangeException(nameof(timeoutMs), "timeoutMs must be between 1 and 300000.");
 
         var id = Guid.NewGuid();
         var pending = new PendingCall { Owner = owner, Callback = callback };
-        _requests[id] = pending;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _requests[id] = pending;
+        }
 
         Task<byte[]> task;
         try
@@ -175,8 +206,15 @@ public sealed class NetScope : IDisposable
         }
         catch
         {
-            _requests.Remove(id);
-            pending.Cancellation.Dispose();
+            PendingCall? removed = null;
+            lock (_gate)
+            {
+                if (_requests.Remove(id, out removed))
+                {
+                    // Cleanup outside lock below.
+                }
+            }
+            removed?.Cancellation.Dispose();
             throw;
         }
 
@@ -202,8 +240,12 @@ public sealed class NetScope : IDisposable
 
         _post(() =>
         {
-            if (!_requests.Remove(id, out var pending))
-                return;
+            PendingCall? pending;
+            lock (_gate)
+            {
+                if (!_requests.Remove(id, out pending))
+                    return;
+            }
             pending.Cancellation.Dispose();
             try
             {
@@ -218,28 +260,63 @@ public sealed class NetScope : IDisposable
 
     public void Release(string owner)
     {
-        foreach (int id in new List<int>(_subscriptions.Keys))
-            Off(owner, id);
-
-        foreach (var id in new List<Guid>(_requests.Keys))
+        List<Subscription> subsToDispose = [];
+        List<PendingCall> callsToCancel = [];
+        lock (_gate)
         {
-            var pending = _requests[id];
-            if (!string.Equals(pending.Owner, owner, StringComparison.Ordinal))
-                continue;
-            _requests.Remove(id);
-            pending.Cancellation.Cancel();
+            foreach (int id in new List<int>(_subscriptions.Keys))
+            {
+                if (_subscriptions.TryGetValue(id, out var sub) && string.Equals(sub.Owner, owner, StringComparison.Ordinal))
+                {
+                    _subscriptions.Remove(id);
+                    subsToDispose.Add(sub);
+                }
+            }
+
+            foreach (var id in new List<Guid>(_requests.Keys))
+            {
+                if (_requests.TryGetValue(id, out var pending) && string.Equals(pending.Owner, owner, StringComparison.Ordinal))
+                {
+                    _requests.Remove(id);
+                    callsToCancel.Add(pending);
+                }
+            }
+        }
+
+        foreach (var sub in subsToDispose)
+            sub.Registration.Dispose();
+
+        foreach (var pending in callsToCancel)
+        {
+            try { pending.Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
             pending.Cancellation.Dispose();
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        var owners = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var s in _subscriptions.Values) owners.Add(s.Owner);
-        foreach (var r in _requests.Values) owners.Add(r.Owner);
-        foreach (var owner in owners) Release(owner);
+        List<Subscription> subsToDispose;
+        List<PendingCall> callsToCancel;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            subsToDispose = [.. _subscriptions.Values];
+            callsToCancel = [.. _requests.Values];
+            _subscriptions.Clear();
+            _requests.Clear();
+        }
+
+        foreach (var sub in subsToDispose)
+            sub.Registration.Dispose();
+
+        foreach (var pending in callsToCancel)
+        {
+            try { pending.Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+            pending.Cancellation.Dispose();
+        }
         _onDispose(this);
     }
 }

@@ -577,4 +577,59 @@ public sealed class NetworkingAndRpcTests
         Assert.HasCount(bigPayload.Length, received!);
         Assert.AreEqual((byte)0x5A, received[0]);
     }
+
+    [TestMethod]
+    public void NetExpose_PreBindPropertyReplay_StopsWhenCallbackUnbindsEntity()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var client = net.ConnectClient();
+
+        using var srvLua = new LuaState();
+        using var cliLua = new LuaState();
+        using var srvNet = new NetExposeRuntime(net.Server, isDedicated: true);
+        using var cliNet = new NetExposeRuntime(client, isDedicated: false);
+        srvNet.BindLua(srvLua);
+        cliNet.BindLua(cliLua);
+
+        const string propLua = """
+            ReplayLog = {}
+            StopPropClass = {
+                ServerProperties = { first = INT, second = INT },
+            }
+            Net.Expose({
+                Class = StopPropClass,
+                ServerProperties = StopPropClass.ServerProperties,
+            })
+            function StopPropClass:OnPropertyChanged(key, val)
+                table.insert(ReplayLog, key)
+                if key == "first" then
+                    Net.UnbindEntity("stop_ent")
+                end
+            end
+            """;
+
+        srvLua.Global.DoString(propLua);
+        cliLua.Global.DoString(propLua);
+
+        srvLua.Global.DoString("""
+            local srvInst = setmetatable({}, { __index = StopPropClass })
+            Net.BindEntity("stop_ent", srvInst, StopPropClass)
+            Net.SetProperty("stop_ent", "first", 1)
+            Net.SetProperty("stop_ent", "second", 2)
+            """);
+
+        net.PumpAll();
+        cliNet.Pump();
+
+        cliLua.Global.DoString("""
+            CliStopInst = setmetatable({ second = 0 }, { __index = StopPropClass })
+            Net.BindEntity("stop_ent", CliStopInst, StopPropClass)
+            """);
+
+        var log = cliLua.Global.Globals.Get("ReplayLog").Table;
+        Assert.AreEqual(1, log.Length, "Expected second buffered property not to replay after OnPropertyChanged unbound the entity.");
+        Assert.AreEqual("first", log.Get(1).String);
+        Assert.AreEqual(0.0, cliLua.Global.DoString("return CliStopInst.second").Number);
+    }
 }
