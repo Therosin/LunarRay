@@ -30,6 +30,7 @@ internal static class Program
         bool newWorld = false;
         string? dataDirOverride = null;
         int tickRate = 30;
+        int idleTickRate = 2;
         int maxPlayers = 16;
         string key = "LunarRay:v1";
         bool smokeTest = false;
@@ -57,6 +58,10 @@ internal static class Program
                     break;
                 case "--tickrate" when i + 1 < args.Length && int.TryParse(args[i + 1], out int tr):
                     tickRate = Math.Clamp(tr, 5, 120);
+                    i++;
+                    break;
+                case "--idle-tickrate" when i + 1 < args.Length && int.TryParse(args[i + 1], out int itr):
+                    idleTickRate = Math.Clamp(itr, 0, 120);
                     i++;
                     break;
                 case "--max-players" when i + 1 < args.Length && int.TryParse(args[i + 1], out int mp):
@@ -103,7 +108,7 @@ internal static class Program
 
         logger.LogInfo(
             $"LunarRay Dedicated Server listening on UDP port {transport.LocalPort} " +
-            $"(world='{host.Persistence.WorldId}', seed={host.WorldOptions.BiomeSeed}, tickRate={tickRate}Hz, maxPlayers={maxPlayers}).");
+            $"(world='{host.Persistence.WorldId}', seed={host.WorldOptions.BiomeSeed}, tickRate={tickRate}Hz, idleTickRate={idleTickRate}Hz, maxPlayers={maxPlayers}).");
 
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -112,16 +117,24 @@ internal static class Program
             cts.Cancel();
         };
 
-        float fixedDt = 1f / tickRate;
-        double tickIntervalMs = 1000.0 / tickRate;
         var sw = Stopwatch.StartNew();
+        double lastTickElapsedMs = sw.Elapsed.TotalMilliseconds;
         int ticks = 0;
 
         while (!cts.IsCancellationRequested)
         {
             double frameStart = sw.Elapsed.TotalMilliseconds;
+            int activeRate = (host.Players.Count == 0 && idleTickRate > 0)
+                ? Math.Min(tickRate, idleTickRate)
+                : tickRate;
+            double tickIntervalMs = 1000.0 / activeRate;
 
-            host.Tick(fixedDt);
+            float tickDt = ticks == 0
+                ? 1f / activeRate
+                : (float)Math.Clamp((frameStart - lastTickElapsedMs) / 1000.0, 0.0001, 2.0);
+            lastTickElapsedMs = frameStart;
+
+            host.Tick(tickDt);
             ticks++;
 
             if (smokeTest && ticks >= 2)

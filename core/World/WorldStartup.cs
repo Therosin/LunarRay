@@ -20,7 +20,9 @@
 using System.Numerics;
 using LunarRay.Core;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Streaming;
 using LunarRay.Lua;
+using MoonSharp.Interpreter;
 using Raylib_cs;
 
 namespace LunarRay.Core.World;
@@ -171,6 +173,17 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
     [LuaBinding("World.GetAtlasTileCount", "", "integer", "get atlas tile count.")]
     [LuaBinding("World.SetMaterialTint", "mat:string;r:integer;g:integer;b:integer", "void", "set material tint.")]
     [LuaBinding("World.ClearMaterialTint", "mat:string", "void", "clear material tint.")]
+    [LuaBinding("World.IsChunkLoaded", "x:number;y:number;z:number", "boolean", "check whether the chunk containing the world position is active.")]
+    [LuaBinding("World.GetWorldTime", "", "number", "get persistent world simulation time in seconds.")]
+    [LuaBinding("World.SetWorldTime", "seconds:number", "void", "set persistent world simulation time in seconds.")]
+    [LuaBinding("World.OnChunkLoaded", "fn:function", "function", "subscribe to chunk load callbacks (cx, cy, cz) -> unsubscribe.")]
+    [LuaBinding("World.OnChunkUnloaded", "fn:function", "function", "subscribe to chunk unload callbacks (cx, cy, cz) -> unsubscribe.")]
+    [LuaBinding("World.Anchors.Set", "id:string;x:number;y:number;z:number;radiusChunks?:integer;opts?:table", "table", "create or update a named streaming chunkloader anchor.")]
+    [LuaBinding("World.Anchors.Remove", "id:string", "boolean", "remove a streaming anchor by id.")]
+    [LuaBinding("World.Anchors.Clear", "owner?:string", "integer", "clear streaming anchors, optionally filtered by owner.")]
+    [LuaBinding("World.Anchors.Has", "id:string", "boolean", "check whether a streaming anchor exists.")]
+    [LuaBinding("World.Anchors.Get", "id:string", "table|nil", "get details for a streaming anchor.")]
+    [LuaBinding("World.Anchors.List", "", "table[]", "list active streaming anchors.")]
     private static void BindWorldLuaHelpers(LuaState lua, OctreeChunkStreamer streamer)
     {
         lua.RegisterFunction("World.GetTerrainHeight", new Func<float, float, float>((x, z) =>
@@ -199,6 +212,112 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
                 255))));
         lua.RegisterFunction("World.ClearMaterialTint", new Action<string>(mat =>
             streamer.ClearMaterialVertexColorOverride(mat)));
+
+        lua.RegisterFunction("World.IsChunkLoaded", new Func<float, float, float, bool>((x, y, z) =>
+            float.IsFinite(x) && float.IsFinite(y) && float.IsFinite(z)
+            && streamer.IsChunkLoadedAt(new Vector3(x, y, z))));
+        lua.RegisterFunction("World.GetWorldTime", new Func<double>(() => streamer.WorldTimeSeconds));
+        lua.RegisterFunction("World.SetWorldTime", new Action<double>(seconds =>
+        {
+            if (double.IsFinite(seconds) && seconds >= 0.0)
+                streamer.WorldTimeSeconds = seconds;
+        }));
+
+        lua.RegisterFunction("World.OnChunkLoaded", new Func<DynValue, DynValue>(fn =>
+        {
+            if (fn.Type != DataType.Function || fn.Function is null)
+                throw new ScriptRuntimeException("World.OnChunkLoaded requires a function callback.");
+            Action<OctreeChunkCoord> handler = coord =>
+            {
+                try { fn.Function.Call(coord.X, coord.Y, coord.Z); }
+                catch (Exception ex) { new Logger("World").LogError($"OnChunkLoaded callback failed: {ex.Message}"); }
+            };
+            streamer.OnChunkLoaded += handler;
+            bool unsubscribed = false;
+            return DynValue.NewCallback((_, _) =>
+            {
+                if (!unsubscribed)
+                {
+                    unsubscribed = true;
+                    streamer.OnChunkLoaded -= handler;
+                }
+                return DynValue.True;
+            });
+        }));
+
+        lua.RegisterFunction("World.OnChunkUnloaded", new Func<DynValue, DynValue>(fn =>
+        {
+            if (fn.Type != DataType.Function || fn.Function is null)
+                throw new ScriptRuntimeException("World.OnChunkUnloaded requires a function callback.");
+            Action<OctreeChunkCoord> handler = coord =>
+            {
+                try { fn.Function.Call(coord.X, coord.Y, coord.Z); }
+                catch (Exception ex) { new Logger("World").LogError($"OnChunkUnloaded callback failed: {ex.Message}"); }
+            };
+            streamer.OnChunkUnloaded += handler;
+            bool unsubscribed = false;
+            return DynValue.NewCallback((_, _) =>
+            {
+                if (!unsubscribed)
+                {
+                    unsubscribed = true;
+                    streamer.OnChunkUnloaded -= handler;
+                }
+                return DynValue.True;
+            });
+        }));
+
+        static Table AnchorToLuaTable(LuaState luaState, StreamingAnchor a)
+        {
+            var t = luaState.CreateTable();
+            t["id"] = a.Id;
+            t["x"] = a.Position.X;
+            t["y"] = a.Position.Y;
+            t["z"] = a.Position.Z;
+            t["radius"] = a.RadiusChunks;
+            t["owner"] = a.Owner;
+            t["persist"] = a.Persist;
+            return t;
+        }
+
+        lua.RegisterFunction("World.Anchors.Set", new Func<string, float, float, float, DynValue, DynValue, DynValue>((id, x, y, z, radiusArg, optsArg) =>
+        {
+            int radius = radiusArg.Type == DataType.Number && double.IsFinite(radiusArg.Number)
+                ? (int)Math.Round(radiusArg.Number)
+                : 1;
+            string owner = "script";
+            bool persist = false;
+            if (optsArg.Type == DataType.Table && optsArg.Table is { } optsTbl)
+            {
+                var ov = optsTbl.Get("owner");
+                if (ov.Type == DataType.String && !string.IsNullOrWhiteSpace(ov.String))
+                    owner = ov.String;
+                var pv = optsTbl.Get("persist");
+                if (pv.Type == DataType.Boolean)
+                    persist = pv.Boolean;
+            }
+            var created = streamer.SetAnchor(id, new Vector3(x, y, z), radius, owner, persist);
+            return DynValue.NewTable(AnchorToLuaTable(lua, created));
+        }));
+
+        lua.RegisterFunction("World.Anchors.Remove", new Func<string, bool>(id =>
+            streamer.RemoveAnchor(id)));
+        lua.RegisterFunction("World.Anchors.Clear", new Func<DynValue, int>(ownerArg =>
+            streamer.ClearAnchors(ownerArg.Type == DataType.String ? ownerArg.String : null)));
+        lua.RegisterFunction("World.Anchors.Has", new Func<string, bool>(id =>
+            streamer.TryGetAnchor(id, out _)));
+        lua.RegisterFunction("World.Anchors.Get", new Func<string, DynValue>(id =>
+            streamer.TryGetAnchor(id, out var found)
+                ? DynValue.NewTable(AnchorToLuaTable(lua, found))
+                : DynValue.Nil));
+        lua.RegisterFunction("World.Anchors.List", new Func<DynValue>(() =>
+        {
+            var anchors = streamer.GetAnchors();
+            var tbl = lua.CreateTable();
+            for (int i = 0; i < anchors.Count; i++)
+                tbl[i + 1] = AnchorToLuaTable(lua, anchors[i]);
+            return DynValue.NewTable(tbl);
+        }));
     }
 
     private sealed class DefaultWorldRuntime(OctreeChunkStreamer streamer) : IWorldRuntime

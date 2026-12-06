@@ -32,7 +32,8 @@ Or run the compiled `LunarRay.Server` executable directly.
 | `--seed <int>` | `init.lua` / `engine.toml` | Seed override when creating or configuring a world |
 | `--new-world` | `false` | Force creation of a fresh world save |
 | `--data-dir <path>` | `[storage].data_dir` | Override writable save/data directory |
-| `--tickrate <hz>` | `30` | Authoritative simulation ticks per second (clamped `5..120`) |
+| `--tickrate <hz>` | `30` | Authoritative simulation ticks per second when players are online (clamped `5..120`) |
+| `--idle-tickrate <hz>` | `2` | Reduced tick rate when `0` players are connected so offline AI/timers run without busy-spinning (`0` disables throttling, clamped `0..120`) |
 | `--max-players <n>` | `16` | Maximum simultaneous UDP peers (clamped `1..128`) |
 | `--key <string>` | `"LunarRay:v1"` | Connection handshake key shared with joining clients |
 | `--smoke-test` | `false` | Boot the server, run 2 ticks, save cleanly, and exit `0` |

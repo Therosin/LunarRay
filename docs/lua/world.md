@@ -22,6 +22,8 @@ description: Query terrain, biomes, streaming statistics and material tints from
 | `World.GetAtlasTileCount()` | int | Composited texture atlas tiles |
 | `World.GetRenderDistance()` | int | Chunk radius (2–24) |
 | `World.SetRenderDistance(radius)` | — | Clamped to 2–24 |
+| `World.IsChunkLoaded(x, y, z)` | bool | True when the chunk containing `(x, y, z)` is active in memory |
+| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persistent simulation clock (saved in world metadata) |
 | `World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?)` | table? | Unified terrain + entity raycast |
 | `World.RaycastFromCamera(maxDist?, opts?)` | table? | Unified terrain + entity raycast from the active camera |
 
@@ -96,6 +98,45 @@ end
 
 Only deltas are saved (`prop_deltas.json`); untouched prop scatter regenerates identically
 from the world seed on every load.
+
+## Chunkloaders & simulation anchors
+
+By default, terrain chunks load around active players. To keep machinery, NPC villages, or server-side simulation regions live with no players nearby — or to run lightweight background AI when chunks unload — combine `World.Anchors`, chunk lifecycle callbacks, and `World.GetWorldTime()`:
+
+```lua
+-- Pin a 3x3 chunk region around an active factory and save it with the world
+World.Anchors.Set("north_smelter", 120, 90, -48, 1, {
+  owner = "villagers",
+  persist = true,
+})
+
+-- React when regions load or unload (Tier 0 physical vs Tier 1 abstract AI)
+local unsubLoad = World.OnChunkLoaded(function(cx, cy, cz)
+  print(("Chunk %d,%d,%d active"):format(cx, cy, cz))
+end)
+local unsubUnload = World.OnChunkUnloaded(function(cx, cy, cz)
+  print(("Chunk %d,%d,%d unloaded"):format(cx, cy, cz))
+end)
+
+-- Poll whether a specific NPC position has physical terrain loaded
+if World.IsChunkLoaded(npcX, npcY, npcZ) then
+  -- Step physical collision / octree interaction
+else
+  -- Run low-cost abstract progress using World.GetWorldTime()
+end
+```
+
+| Call | Returns | Notes |
+|---|---|---|
+| `World.Anchors.Set(id, x, y, z, radius?, opts?)` | table | Pin chunks around `(x, y, z)`; `radius` (`0..24`, default `1`); `opts`: `{ owner?, persist? }` |
+| `World.Anchors.Remove(id)` | bool | Remove a single anchor by ID |
+| `World.Anchors.Clear(owner?)` | int | Remove all anchors (or all matching `owner`) |
+| `World.Anchors.Has(id)` / `Get(id)` | bool / table? | Inspect one anchor (`id`, `x`, `y`, `z`, `radius`, `owner`, `persist`) |
+| `World.Anchors.List()` | table[] | All currently registered anchors |
+| `World.IsChunkLoaded(x, y, z)` | bool | True when the chunk at `(x, y, z)` is active |
+| `World.OnChunkLoaded(fn(cx, cy, cz))` | function | Returns unsubscribe function |
+| `World.OnChunkUnloaded(fn(cx, cy, cz))` | function | Returns unsubscribe function |
+| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persisted simulation clock (continues ticking on `LunarRay.Server` even at 0 players) |
 
 ## Streaming statistics
 

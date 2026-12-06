@@ -1,0 +1,137 @@
+name: Rolling Release
+
+on:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rolling-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Build & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Build
+        run: |
+          dotnet restore LunarRay.sln
+          dotnet build LunarRay.sln --no-restore --configuration Release --verbosity minimal
+
+      - name: Test
+        run: dotnet test LunarRay.Tests/LunarRay.Tests.csproj --no-build --configuration Release --verbosity minimal
+
+      - name: Dedicated server smoke test
+        run: dotnet run --project LunarRay.Server/LunarRay.Server.csproj --no-build --configuration Release -- --port 0 --idle-tickrate 2 --smoke-test
+
+  package:
+    name: Package (${{ matrix.rid }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            ext: zip
+          - os: ubuntu-latest
+            rid: linux-x64
+            ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish Client (${{ matrix.rid }})
+        run: dotnet publish LunarRay.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained false -p:SkipPackageCopy=true -o staging/client
+
+      - name: Publish Dedicated Server (${{ matrix.rid }})
+        run: dotnet publish LunarRay.Server/LunarRay.Server.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained false -o staging/server
+
+      - name: Bundle shared engine.toml, Scripts, and Assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($target in @('staging/client', 'staging/server')) {
+            Copy-Item engine.toml "$target/engine.toml" -Force
+            Copy-Item -Recurse -Force package/Scripts "$target/Scripts"
+            Copy-Item -Recurse -Force package/Assets "$target/Assets"
+          }
+          Compress-Archive -Path staging/client/* -DestinationPath "dist/LunarRay-client-${{ matrix.rid }}.zip" -Force
+          Compress-Archive -Path staging/server/* -DestinationPath "dist/LunarRay-server-${{ matrix.rid }}.zip" -Force
+
+      - name: Bundle shared engine.toml, Scripts, and Assets (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          for target in staging/client staging/server; do
+            cp engine.toml "$target/engine.toml"
+            cp -r package/Scripts "$target/Scripts"
+            cp -r package/Assets "$target/Assets"
+          done
+          tar -C staging/client -czf "dist/LunarRay-client-${{ matrix.rid }}.tar.gz" .
+          tar -C staging/server -czf "dist/LunarRay-server-${{ matrix.rid }}.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.rid }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-rolling:
+    name: Publish Rolling Release
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Update Rolling Tag & GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            TAG="main-rolling"
+            TITLE="LunarRay Rolling (main)"
+            PRERELEASE_FLAG="--latest"
+          else
+            TAG="develop-rolling"
+            TITLE="LunarRay Rolling (develop)"
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "${{ github.sha }}"
+          git push -f origin "refs/tags/$TAG"
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Rolling build from \`${{ github.ref_name }}\` at commit \`${SHORT_SHA}\` (${GITHUB_SHA})."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" release-assets/* --target "$TAG" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
+          fi

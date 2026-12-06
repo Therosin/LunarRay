@@ -110,6 +110,13 @@ World.GetDrawCallCount() -> int
 World.GetAtlasTileCount() -> int
 World.GetRenderDistance() -> int
 World.SetRenderDistance(radius)          -- 2..24
+World.IsChunkLoaded(x, y, z) -> bool
+World.GetWorldTime() -> number
+World.SetWorldTime(seconds)
+World.OnChunkLoaded(fn(cx, cy, cz)) -> unsubscribe
+World.OnChunkUnloaded(fn(cx, cy, cz)) -> unsubscribe
+World.Anchors.Set(id, x, y, z, radiusChunks?, opts?) -> table -- opts?: { owner?, persist? }
+World.Anchors.Remove(id) -> bool / Clear(owner?) -> int / Has(id) -> bool / Get(id) -> table? / List() -> table[]
 World.SetMaterialTint(material, r, g, b)
 World.ClearMaterialTint(material)
 World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
