@@ -86,7 +86,7 @@ internal static class Program
 
         string dataDir = !string.IsNullOrWhiteSpace(dataDirOverride)
             ? Path.GetFullPath(dataDirOverride)
-            : ResolveDataDir(settings.DataDir);
+            : settings.ResolveDataDirectory(ResolveStorageBaseDir(settings.DataDir));
 
         using var transport = LiteNetTransport.StartServer(port, key, maxPlayers);
         using var host = ServerWorldHost.Create(
@@ -161,16 +161,17 @@ internal static class Program
         return Path.Combine(AppContext.BaseDirectory, folderName);
     }
 
-    private static string ResolveDataDir(string configuredDir)
+    private static string? ResolveStorageBaseDir(string configuredDir)
     {
         string raw = string.IsNullOrWhiteSpace(configuredDir) ? "data" : configuredDir.Trim();
-        if (Path.IsPathRooted(raw))
-            return raw;
+        if (Path.IsPathRooted(raw) || raw.Contains('{'))
+            return null;
 
         string baseCandidate = Path.Combine(AppContext.BaseDirectory, raw);
-        string pkgCandidate = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package", raw));
+        string pkgRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package"));
+        string pkgCandidate = Path.Combine(pkgRoot, raw);
         return Directory.Exists(pkgCandidate) && !Directory.Exists(baseCandidate)
-            ? pkgCandidate
-            : baseCandidate;
+            ? pkgRoot
+            : null;
     }
 }

@@ -828,6 +828,16 @@ internal static class Program
             if (session.ClientSession is { } activeNetClient)
             {
                 activeNetClient.Pump();
+                if (session.IsRemoteClient && session.ClientTransport is { ConnectedPeers.Count: 0 })
+                {
+                    _logger.LogWarning("Lost connection to multiplayer server; returning to main menu.");
+                    UnloadActiveWorld(saveFirst: false);
+                    gameState = GameLifecycleState.Menu;
+                    menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Menu");
+                    InvokeLuaGlobal("OnGameStateChanged", "menu");
+                    InvokeLuaGlobal("OnReturnToMenu");
+                    continue;
+                }
                 session.RemotePlayers?.SyncFromSession(activeNetClient, dt);
             }
 
@@ -1755,7 +1765,7 @@ internal static class Program
             var baseOptions = bootConfig.ToWorldStartupOptions(engineSettings, enableScaffold);
             baseOptions = new WorldStartupOptions
             {
-                Biomes = baseOptions.Biomes,
+                Biomes = remoteJoin?.Biomes is { Count: > 0 } ? remoteJoin.Biomes.ToArray() : baseOptions.Biomes,
                 BiomeSeed = remoteJoin?.Seed ?? request.Seed,
                 BiomeRegionSize = remoteJoin?.BiomeRegionSize ?? baseOptions.BiomeRegionSize,
                 WorldHeight = remoteJoin?.WorldHeight ?? baseOptions.WorldHeight,
@@ -1874,7 +1884,7 @@ internal static class Program
             Container.Register(playerDataStore);
 
             persistence.BindRuntime(isRemote ? null : streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
-            persistence.BindLua(lua);
+            persistence.BindLua(lua, allowMutations: !isRemote);
 
             if (isRemote)
             {

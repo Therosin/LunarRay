@@ -45,6 +45,10 @@ public sealed class NetExposeRuntime : IDisposable
     private const string MethodCallEvent = "rpc";
     private const string PropertySyncEvent = "prop";
     private const int MaxBufferedRpcsPerEntity = 64;
+    private const int MaxBufferedEntities = 128;
+    private const int MaxTotalBufferedRpcs = 512;
+    private const int MaxBufferedPropertiesPerEntity = 64;
+    private const int MaxLuaJsonDepth = 32;
 
     private sealed record ExposedMethodSpec(
         string Name,
@@ -89,6 +93,9 @@ public sealed class NetExposeRuntime : IDisposable
     private readonly Dictionary<Table, ExposedClassSchema> _schemasByTable = new();
     private readonly Dictionary<string, BoundEntityEntry> _boundEntities = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<BufferedRpc>> _postAttachQueue = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, (NetFieldType FieldType, byte[] RawPayload)>> _pendingPropertyUpdates = new(StringComparer.Ordinal);
+    private readonly Action<string> _logError;
+    private int _totalBufferedRpcs;
     private int _autoSchemaSeq;
     private long _currentSenderPeerId;
     private bool _disposed;
@@ -100,6 +107,7 @@ public sealed class NetExposeRuntime : IDisposable
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _isDedicated = isDedicated;
+        _logError = logError ?? (_ => { });
         _channelBus = new NetChannelBus(_transport, logError);
         _channelScope = _channelBus.OpenScope();
         _syncStream = new BinarySyncStream(_transport);
@@ -329,13 +337,52 @@ public sealed class NetExposeRuntime : IDisposable
 
         _boundEntities[entityId] = entry;
 
+        // Apply any ServerProperties received prior to entity attachment.
+        if (_pendingPropertyUpdates.Remove(entityId, out var pendingProps))
+        {
+            foreach (var kv in pendingProps)
+            {
+                if (!entry.Schema.ServerProperties.TryGetValue(kv.Key, out var expectedType) || expectedType != kv.Value.FieldType)
+                    continue;
+
+                DynValue decoded = DecodeSingleTypedValue(entry.Instance.OwnerScript, kv.Value.FieldType, kv.Value.RawPayload);
+                entry.Properties[kv.Key] = decoded;
+                entry.Instance[kv.Key] = decoded;
+
+                var cb = entry.Instance.Get("OnPropertyChanged");
+                if (cb.Type != DataType.Function)
+                    cb = entry.Schema.ClassTable.Get("OnPropertyChanged");
+                if (cb.Type == DataType.Function)
+                {
+                    try
+                    {
+                        cb.Function.Call(DynValue.NewTable(entry.Instance), DynValue.NewString(kv.Key), decoded);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logError($"OnPropertyChanged error for '{entityId}.{kv.Key}': {ex.Message}");
+                    }
+                }
+            }
+        }
+
         // Flush any POST_ATTACH RPCs that arrived before attachment completed.
         if (_postAttachQueue.Remove(entityId, out var queued))
         {
+            _totalBufferedRpcs = Math.Max(0, _totalBufferedRpcs - queued.Count);
             while (queued.Count > 0)
             {
                 var pending = queued.Dequeue();
-                DispatchToBoundEntity(entry, pending.SenderPeerId, pending.MethodName, pending.ArgsPayload);
+                if (!_boundEntities.TryGetValue(entityId, out var currentEntry) || !ReferenceEquals(currentEntry, entry))
+                    break;
+                try
+                {
+                    DispatchToBoundEntity(currentEntry, pending.SenderPeerId, pending.MethodName, pending.ArgsPayload);
+                }
+                catch (Exception ex)
+                {
+                    _logError($"Deferred RPC '{entityId}.{pending.MethodName}' failed: {ex.Message}");
+                }
             }
         }
     }
@@ -345,7 +392,9 @@ public sealed class NetExposeRuntime : IDisposable
         if (string.IsNullOrWhiteSpace(entityId))
             return false;
         string key = entityId.Trim();
-        _postAttachQueue.Remove(key);
+        if (_postAttachQueue.Remove(key, out var removedQueue))
+            _totalBufferedRpcs = Math.Max(0, _totalBufferedRpcs - removedQueue.Count);
+        _pendingPropertyUpdates.Remove(key);
         return _boundEntities.Remove(key);
     }
 
@@ -422,14 +471,22 @@ public sealed class NetExposeRuntime : IDisposable
         DecodeRpcPacket(packet, out string entityId, out string methodName, out byte[] argsPayload);
         if (!_boundEntities.TryGetValue(entityId, out var entry))
         {
+            if (_totalBufferedRpcs >= MaxTotalBufferedRpcs)
+                return;
+
             // Buffer until BindEntity runs on this peer (CryEngine POST_ATTACH semantics).
             if (!_postAttachQueue.TryGetValue(entityId, out var q))
             {
+                if (_postAttachQueue.Count >= MaxBufferedEntities)
+                    return;
                 q = new Queue<BufferedRpc>();
                 _postAttachQueue[entityId] = q;
             }
             if (q.Count < MaxBufferedRpcsPerEntity)
+            {
                 q.Enqueue(new BufferedRpc(senderPeerId, entityId, methodName, argsPayload));
+                _totalBufferedRpcs++;
+            }
             return;
         }
 
@@ -544,7 +601,18 @@ public sealed class NetExposeRuntime : IDisposable
 
         DecodePropertyPacket(packet, out string entityId, out string key, out var fieldType, out var rawPayload);
         if (!_boundEntities.TryGetValue(entityId, out var entry))
+        {
+            if (!_pendingPropertyUpdates.TryGetValue(entityId, out var props))
+            {
+                if (_pendingPropertyUpdates.Count >= MaxBufferedEntities)
+                    return;
+                props = new Dictionary<string, (NetFieldType FieldType, byte[] RawPayload)>(StringComparer.Ordinal);
+                _pendingPropertyUpdates[entityId] = props;
+            }
+            if (props.Count < MaxBufferedPropertiesPerEntity || props.ContainsKey(key))
+                props[key] = (fieldType, rawPayload);
             return;
+        }
         if (!entry.Schema.ServerProperties.TryGetValue(key, out var expectedType) || expectedType != fieldType)
             return;
 
@@ -784,34 +852,47 @@ public sealed class NetExposeRuntime : IDisposable
         return v.Type == DataType.Number && double.IsFinite(v.Number) ? v.Number : 0.0;
     }
 
-    private static object? DynValueToClr(DynValue val) => val.Type switch
+    private static object? DynValueToClr(DynValue val, HashSet<Table>? activePath = null, int depth = 0) => val.Type switch
     {
         DataType.Nil or DataType.Void => null,
         DataType.Boolean => val.Boolean,
         DataType.Number => val.Number,
         DataType.String => val.String,
-        DataType.Table => TableToClr(val.Table),
+        DataType.Table => TableToClr(val.Table, activePath ?? [], depth),
         _ => val.ToPrintString(),
     };
 
-    private static object TableToClr(Table table)
+    private static object TableToClr(Table table, HashSet<Table> activePath, int depth)
     {
-        int n = table.Length;
-        bool isArray = n > 0 && table.Keys.All(k => k.Type == DataType.Number && k.Number >= 1 && k.Number <= n && Math.Abs(k.Number - Math.Floor(k.Number)) < 1e-9);
-        if (isArray)
+        if (depth >= MaxLuaJsonDepth)
+            throw new ScriptRuntimeException($"JSON table exceeded maximum nesting depth ({MaxLuaJsonDepth}).");
+        if (!activePath.Add(table))
+            throw new ScriptRuntimeException("Cannot serialize cyclic Lua table to JSON RPC argument.");
+
+        try
         {
-            var list = new List<object?>(n);
-            for (int i = 1; i <= n; i++)
-                list.Add(DynValueToClr(table.Get(i)));
-            return list;
+            int nextDepth = depth + 1;
+            int n = table.Length;
+            bool isArray = n > 0 && table.Keys.All(k => k.Type == DataType.Number && k.Number >= 1 && k.Number <= n && Math.Abs(k.Number - Math.Floor(k.Number)) < 1e-9);
+            if (isArray)
+            {
+                var list = new List<object?>(n);
+                for (int i = 1; i <= n; i++)
+                    list.Add(DynValueToClr(table.Get(i), activePath, nextDepth));
+                return list;
+            }
+            var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var pair in table.Pairs)
+            {
+                if (pair.Key.Type == DataType.String)
+                    dict[pair.Key.String] = DynValueToClr(pair.Value, activePath, nextDepth);
+            }
+            return dict;
         }
-        var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var pair in table.Pairs)
+        finally
         {
-            if (pair.Key.Type == DataType.String)
-                dict[pair.Key.String] = DynValueToClr(pair.Value);
+            activePath.Remove(table);
         }
-        return dict;
     }
 
     private static DynValue JsonElementToDynValue(Script script, JsonElement el) => el.ValueKind switch
@@ -911,6 +992,8 @@ public sealed class NetExposeRuntime : IDisposable
         _transportSubs.Clear();
         _boundEntities.Clear();
         _postAttachQueue.Clear();
+        _pendingPropertyUpdates.Clear();
+        _totalBufferedRpcs = 0;
         _schemasByName.Clear();
         _schemasByTable.Clear();
         _syncScope.Dispose();

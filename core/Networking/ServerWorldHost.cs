@@ -25,7 +25,7 @@ using MoonSharp.Interpreter;
 
 namespace LunarRay.Core.Networking;
 
-public sealed record WorldJoinRequest(string? PlayerName);
+public sealed record WorldJoinRequest(string? PlayerName, string? PlayerId = null);
 
 public sealed record WorldJoinResponse(
     long PeerId,
@@ -42,7 +42,8 @@ public sealed record WorldJoinResponse(
     float SpawnY,
     float SpawnZ,
     float Yaw,
-    float Pitch);
+    float Pitch,
+    IReadOnlyList<string>? Biomes = null);
 
 public sealed record PlayerInputCommand(
     uint Sequence,
@@ -294,6 +295,7 @@ public sealed class ServerWorldHost : IDisposable
             playerDataStore,
             conditionHost,
             worldOptions);
+        persistence.BeforeSave += host.CaptureConnectedPlayerTransforms;
 
         // Execute optional dedicated server entry script if present in scripts VFS
         string? srvScript = !string.IsNullOrWhiteSpace(serverScriptOverride)
@@ -369,10 +371,15 @@ public sealed class ServerWorldHost : IDisposable
         }
     }
 
-    public bool SaveWorld(out string? error)
+    public void CaptureConnectedPlayerTransforms()
     {
         foreach (var p in _players.Values)
             SavePlayerTransform(p);
+    }
+
+    public bool SaveWorld(out string? error)
+    {
+        CaptureConnectedPlayerTransforms();
         return Persistence.SaveWorld(out error);
     }
 
@@ -395,7 +402,7 @@ public sealed class ServerWorldHost : IDisposable
         }
 
         string safeName = SanitizePlayerName(req?.PlayerName, msg.SenderPeerId);
-        string actorId = $"player:{safeName}";
+        string actorId = ResolvePersistentActorId(req?.PlayerId, safeName, msg.SenderPeerId);
         uint netId = ++_nextNetId;
 
         var playerNode = new PlayerNode(safeName)
@@ -590,7 +597,15 @@ public sealed class ServerWorldHost : IDisposable
         }
 
         if (batch.Count > 0)
-            _syncScope.Send(_transport.EverybodyPeerId, PlayerSyncStreamName, batch, NetDelivery.Sequenced);
+        {
+            const int MaxStatesPerPacket = 24;
+            for (int i = 0; i < batch.Count; i += MaxStatesPerPacket)
+            {
+                int len = Math.Min(MaxStatesPerPacket, batch.Count - i);
+                var slice = i == 0 && len == batch.Count ? batch : batch.GetRange(i, len);
+                _syncScope.Send(_transport.EverybodyPeerId, PlayerSyncStreamName, slice, NetDelivery.Sequenced);
+            }
+        }
     }
 
     private static SyncEntityState ToSyncState(ServerPlayerSession s) => new()
@@ -619,7 +634,21 @@ public sealed class ServerWorldHost : IDisposable
         s.Node.Position.Y,
         s.Node.Position.Z,
         s.Node.Yaw,
-        s.Node.Pitch);
+        s.Node.Pitch,
+        WorldOptions.Biomes?.ToArray());
+
+    private string ResolvePersistentActorId(string? requestedPlayerId, string safeDisplayName, long peerId)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedPlayerId))
+        {
+            string cleanId = SanitizePlayerName(requestedPlayerId, peerId);
+            return $"player:{cleanId}";
+        }
+
+        string candidate = $"player:{safeDisplayName}";
+        bool collision = _players.Values.Any(p => string.Equals(p.ActorId, candidate, StringComparison.OrdinalIgnoreCase));
+        return collision ? $"player:{safeDisplayName}_{peerId}" : candidate;
+    }
 
     private void SavePlayerTransform(ServerPlayerSession s)
     {
@@ -701,6 +730,7 @@ public sealed class ServerWorldHost : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Persistence.BeforeSave -= CaptureConnectedPlayerTransforms;
         _transport.OnPeerDisconnected -= HandlePeerDisconnected;
         if (_settings.SaveOnExit)
             SaveWorld(out _);

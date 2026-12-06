@@ -545,11 +545,15 @@ public sealed class WorldPersistenceService
 
     // ==================== Full World Save / Load / NewGame ====================
 
+    /// <summary>Raised right before capturing world metadata/player state and flushing chunks to disk.</summary>
+    public event Action? BeforeSave;
+
     public bool SaveWorld(out string? error)
     {
         error = null;
         try
         {
+            BeforeSave?.Invoke();
             Directory.CreateDirectory(ActiveWorldDirectory);
 
             // 1. Flush unsaved edited chunks
@@ -853,6 +857,8 @@ public sealed class WorldPersistenceService
 
     // ==================== Lua Bindings (`Save.*`) ====================
 
+    private bool _luaAllowMutations = true;
+
     [LuaBindingGroup("World persistence")]
     [LuaBinding("Save.SaveWorld", "", "boolean, string|nil", "save world.")]
     [LuaBinding("Save.LoadWorld", "worldId?:string|nil", "boolean, string|nil", "load world.")]
@@ -862,12 +868,15 @@ public sealed class WorldPersistenceService
     [LuaBinding("Save.HasInitialData", "", "boolean", "has initial data.")]
     [LuaBinding("Save.ListWorlds", "", "string[]", "list worlds.")]
     [LuaBinding("Save.OnWorldLoaded", "fn:function", "function", "on world loaded.")]
-    public void BindLua(LuaState lua)
+    public void BindLua(LuaState lua, bool allowMutations = true)
     {
         ArgumentNullException.ThrowIfNull(lua);
+        _luaAllowMutations = allowMutations;
 
         lua.RegisterFunction("Save.SaveWorld", new Func<DynValue>(() =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = SaveWorld(out var err);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
@@ -876,6 +885,8 @@ public sealed class WorldPersistenceService
 
         lua.RegisterFunction("Save.LoadWorld", new Func<string?, DynValue>(worldId =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = LoadWorld(worldId, out var err, reloadChunks: true);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
@@ -884,6 +895,8 @@ public sealed class WorldPersistenceService
 
         lua.RegisterFunction("Save.NewGame", new Func<string?, DynValue>(worldId =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = NewGame(worldId, out var err);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)

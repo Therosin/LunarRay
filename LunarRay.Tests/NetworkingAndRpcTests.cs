@@ -354,4 +354,227 @@ public sealed class NetworkingAndRpcTests
         Assert.AreEqual(7u, receivedSync![0].NetId);
         Assert.AreEqual(20f, receivedSync[0].Y!.Value, 1e-3f);
     }
+
+    [TestMethod]
+    public void NetExpose_DeferredRpcExceptionIsolation_DoesNotDropSubsequentQueuedCalls()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var client = net.ConnectClient();
+
+        using var srvLua = new LuaState();
+        using var cliLua = new LuaState();
+        using var srvNet = new NetExposeRuntime(net.Server, isDedicated: true);
+        using var cliNet = new NetExposeRuntime(client, isDedicated: false);
+        srvNet.BindLua(srvLua);
+        cliNet.BindLua(cliLua);
+
+        const string schemaLua = """
+            Calls = {}
+            TestClass = {
+                ClientMethods = {
+                    OnStep = { RELIABLE_ORDERED, POST_ATTACH, STRING },
+                },
+            }
+            Net.Expose({
+                Class = TestClass,
+                ClientMethods = TestClass.ClientMethods,
+            })
+            function TestClass.ClientMethods:OnStep(tag)
+                table.insert(Calls, tag)
+                if tag == "boom" then
+                    error("simulated handler failure")
+                end
+            end
+            """;
+
+        srvLua.Global.DoString(schemaLua);
+        cliLua.Global.DoString(schemaLua);
+
+        srvLua.Global.DoString("""
+            local srvInst = setmetatable({}, { __index = TestClass })
+            Net.BindEntity("late_ent", srvInst, TestClass)
+            srvInst.allClients:OnStep("boom")
+            srvInst.allClients:OnStep("after_boom")
+            """);
+
+        net.PumpAll();
+        cliNet.Pump();
+
+        cliLua.Global.DoString("""
+            local cliInst = setmetatable({}, { __index = TestClass })
+            Net.BindEntity("late_ent", cliInst, TestClass)
+            """);
+
+        var calls = cliLua.Global.Globals.Get("Calls").Table;
+        Assert.AreEqual(2, calls.Length);
+        Assert.AreEqual("boom", calls.Get(1).String);
+        Assert.AreEqual("after_boom", calls.Get(2).String);
+    }
+
+    [TestMethod]
+    public void NetExpose_PreBindServerProperty_AppliedAndNotifiesWhenEntityBinds()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var client = net.ConnectClient();
+
+        using var srvLua = new LuaState();
+        using var cliLua = new LuaState();
+        using var srvNet = new NetExposeRuntime(net.Server, isDedicated: true);
+        using var cliNet = new NetExposeRuntime(client, isDedicated: false);
+        srvNet.BindLua(srvLua);
+        cliNet.BindLua(cliLua);
+
+        const string propLua = """
+            ObservedProp = nil
+            PropClass = {
+                ServerProperties = { powerLevel = INT },
+            }
+            Net.Expose({
+                Class = PropClass,
+                ServerProperties = PropClass.ServerProperties,
+            })
+            function PropClass:OnPropertyChanged(key, val)
+                ObservedProp = key .. "=" .. tostring(val)
+            end
+            """;
+
+        srvLua.Global.DoString(propLua);
+        cliLua.Global.DoString(propLua);
+
+        srvLua.Global.DoString("""
+            local srvInst = setmetatable({}, { __index = PropClass })
+            Net.BindEntity("prop_ent", srvInst, PropClass)
+            Net.SetProperty("prop_ent", "powerLevel", 9001)
+            """);
+
+        net.PumpAll();
+        cliNet.Pump();
+
+        cliLua.Global.DoString("""
+            CliInst = setmetatable({}, { __index = PropClass })
+            Net.BindEntity("prop_ent", CliInst, PropClass)
+            """);
+
+        Assert.AreEqual(9001.0, cliLua.Global.DoString("return Net.GetProperty('prop_ent', 'powerLevel')").Number);
+        Assert.AreEqual(9001.0, cliLua.Global.DoString("return CliInst.powerLevel").Number);
+        Assert.AreEqual("powerLevel=9001", cliLua.Global.Globals.Get("ObservedProp").String);
+    }
+
+    [TestMethod]
+    public void NetExpose_CyclicLuaJsonTable_ThrowsScriptErrorWithoutStackOverflow()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var lua = new LuaState();
+        using var srvNet = new NetExposeRuntime(net.Server, isDedicated: true);
+        srvNet.BindLua(lua);
+
+        var ex = Assert.Throws<ScriptRuntimeException>(() =>
+        {
+            lua.Global.DoString("""
+                CycClass = {
+                    ServerMethods = { SendJson = { RELIABLE_ORDERED, POST_ATTACH, JSON } },
+                }
+                Net.Expose({ Class = CycClass, ServerMethods = CycClass.ServerMethods })
+                function CycClass.ServerMethods:SendJson(data) end
+                local inst = setmetatable({}, { __index = CycClass })
+                Net.BindEntity("cyc_ent", inst, CycClass)
+                local t = {}
+                t.self = t
+                inst.server:SendJson(t)
+                """);
+        });
+        StringAssert.Contains(ex.Message, "cyclic");
+    }
+
+    [TestMethod]
+    public void NetExpose_GlobalUnboundDeferredRpcCap_LimitsMemoryAcrossEntities()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var client = net.ConnectClient();
+
+        using var srvLua = new LuaState();
+        using var cliLua = new LuaState();
+        using var srvNet = new NetExposeRuntime(net.Server, isDedicated: true);
+        using var cliNet = new NetExposeRuntime(client, isDedicated: false);
+        srvNet.BindLua(srvLua);
+        cliNet.BindLua(cliLua);
+
+        const string schemaLua = """
+            CapClass = {
+                ClientMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } },
+            }
+            Net.Expose({ Class = CapClass, ClientMethods = CapClass.ClientMethods })
+            SeenLate = false
+            function CapClass.ClientMethods:Ping(v)
+                SeenLate = true
+            end
+            """;
+
+        srvLua.Global.DoString(schemaLua);
+        cliLua.Global.DoString(schemaLua);
+
+        // Flood 150 distinct unbound entity IDs on the server (exceeds MaxBufferedEntities=128)
+        srvLua.Global.DoString("""
+            for i = 1, 150 do
+                local id = "flood_" .. i
+                local inst = setmetatable({}, { __index = CapClass })
+                Net.BindEntity(id, inst, CapClass)
+                inst.allClients:Ping(i)
+            end
+            """);
+
+        net.PumpAll();
+        cliNet.Pump();
+
+        // Entity #140 should have been dropped at the global entity queue cap without throwing
+        cliLua.Global.DoString("""
+            local late = setmetatable({}, { __index = CapClass })
+            Net.BindEntity("flood_140", late, CapClass)
+            """);
+
+        Assert.IsFalse(cliLua.Global.Globals.Get("SeenLate").Boolean);
+    }
+
+    [TestMethod]
+    public void LiteNetTransport_OversizedSequencedPayload_PromotesAndDeliversWithoutThrowing()
+    {
+        using var server = LiteNetTransport.StartServer(port: 0, connectionKey: "LunarRayBigSeq", maxPeers: 4);
+        using var client = LiteNetTransport.ConnectClient("127.0.0.1", server.LocalPort, connectionKey: "LunarRayBigSeq");
+
+        var sw = Stopwatch.StartNew();
+        while ((server.ConnectedPeers.Count == 0 || client.ConnectedPeers.Count == 0) && sw.ElapsedMilliseconds < 3000)
+        {
+            server.PollEvents();
+            client.PollEvents();
+            Thread.Sleep(5);
+        }
+        Assert.IsGreaterThan(0, client.ConnectedPeers.Count);
+
+        byte[]? received = null;
+        using var sub = client.Subscribe("sync", "big_batch", false, (_, payload) =>
+        {
+            received = payload;
+            return [];
+        });
+
+        byte[] bigPayload = new byte[2600];
+        Array.Fill(bigPayload, (byte)0x5A);
+        server.Send(server.EverybodyPeerId, "sync", "big_batch", bigPayload, NetDelivery.Sequenced);
+
+        sw.Restart();
+        while (received is null && sw.ElapsedMilliseconds < 3000)
+        {
+            server.PollEvents();
+            client.PollEvents();
+            Thread.Sleep(5);
+        }
+
+        Assert.IsNotNull(received, "Expected >2000-byte sequenced payload to deliver cleanly via fragmentation promotion.");
+        Assert.HasCount(bigPayload.Length, received!);
+        Assert.AreEqual((byte)0x5A, received[0]);
+    }
 }

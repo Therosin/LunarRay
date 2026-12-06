@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.Numerics;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.Rendering;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
@@ -22,6 +23,25 @@ namespace LunarRay.Tests;
 [TestClass]
 public sealed class ServerWorldHostTests
 {
+    private static WorldJoinResponse PumpAndCompleteJoin(
+        Task<WorldJoinResponse> task,
+        ServerWorldHost host,
+        LoopbackNetwork? loopback,
+        params MultiplayerClientSession[] clients)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!task.IsCompleted && sw.ElapsedMilliseconds < 5000)
+        {
+            loopback?.PumpAll();
+            host.Tick(0.016f);
+            foreach (var c in clients)
+                c.Pump();
+            Thread.Sleep(5);
+        }
+        Assert.IsTrue(task.IsCompleted, $"Expected join handshake to complete within {sw.ElapsedMilliseconds}ms.");
+        return task.GetAwaiter().GetResult();
+    }
+
     [TestMethod]
     public void ServerWorldHost_TwoClientsJoin_SendInput_SyncTransforms_AndPersistPositionOnReconnect()
     {
@@ -61,17 +81,8 @@ public sealed class ServerWorldHostTests
 
             var joinAliceTask = alice.JoinAsync("Alice");
             var joinBobTask = bob.JoinAsync("Bob");
-            for (int i = 0; i < 20 && (!joinAliceTask.IsCompleted || !joinBobTask.IsCompleted); i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                bob.Pump();
-                Thread.Sleep(5);
-            }
-
-            var aliceJoin = joinAliceTask.GetAwaiter().GetResult();
-            var bobJoin = joinBobTask.GetAwaiter().GetResult();
+            var aliceJoin = PumpAndCompleteJoin(joinAliceTask, host, net, alice, bob);
+            var bobJoin = PumpAndCompleteJoin(joinBobTask, host, net, alice, bob);
 
             Assert.AreEqual("mp_test", aliceJoin.WorldId);
             Assert.AreEqual(4242, aliceJoin.Seed);
@@ -123,14 +134,7 @@ public sealed class ServerWorldHostTests
             using var alicePeer2 = net.ConnectClient();
             using var alice2 = new MultiplayerClientSession(alicePeer2);
             var rejoinTask = alice2.JoinAsync("Alice");
-            for (int i = 0; i < 20 && !rejoinTask.IsCompleted; i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice2.Pump();
-                Thread.Sleep(5);
-            }
-            var rejoin = rejoinTask.GetAwaiter().GetResult();
+            var rejoin = PumpAndCompleteJoin(rejoinTask, host, net, alice2);
             Assert.AreEqual(movedX, rejoin.SpawnX, 0.25f, "Expected rejoining player to spawn near disconnected X coordinate.");
             Assert.AreEqual(movedZ, rejoin.SpawnZ, 0.25f, "Expected rejoining player to spawn near disconnected Z coordinate.");
         }
@@ -174,15 +178,7 @@ public sealed class ServerWorldHostTests
             Assert.IsGreaterThan(0, udpServer.ConnectedPeers.Count, "Expected UDP client connection.");
 
             var joinTask = client.JoinAsync("UdpTester");
-            sw.Restart();
-            while (!joinTask.IsCompleted && sw.ElapsedMilliseconds < 3000)
-            {
-                host.Tick(0.016f);
-                client.Pump();
-                Thread.Sleep(5);
-            }
-
-            var join = joinTask.GetAwaiter().GetResult();
+            var join = PumpAndCompleteJoin(joinTask, host, null, client);
             Assert.AreEqual("udp_world", join.WorldId);
             Assert.AreEqual(777, join.Seed);
             Assert.AreEqual("player:UdpTester", join.ActorId);
@@ -221,20 +217,15 @@ public sealed class ServerWorldHostTests
             using var alicePeer = net.ConnectClient();
             using var alice = new MultiplayerClientSession(alicePeer);
             var joinAlice = alice.JoinAsync("Alice");
-            for (int i = 0; i < 20 && !joinAlice.IsCompleted; i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                Thread.Sleep(5);
-            }
-            var aliceInfo = joinAlice.GetAwaiter().GetResult();
+            var aliceInfo = PumpAndCompleteJoin(joinAlice, host, net, alice);
 
             // Bob joins later -> should receive Alice via backfill, and Alice should receive Bob live.
             using var bobPeer = net.ConnectClient();
             using var bob = new MultiplayerClientSession(bobPeer);
             var joinBob = bob.JoinAsync("Bob");
-            for (int i = 0; i < 20 && (!joinBob.IsCompleted || !bob.PlayerNames.ContainsKey(aliceInfo.NetId)); i++)
+            var bobInfo = PumpAndCompleteJoin(joinBob, host, net, alice, bob);
+            var rosterSw = Stopwatch.StartNew();
+            while (!bob.PlayerNames.ContainsKey(aliceInfo.NetId) && rosterSw.ElapsedMilliseconds < 2000)
             {
                 net.PumpAll();
                 host.Tick(0.016f);
@@ -242,7 +233,6 @@ public sealed class ServerWorldHostTests
                 bob.Pump();
                 Thread.Sleep(5);
             }
-            var bobInfo = joinBob.GetAwaiter().GetResult();
 
             Assert.AreEqual("Alice", alice.PlayerNames[aliceInfo.NetId]);
             Assert.AreEqual("Bob", alice.PlayerNames[bobInfo.NetId]);
@@ -301,16 +291,8 @@ public sealed class ServerWorldHostTests
 
             var joinAlice = alice.JoinAsync("Alice");
             var joinBob = bob.JoinAsync("Bob");
-            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                bob.Pump();
-                Thread.Sleep(5);
-            }
-            var aliceInfo = joinAlice.GetAwaiter().GetResult();
-            var bobInfo = joinBob.GetAwaiter().GetResult();
+            var aliceInfo = PumpAndCompleteJoin(joinAlice, host, net, alice, bob);
+            var bobInfo = PumpAndCompleteJoin(joinBob, host, net, alice, bob);
 
             var loadSw = Stopwatch.StartNew();
             while (loadSw.ElapsedMilliseconds < 12000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
@@ -483,14 +465,7 @@ public sealed class ServerWorldHostTests
             using var alice = new MultiplayerClientSession(alicePeer);
 
             var joinTask = alice.JoinAsync("Alice");
-            for (int i = 0; i < 20 && !joinTask.IsCompleted; i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                Thread.Sleep(5);
-            }
-            var aliceInfo = joinTask.GetAwaiter().GetResult();
+            var aliceInfo = PumpAndCompleteJoin(joinTask, host, net, alice);
 
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 12000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
@@ -545,16 +520,8 @@ public sealed class ServerWorldHostTests
 
             var joinAlice = alice.JoinAsync("Alice");
             var joinBob = bob.JoinAsync("Bob");
-            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                bob.Pump();
-                Thread.Sleep(5);
-            }
-            var aliceInfo = joinAlice.GetAwaiter().GetResult();
-            _ = joinBob.GetAwaiter().GetResult();
+            var aliceInfo = PumpAndCompleteJoin(joinAlice, host, net, alice, bob);
+            _ = PumpAndCompleteJoin(joinBob, host, net, alice, bob);
 
             // Settle initial join broadcast so any prior LastSyncedState exists
             for (int i = 0; i < 3; i++)
@@ -629,16 +596,8 @@ public sealed class ServerWorldHostTests
 
             var joinAlice = alice.JoinAsync("Alice");
             var joinBob = bob.JoinAsync("Bob");
-            for (int i = 0; i < 20 && (!joinAlice.IsCompleted || !joinBob.IsCompleted); i++)
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                bob.Pump();
-                Thread.Sleep(5);
-            }
-            _ = joinAlice.GetAwaiter().GetResult();
-            _ = joinBob.GetAwaiter().GetResult();
+            _ = PumpAndCompleteJoin(joinAlice, host, net, alice, bob);
+            _ = PumpAndCompleteJoin(joinBob, host, net, alice, bob);
 
             // Place Bob far outside Alice's load + unload radius (> 20 chunks away)
             var bobSession = host.Players[bobPeer.LocalPeerId];
@@ -679,5 +638,132 @@ public sealed class ServerWorldHostTests
             if (Directory.Exists(tempData))
                 Directory.Delete(tempData, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void WorldPersistence_BindLuaDisallowMutations_BlocksLocalSaveLoadNewGameFromLua()
+    {
+        LuaMainThread.MarkMainThread();
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_remguard_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            using var lua = new LuaState();
+            var persistence = new WorldPersistenceService(tempData, "remote_world");
+            persistence.BindLua(lua, allowMutations: false);
+
+            var res = lua.Global.DoString("""
+                local okSave, errSave = Save.SaveWorld()
+                local okLoad, errLoad = Save.LoadWorld("other")
+                local okNew, errNew = Save.NewGame("other")
+                assert(okSave == false and type(errSave) == "string")
+                assert(okLoad == false and type(errLoad) == "string")
+                assert(okNew == false and type(errNew) == "string")
+                assert(Save.GetWorldId() == "remote_world")
+                return true
+                """, "test_remote_save_guard.lua");
+
+            Assert.IsTrue(res.Boolean);
+            Assert.IsFalse(Directory.Exists(Path.Combine(tempData, "worlds", "remote_world")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_LuaSaveWorld_CapturesMovedPlayerTransformViaBeforeSave()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_luasave_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "luasave_test", seedOverride: 606, newWorld: true, isDedicated: true);
+
+            using var alicePeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            var aliceInfo = PumpAndCompleteJoin(alice.JoinAsync("Alice"), host, net, alice);
+
+            // Move Alice server-side and save exclusively via Lua Save.SaveWorld()
+            var targetPos = new Vector3(aliceInfo.SpawnX + 18.5f, aliceInfo.SpawnY + 2f, aliceInfo.SpawnZ - 9.25f);
+            host.Players[alicePeer.LocalPeerId].Node.Position = targetPos;
+            var luaRes = host.Lua.Global.DoString("local ok, err = Save.SaveWorld(); assert(ok, tostring(err)); return true");
+            Assert.IsTrue(luaRes.Boolean);
+
+            alicePeer.Dispose();
+            net.PumpAll();
+            host.Tick(0.016f);
+
+            // Create fresh persistence reader on same world directory to inspect saved PlayerDataStore via rejoin on new host
+            using var alicePeer2 = net.ConnectClient();
+            using var alice2 = new MultiplayerClientSession(alicePeer2);
+            var rejoin = PumpAndCompleteJoin(alice2.JoinAsync("Alice"), host, net, alice2);
+            Assert.AreEqual(targetPos.X, rejoin.SpawnX, 0.05f);
+            Assert.AreEqual(targetPos.Z, rejoin.SpawnZ, 0.05f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_DuplicateNamesDisambiguated_AndBiomesPropagatedInJoinResponse()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_dupname_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "dupname_test", seedOverride: 707, newWorld: true, isDedicated: true);
+
+            using var peer1 = net.ConnectClient();
+            using var peer2 = net.ConnectClient();
+            using var cli1 = new MultiplayerClientSession(peer1);
+            using var cli2 = new MultiplayerClientSession(peer2);
+
+            var join1 = PumpAndCompleteJoin(cli1.JoinAsync("Alice"), host, net, cli1, cli2);
+            var join2 = PumpAndCompleteJoin(cli2.JoinAsync("Alice"), host, net, cli1, cli2);
+
+            Assert.AreNotEqual(join1.ActorId, join2.ActorId, "Simultaneous players sharing a display name must persist under distinct actor IDs.");
+            Assert.IsNotNull(join1.Biomes, "Expected active world biomes list on WorldJoinResponse.");
+            Assert.HasCount(host.WorldOptions.Biomes.Length, join1.Biomes!.ToArray());
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void MultiplayerClientSession_DisposeWhileJoining_CancelsPendingJoinTask()
+    {
+        LuaMainThread.MarkMainThread();
+        using var net = new LoopbackNetwork();
+        using var clientPeer = net.ConnectClient();
+        var client = new MultiplayerClientSession(clientPeer);
+
+        // No server handler attached -> join request remains pending until disposed
+        var joinTask = client.JoinAsync("Alice", timeoutMs: 30_000);
+        Assert.IsFalse(joinTask.IsCompleted);
+
+        client.Dispose();
+        Assert.IsTrue(SpinWait.SpinUntil(() => joinTask.IsCompleted, 1000), "Disposing MultiplayerClientSession must complete the pending JoinAsync task promptly.");
+        Assert.IsTrue(joinTask.IsCanceled, $"Expected Canceled status on Dispose(), got {joinTask.Status}.");
     }
 }

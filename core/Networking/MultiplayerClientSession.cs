@@ -28,6 +28,7 @@ public sealed class MultiplayerClientSession : IDisposable
     private readonly BinarySyncScope _syncScope;
     private readonly ConcurrentDictionary<uint, SyncEntityState> _playerStates = new();
     private readonly ConcurrentDictionary<uint, string> _playerNames = new();
+    private readonly ConcurrentDictionary<TaskCompletionSource<WorldJoinResponse>, byte> _pendingJoins = new();
     private uint _inputSeq;
     private bool _disposed;
 
@@ -103,41 +104,59 @@ public sealed class MultiplayerClientSession : IDisposable
         });
     }
 
-    public async Task<WorldJoinResponse> JoinAsync(string? playerName = null, int timeoutMs = 10_000, CancellationToken ct = default)
+    public async Task<WorldJoinResponse> JoinAsync(
+        string? playerName = null,
+        int timeoutMs = 10_000,
+        CancellationToken ct = default,
+        string? playerId = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var reqJson = JsonSerializer.Serialize(new WorldJoinRequest(playerName), JsonOpts);
+        var reqJson = JsonSerializer.Serialize(new WorldJoinRequest(playerName, playerId), JsonOpts);
 
         var tcs = new TaskCompletionSource<WorldJoinResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingJoins[tcs] = 0;
         using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
 
-        var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
-        sessionCh.RequestJson(
-            _transport.ServerPeerId,
-            "join",
-            reqJson,
-            (err, respJson) =>
+        try
+        {
+            if (_disposed)
             {
-                if (!string.IsNullOrEmpty(err))
-                {
-                    tcs.TrySetException(new InvalidOperationException($"World join failed: {err}"));
-                    return;
-                }
-                try
-                {
-                    var parsed = JsonSerializer.Deserialize<WorldJoinResponse>(respJson ?? "", JsonOpts)
-                        ?? throw new InvalidDataException("Empty join response.");
-                    LocalJoinInfo = parsed;
-                    tcs.TrySetResult(parsed);
-                }
-                catch (Exception ex)
-                {
-                    tcs.TrySetException(ex);
-                }
-            },
-            timeoutMs);
+                tcs.TrySetCanceled(ct);
+                return await tcs.Task.ConfigureAwait(false);
+            }
 
-        return await tcs.Task.ConfigureAwait(false);
+            var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
+            sessionCh.RequestJson(
+                _transport.ServerPeerId,
+                "join",
+                reqJson,
+                (err, respJson) =>
+                {
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        tcs.TrySetException(new InvalidOperationException($"World join failed: {err}"));
+                        return;
+                    }
+                    try
+                    {
+                        var parsed = JsonSerializer.Deserialize<WorldJoinResponse>(respJson ?? "", JsonOpts)
+                            ?? throw new InvalidDataException("Empty join response.");
+                        LocalJoinInfo = parsed;
+                        tcs.TrySetResult(parsed);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                },
+                timeoutMs);
+
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _pendingJoins.TryRemove(tcs, out _);
+        }
     }
 
     public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f)
@@ -158,6 +177,9 @@ public sealed class MultiplayerClientSession : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        foreach (var tcs in _pendingJoins.Keys)
+            tcs.TrySetCanceled();
+        _pendingJoins.Clear();
         _syncScope.Dispose();
         _sessionScope.Dispose();
         NetRuntime.Dispose();

@@ -37,7 +37,7 @@ public sealed class LiteNetTransport : INetTransport
         _manager = new NetManager(_listener)
         {
             AutoRecycle = true,
-            ChannelsCount = 4,
+            ChannelsCount = 32,
             DisconnectTimeout = 10_000,
             PingInterval = 1_000,
         };
@@ -157,7 +157,8 @@ public sealed class LiteNetTransport : INetTransport
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(payload);
         byte[] frame = NetEnvelopeCodec.Encode(NetEnvelopeKind.Notification, channel, eventName, string.Empty, payload);
-        SendRawFrame(targetPeerId, frame, ToDeliveryMethod(delivery));
+        byte channelNum = delivery == NetDelivery.Sequenced ? ComputeStreamChannel(channel, eventName) : (byte)0;
+        SendRawFrame(targetPeerId, frame, ToDeliveryMethod(delivery), channelNum);
     }
 
     public Task<byte[]> RequestAsync(
@@ -179,7 +180,7 @@ public sealed class LiteNetTransport : INetTransport
             payload,
             timeout,
             cancellationToken,
-            frame => SendRawFrame(targetPeerId, frame, DeliveryMethod.ReliableOrdered));
+            frame => SendRawFrame(targetPeerId, frame, DeliveryMethod.ReliableOrdered, 0));
     }
 
     public void PollEvents()
@@ -188,22 +189,60 @@ public sealed class LiteNetTransport : INetTransport
             _manager.PollEvents();
     }
 
-    private void SendRawFrame(long targetPeerId, byte[] frame, DeliveryMethod method)
+    private void SendRawFrame(long targetPeerId, byte[] frame, DeliveryMethod method, byte channelNumber = 0)
     {
         if (targetPeerId == BroadcastPeerId)
         {
-            _manager.SendToAll(frame, method);
+            if (IsServer)
+            {
+                foreach (var peer in _peersByWireId.Values)
+                    SendToPeerChecked(peer, frame, method, channelNumber);
+            }
+            else if (_serverPeer is { ConnectionState: ConnectionState.Connected })
+            {
+                SendToPeerChecked(_serverPeer, frame, method, channelNumber);
+            }
             return;
         }
 
         if (IsServer)
         {
             if (_peersByWireId.TryGetValue(targetPeerId, out var clientPeer))
-                clientPeer.Send(frame, method);
+                SendToPeerChecked(clientPeer, frame, method, channelNumber);
         }
         else if (targetPeerId == HostServerPeerId && _serverPeer is { ConnectionState: ConnectionState.Connected })
         {
-            _serverPeer.Send(frame, method);
+            SendToPeerChecked(_serverPeer, frame, method, channelNumber);
+        }
+    }
+
+    private static void SendToPeerChecked(NetPeer peer, byte[] frame, DeliveryMethod method, byte channelNumber)
+    {
+        if (peer.ConnectionState != ConnectionState.Connected)
+            return;
+
+        if ((method == DeliveryMethod.Sequenced || method == DeliveryMethod.Unreliable)
+            && frame.Length > peer.GetMaxSinglePacketSize(method))
+        {
+            // Promote frames exceeding single-packet MTU to reliable unordered so LiteNetLib fragments cleanly instead of throwing.
+            peer.Send(frame, 0, DeliveryMethod.ReliableUnordered);
+            return;
+        }
+
+        peer.Send(frame, channelNumber, method);
+    }
+
+    private static byte ComputeStreamChannel(string channel, string eventName)
+    {
+        unchecked
+        {
+            uint hash = 2166136261u;
+            foreach (char c in channel)
+                hash = (hash ^ c) * 16777619u;
+            hash = (hash ^ ':') * 16777619u;
+            foreach (char c in eventName)
+                hash = (hash ^ c) * 16777619u;
+            return (byte)(hash % 32u);
         }
     }
 
