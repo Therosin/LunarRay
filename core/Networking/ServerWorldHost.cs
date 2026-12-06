@@ -183,7 +183,18 @@ public sealed class ServerWorldHost : IDisposable
         sessionCh.HandleJson("join", HandleJoinRequest);
         sessionCh.OnJson("input", HandleInputNotification);
 
+        _transport.IncomingPeerFilter = IsIncomingMessageAllowed;
         _transport.OnPeerDisconnected += HandlePeerDisconnected;
+    }
+
+    private bool IsIncomingMessageAllowed(long senderPeerId, string channel, string eventName)
+    {
+        if (_players.ContainsKey(senderPeerId))
+            return true;
+
+        return string.Equals(channel, SessionChannelName, StringComparison.Ordinal)
+            && (string.Equals(eventName, "auth_challenge", StringComparison.Ordinal)
+                || string.Equals(eventName, "join", StringComparison.Ordinal));
     }
 
     public static ServerWorldHost Create(
@@ -480,7 +491,7 @@ public sealed class ServerWorldHost : IDisposable
             throw new InvalidOperationException($"Player identity '{verifiedPlayerId}' is already connected.");
 
         string safeName = SanitizePlayerName(req?.PlayerName, msg.SenderPeerId);
-        string safeIdentityId = SanitizePlayerName(verifiedPlayerId, msg.SenderPeerId);
+        string safeIdentityId = SanitizeIdentityId(verifiedPlayerId, msg.SenderPeerId);
         string actorId = $"player:{safeIdentityId}";
         uint netId = ++_nextNetId;
 
@@ -766,18 +777,24 @@ public sealed class ServerWorldHost : IDisposable
     }
 
     private static string SanitizePlayerName(string? rawName, long peerId)
-    {
-        if (string.IsNullOrWhiteSpace(rawName))
-            return $"Peer_{peerId}";
+        => SanitizeIdentifier(rawName, 48, $"Peer_{peerId}");
 
-        Span<char> buf = stackalloc char[Math.Min(rawName.Length, 48)];
+    private static string SanitizeIdentityId(string? rawId, long peerId)
+        => SanitizeIdentifier(rawId, 128, $"Peer_{peerId}");
+
+    private static string SanitizeIdentifier(string? raw, int maxLen, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return fallback;
+
+        Span<char> buf = maxLen <= 128 ? stackalloc char[Math.Min(raw.Length, maxLen)] : new char[Math.Min(raw.Length, maxLen)];
         int n = 0;
-        foreach (char c in rawName.Trim())
+        foreach (char c in raw.Trim())
         {
             if (n >= buf.Length) break;
             buf[n++] = (char.IsLetterOrDigit(c) || c == '_' || c == '-') ? c : '_';
         }
-        return n > 0 ? new string(buf[..n]) : $"Peer_{peerId}";
+        return n > 0 ? new string(buf[..n]) : fallback;
     }
 
     private void InvokeLuaGlobal(string name, params object[] args)
@@ -800,6 +817,7 @@ public sealed class ServerWorldHost : IDisposable
         _disposed = true;
         Persistence.BeforeSave -= CaptureConnectedPlayerTransforms;
         _transport.OnPeerDisconnected -= HandlePeerDisconnected;
+        _transport.IncomingPeerFilter = null;
         if (_settings.SaveOnExit)
             SaveWorld(out _);
 

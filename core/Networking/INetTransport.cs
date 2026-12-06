@@ -50,6 +50,12 @@ public interface INetTransport : IDisposable
 
     IReadOnlyCollection<long> ConnectedPeers { get; }
 
+    /// <summary>
+    /// Optional server/host admission filter evaluated before routing incoming requests or notifications.
+    /// Returning <c>false</c> rejects unauthenticated peers centrally across all channels, sync streams, and RPCs.
+    /// </summary>
+    Func<long, string, string, bool>? IncomingPeerFilter { get; set; }
+
     event Action<long>? OnPeerConnected;
     event Action<long>? OnPeerDisconnected;
 

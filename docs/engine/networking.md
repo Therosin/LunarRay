@@ -54,13 +54,14 @@ Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEn
 ```text
 [LunarRay client]                                  [LunarRay.Server]
 PlayerIdentity.LoadOrCreate(dataDir)               LiteNetTransport.StartServer(port, key, maxPeers)
-LiteNetTransport.ConnectClient(host, port, key)
+LiteNetTransport.ConnectClient(host, port, key)    IncomingPeerFilter allows only auth_challenge/join until joined
   │                                                  │
   ▼ (wait ConnectedPeers.Count > 0)                  ▼
 MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 32B nonce)
   └─ sign nonce + send signed WorldJoinRequest ──▶ ServerWorldHost.HandleJoinRequest
-                                                     ├─ IPlayerIdentityProvider.TryVerifyChallenge → uid_<hex>
-                                                     ├─ allocate NetId + PlayerNode (`player:uid_<hex>`)
+                                                     ├─ IPlayerIdentityProvider.TryVerifyChallenge → uid_<64hex>
+                                                     ├─ allocate NetId + PlayerNode (`player:uid_<64hex>`)
+                                                     ├─ peer now passes IncomingPeerFilter for RPC/channel/sync
                                                      ├─ restore saved transform from PlayerDataStore
                                                      ├─ emit "player_joined" + SyncEntityState backfill
                                                      └─ return WorldJoinResponse (seed, biomes, height, spawn...)
@@ -77,8 +78,9 @@ MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 3
 
 ### Key classes
 
-- **`PlayerIdentity` & `IPlayerIdentityProvider`** (`core/Networking/PlayerIdentity.cs`): Generates and persists client ECDSA P-256 keypairs (`<data_dir>/player_identity.key`), derives deterministic `uid_<16hex>` IDs from public keys, and signs/verifies join challenges cleanly via `KeypairIdentityProvider`.
-- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (multi-player focus union via `SetFocusPositions`), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles signed join, server-tick player stepping, disconnect cleanup, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:uid_<hex>`).
+- **`PlayerIdentity` & `IPlayerIdentityProvider`** (`core/Networking/PlayerIdentity.cs`): Generates and persists client ECDSA P-256 keypairs (`<data_dir>/player_identity.key`), derives canonical full SHA-256 `uid_<64hex>` IDs (`ShortPlayerId` for UI display) from public keys, and signs/verifies join challenges cleanly via `KeypairIdentityProvider`.
+- **`INetTransport.IncomingPeerFilter`** (`core/Networking/INetTransport.cs`, `NetEnvelopeCodec.cs`): Enforces central pre-dispatch authentication filtering across both `LiteNetTransport` and `LoopbackPeer` so unauthenticated peers cannot invoke `Net.Expose` RPCs, `Net.Channel` handlers, or `BinarySyncStream` listeners.
+- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (multi-player focus union via `SetFocusPositions`), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles signed join, server-tick player stepping, disconnect cleanup, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:uid_<64hex>`).
 - **`MultiplayerClientSession`** (`core/Networking/MultiplayerClientSession.cs`): Manages `"player_joined"` / `"player_left"` roster state (`PlayerNames`), `BinarySyncStream` transform merging (`PlayerStates`), challenge-response `JoinAsync(...)`, `SendInput(...)`, and `Pump()`.
 - **`RemotePlayerRenderer`** (`core/Rendering/RemotePlayerRenderer.cs`): Maintains interpolated `RemotePlayerAvatarState` records keyed by `NetId`, advances walk-cycle phase (`WalkPhase`), snaps across teleports (>8 units), draws articulated blocky humanoid limbs/torso/head inside `BeginMode3D`, and renders distance-culled 2D overhead nametags after `EndMode3D`.
 - **`Program.cs` client loading state machine**: Loads `<data_dir>/player_identity.key`, transitions `Menu -> Loading` (`connecting` → `joining` → `loading_world` → `scripts` → `streaming`) asynchronously while keeping the UI responsive, then transfers `LiteNetTransport` and `MultiplayerClientSession` ownership into `WorldSession` (`IsRemoteClient = true`).

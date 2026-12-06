@@ -61,6 +61,12 @@ public sealed class LiteNetTransport : INetTransport
         }
     }
 
+    public Func<long, string, string, bool>? IncomingPeerFilter
+    {
+        get => _core.IncomingPeerFilter;
+        set => _core.IncomingPeerFilter = value;
+    }
+
     public event Action<long>? OnPeerConnected;
     public event Action<long>? OnPeerDisconnected;
 

@@ -49,8 +49,8 @@ public sealed class KeypairIdentityProvider : IPlayerIdentityProvider
 
 /// <summary>
 /// Persistent cryptographic client identity stored under the client data directory (<c>player_identity.key</c>).
-/// Derives a collision-resistant <see cref="PlayerId"/> (<c>uid_&lt;16hex&gt;</c>) from an ECDSA P-256 public key
-/// so player saves, permissions, and admin roles remain tied to the keypair even when changing display names.
+/// Derives a collision-resistant full SHA-256 <see cref="PlayerId"/> (<c>uid_&lt;64hex&gt;</c>) from an ECDSA P-256
+/// public key so player saves, permissions, and admin roles remain tied to the keypair even when changing display names.
 /// </summary>
 public sealed class PlayerIdentity : IDisposable
 {
@@ -83,8 +83,11 @@ public sealed class PlayerIdentity : IDisposable
         PlayerId = ComputePlayerIdFromSpki(spki);
     }
 
-    /// <summary>Stable cryptographic account identifier derived from the public key (<c>uid_...</c>).</summary>
+    /// <summary>Canonical full SHA-256 cryptographic identity (<c>uid_&lt;64hex&gt;</c>).</summary>
     public string PlayerId { get; }
+
+    /// <summary>Shortened identity fingerprint suitable for compact logs and UI display.</summary>
+    public string ShortPlayerId => FormatShortId(PlayerId);
 
     /// <summary>Base64-encoded SubjectPublicKeyInfo (SPKI) bytes sent to servers during join.</summary>
     public string PublicKeyBase64 { get; }
@@ -221,7 +224,14 @@ public sealed class PlayerIdentity : IDisposable
     {
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(spki, hash);
-        return $"uid_{Convert.ToHexStringLower(hash[..8])}";
+        return $"uid_{Convert.ToHexStringLower(hash)}";
+    }
+
+    public static string FormatShortId(string? playerId)
+    {
+        if (string.IsNullOrEmpty(playerId))
+            return string.Empty;
+        return playerId.Length > 16 ? playerId[..16] : playerId;
     }
 
     private static PlayerIdentity LoadFromFile(string keyPath)

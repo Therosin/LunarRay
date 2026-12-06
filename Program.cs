@@ -78,7 +78,7 @@ internal static class Program
 
         LuaFSBinder.SetRoot(resolvedDataDir);
         using var localPlayerIdentity = PlayerIdentity.LoadOrCreate(resolvedDataDir);
-        _logger.LogInfo($"Player identity: {localPlayerIdentity.PlayerId} ({localPlayerIdentity.FilePath})");
+        _logger.LogInfo($"Player identity: {localPlayerIdentity.ShortPlayerId} (id={localPlayerIdentity.PlayerId}, file={localPlayerIdentity.FilePath})");
         TaskManager.BindLua(lua);
         Tokens.BindLua(lua);
         GameKeys.BindLua(lua);

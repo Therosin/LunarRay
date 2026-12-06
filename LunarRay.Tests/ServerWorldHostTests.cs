@@ -779,6 +779,9 @@ public sealed class ServerWorldHostTests
         {
             using var first = PlayerIdentity.LoadOrCreate(tempData);
             StringAssert.StartsWith(first.PlayerId, "uid_");
+            Assert.AreEqual(68, first.PlayerId.Length, "Canonical PlayerId must retain full 256-bit SHA-256 hex digest ('uid_' + 64 hex chars).");
+            Assert.AreEqual(16, first.ShortPlayerId.Length);
+            Assert.StartsWith(first.ShortPlayerId, first.PlayerId);
             Assert.IsNotNull(first.FilePath);
             Assert.IsTrue(File.Exists(first.FilePath!));
 
@@ -936,6 +939,101 @@ public sealed class ServerWorldHostTests
             Assert.AreEqual(joinA.ActorId, joinA2.ActorId);
             Assert.AreEqual(posA.X, joinA2.SpawnX, 0.05f);
             Assert.AreEqual(posA.Z, joinA2.SpawnZ, 0.05f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_UnauthenticatedPeer_BlockedFromRpcChannelAndSyncUntilJoined()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_authgate_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "authgate_test", seedOverride: 959, newWorld: true, isDedicated: true);
+
+            const string luaSetup = """
+                GotChannelEvent = nil
+                GotRpcTag = nil
+                GateChannel = Net.Channel("gate_test", "gate_owner")
+                GateChannel:On("ping_evt", function(_, json) GotChannelEvent = json end)
+                GateChannel:Handle("req_evt", function(_, json) return "ok:" .. tostring(json) end)
+
+                GateObj = {
+                    ServerMethods = { SvAction = { RELIABLE_ORDERED, POST_ATTACH, STRING } },
+                }
+                Net.Expose({ Class = GateObj, ServerMethods = GateObj.ServerMethods })
+                function GateObj.ServerMethods:SvAction(tag) GotRpcTag = tag end
+                GateInst = Net.BindEntity("gate_ent", setmetatable({}, { __index = GateObj }), GateObj)
+                """;
+            host.Lua.Global.DoString(luaSetup);
+
+            using var peer = net.ConnectClient();
+            using var client = new MultiplayerClientSession(peer);
+            client.Lua.Global.DoString(luaSetup);
+
+            // 1. Before JoinAsync, arbitrary channel events, channel requests, and Net.Expose RPCs are blocked centrally.
+            client.Lua.Global.DoString("""
+                ClientReqErr = nil
+                ClientReqResp = nil
+                GateChannel:Request(Net.GetServerPeerId(), "req_evt", "before", function(err, data)
+                    ClientReqErr = err or ""
+                    ClientReqResp = data
+                end, 2000)
+                GateChannel:Emit(Net.GetServerPeerId(), "ping_evt", "blocked_evt")
+                GateInst.server:SvAction("blocked_rpc")
+                """);
+
+            var sw = Stopwatch.StartNew();
+            while (client.Lua.Global.Globals.Get("ClientReqErr").IsNil() && sw.ElapsedMilliseconds < 2000)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                client.Pump();
+                Thread.Sleep(5);
+            }
+            string unauthReqErr = client.Lua.Global.Globals.Get("ClientReqErr").String ?? string.Empty;
+            Assert.IsFalse(client.Lua.Global.Globals.Get("ClientReqErr").IsNil(), "Expected error reply on unauthenticated channel request.");
+            StringAssert.Contains(unauthReqErr, "not authenticated");
+            Assert.IsTrue(host.Lua.Global.Globals.Get("GotChannelEvent").IsNil(), "Unauthenticated channel notification must be dropped.");
+            Assert.IsTrue(host.Lua.Global.Globals.Get("GotRpcTag").IsNil(), "Unauthenticated Net.Expose RPC must be dropped.");
+
+            // 2. Once joined/authenticated, the exact same channel and RPC calls are admitted.
+            _ = PumpAndCompleteJoin(client.JoinAsync("GateTester"), host, net, client);
+
+            client.Lua.Global.DoString("""
+                ClientReqErr = nil
+                ClientReqResp = nil
+                GateChannel:Request(Net.GetServerPeerId(), "req_evt", "after", function(err, data)
+                    ClientReqErr = err
+                    ClientReqResp = data
+                end, 2000)
+                GateChannel:Emit(Net.GetServerPeerId(), "ping_evt", "allowed_evt")
+                GateInst.server:SvAction("allowed_rpc")
+                """);
+
+            sw.Restart();
+            while (client.Lua.Global.Globals.Get("ClientReqResp").IsNil() && sw.ElapsedMilliseconds < 2000)
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                client.Pump();
+                Thread.Sleep(5);
+            }
+            Assert.IsTrue(client.Lua.Global.Globals.Get("ClientReqErr").IsNil());
+            Assert.AreEqual("ok:after", client.Lua.Global.Globals.Get("ClientReqResp").String);
+            Assert.AreEqual("allowed_evt", host.Lua.Global.Globals.Get("GotChannelEvent").String);
+            Assert.AreEqual("allowed_rpc", host.Lua.Global.Globals.Get("GotRpcTag").String);
         }
         finally
         {

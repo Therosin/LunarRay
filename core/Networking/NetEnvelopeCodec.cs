@@ -169,6 +169,8 @@ internal sealed class TransportEndpointCore
     private readonly Dictionary<string, List<HandlerEntry>> _handlers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
 
+    public Func<long, string, string, bool>? IncomingPeerFilter { get; set; }
+
     private static string Key(string channel, string eventName) => channel + "\0" + eventName;
 
     public IDisposable Subscribe(string channel, string eventName, bool responds, Func<NetMessage, byte[], byte[]> handler)
@@ -269,6 +271,21 @@ internal sealed class TransportEndpointCore
                     pending.Completion.TrySetException(new NetRemoteException(Encoding.UTF8.GetString(env.Payload)));
                 else
                     pending.Completion.TrySetResult(env.Payload);
+            }
+            return;
+        }
+
+        if (IncomingPeerFilter is { } filter && !filter(senderPeerId, env.Channel, env.EventName))
+        {
+            if (env.Kind == NetEnvelopeKind.Request && !string.IsNullOrEmpty(env.RequestId))
+            {
+                byte[] authErr = NetEnvelopeCodec.Encode(
+                    NetEnvelopeKind.Error,
+                    env.Channel,
+                    env.EventName,
+                    env.RequestId,
+                    Encoding.UTF8.GetBytes("Peer is not authenticated."));
+                sendReplyFrame(authErr);
             }
             return;
         }

@@ -64,7 +64,7 @@ Game.ConnectServer({
 
 ## Player identity & backing up your key
 
-On first launch, each client automatically generates a cryptographic ECDSA P-256 keypair saved at `<data_dir>/player_identity.key`. Your persistent server identity (`uid_<16-hex-chars>`) is derived from this public key and verified via challenge-response whenever you join a server.
+On first launch, each client automatically generates a cryptographic ECDSA P-256 keypair saved at `<data_dir>/player_identity.key`. Your canonical persistent server identity (`uid_<64-hex-chars>`, full 256-bit SHA-256 public-key fingerprint, shortened in UI display) is derived from this public key and verified via challenge-response whenever you join a server.
 
 Because your save (`player:uid_...`), inventory, and server permissions/admin roles are tied to that cryptographic key rather than your display name:
 

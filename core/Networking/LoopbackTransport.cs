@@ -148,6 +148,12 @@ public sealed class LoopbackPeer : INetTransport
 
     public IReadOnlyCollection<long> ConnectedPeers => _hub.GetConnectedPeersFor(LocalPeerId, IsServer);
 
+    public Func<long, string, string, bool>? IncomingPeerFilter
+    {
+        get => _core.IncomingPeerFilter;
+        set => _core.IncomingPeerFilter = value;
+    }
+
     public event Action<long>? OnPeerConnected;
     public event Action<long>? OnPeerDisconnected;
 
