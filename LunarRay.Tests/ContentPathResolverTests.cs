@@ -69,6 +69,50 @@ public sealed class ContentPathResolverTests
             Assert.IsFalse(mountMissing.HasContent);
             Assert.AreEqual("missing", mountMissing.SourceKind);
             Assert.IsTrue(mountMissing.ProbedPaths.Count >= 2);
+            foreach (string probedPath in mountMissing.ProbedPaths)
+                Assert.IsTrue(Path.IsPathRooted(probedPath), $"Expected rooted probed path, got '{probedPath}'.");
+
+            // 6. Filesystem root probing must keep root paths rooted (never relative to CWD)
+            string driveRoot = Path.GetPathRoot(tempRoot) ?? Path.GetTempPath();
+            var rootMissing = ContentPathResolver.ResolveVfsMount("NeverExistsRoot_" + Guid.NewGuid().ToString("N"), baseDir: driveRoot, currentDir: driveRoot);
+            Assert.IsFalse(rootMissing.HasContent);
+            foreach (string probedPath in rootMissing.ProbedPaths)
+                Assert.IsTrue(Path.IsPathRooted(probedPath), $"Expected rooted probed path from filesystem root, got '{probedPath}'.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void EngineSettings_PrefersImmediateCwdOverBaseAncestors_AndLoadsDataDirUserOverlay()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"lunarray_cfg_test_{Guid.NewGuid():N}");
+        try
+        {
+            string ancestorDir = Path.Combine(tempRoot, "repo");
+            string nestedBase = Path.Combine(ancestorDir, "bin", "Release", "net10.0");
+            string cwdDir = Path.Combine(tempRoot, "workdir");
+            string dataDir = Path.Combine(tempRoot, "custom_data");
+            Directory.CreateDirectory(nestedBase);
+            Directory.CreateDirectory(cwdDir);
+            Directory.CreateDirectory(dataDir);
+
+            var candidates = EngineSettings.EnumerateConfigCandidates(nestedBase, cwdDir).ToList();
+            int cwdIdx = candidates.IndexOf(Path.Combine(cwdDir, "engine.toml"));
+            int ancestorIdx = candidates.IndexOf(Path.Combine(ancestorDir, "engine.toml"));
+            Assert.IsTrue(cwdIdx >= 0 && ancestorIdx >= 0, "Expected both CWD and ancestor engine.toml candidates.");
+            Assert.IsTrue(cwdIdx < ancestorIdx, $"Expected CWD config ({cwdIdx}) before base ancestor config ({ancestorIdx}).");
+
+            File.WriteAllText(
+                Path.Combine(dataDir, "user.toml"),
+                "[storage]\nautosave_interval_seconds = 77\n[simulation]\noffline_catchup_max_seconds = 4321\n");
+
+            var loaded = EngineSettings.Load(dataDir);
+            Assert.AreEqual(77, loaded.AutosaveIntervalSeconds);
+            Assert.AreEqual(4321.0, loaded.OfflineCatchupMaxSeconds, 0.01);
         }
         finally
         {

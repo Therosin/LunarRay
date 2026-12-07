@@ -97,7 +97,7 @@ internal static class Program
             }
         }
 
-        var settings = EngineSettings.Load();
+        var settings = EngineSettings.Load(dataDirOverride);
         if (offlineCatchupMaxSecOverride.HasValue)
             settings = settings with { OfflineCatchupMaxSeconds = offlineCatchupMaxSecOverride.Value };
 
