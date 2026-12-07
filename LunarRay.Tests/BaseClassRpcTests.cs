@@ -36,9 +36,10 @@ public sealed class BaseClassRpcTests
             local Class=require 'lib.BaseClass'
             local Base=Class 'RpcBase' {}
             function Base:Ping(value) self.value=value end
-            local Derived=Class 'RpcDerived' (Base)
+            local Middle=Class 'RpcMiddle' (Base)
+            function Middle:Ping(value) self.super.Ping(self,value+1) end
+            local Derived=Class 'RpcDerived' (Middle)
             Derived.ClassName='RpcDerived'
-            function Derived:Ping(value) self.super.Ping(self,value+1) end
             Net.Expose {Class=Derived, ServerMethods={
                 Ping={RELIABLE_ORDERED,POST_ATTACH,INT},
                 Missing={RELIABLE_ORDERED,POST_ATTACH,INT}
@@ -51,6 +52,59 @@ public sealed class BaseClassRpcTests
         network.PumpAll(); server.Pump(); client.Pump();
         Assert.AreEqual(5d, serverLua.Global.DoString("return rpc.value").Number);
         Assert.IsTrue(errors.Any(e => e.Contains("Missing") && e.Contains("no callable")));
+    }
+
+    [TestMethod]
+    public void Rpc_DynamicInstanceHandlerPrecedesSchemaHandler()
+    {
+        LuaMainThread.MarkMainThread();
+        using var network = new LoopbackNetwork();
+        using var peer = network.ConnectClient();
+        using var serverLua = new LuaState();
+        using var clientLua = new LuaState();
+        using var server = new NetExposeRuntime(network.Server, isDedicated: true);
+        using var client = new NetExposeRuntime(peer);
+        server.BindLua(serverLua); client.BindLua(clientLua);
+        const string script = """
+            schema = { Ping = function(self) self.called = 'schema' end }
+            Net.Expose { Class = schema, Name = 'Dynamic', ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } } }
+            instance = setmetatable({}, { __index = function(_, key)
+                if key == 'Ping' then return function(self) self.called = 'instance' end end
+            end })
+            Net.BindEntity('dynamic', instance, 'Dynamic')
+            """;
+        serverLua.Global.DoString(script); clientLua.Global.DoString(script);
+        clientLua.Global.DoString("instance.server:Ping(1)");
+        network.PumpAll(); server.Pump();
+        Assert.AreEqual("instance", serverLua.Global.DoString("return instance.called").String);
+    }
+
+    [TestMethod]
+    public void Rpc_UnnamedDerivedTableDoesNotReplaceBaseSchema()
+    {
+        LuaMainThread.MarkMainThread();
+        using var network = new LoopbackNetwork();
+        using var peer = network.ConnectClient();
+        using var serverLua = new LuaState();
+        using var clientLua = new LuaState();
+        using var server = new NetExposeRuntime(network.Server, isDedicated: true);
+        using var client = new NetExposeRuntime(peer);
+        server.BindLua(serverLua); client.BindLua(clientLua);
+        const string script = """
+            base = { ClassName = 'NamedBase', Ping = function(self) self.called = 'base' end }
+            derived = setmetatable({ Pong = function(self) self.called = 'derived' end }, { __index = base })
+            Net.Expose { Class = base, ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } } }
+            Net.Expose { Class = derived, ServerMethods = { Pong = { RELIABLE_ORDERED, POST_ATTACH, INT } } }
+            baseInst = {}; derivedInst = {}
+            Net.BindEntity('base', baseInst, 'NamedBase')
+            Net.BindEntity('derived', derivedInst, derived)
+            """;
+        serverLua.Global.DoString(script); clientLua.Global.DoString(script);
+        clientLua.Global.DoString("baseInst.server:Ping(1); derivedInst.server:Pong(1)");
+        network.PumpAll(); server.Pump();
+        Assert.AreEqual("base", serverLua.Global.DoString("return baseInst.called").String);
+        Assert.AreEqual("derived", serverLua.Global.DoString("return derivedInst.called").String);
+        Assert.AreNotEqual("NamedBase", serverLua.Global.DoString("return derived.__netClassName").String);
     }
 
     [TestMethod]

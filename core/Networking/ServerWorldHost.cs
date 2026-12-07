@@ -387,7 +387,7 @@ public sealed partial class ServerWorldHost : IDisposable
 
             foreach (var restored in startupEntities)
             {
-                if (entityManager.Get(restored.EntityId) is not null)
+                if (ReferenceEquals(entityManager.Get(restored.EntityId), restored))
                     host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(restored)));
             }
 

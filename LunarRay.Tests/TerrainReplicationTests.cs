@@ -51,6 +51,7 @@ public sealed class TerrainReplicationTests
             }
             Until(() => join.IsCompleted);
             var joined = join.GetAwaiter().GetResult();
+            client.SendClientReady();
             Until(() => client.ChunkStates.Count > 0);
             var coord = client.ChunkStates.Keys.First();
             var authored = new EditableOctreeWorld(OctreeCellState.Solid);
@@ -147,6 +148,18 @@ public sealed class TerrainReplicationTests
             RemeshJobId: newerJobId), hasGpu: false);
         Assert.IsTrue(appliedNewer);
         Assert.AreEqual(0, streamer.PendingRemeshInFlightCount);
+
+        // Exercise real dispatch after replacing a world with an older job in flight.
+        long supersededJobId = streamer.ReserveRemeshJobForTest(coord);
+        streamer.ApplyReplicatedChunk(coord, new EditableOctreeWorld(OctreeCellState.Empty));
+        Assert.IsGreaterThan(0, streamer.DirtyChunkCount, "A replicated replacement must remain dirty for dispatch.");
+        streamer.DispatchDirtyRemeshesForTest();
+        Assert.AreEqual(0, streamer.DirtyChunkCount);
+        Assert.AreEqual(1, streamer.PendingRemeshInFlightCount, "The replacement must dispatch a fresh remesh.");
+        Assert.IsFalse(streamer.TryApplyMeshPayload(new ChunkMeshPayload(
+            coord, "superseded", 0, IsDirtyRemesh: true,
+            RemeshSource: replacementWorld, RemeshJobId: supersededJobId), hasGpu: false));
+        Assert.AreEqual(1, streamer.PendingRemeshInFlightCount, "The stale completion must not cancel the dispatched replacement.");
 
         streamer.StopStreaming();
         streamer.UnloadAllGpuResources();

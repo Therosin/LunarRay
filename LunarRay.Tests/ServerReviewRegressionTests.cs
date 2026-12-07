@@ -114,6 +114,23 @@ public sealed class ServerReviewRegressionTests
     }
 
     [TestMethod]
+    public void SwitchingToExistingWorldImportsLegacyKeysOnlyWhenScopedFileIsMissing()
+    {
+        using var fixture = new Fixture();
+        var legacy = new WorldPersistenceService(fixture.Data, "B");
+        Assert.IsTrue(legacy.SaveWorld(out var error), error);
+        var keys = new GameKeyRegistry();
+        keys.GetOrCreate("legacy", 42, "test");
+        legacy.SaveGameKeys(keys);
+        Assert.IsTrue(fixture.Host.Persistence.LoadWorld("B", out error), error);
+        Assert.AreEqual(42d, fixture.Host.Lua.Global.DoString("return GameKeys.Get('legacy'):GetValue()").Number);
+        fixture.Host.Lua.Global.DoString("GameKeys.Get('legacy'):SetValue(99)");
+        Assert.IsTrue(fixture.Host.SaveWorld(out error), error);
+        Assert.IsTrue(fixture.Host.Persistence.LoadWorld("B", out error), error);
+        Assert.AreEqual(99d, fixture.Host.Lua.Global.DoString("return GameKeys.Get('legacy'):GetValue()").Number);
+    }
+
+    [TestMethod]
     public void ShutdownPrecedesOneSave_AndZeroDelayLuaTimersRun()
     {
         using var fixture=new Fixture(saveOnExit:true);
@@ -221,6 +238,7 @@ public sealed class ServerReviewRegressionTests
                 Server.On('entity.spawned', function(e)
                     table.insert(startupSpawnedIds, e.entity:GetId())
                 end)
+                Save.LoadWorld('A')
                 """);
             LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", tempScripts));
             using var net2 = new LoopbackNetwork();
@@ -231,8 +249,8 @@ public sealed class ServerReviewRegressionTests
                 worldId: "A",
                 newWorld: false,
                 enableScaffold: false);
-            var matched = host2.Lua.Global.DoString("for _,id in ipairs(startupSpawnedIds) do if id=='RestoredBox' then return true end end return false").Boolean;
-            Assert.IsTrue(matched, "Expected startup-restored entity to trigger entity.spawned for Server/main.lua.");
+            var count = host2.Lua.Global.DoString("local n=0; for _,id in ipairs(startupSpawnedIds) do if id=='RestoredBox' then n=n+1 end end return n").Number;
+            Assert.AreEqual(1d, count, "A replacement restored during startup must only be announced once.");
         }
         finally
         {

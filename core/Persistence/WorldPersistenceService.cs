@@ -644,12 +644,12 @@ public sealed class WorldPersistenceService
             int savedSandboxes = SaveSandboxesInternal();
 
             // 6. Save per-actor PlayerData (inventory, stats, hotbar, equipment, custom Lua sections)
-            int savedPlayers = SavePlayerDataInternal();
+            int savedProfiles = SavePlayerDataInternal();
 
             // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, actorProfiles={savedProfiles}).");
             AfterSave?.Invoke(true, null);
             return true;
         }
@@ -757,6 +757,9 @@ public sealed class WorldPersistenceService
             }
 
             WorldId = targetWorldId;
+
+            if (!isNewGame)
+                ImportLegacyGameKeys();
 
             // Clear transient runtime state cleanly before restoring
             _wireOverlay?.Clear();

@@ -153,6 +153,7 @@ public sealed class OctreeChunkStreamer : Node
     public long GetChunkRevision(OctreeChunkCoord coord) => _chunkRevisions.TryGetValue(coord, out var rev) ? rev : 0;
     public int PendingRemeshInFlightCount => _remeshInFlight.Count;
     public long ReserveRemeshJobForTest(OctreeChunkCoord coord) => _remeshInFlight[coord] = ++_nextRemeshJobId;
+    public void DispatchDirtyRemeshesForTest() => PumpDirtyChunkRemeshes(hasGpu: true);
     public int DirtyChunkCount => _dirtyChunks.Count;
 
     // Lightweight per-frame CPU phase timings (milliseconds) for Dev HUD profiling
@@ -3331,7 +3332,9 @@ public sealed class OctreeChunkStreamer : Node
         }
     }
 
-    private void PumpDirtyChunkRemeshes()
+    private void PumpDirtyChunkRemeshes() => PumpDirtyChunkRemeshes(Raylib.IsWindowReady());
+
+    private void PumpDirtyChunkRemeshes(bool hasGpu)
     {
         while (_failedRemeshes.TryDequeue(out var failed))
         {
@@ -3342,7 +3345,7 @@ public sealed class OctreeChunkStreamer : Node
         if (_dirtyChunks.Count == 0 || !_multiChunkStreamingEnabled)
             return;
 
-        if (!Raylib.IsWindowReady())
+        if (!hasGpu)
         {
             _dirtyChunks.Clear();
             return;

@@ -563,7 +563,17 @@ public sealed class NetExposeRuntime : IDisposable
         if (own.Type == DataType.Function) return own;
 
         var members = tbl.MetaTable?.Get("__members");
-        return members is { Type: DataType.Table } ? TryMembers(members.Table) : DynValue.Nil;
+        if (members is not { Type: DataType.Table }) return DynValue.Nil;
+        var group = members.Table.Get(groupKey);
+        if (group.Type == DataType.Table)
+        {
+            var grouped = LuaField(group.Table, methodName);
+            if (grouped.Type == DataType.Function) return grouped;
+        }
+        if (members.Table.Get(methodName).Type != DataType.Function) return DynValue.Nil;
+        // Class methods need BaseClass's index wrapper to establish the declaring
+        // class for self.super. Group handlers are already resolved separately.
+        return LuaField(tbl, methodName);
     }
 
     private DynValue WalkPrototypeChain(Table start, string groupKey, string methodName)
@@ -609,9 +619,6 @@ public sealed class NetExposeRuntime : IDisposable
         var fromInstanceChain = WalkPrototypeChain(entry.Instance, groupKey, spec.Name);
         if (fromInstanceChain.Type == DataType.Function) return fromInstanceChain;
 
-        var fromClassChain = WalkPrototypeChain(entry.Schema.ClassTable, groupKey, spec.Name);
-        if (fromClassChain.Type == DataType.Function) return fromClassChain;
-
         var instGroup = LuaField(entry.Instance, groupKey);
         if (instGroup.Type == DataType.Table)
         {
@@ -621,6 +628,9 @@ public sealed class NetExposeRuntime : IDisposable
 
         var directInst = LuaField(entry.Instance, spec.Name);
         if (directInst.Type == DataType.Function) return directInst;
+
+        var fromClassChain = WalkPrototypeChain(entry.Schema.ClassTable, groupKey, spec.Name);
+        if (fromClassChain.Type == DataType.Function) return fromClassChain;
 
         var clsGroup = LuaField(entry.Schema.ClassTable, groupKey);
         if (clsGroup.Type == DataType.Table)
@@ -760,13 +770,10 @@ public sealed class NetExposeRuntime : IDisposable
         if (baseClassType is { Type: DataType.String } && !string.IsNullOrWhiteSpace(baseClassType.String))
             return baseClassType.String.Trim();
 
-        foreach (string candidate in new[] { "ClassName", "__name", "PrefabId", "id" })
-        {
-            var v = LuaField(clsTable, candidate);
-            if (v.Type == DataType.String && !string.IsNullOrWhiteSpace(v.String))
-                return v.String.Trim();
-        }
-        return $"NetClass_{++_autoSchemaSeq}";
+        string generated;
+        do { generated = $"NetClass_{++_autoSchemaSeq}"; }
+        while (_schemasByName.ContainsKey(generated));
+        return generated;
     }
 
     private ExposedClassSchema ResolveSchema(Table instance, DynValue classOrName)
