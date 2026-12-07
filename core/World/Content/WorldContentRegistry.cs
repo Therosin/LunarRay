@@ -531,6 +531,7 @@ public sealed class PrefabVisualSpec
     public bool? WireframeBorder { get; init; }
     public TextureSourceSpec? Texture { get; init; }
     public TextureSourceSpec? ActiveTexture { get; init; }
+    public string? EmissiveTexture { get; init; }
     public int AtlasCols { get; init; }
     public int AtlasRows { get; init; }
     public int[]? Tile { get; init; }

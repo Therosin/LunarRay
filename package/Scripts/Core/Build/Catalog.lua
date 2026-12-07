@@ -180,7 +180,7 @@ function Catalog.RegisterDefaultPack()
         kind = "grid_block",
         brush = "stone+copper",
         voxelScale = 1.0,
-        icon = "Textures/Blocks/default_copper_block.png",
+        icon = "Textures/Resources/default_mineral_copper.png",
         color = { r = 204, g = 136, b = 78, a = 255 },
         description = "1m copper-veined stone block",
     })
@@ -192,26 +192,29 @@ function Catalog.RegisterDefaultPack()
         kind = "grid_block",
         brush = "stone",
         voxelScale = 0.5,
-        icon = "Textures/Blocks/default_stone_brick.png",
+        icon = "Textures/Blocks/default_stone.png",
         color = { r = 160, g = 175, b = 195, a = 255 },
         description = "0.5m fine-scale structural grid block",
     })
 
     -- 2. Entity Devices & Logic Prefabs (auto-discovered if loaded)
-    local smSheet1 = "Textures/Blocks/SM0201/t000.png"
-    local smSheet2 = "Textures/Blocks/SM0201/t001.png"
+    local lampSheet = "Textures/Atlas/LunarRay/indicator-lamps.png"
+    local dirtySheet2 = "Textures/Atlas/DirtySpaceRedux/t002.png"
     local devicePresets = {
-        { id = "switch", name = "Toggle Switch", shortLabel = "SW", category = "Devices", icon = smSheet2 .. "#11,10@16x16", color = { r = 80, g = 200, b = 135, a = 255 }, size = { x = 0.6, y = 0.6, z = 0.6 } },
-        { id = "button", name = "Pulse Button", shortLabel = "BTN", category = "Devices", icon = smSheet2 .. "#13,10@16x16", color = { r = 235, g = 165, b = 70, a = 255 }, size = { x = 0.6, y = 0.4, z = 0.6 } },
-        { id = "lamp", name = "Indicator Lamp", shortLabel = "LMP", category = "Devices", icon = smSheet1 .. "#0,4@16x16", color = { r = 245, g = 215, b = 110, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
-        { id = "auto_door", name = "Auto Door", shortLabel = "DOR", category = "Devices", icon = smSheet2 .. "#6,10@16x16", color = { r = 105, g = 155, b = 210, a = 255 }, size = { x = 1.0, y = 2.0, z = 0.3 } },
-        { id = "programmable_block", name = "Programmable Block", shortLabel = "CPU", category = "Devices", icon = smSheet2 .. "#10,4@16x16", color = { r = 90, g = 145, b = 225, a = 255 }, size = { x = 1.0, y = 1.0, z = 1.0 } },
-        { id = "logic_and", name = "AND Gate", shortLabel = "AND", category = "Logic", icon = smSheet2 .. "#5,11@16x16", color = { r = 120, g = 190, b = 235, a = 255 }, size = { x = 0.8, y = 0.5, z = 0.8 } },
-        { id = "logic_or", name = "OR Gate", shortLabel = "OR", category = "Logic", icon = smSheet2 .. "#3,11@16x16", color = { r = 120, g = 215, b = 175, a = 255 }, size = { x = 0.8, y = 0.5, z = 0.8 } },
-        { id = "logic_not", name = "NOT Gate", shortLabel = "NOT", category = "Logic", icon = smSheet2 .. "#1,11@16x16", color = { r = 225, g = 115, b = 115, a = 255 }, size = { x = 0.8, y = 0.5, z = 0.8 } },
-        { id = "logic_xor", name = "XOR Gate", shortLabel = "XOR", category = "Logic", icon = smSheet2 .. "#9,11@16x16", color = { r = 190, g = 145, b = 235, a = 255 }, size = { x = 0.8, y = 0.5, z = 0.8 } },
-        { id = "logic_delay", name = "Delay Gate", shortLabel = "DLY", category = "Logic", icon = smSheet2 .. "#7,11@16x16", color = { r = 225, g = 190, b = 105, a = 255 }, size = { x = 0.8, y = 0.5, z = 0.8 } },
-        { id = "treasure_chest", name = "Supply Chest", shortLabel = "SUP", category = "Devices", icon = smSheet2 .. "#14,3@16x16", color = { r = 195, g = 145, b = 70, a = 255 }, size = { x = 0.9, y = 0.8, z = 0.9 } },
+        { id = "switch", name = "Toggle Switch", shortLabel = "SW", category = "Devices", icon = dirtySheet2 .. "#4,0@16x16", color = { r = 80, g = 200, b = 135, a = 255 }, size = { x = 0.6, y = 0.6, z = 0.6 } },
+        { id = "button", name = "Momentary Button", shortLabel = "BTN", category = "Devices", icon = "Textures/Atlas/LunarRay/logic-buttons.png#0,3@2x4", color = { r = 235, g = 165, b = 70, a = 255 }, size = { x = 0.5, y = 0.4, z = 0.5 } },
+        { id = "lamp", name = "Indicator Lamp", shortLabel = "LMP", category = "Devices", icon = lampSheet .. "#1,0@2x4", color = { r = 245, g = 215, b = 110, a = 255 }, size = { x = 0.7, y = 0.7, z = 0.7 } },
+        { id = "lamp_red", name = "Red Indicator Lamp", shortLabel = "RED", category = "Devices", icon = lampSheet .. "#1,1@2x4", color = { r = 255, g = 55, b = 40, a = 255 }, size = { x = 0.7, y = 0.7, z = 0.7 } },
+        { id = "lamp_green", name = "Green Indicator Lamp", shortLabel = "GRN", category = "Devices", icon = lampSheet .. "#1,2@2x4", color = { r = 90, g = 255, b = 60, a = 255 }, size = { x = 0.7, y = 0.7, z = 0.7 } },
+        { id = "lamp_blue", name = "Blue Indicator Lamp", shortLabel = "BLU", category = "Devices", icon = lampSheet .. "#1,3@2x4", color = { r = 45, g = 140, b = 255, a = 255 }, size = { x = 0.7, y = 0.7, z = 0.7 } },
+        { id = "auto_door", name = "Automatic Door", shortLabel = "DOR", category = "Devices", icon = dirtySheet2 .. "#11,1@16x16", color = { r = 105, g = 155, b = 210, a = 255 }, size = { x = 1.0, y = 2.0, z = 0.3 } },
+        { id = "programmable_block", name = "Programmable Block", shortLabel = "CPU", category = "Devices", icon = dirtySheet2 .. "#8,2@16x16", color = { r = 90, g = 145, b = 225, a = 255 }, size = { x = 1.0, y = 1.0, z = 1.0 } },
+        { id = "logic_and", name = "AND Gate", shortLabel = "AND", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-buttons.png#0,0@2x4", color = { r = 120, g = 190, b = 235, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
+        { id = "logic_or", name = "OR Gate", shortLabel = "OR", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-buttons.png#0,1@2x4", color = { r = 120, g = 215, b = 175, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
+        { id = "logic_not", name = "NOT Gate", shortLabel = "NOT", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-buttons.png#0,2@2x4", color = { r = 225, g = 115, b = 115, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
+        { id = "logic_xor", name = "XOR Gate", shortLabel = "XOR", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-controls.png#0,0@2x2", color = { r = 190, g = 145, b = 235, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
+        { id = "logic_delay", name = "Delay Gate", shortLabel = "DLY", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-controls.png#0,1@2x2", color = { r = 225, g = 190, b = 105, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
+        { id = "treasure_chest", name = "Supply Chest", shortLabel = "SUP", category = "Devices", icon = "Textures/UI/treasure_chest.png", color = { r = 195, g = 145, b = 70, a = 255 }, size = { x = 0.9, y = 0.8, z = 0.9 } },
     }
 
     local available = {}
@@ -236,6 +239,20 @@ function Catalog.RegisterDefaultPack()
                 description = "Placeable " .. d.name .. " entity (mounts onto terrain or buildable grids)",
             })
         end
+    end
+
+    if available.scout_npc then
+        Catalog.Register({
+            id = "scout_npc",
+            name = "Frontier Scout",
+            shortLabel = "SCT",
+            category = "NPCs",
+            kind = "entity",
+            prefabId = "scout_npc",
+            color = { r = 110, g = 185, b = 220, a = 255 },
+            size = { x = 0.8, y = 1.8, z = 0.8 },
+            description = "Placeable scout NPC",
+        })
     end
 
     -- Auto-register any additional custom entity prefabs authored by the game!

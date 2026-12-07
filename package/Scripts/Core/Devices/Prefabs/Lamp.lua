@@ -12,13 +12,21 @@
 -- Devices/Prefabs/Lamp.lua
 -- Flyweight indicator lamp driven by boolean input 'on', casting a dynamic local point light when active.
 
+local lampColors = {
+    lamp_red = { r = 255, g = 55, b = 40 },
+    lamp_green = { r = 90, g = 255, b = 60 },
+    lamp_blue = { r = 45, g = 140, b = 255 },
+}
+local warmWhite = { r = 255, g = 216, b = 132 }
+
 local function applyLamp(ent, isOn)
     if isOn then
-        ent:SetColor(255, 224, 118, 255)
+        local color = lampColors[ent:GetPrefabId()] or warmWhite
+        ent:SetColor(color.r, color.g, color.b, 255)
         ent:SetEmissive(true)
         if ent.SetLight then
             ent:SetLight({
-                color = { r = 255, g = 216, b = 132 },
+                color = color,
                 intensity = 2.0,
                 radius = 12.0,
                 offsetY = 0.55,

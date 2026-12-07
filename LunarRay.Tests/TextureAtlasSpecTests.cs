@@ -86,6 +86,7 @@ public sealed class TextureAtlasSpecTests
                 kind: entity
                 visual:
                   shape: box
+                  emissiveTexture: Textures/Atlases/glow.png
                   texture:
                     texture: Textures/Blocks/SM0201/t000.png
                     atlasCols: 16
@@ -121,6 +122,7 @@ public sealed class TextureAtlasSpecTests
 
             Assert.IsTrue(registry.TryGetPrefab("nested_lamp", out var prefab));
             Assert.IsNotNull(prefab.Visual);
+            Assert.AreEqual("Textures/Atlases/glow.png", prefab.Visual.EmissiveTexture);
             Assert.AreEqual("Textures/Blocks/SM0201/t000.png#1,4@16x16", prefab.Visual.ResolveTextureSpec());
             Assert.AreEqual("Textures/Blocks/SM0201/t000.png#0,4@16x16", prefab.Visual.ResolveActiveTextureSpec());
         }

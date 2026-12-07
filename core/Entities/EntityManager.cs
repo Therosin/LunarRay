@@ -486,6 +486,7 @@ public sealed class EntityManager
             VisualShape = string.IsNullOrWhiteSpace(visualShape) ? "box" : visualShape,
             VisualTexture = prefab?.Visual?.ResolveTextureSpec(),
             VisualActiveTexture = prefab?.Visual?.ResolveActiveTextureSpec(),
+            VisualEmissiveTexture = prefab?.Visual?.EmissiveTexture,
             VisualLabel = string.IsNullOrWhiteSpace(prefab?.Visual?.Label) ? null : prefab!.Visual!.Label!.Trim(),
             VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model) ? prefab!.Visual!.Model!.Trim() : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null),
             VisualMtlOverride = string.IsNullOrWhiteSpace(prefab?.Visual?.Mtl) ? null : prefab!.Visual!.Mtl!.Trim(),
@@ -1381,6 +1382,7 @@ public sealed class EntityManager
             entity.DrawWireframeBorder = prefab.Visual.WireframeBorder ?? string.IsNullOrWhiteSpace(modelPath);
             entity.VisualTexture = prefab.Visual.ResolveTextureSpec();
             entity.VisualActiveTexture = prefab.Visual.ResolveActiveTextureSpec();
+            entity.VisualEmissiveTexture = prefab.Visual.EmissiveTexture;
             entity.VisualLabel = string.IsNullOrWhiteSpace(prefab.Visual.Label) ? null : prefab.Visual.Label.Trim();
             entity.VisualModel = string.IsNullOrWhiteSpace(modelPath) ? null : modelPath.Trim();
             entity.VisualMtlOverride = string.IsNullOrWhiteSpace(prefab.Visual.Mtl) ? null : prefab.Visual.Mtl.Trim();

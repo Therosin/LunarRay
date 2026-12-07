@@ -11,11 +11,12 @@ visual:
   color: [176, 146, 86, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Blocks/SM0201/t001.png
-  atlasCols: 16
-  atlasRows: 16
-  tile: [7, 11]
-  activeTile: [8, 11]
+  texture: Textures/Atlas/LunarRay/logic-controls.png
+  emissiveTexture: Textures/Atlas/LunarRay/logic-controls_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [0, 1]
+  activeTile: [1, 1]
 io:
   inputs:
     in:

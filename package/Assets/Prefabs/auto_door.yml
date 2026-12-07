@@ -11,11 +11,10 @@ visual:
   color: [122, 134, 150, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Blocks/SM0201/t001.png
+  texture: Textures/Atlas/DirtySpaceRedux/t002.png
   atlasCols: 16
   atlasRows: 16
-  tile: [6, 10]
-  activeTile: [7, 10]
+  tile: [11, 1]
 io:
   inputs:
     open:

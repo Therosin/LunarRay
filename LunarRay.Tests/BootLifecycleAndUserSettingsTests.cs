@@ -325,7 +325,8 @@ public class BootLifecycleAndUserSettingsTests
         string scriptsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
         Assert.IsTrue(Directory.Exists(scriptsDir), $"Expected scripts dir at {scriptsDir}");
 
-        var lua = new LuaState([scriptsDir]);
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+        using var lua = new LuaState();
         var result = lua.Global.DoString("""
             local UI = require("lib.LunarUI")
             local Catalog = require("Core.Build.Catalog")
@@ -369,13 +370,13 @@ public class BootLifecycleAndUserSettingsTests
             local vp = { x = 0, y = 0, width = 1280, height = 720 }
             ctx:Frame(addedRoots, vp, { x = 640, y = 360, down = false, wheel = 0, keys = {}, text = "" })
 
-            local smCount = 0
+            local atlasCount = 0
             for _, spec in ipairs(drawnTextures) do
-                if spec:find("SM0201/t001.png#", 1, true) then
-                    smCount = smCount + 1
+                if spec:find("Textures/Atlas/", 1, true) and spec:find("#", 1, true) then
+                    atlasCount = atlasCount + 1
                 end
             end
-            assert(smCount >= 10, "Expected SM0201/t001.png atlas icons drawn in Hotbar + BuildCatalog, got " .. tostring(smCount))
+            assert(atlasCount >= 10, "Expected atlas icons drawn in Hotbar + BuildCatalog, got " .. tostring(atlasCount))
             return #drawnTextures
             """, "test_hotbar_catalog_icons.lua");
 

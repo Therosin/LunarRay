@@ -66,6 +66,7 @@ public sealed class EntityNode : Node3D
     public string VisualShape { get; set; } = "box";
     public string? VisualTexture { get; set; }
     public string? VisualActiveTexture { get; set; }
+    public string? VisualEmissiveTexture { get; set; }
     public string? VisualLabel { get; set; }
     public string? VisualModel { get; set; }
     public string? VisualMtlOverride { get; set; }
@@ -352,7 +353,13 @@ public sealed class EntityNode : Node3D
             else if (TryResolveVisualTexture(out var tex, out float u0, out float v0, out float u1, out float v1))
             {
                 Color tint = IsEmissive ? Color.White : new Color((byte)235, (byte)240, (byte)248, Color.A);
-                DrawTexturedBox(localCenter, drawSize, tex, tint, u0, v0, u1, v1);
+                if (TryBeginEmissiveShader())
+                {
+                    DrawTexturedBox(localCenter, drawSize, tex, tint, u0, v0, u1, v1);
+                    Raylib.EndShaderMode();
+                }
+                else
+                    DrawTexturedBox(localCenter, drawSize, tex, tint, u0, v0, u1, v1);
             }
             else
             {
@@ -369,6 +376,50 @@ public sealed class EntityNode : Node3D
 
     private static readonly Dictionary<string, Texture2D?> _assetTextureCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Texture2D> _labelTextureCache = new(StringComparer.Ordinal);
+    private static Shader _emissiveShader;
+    private static int _emissiveMapLocation = -1;
+    private static bool _emissiveShaderAttempted;
+
+    // Device box textures are drawn with Raylib's unlit shader. The emissive map is
+    // an RGB contribution (black means none), sampled at the current color tile UV.
+    private bool TryBeginEmissiveShader()
+    {
+        if (string.IsNullOrWhiteSpace(VisualEmissiveTexture))
+            return false;
+        string path = VisualEmissiveTexture.Trim();
+        if (!_assetTextureCache.TryGetValue(path, out var map))
+        {
+            map = LoadTextureFromAssets(path);
+            _assetTextureCache[path] = map;
+        }
+        if (!map.HasValue || map.Value.Id == 0)
+            return false;
+        if (!_emissiveShaderAttempted)
+        {
+            _emissiveShaderAttempted = true;
+            _emissiveShader = Raylib.LoadShaderFromMemory(null, """
+                #version 330
+                in vec2 fragTexCoord;
+                in vec4 fragColor;
+                uniform sampler2D texture0;
+                uniform sampler2D emissiveMap;
+                uniform vec4 colDiffuse;
+                out vec4 finalColor;
+                void main() {
+                    vec4 base = texture(texture0, fragTexCoord) * colDiffuse * fragColor;
+                    vec3 emission = texture(emissiveMap, fragTexCoord).rgb;
+                    finalColor = vec4(max(base.rgb, emission * base.a), base.a);
+                }
+                """);
+            if (_emissiveShader.Id != 0 && _emissiveShader.Id != Rlgl.GetShaderIdDefault())
+                _emissiveMapLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveMap");
+        }
+        if (_emissiveMapLocation < 0)
+            return false;
+        Raylib.BeginShaderMode(_emissiveShader);
+        Raylib.SetShaderValueTexture(_emissiveShader, _emissiveMapLocation, map.Value);
+        return true;
+    }
 
     private bool TryResolveVisualTexture(out Texture2D texture, out float u0, out float v0, out float u1, out float v1)
     {

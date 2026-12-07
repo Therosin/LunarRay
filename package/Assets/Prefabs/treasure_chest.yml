@@ -11,10 +11,7 @@ visual:
   color: [195, 145, 70, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Blocks/SM0201/t001.png
-  atlasCols: 16
-  atlasRows: 16
-  tile: [14, 3]
+  texture: Textures/Objects/default_chest_side.png
 affordances:
   reward: 0.90
   curiosity: 0.75
@@ -26,6 +23,10 @@ script:
   source: |
     function on_spawn(ctx)
       ctx.state.opened = false
+      ctx.entity:SetSurfaceOverride("sides", "Textures/Objects/default_chest_side.png")
+      ctx.entity:SetSurfaceOverride("front", "Textures/Objects/default_chest_front.png")
+      ctx.entity:SetSurfaceOverride("top", "Textures/Objects/default_chest_top.png")
+      ctx.entity:SetSurfaceOverride("bottom", "Textures/Objects/default_chest_top.png")
     end
 
     function on_interact(ctx)

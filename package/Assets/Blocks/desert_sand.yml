@@ -8,4 +8,4 @@ canContainResource: false
 feather: short
 biomeBlend: true
 textures:
-  all: Textures/Blocks/default_desert_sand.png
+  all: Textures/Atlas/DirtySpaceRedux/t001.png#12,14@16x16
