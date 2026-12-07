@@ -248,10 +248,7 @@ internal static class Program
                 Thread.Sleep(sleepMs);
         }
 
-        if (host.SaveWorld(out string? saveErr))
-            logger.LogInfo("Saved world state cleanly.");
-        else
-            logger.LogError($"Failed to save world state on exit: {saveErr}");
+        host.Dispose();
 
         logger.LogInfo("Dedicated server shutting down cleanly.");
         return 0;

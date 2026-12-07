@@ -1005,7 +1005,8 @@ internal static class Program
                             if (session.ClientSession is { } terrainClient)
                             {
                                 if (!fDown && !rDown)
-                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId));
+                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId,
+                                        resourceId: activeItem.ResourceId, coverId: activeItem.CoverId));
                             }
                             else if (fDown)
                             {

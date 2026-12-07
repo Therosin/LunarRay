@@ -17,7 +17,7 @@ namespace LunarRay.Core.Networking;
 
 public sealed partial class ServerWorldHost
 {
-    public sealed record TerrainEditRequest(string Action, int Depth, string? BlockId = null);
+    public sealed record TerrainEditRequest(string Action, int Depth, string? BlockId = null, string? ResourceId = null, string? CoverId = null);
 
     private string HandleTerrainEdit(NetMessage message, string json)
     {
@@ -33,11 +33,27 @@ public sealed partial class ServerWorldHost
     {
         if (!_players.TryGetValue(peerId, out var player) || !player.IsClientReady || Streamer is null)
             return new(false, "Player is not ready.");
-        if (request.Depth is < 0 or > 8 || request.Action is not ("place" or "break"))
-            return new(false, "Expected place/break and depth 0..8.");
+        if (request.Depth is < 1 or > 7 || request.Action is not ("place" or "break"))
+            return new(false, "Expected place/break and depth 1..7.");
+        request = request with { BlockId = request.BlockId?.Trim(), ResourceId = request.ResourceId?.Trim(), CoverId = request.CoverId?.Trim() };
         if (request.Action == "place" && (string.IsNullOrWhiteSpace(request.BlockId)
             || Streamer.ContentRegistry is null || !Streamer.ContentRegistry.TryGetBlock(request.BlockId, out _)))
             return new(false, "Unknown block.");
+        if (request.Action == "place")
+        {
+            Streamer.ContentRegistry!.TryGetBlock(request.BlockId, out var block);
+            request = request with { BlockId = block.Id };
+            if (!string.IsNullOrEmpty(request.ResourceId))
+            {
+                if (!Streamer.ContentRegistry.TryGetResource(request.ResourceId, out var resource)) return new(false, "Unknown resource.");
+                request = request with { ResourceId = resource.Id };
+            }
+            if (!string.IsNullOrEmpty(request.CoverId))
+            {
+                if (!Streamer.ContentRegistry.TryGetCover(request.CoverId, out var cover)) return new(false, "Unknown cover.");
+                request = request with { CoverId = cover.Id };
+            }
+        }
         Vector3 origin = player.Node.Position + Vector3.UnitY * player.Node.TargetEyeHeight;
         if (!Streamer.TryRaycast(origin, player.Node.GetLookDirection(), _settings.EditReach, out var hit)
             || !Streamer.TryGetGridSelection(hit, request.Depth, request.Action == "place", out var selection))
@@ -52,11 +68,13 @@ public sealed partial class ServerWorldHost
         context.Set("size", DynValue.NewNumber(selection.CellSize));
         context.Set("depth", DynValue.NewNumber(request.Depth));
         context.Set("blockId", request.BlockId is null ? DynValue.Nil : DynValue.NewString(request.BlockId));
+        context.Set("resourceId", request.ResourceId is null ? DynValue.Nil : DynValue.NewString(request.ResourceId));
+        context.Set("coverId", request.CoverId is null ? DynValue.Nil : DynValue.NewString(request.CoverId));
         string verb = request.Action == "place" ? "place" : "break";
         if (!EmitServerEvent("world.before_" + verb, context, decision: true))
             return new(false, context.Get("reason").CastToString() ?? "Terrain edit rejected.");
         bool ok = request.Action == "place"
-            ? Streamer.TryPlaceBlockAtGrid(hit, request.Depth, request.BlockId!)
+            ? Streamer.TryPlaceBlockAtGrid(hit, request.Depth, request.BlockId!, request.ResourceId, request.CoverId)
             : Streamer.TryCarveAtGrid(hit, request.Depth);
         if (ok) EmitServerEvent(request.Action == "place" ? "world.placed" : "world.broken", context);
         return new(ok, ok ? null : "Terrain content rejected the edit or the selection is unavailable.");

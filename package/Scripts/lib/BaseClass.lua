@@ -109,22 +109,26 @@ local META_FORWARD = {
     __pairs=true, __ipairs=true,
 }
 
-local function current_context()
+local function current_context(create)
     local thread = coroutine.running() or MainThread
     local context = CallContexts[thread]
-    if not context then context = {}; CallContexts[thread] = context end
-    return context
+    if not context and create then context = {depth=0}; CallContexts[thread] = context end
+    return context, thread
 end
 
 -- Track the declaring class for the duration of a method, including nested calls/yields.
-local function invoke(owner, fn, ...)
+local function invoke(owner, fn, operator, ...)
     local instance = select(1, ...)
+    if operator and not is_instance(instance) then instance = select(2, ...) end
     if not is_instance(instance) then return fn(...) end
-    local context = current_context()
+    local context, thread = current_context(true)
+    context.depth = context.depth + 1
     local previous = context[instance]
     context[instance] = owner
     local result = pack(pcall(fn, ...))
     context[instance] = previous
+    context.depth = context.depth - 1
+    if context.depth == 0 then CallContexts[thread] = nil end
     if not result[1] then error(result[2], 0) end
     return unpack_args(result, 2, result.n)
 end
@@ -146,7 +150,7 @@ local function resolve(cls, key)
     local cache = getmetatable(owner).__methods
     local entry = cache[key]
     if not entry or entry.value ~= value then
-        entry = { value=value, wrapper=function(...) return invoke(owner, value, ...) end }
+        entry = { value=value, wrapper=function(...) return invoke(owner, value, META_FORWARD[key], ...) end }
         cache[key] = entry
     end
     return entry.wrapper
@@ -171,7 +175,8 @@ local function make_instance_meta(cls)
         end,
         __index=function(instance, key)
             if key == "super" then
-                return super_of(current_context()[instance] or cls)
+                local context = current_context()
+                return super_of((context and context[instance]) or cls)
             end
             return resolve(cls, key)
         end,
@@ -231,11 +236,11 @@ local function make_class_meta(cls, name, parent, members)
             local chain = mt.__ctor_chain
             if mt.__members.__chain_new == false then
                 local fn = mt.__members.new
-                if fn then invoke(self, fn, instance, ...) end
+                if fn then invoke(self, fn, false, instance, ...) end
             else
                 for i = #chain, 1, -1 do
                     local fn = getmetatable(chain[i]).__members.new
-                    if fn then invoke(chain[i], fn, instance, ...) end
+                    if fn then invoke(chain[i], fn, false, instance, ...) end
                 end
             end
             return instance

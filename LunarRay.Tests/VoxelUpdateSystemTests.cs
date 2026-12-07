@@ -307,7 +307,8 @@ public class VoxelUpdateSystemTests
             ["plains"] = new BiomeAssetDefinition { Name = "Plains" },
         };
         streamer.ConfigureStreamingWorld(biomes, new TemplateCatalog(), worldSeed: 1337, chunkDepth: 4);
-        streamer.RegisterChunkWorldForStreaming(coord, new EditableOctreeWorld(OctreeCellState.Empty));
+        var remeshWorld = new EditableOctreeWorld(OctreeCellState.Empty);
+        streamer.RegisterChunkWorldForStreaming(coord, remeshWorld);
 
         streamer.MarkChunkDirty(coord);
         long rev1 = streamer.GetChunkRevision(coord);
@@ -319,13 +320,23 @@ public class VoxelUpdateSystemTests
         Assert.AreEqual(2L, rev2);
 
         // Stale payload (rev1 < rev2) must be rejected and keep the chunk dirty
-        var stalePayload = new ChunkMeshPayload(coord, "hash", 0, MeshData: null, Revision: rev1, IsDirtyRemesh: true);
+        var stalePayload = new ChunkMeshPayload(coord, "hash", 0, MeshData: null, Revision: rev1, IsDirtyRemesh: true, RemeshSource: remeshWorld);
         Assert.IsFalse(streamer.TryApplyMeshPayload(stalePayload, hasGpu: false), "Stale remesh payload must be discarded.");
         Assert.IsGreaterThan(0, streamer.DirtyChunkCount, "Discarded stale remesh must re-queue the chunk as dirty.");
 
         // Current payload (rev2 == currentRev) must be accepted
-        var freshPayload = new ChunkMeshPayload(coord, "hash", 0, MeshData: null, Revision: rev2, IsDirtyRemesh: true);
+        var freshPayload = new ChunkMeshPayload(coord, "hash", 0, MeshData: null, Revision: rev2, IsDirtyRemesh: true, RemeshSource: remeshWorld);
         Assert.IsTrue(streamer.TryApplyMeshPayload(freshPayload, hasGpu: false), "Current-revision remesh payload must be accepted.");
+
+        // Neighbor-only mesh invalidation must leave authoritative content unchanged.
+        long contentRevision = streamer.GetReplicationChunks().Single(c => c.Coord == coord).Revision;
+        streamer.MarkChunkDirty(coord, contentChanged: false);
+        Assert.AreEqual(contentRevision, streamer.GetReplicationChunks().Single(c => c.Coord == coord).Revision);
+
+        // A replacement at the same coordinate rejects the old world even with a current revision.
+        streamer.RegisterChunkWorldForStreaming(coord, new EditableOctreeWorld(OctreeCellState.Empty));
+        var oldInstancePayload = freshPayload with { Revision = streamer.GetChunkRevision(coord) };
+        Assert.IsFalse(streamer.TryApplyMeshPayload(oldInstancePayload, hasGpu: false));
     }
 
     [TestMethod]

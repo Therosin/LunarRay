@@ -65,6 +65,7 @@ public sealed class OctreeChunkStreamer : Node
     private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
     private readonly HashSet<OctreeChunkCoord> _remeshInFlight = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkRevisions = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkContentRevisions = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, (byte OpenMask, byte SimMask)> _chunkBoundaryMasks = new();
     private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, byte> _unsavedChunks = new();
@@ -453,8 +454,8 @@ public sealed class OctreeChunkStreamer : Node
         FoliageEnabled = settings.FoliageEnabled;
         FoliageDistanceChunks = settings.FoliageDistance;
         FoliageDensity = settings.FoliageDensity;
-        EnableFluidSimulation = settings.SimulationEnabled;
-        _voxelSim.Enabled = settings.SimulationEnabled;
+        EnableFluidSimulation = !_remoteAuthority && settings.SimulationEnabled;
+        _voxelSim.Enabled = EnableFluidSimulation;
         _voxelSim.SimulationRadius = settings.SimulationRadius;
         _voxelSim.MaxUpdatesPerTick = settings.SimulationMaxUpdatesPerTick;
         _voxelSim.BudgetMs = settings.SimulationBudgetMs;
@@ -1025,7 +1026,7 @@ public sealed class OctreeChunkStreamer : Node
     public void MarkAllLoadedChunksDirty()
     {
         foreach (var coord in _chunkRenderBuckets.Keys)
-            MarkChunkDirty(coord);
+            MarkChunkDirty(coord, contentChanged: false);
     }
 
     public void RegisterChunkWorldForStreaming(OctreeChunkCoord coord, EditableOctreeWorld world)
@@ -1037,7 +1038,7 @@ public sealed class OctreeChunkStreamer : Node
     /// <summary>Main-thread view for authoritative snapshots; worlds must not be mutated by the caller.</summary>
     public IReadOnlyList<(OctreeChunkCoord Coord, EditableOctreeWorld World, long Revision)> GetReplicationChunks()
         => _multiChunkStreamingEnabled
-            ? _chunkWorlds.Select(p => (p.Key, p.Value, GetChunkRevision(p.Key))).ToArray()
+            ? _chunkWorlds.Select(p => (p.Key, p.Value, _chunkContentRevisions.GetValueOrDefault(p.Key))).ToArray()
             : [(new OctreeChunkCoord(0, 0, 0), EditableWorld, _replicationRootRevision)];
 
     /// <summary>Install authoritative data without content callbacks or local save mutations.</summary>
@@ -1045,7 +1046,7 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (!_multiChunkStreamingEnabled)
         {
-            EditableWorld.TryRestoreNode(new OctreeNodePath([]), world.Root.CloneDeep(), out _);
+            EditableWorld.TryRestoreNode(new OctreeNodePath([]), world.Root, out _);
             MarkMeshDirty();
             return;
         }
@@ -1054,11 +1055,12 @@ public sealed class OctreeChunkStreamer : Node
         MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
     }
 
-    public void MarkChunkDirty(OctreeChunkCoord coord)
+    public void MarkChunkDirty(OctreeChunkCoord coord, bool contentChanged = true)
     {
         if (_chunkWorlds.ContainsKey(coord))
         {
             _chunkRevisions.AddOrUpdate(coord, 1, static (_, prev) => prev + 1);
+            if (contentChanged) _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, prev) => prev + 1);
             _dirtyChunks.Add(coord);
         }
     }
@@ -1996,6 +1998,7 @@ public sealed class OctreeChunkStreamer : Node
             _dirtyChunks.Clear();
             _remeshInFlight.Clear();
             _chunkRevisions.Clear();
+            _chunkContentRevisions.Clear();
             _chunkBoundaryMasks.Clear();
             _voxelSim.Clear();
             _fluidSim.Clear();
@@ -2108,18 +2111,19 @@ public sealed class OctreeChunkStreamer : Node
         }
 
         _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
+        _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         _dirtyChunks.Add(coord);
 
         float chunkSize = ChunkWorldSize;
         var origin = coord.ToWorldOrigin(chunkSize);
         const float eps = 0.05f;
 
-        if (editMin.X <= origin.X + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X - 1, coord.Y, coord.Z));
-        if (editMin.X + editSize >= origin.X + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X + 1, coord.Y, coord.Z));
-        if (editMin.Y <= origin.Y + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y - 1, coord.Z));
-        if (editMin.Y + editSize >= origin.Y + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y + 1, coord.Z));
-        if (editMin.Z <= origin.Z + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z - 1));
-        if (editMin.Z + editSize >= origin.Z + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z + 1));
+        if (editMin.X <= origin.X + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X - 1, coord.Y, coord.Z), contentChanged: false);
+        if (editMin.X + editSize >= origin.X + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X + 1, coord.Y, coord.Z), contentChanged: false);
+        if (editMin.Y <= origin.Y + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y - 1, coord.Z), contentChanged: false);
+        if (editMin.Y + editSize >= origin.Y + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y + 1, coord.Z), contentChanged: false);
+        if (editMin.Z <= origin.Z + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z - 1), contentChanged: false);
+        if (editMin.Z + editSize >= origin.Z + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z + 1), contentChanged: false);
     }
 
     // ==================== Standalone Generation API (Phase 2 compatibility) ====================
@@ -2798,6 +2802,7 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (payload.IsDirtyRemesh)
         {
+            if (!_chunkWorlds.TryGetValue(payload.Coord, out var currentWorld) || !ReferenceEquals(currentWorld, payload.RemeshSource)) return false;
             _remeshInFlight.Remove(payload.Coord);
             long currentRev = GetChunkRevision(payload.Coord);
             if (payload.Revision < currentRev)
@@ -3307,6 +3312,7 @@ public sealed class OctreeChunkStreamer : Node
             _voxelSim.OnChunkUnloaded(coord);
             _chunkBoundaryMasks.TryRemove(coord, out _);
             _chunkRevisions.TryRemove(coord, out _);
+            _chunkContentRevisions.TryRemove(coord, out _);
             _remeshInFlight.Remove(coord);
 
             if (_streamingState.TryGetChunk(coord, out var record))
@@ -3442,10 +3448,14 @@ public sealed class OctreeChunkStreamer : Node
                         WorldData: null,
                         FoliageData: foliageData,
                         Revision: expectedRev,
-                        IsDirtyRemesh: true);
+                        IsDirtyRemesh: true,
+                        RemeshSource: world);
 
-                    if (Interlocked.Read(ref _streamEpoch) == jobEpoch)
-                        _meshPayloads.Enqueue(remeshPayload);
+                    lock (_streamEpochLock)
+                    {
+                        if (Interlocked.Read(ref _streamEpoch) == jobEpoch)
+                            _meshPayloads.Enqueue(remeshPayload);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -3719,6 +3729,15 @@ public sealed class OctreeChunkStreamer : Node
         LastGenerationHash = finalHash;
         LastGenerationAppliedCommandCount = pending.AppliedCommandCount;
         MarkMeshDirty();
+    }
+
+    private bool _remoteAuthority;
+    /// <summary>Keep local simulation disabled while terrain is controlled by a remote server.</summary>
+    public void BindRemoteAuthority()
+    {
+        _remoteAuthority = true;
+        EnableFluidSimulation = false;
+        _voxelSim.Enabled = false;
     }
 
     /// <summary>Teardown only: invalidate queued generation/remesh jobs before releasing a world.</summary>

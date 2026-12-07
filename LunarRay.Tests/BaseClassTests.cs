@@ -40,6 +40,11 @@ public sealed class BaseClassTests
             local C=Class 'C' (B)
             function C:new(name) self.order=self.order..'C' end
             local c=C('test')
+            local inherited = Class 'Defaults' {health=100}
+            local defaults = inherited()
+            assert(BindGetter(defaults,'health')()==100)
+            assert(BindSetter(defaults,'health')(50) and defaults.health==50)
+            assert(inherited.health==100)
             assert(c.order=='ABC' and c:say()=='AB')
             function C:say() return self.super.say(self)..'C' end
             assert(c:say()=='ABC' and c.super==B and C.super==B)
@@ -82,6 +87,14 @@ public sealed class BaseClassTests
             local C=Class 'C' (B)
             local a,b,c=A(),B(),C()
             assert(a+a==1 and b+b==1 and c+c==1, 'initial inheritance')
+            local Root=Class 'RightRoot' {__add=function(a,b) return 10 end}
+            local Mid=Class 'RightMid' (Root)
+            function Mid.__add(a,b)
+                local self = type(a)=='table' and a or b
+                return self.super.__add(a,b)+1
+            end
+            local Leaf=Class 'RightLeaf' (Mid)
+            assert(1+Leaf()==11 and Leaf()+1==11)
             A.__add=function(a,b) return 2 end
             assert(a+a==2 and b+b==2 and c+c==2, 'replace inherited operator')
             B.__add=function(a,b) return a.super.__add(a,b)+10 end
@@ -132,6 +145,13 @@ public sealed class BaseClassTests
             end
             check(coroutine.resume(co))
             check(coroutine.resume(co2))
+            assert(c.super==B)
+            -- Completed calls leave no owner context, while the already-tested suspended calls retain theirs.
+            for i=1,100 do
+                local transient=coroutine.create(function() return c:run(1,nil) end)
+                assert(coroutine.resume(transient))
+                assert(coroutine.resume(transient))
+            end
             assert(c.super==B)
             """);
     }

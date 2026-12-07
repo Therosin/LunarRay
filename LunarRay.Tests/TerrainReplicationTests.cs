@@ -59,6 +59,12 @@ public sealed class TerrainReplicationTests
             string hash = authored.ComputeDeterministicStateHash();
             Until(() => client.ChunkStates.TryGetValue(coord, out var bytes)
                 && LunarRay.Core.Persistence.OctreeBinaryCodec.Deserialize(bytes).ComputeDeterministicStateHash() == hash);
+            Vector3 edit = coord.ToWorldOrigin(host.Streamer.ChunkWorldSize) + Vector3.One;
+            Assert.IsTrue(host.Streamer.TrySetSolidBlockAt((int)edit.X, (int)edit.Y, (int)edit.Z, "wood"));
+            Assert.AreSame(authored, host.Streamer.GetReplicationChunks().Single(c=>c.Coord==coord).World);
+            hash = authored.ComputeDeterministicStateHash();
+            Until(() => client.ChunkStates.TryGetValue(coord, out var bytes)
+                && LunarRay.Core.Persistence.OctreeBinaryCodec.Deserialize(bytes).ComputeDeterministicStateHash()==hash);
             using var localLua = new LuaState();
             var runtime = new DefaultWorldRuntimeFactory().Create(localLua, host.WorldOptions);
             var remote = (OctreeChunkStreamer)runtime.RootNode;
@@ -66,6 +72,8 @@ public sealed class TerrainReplicationTests
             var scene = GameSceneTree.Create(runtime, GameScenePreset.HeadlessServer);
             scene.WorldManager.FallbackFocusPosition = new Vector3(joined.SpawnX, joined.SpawnY, joined.SpawnZ);
             client.BindTerrain(remote);
+            remote.ApplyEngineSettings(settings with {SimulationEnabled=true});
+            Assert.IsFalse(remote.EnableFluidSimulation,"Settings must not re-enable remote voxel simulation.");
             bool Matches() => remote.GetReplicationChunks().Any(c => c.Coord == coord
                 && c.World.ComputeDeterministicStateHash() == hash);
             Until(Matches, () => scene.Root.Update(0.02f));

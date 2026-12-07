@@ -153,6 +153,8 @@ public sealed class PlayerDataStore
             }
             if (!double.IsFinite(targetBalance + amount) || balance.NumberValue - amount >= balance.NumberValue
                 || targetBalance + amount <= targetBalance) return false;
+            if (balance.NumberValue - (balance.NumberValue - amount) != amount
+                || (targetBalance + amount) - targetBalance != amount) return false;
             debit[key] = IOValue.FromNumber(balance.NumberValue - amount);
             credit[key] = IOValue.FromNumber(targetBalance + amount);
             newSource = IOValue.FromTable(debit); newTarget = IOValue.FromTable(credit);
@@ -346,10 +348,12 @@ public sealed class PlayerDataStore
     [LuaBinding("PlayerData.ListSections", "actorId:string", "string[]", "list sections.")]
     [LuaBinding("PlayerData.OnChanged", "fn:function", "function", "on changed.")]
     [LuaBinding("PlayerData.Transfer", "fromActor:string;toActor:string;section:string;resource:string;amount:number", "boolean", "Atomically transfer a positive resource balance; notify after both writes.")]
+    [LuaBinding("PlayerData.NormalizeActorId", "actorId:string", "string", "Canonical actor key for shared policy guards.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);
         var script = lua.Global.Script;
+        lua.RegisterFunction("PlayerData.NormalizeActorId", new Func<string, string>(id => (id ?? "").Trim().ToUpperInvariant()));
         lua.RegisterFunction("PlayerData.Transfer", new Func<string, string, string, string, double, bool>(Transfer));
 
         lua.RegisterFunction("PlayerData.Get", new Func<string, string?, DynValue>((actorId, section) =>

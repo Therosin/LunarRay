@@ -153,8 +153,6 @@ function BindGetter(t, k)
     return function()
         if type(t) ~= "table" then
             return nil, "Bound object is not a table"
-        elseif next(t) == nil then
-            return nil, "Bound table is empty"
         elseif t[k] == nil then
             return nil, "Bound key does not exist"
         end
@@ -172,8 +170,6 @@ function BindSetter(t, k)
     return function(v)
         if type(t) ~= "table" then
             return nil, "Bound object is not a table"
-        elseif next(t) == nil then
-            return nil, "Bound table is empty"
         elseif t[k] == nil then
             return nil, "Bound key does not exist"
         end

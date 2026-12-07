@@ -397,7 +397,6 @@ public sealed class EntityManager
                 entity.AttachedChildren.Clear();
                 for (int i = 0; i < childrenSnapshot.Length; i++)
                 {
-                    childrenSnapshot[i].ParentGrid = null;
                     Destroy(childrenSnapshot[i].EntityId);
                 }
             }

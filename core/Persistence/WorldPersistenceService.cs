@@ -743,6 +743,7 @@ public sealed class WorldPersistenceService
     private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
         error = null;
+        if (_saving) { error = "Cannot switch worlds during a save."; return false; }
         try
         {
             string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
@@ -770,7 +771,7 @@ public sealed class WorldPersistenceService
             _props?.RestoreRemovedPropIds(propDeltas);
 
             // Restore GameKeys
-            if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
+            if (_gameKeys is not null && (ScopeGameKeysToWorld || File.Exists(GetGameKeysPath())))
             {
                 _gameKeys.ClearAll();
                 LoadGameKeys(_gameKeys);
@@ -897,6 +898,7 @@ public sealed class WorldPersistenceService
     public bool NewGame(string? worldId, out string? error)
     {
         error = null;
+        if (_saving) { error = "Cannot create a world during a save."; return false; }
         try
         {
             if (!string.IsNullOrWhiteSpace(worldId))

@@ -226,164 +226,168 @@ public sealed partial class ServerWorldHost : IDisposable
         LuaMainThread.MarkMainThread();
         TaskManager.Start(targetFps: settings.TaskTargetFps, backgroundWorkers: settings.TaskBackgroundWorkers);
         var lua = new LuaState(executionSide: LuaExecutionSide.Server);
-        LuaFSBinder.BindLua(lua);
-        var gameKeys = new GameKeyRegistry();
-        gameKeys.BindLua(lua);
-        TaskManager.BindLua(lua);
-        var bootConfig = GameBootConfig.LoadAndRun(lua, settings);
-
-        string resolvedWorldId = string.IsNullOrWhiteSpace(worldId) ? bootConfig.WorldId : worldId.Trim();
-        int resolvedSeed = seedOverride ?? bootConfig.WorldSeed;
-
-        var persistence = new WorldPersistenceService(
-            dataDir,
-            resolvedWorldId,
-            settings.InitialDataPrefix);
-        persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
-        persistence.ScopeGameKeysToWorld = true;
-        persistence.EnsureInitialDataOnFirstBoot();
-        if (!newWorld) persistence.ImportLegacyGameKeys();
-        persistence.LoadGameKeys(gameKeys);
-
-        var baseOpts = bootConfig.ToWorldStartupOptions(settings, enableScaffold);
-        baseOpts = new WorldStartupOptions
+        try
         {
-            Biomes = baseOpts.Biomes,
-            BiomeSeed = resolvedSeed,
-            BiomeRegionSize = baseOpts.BiomeRegionSize,
-            WorldHeight = baseOpts.WorldHeight,
-            SeaLevel = baseOpts.SeaLevel,
-            ChunkDepth = baseOpts.ChunkDepth,
-            ChunkResolution = baseOpts.ChunkResolution,
-            CellSize = baseOpts.CellSize,
-            LoadRadius = baseOpts.LoadRadius,
-            MinStreamChunkY = baseOpts.MinStreamChunkY,
-            MaxStreamChunkY = baseOpts.MaxStreamChunkY,
-            UseOrganicBiomeBlending = baseOpts.UseOrganicBiomeBlending,
-            EnableMultiChunkStreaming = baseOpts.EnableMultiChunkStreaming,
-            EnableBiomeGenerationScaffold = baseOpts.EnableBiomeGenerationScaffold,
-        };
+            LuaFSBinder.BindLua(lua);
+            var gameKeys = new GameKeyRegistry();
+            gameKeys.BindLua(lua);
+            TaskManager.BindLua(lua);
+            var bootConfig = GameBootConfig.LoadAndRun(lua, settings);
 
-        var worldOptions = newWorld ? baseOpts : persistence.ApplySavedWorldMetadata(baseOpts);
+            string resolvedWorldId = string.IsNullOrWhiteSpace(worldId) ? bootConfig.WorldId : worldId.Trim();
+            int resolvedSeed = seedOverride ?? bootConfig.WorldSeed;
 
-        IWorldRuntimeFactory factory = new DefaultWorldRuntimeFactory();
-        var worldRuntime = factory.Create(lua, worldOptions);
-        var sceneTree = GameSceneTree.Create(worldRuntime, GameScenePreset.HeadlessServer);
-        var streamer = sceneTree.Root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
-        if (streamer is not null)
-        {
-            streamer.ApplyEngineSettings(settings);
-            streamer.AllowEmptyFocusIdle = isDedicated;
-        }
+            var persistence = new WorldPersistenceService(
+                dataDir,
+                resolvedWorldId,
+                settings.InitialDataPrefix);
+            persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
+            persistence.ScopeGameKeysToWorld = true;
+            persistence.EnsureInitialDataOnFirstBoot();
+            if (!newWorld) persistence.ImportLegacyGameKeys();
+            persistence.LoadGameKeys(gameKeys);
 
-        var contentRegistry = streamer?.ContentRegistry ?? new WorldContentRegistry();
-        var brushRegistry = BrushRegistry.FromSettings(settings, contentRegistry);
-        var accessManager = new AccessManager();
-        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamer);
-        var atmosphere = new AtmosphereManager(settings);
-        var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, settings.LogicTickHz);
-        var sandboxManager = new SandboxManager(entityManager, ioNetwork);
-        var playerDataStore = new PlayerDataStore();
-        var conditionHost = new ConditionObserverHost(defaultIntervalMs: 250);
-        var netRuntime = new NetExposeRuntime(transport, isDedicated, msg => _logger.LogError(msg));
-
-        // Bind shared non-UI Lua APIs onto server Lua state
-        AssetLoader.BindLua(lua);
-        brushRegistry.BindLua(lua);
-        entityManager.BindLua(lua, streamer);
-        accessManager.BindLua(lua, entityManager);
-        atmosphere.BindLua(lua);
-        ioNetwork.BindLua(lua, overlay: null);
-        sandboxManager.BindLua(lua);
-        playerDataStore.BindLua(lua);
-        conditionHost.BindLua(lua);
-        netRuntime.BindLua(lua);
-
-        persistence.BindRuntime(
-            streamer,
-            entityManager,
-            ioNetwork,
-            sandboxManager,
-            player: null,
-            gameKeys: gameKeys,
-            lua: lua,
-            wireOverlay: null,
-            worldOptions: worldOptions,
-            playerData: playerDataStore,
-            atmosphere: atmosphere,
-            pointLights: null,
-            props: null);
-        persistence.BindLua(lua);
-
-        if (newWorld)
-        {
-            if (!persistence.NewGame(resolvedWorldId, out var newErr))
-                throw new InvalidOperationException($"ServerWorldHost NewGame failed: {newErr}");
-            _persistenceLogger.LogInfo($"Created new world '{resolvedWorldId}' (data='{dataDir}')");
-        }
-        else if (File.Exists(persistence.GetWorldMetadataPath()))
-        {
-            if (!persistence.LoadWorld(resolvedWorldId, out var loadErr, reloadChunks: false))
-                throw new InvalidOperationException($"ServerWorldHost LoadWorld failed: {loadErr}");
-            _persistenceLogger.LogInfo(
-                $"Loaded world '{resolvedWorldId}' (data='{dataDir}', entities={entityManager.Count}, wires={ioNetwork.WireCount}, sandboxes={sandboxManager.Count})");
-            if (streamer is not null && streamer.AppliedOfflineCatchupSeconds > 0.0)
+            var baseOpts = bootConfig.ToWorldStartupOptions(settings, enableScaffold);
+            baseOpts = new WorldStartupOptions
             {
+                Biomes = baseOpts.Biomes,
+                BiomeSeed = resolvedSeed,
+                BiomeRegionSize = baseOpts.BiomeRegionSize,
+                WorldHeight = baseOpts.WorldHeight,
+                SeaLevel = baseOpts.SeaLevel,
+                ChunkDepth = baseOpts.ChunkDepth,
+                ChunkResolution = baseOpts.ChunkResolution,
+                CellSize = baseOpts.CellSize,
+                LoadRadius = baseOpts.LoadRadius,
+                MinStreamChunkY = baseOpts.MinStreamChunkY,
+                MaxStreamChunkY = baseOpts.MaxStreamChunkY,
+                UseOrganicBiomeBlending = baseOpts.UseOrganicBiomeBlending,
+                EnableMultiChunkStreaming = baseOpts.EnableMultiChunkStreaming,
+                EnableBiomeGenerationScaffold = baseOpts.EnableBiomeGenerationScaffold,
+            };
+
+            var worldOptions = newWorld ? baseOpts : persistence.ApplySavedWorldMetadata(baseOpts);
+
+            IWorldRuntimeFactory factory = new DefaultWorldRuntimeFactory();
+            var worldRuntime = factory.Create(lua, worldOptions);
+            var sceneTree = GameSceneTree.Create(worldRuntime, GameScenePreset.HeadlessServer);
+            var streamer = sceneTree.Root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
+            if (streamer is not null)
+            {
+                streamer.ApplyEngineSettings(settings);
+                streamer.AllowEmptyFocusIdle = isDedicated;
+            }
+
+            var contentRegistry = streamer?.ContentRegistry ?? new WorldContentRegistry();
+            var brushRegistry = BrushRegistry.FromSettings(settings, contentRegistry);
+            var accessManager = new AccessManager();
+            var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamer);
+            var atmosphere = new AtmosphereManager(settings);
+            var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, settings.LogicTickHz);
+            var sandboxManager = new SandboxManager(entityManager, ioNetwork);
+            var playerDataStore = new PlayerDataStore();
+            var conditionHost = new ConditionObserverHost(defaultIntervalMs: 250);
+            var netRuntime = new NetExposeRuntime(transport, isDedicated, msg => _logger.LogError(msg));
+
+            // Bind shared non-UI Lua APIs onto server Lua state
+            AssetLoader.BindLua(lua);
+            brushRegistry.BindLua(lua);
+            entityManager.BindLua(lua, streamer);
+            accessManager.BindLua(lua, entityManager);
+            atmosphere.BindLua(lua);
+            ioNetwork.BindLua(lua, overlay: null);
+            sandboxManager.BindLua(lua);
+            playerDataStore.BindLua(lua);
+            conditionHost.BindLua(lua);
+            netRuntime.BindLua(lua);
+
+            persistence.BindRuntime(
+                streamer,
+                entityManager,
+                ioNetwork,
+                sandboxManager,
+                player: null,
+                gameKeys: gameKeys,
+                lua: lua,
+                wireOverlay: null,
+                worldOptions: worldOptions,
+                playerData: playerDataStore,
+                atmosphere: atmosphere,
+                pointLights: null,
+                props: null);
+            persistence.BindLua(lua);
+
+            if (newWorld)
+            {
+                if (!persistence.NewGame(resolvedWorldId, out var newErr))
+                    throw new InvalidOperationException($"ServerWorldHost NewGame failed: {newErr}");
+                _persistenceLogger.LogInfo($"Created new world '{resolvedWorldId}' (data='{dataDir}')");
+            }
+            else if (File.Exists(persistence.GetWorldMetadataPath()))
+            {
+                if (!persistence.LoadWorld(resolvedWorldId, out var loadErr, reloadChunks: false))
+                    throw new InvalidOperationException($"ServerWorldHost LoadWorld failed: {loadErr}");
                 _persistenceLogger.LogInfo(
-                    $"Applied {streamer.AppliedOfflineCatchupSeconds:F1}s offline world time catch-up (elapsed={streamer.OfflineElapsedSeconds:F1}s)");
+                    $"Loaded world '{resolvedWorldId}' (data='{dataDir}', entities={entityManager.Count}, wires={ioNetwork.WireCount}, sandboxes={sandboxManager.Count})");
+                if (streamer is not null && streamer.AppliedOfflineCatchupSeconds > 0.0)
+                {
+                    _persistenceLogger.LogInfo(
+                        $"Applied {streamer.AppliedOfflineCatchupSeconds:F1}s offline world time catch-up (elapsed={streamer.OfflineElapsedSeconds:F1}s)");
+                }
             }
-        }
-        else
-        {
-            _persistenceLogger.LogInfo($"Initialized fresh world '{resolvedWorldId}' (data='{dataDir}')");
-        }
-
-        var host = new ServerWorldHost(
-            transport,
-            settings,
-            bootConfig,
-            lua,
-            netRuntime,
-            persistence,
-            sceneTree.Root,
-            sceneTree.Players,
-            streamer,
-            brushRegistry,
-            accessManager,
-            entityManager,
-            atmosphere,
-            ioNetwork,
-            sandboxManager,
-            playerDataStore,
-            conditionHost,
-            worldOptions,
-            identityProvider);
-        persistence.BeforeSave += host.BeforeServerSave;
-        persistence.AfterSave += host.AfterServerSave;
-        entityManager.OnEntitySpawned += (entity, _) => host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(entity)));
-        entityManager.OnEntityDestroying += entity => host.EmitServerEvent("entity.destroying", host.ServerEvent("entity", entityManager.GetHandle(entity)));
-
-        // Execute optional dedicated server entry script if present in scripts VFS
-        string? srvScript = !string.IsNullOrWhiteSpace(serverScriptOverride)
-            ? serverScriptOverride.Trim()
-            : "Server/main.lua";
-        var scriptsVfs = LuaFSBinder.UseVFS("scripts");
-        if (scriptsVfs is not null && scriptsVfs.Exists(srvScript))
-        {
-            try
+            else
             {
-                lua.Global.DoString(scriptsVfs.ReadAllText(srvScript), $"Scripts/{srvScript}");
-                host.InvokeLuaGlobal("OnServerWorldReady", resolvedWorldId);
-                _logger.LogInfo($"Executed server script 'Scripts/{srvScript}'");
+                _persistenceLogger.LogInfo($"Initialized fresh world '{resolvedWorldId}' (data='{dataDir}')");
             }
-            catch (Exception ex)
-            {
-                _logger.LogError($"Server script '{srvScript}' failed: {ex.Message}");
-            }
-        }
 
-        host.EmitServerEvent("world.ready", host.ServerEvent("worldId", resolvedWorldId));
-        return host;
+            var host = new ServerWorldHost(
+                transport,
+                settings,
+                bootConfig,
+                lua,
+                netRuntime,
+                persistence,
+                sceneTree.Root,
+                sceneTree.Players,
+                streamer,
+                brushRegistry,
+                accessManager,
+                entityManager,
+                atmosphere,
+                ioNetwork,
+                sandboxManager,
+                playerDataStore,
+                conditionHost,
+                worldOptions,
+                identityProvider);
+            persistence.BeforeSave += host.BeforeServerSave;
+            persistence.AfterSave += host.AfterServerSave;
+            entityManager.OnEntitySpawned += (entity, _) => host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(entity)));
+            entityManager.OnEntityDestroying += entity => host.EmitServerEvent("entity.destroying", host.ServerEvent("entity", entityManager.GetHandle(entity)));
+
+            // Execute optional dedicated server entry script if present in scripts VFS
+            string? srvScript = !string.IsNullOrWhiteSpace(serverScriptOverride)
+                ? serverScriptOverride.Trim()
+                : "Server/main.lua";
+            var scriptsVfs = LuaFSBinder.UseVFS("scripts");
+            if (scriptsVfs is not null && scriptsVfs.Exists(srvScript))
+            {
+                try
+                {
+                    lua.Global.DoString(scriptsVfs.ReadAllText(srvScript), $"Scripts/{srvScript}");
+                    host.InvokeLuaGlobal("OnServerWorldReady", resolvedWorldId);
+                    _logger.LogInfo($"Executed server script 'Scripts/{srvScript}'");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError($"Server script '{srvScript}' failed: {ex.Message}");
+                }
+            }
+
+            host.EmitServerEvent("world.ready", host.ServerEvent("worldId", persistence.WorldId));
+            return host;
+        }
+        catch { lua.Dispose(); throw; }
     }
 
     public bool IsPlayerChunkLoaded(long peerId)
@@ -400,6 +404,7 @@ public sealed partial class ServerWorldHost : IDisposable
         float worldDt = Math.Clamp(dt, 0.0001f, 2.0f);
         float playerDt = Math.Clamp(dt, 0.0001f, 0.1f);
         NetRuntime.Pump();
+        _snapshotTransfer?.Pump();
         LuaMainThread.RunQueued();
         EmitServerEvent("tick", ServerEvent("dt", worldDt));
 
@@ -749,6 +754,12 @@ public sealed partial class ServerWorldHost : IDisposable
                 session.PendingJump = false;
                 continue;
             }
+            if (Streamer is not null && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingJump = false;
+                continue;
+            }
             if (stepEvent.Get("overrideVelocity").CastToBool())
             {
                 var x = stepEvent.Get("vx"); var y = stepEvent.Get("vy"); var z = stepEvent.Get("vz");
@@ -762,7 +773,7 @@ public sealed partial class ServerWorldHost : IDisposable
                 session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
                 session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
                 session.PendingJump = false;
-                EmitServerEvent("player.stepped", PlayerEvent(session));
+                EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
                 continue;
             }
 
@@ -798,7 +809,7 @@ public sealed partial class ServerWorldHost : IDisposable
 
             session.Node.Velocity = vel;
             session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
-            EmitServerEvent("player.stepped", PlayerEvent(session));
+            EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
         }
 
         if (timedOutPeers is not null)
@@ -822,6 +833,7 @@ public sealed partial class ServerWorldHost : IDisposable
         _players.Remove(peerId);
         _sentEntities.Remove(peerId);
         _sentChunks.Remove(peerId);
+        _snapshotTransfer?.ForgetPeer(peerId);
         SavePlayerTransform(session);
         PlayersRoot.RemoveChild(session.Node);
 
@@ -992,7 +1004,10 @@ public sealed partial class ServerWorldHost : IDisposable
         _transport.OnPeerDisconnected -= HandlePeerDisconnected;
         _transport.IncomingPeerFilter = null;
         if (_settings.SaveOnExit)
-            SaveWorld(out _);
+        {
+            if (SaveWorld(out string? saveError)) _logger.LogInfo("Saved world state on exit.");
+            else _logger.LogError($"Failed to save world state on exit: {saveError}");
+        }
         _disposed = true;
         Persistence.BeforeSave -= BeforeServerSave;
         Persistence.AfterSave -= AfterServerSave;
@@ -1002,6 +1017,7 @@ public sealed partial class ServerWorldHost : IDisposable
         _sentChunks.Clear();
         _chunkSnapshots.Clear();
         _snapshotWarnings.Clear();
+        _entityCaptures.Clear();
         _snapshotTransfer?.Clear();
 
         _pendingChallenges.Clear();

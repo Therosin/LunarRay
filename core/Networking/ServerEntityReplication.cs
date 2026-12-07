@@ -13,6 +13,7 @@ using System.Text.Json;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
 using LunarRay.Core.Persistence;
+using System.Text;
 
 namespace LunarRay.Core.Networking;
 
@@ -23,17 +24,18 @@ public sealed partial class ServerWorldHost
     private readonly Dictionary<OctreeChunkCoord, (EditableOctreeWorld World, long Revision, string Json)> _chunkSnapshots = new();
     private readonly Dictionary<long, Dictionary<OctreeChunkCoord, string>> _sentChunks = new();
     private readonly Dictionary<string, DateTime> _snapshotWarnings = new();
+    private readonly Dictionary<string, (ReplicatedEntity State, string? Json)> _entityCaptures = new(StringComparer.OrdinalIgnoreCase);
 
-    private bool TrySendSnapshot(long peer, string kind, string json)
+    private bool TrySendSnapshot(long peer, string kind, string json, string key)
     {
-        try { _snapshotTransfer!.Send(peer, kind, json); return true; }
+        try { _snapshotTransfer!.Send(peer, kind, json, key.ToUpperInvariant()); return true; }
         catch (Exception ex)
         {
-            string key = $"{peer}:{kind}";
-            if (!_snapshotWarnings.TryGetValue(key, out var last) || (DateTime.UtcNow - last).TotalSeconds >= 10)
+            string warningKey = $"{peer}:{kind}";
+            if (!_snapshotWarnings.TryGetValue(warningKey, out var last) || (DateTime.UtcNow - last).TotalSeconds >= 10)
             {
                 _logger.LogError($"Could not replicate {kind} snapshot to peer {peer}: {ex.Message}");
-                _snapshotWarnings[key] = DateTime.UtcNow;
+                _snapshotWarnings[warningKey] = DateTime.UtcNow;
             }
             return false;
         }
@@ -69,11 +71,11 @@ public sealed partial class ServerWorldHost
                 interest.Add(chunk.Coord);
                 string json = _chunkSnapshots[chunk.Coord].Json;
                 if (sent.GetValueOrDefault(chunk.Coord) == json) continue;
-                if (TrySendSnapshot(player.PeerId, "chunk", json)) sent[chunk.Coord] = json;
+                if (TrySendSnapshot(player.PeerId, "chunk", json, "chunk:" + chunk.Coord)) sent[chunk.Coord] = json;
             }
             foreach (var coord in sent.Keys.Where(c => !interest.Contains(c)).ToArray())
             {
-                if (TrySendSnapshot(player.PeerId, "chunk_forget", JsonSerializer.Serialize(new[] { coord.X, coord.Y, coord.Z })))
+                if (TrySendSnapshot(player.PeerId, "chunk_forget", JsonSerializer.Serialize(new[] { coord.X, coord.Y, coord.Z }), "chunk:" + coord))
                     sent.Remove(coord);
             }
         }
@@ -82,12 +84,26 @@ public sealed partial class ServerWorldHost
     private void ReplicateEntities()
     {
         if (_players.Count == 0) return;
-        _snapshotTransfer ??= new SnapshotTransfer(_sessionScope, _transport.ServerPeerId, (_, _) => { });
+        _snapshotTransfer ??= new SnapshotTransfer(_sessionScope, _transport.ServerPeerId, (_, _) => { }, sender: true);
         var entities = EntityManager.GetAll();
-        var snapshots = new Dictionary<string, string>(StringComparer.Ordinal);
+        var alive = entities.Select(e => e.EntityId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in _entityCaptures.Keys.Where(id => !alive.Contains(id)).ToArray()) _entityCaptures.Remove(id);
+        var snapshots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entity in entities)
         {
-            try { snapshots[entity.EntityId] = JsonSerializer.Serialize(ReplicatedEntity.Capture(entity)); }
+            try
+            {
+                var captured = ReplicatedEntity.Capture(entity);
+                if (!_entityCaptures.TryGetValue(entity.EntityId, out var previous) || !captured.SamePublicState(previous.State))
+                {
+                    string json = JsonSerializer.Serialize(captured);
+                    bool oversized = Encoding.UTF8.GetByteCount(json) > SnapshotTransfer.MaxSnapshotBytes;
+                    previous = (captured, oversized ? null : json);
+                    _entityCaptures[entity.EntityId] = previous;
+                    if (oversized) _logger.LogError($"Entity '{entity.EntityId}' snapshot exceeds the 24 MiB transfer cap; suppressed until its public state changes.");
+                }
+                if (previous.Json is not null) snapshots[entity.EntityId] = previous.Json;
+            }
             catch (Exception ex)
             {
                 string key = $"capture:{entity.EntityId}";
@@ -101,21 +117,22 @@ public sealed partial class ServerWorldHost
         foreach (var player in _players.Values.ToArray())
         {
             if (!_sentEntities.TryGetValue(player.PeerId, out var sent))
-                _sentEntities[player.PeerId] = sent = new(StringComparer.Ordinal);
-            var visible = new HashSet<string>(StringComparer.Ordinal);
+                _sentEntities[player.PeerId] = sent = new(StringComparer.OrdinalIgnoreCase);
+            var visible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entity in entities)
             {
                 var context = PlayerEvent(player);
                 context.Set("entityId", MoonSharp.Interpreter.DynValue.NewString(entity.EntityId));
                 if (!EmitServerEvent("entity.replicating", context, decision: true)) continue;
+                if (!ReferenceEquals(EntityManager.Get(entity.EntityId), entity)) continue;
                 visible.Add(entity.EntityId);
                 if (!snapshots.TryGetValue(entity.EntityId, out string? json)) continue;
                 if (sent.GetValueOrDefault(entity.EntityId) == json) continue;
-                if (TrySendSnapshot(player.PeerId, "entity", json)) sent[entity.EntityId] = json;
+                if (TrySendSnapshot(player.PeerId, "entity", json, "entity:" + entity.EntityId)) sent[entity.EntityId] = json;
             }
             foreach (string id in sent.Keys.Where(id => !visible.Contains(id)).ToArray())
             {
-                if (TrySendSnapshot(player.PeerId, "entity_removed", JsonSerializer.Serialize(id))) sent.Remove(id);
+                if (TrySendSnapshot(player.PeerId, "entity_removed", JsonSerializer.Serialize(id), "entity:" + id)) sent.Remove(id);
             }
         }
     }

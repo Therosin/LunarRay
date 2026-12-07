@@ -812,10 +812,14 @@ public class LuaState : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        List<Exception> errors = [];
         lock (_syncRoot)
         {
             for (int i = _disposables.Count - 1; i >= 0; i--)
-                _disposables[i].Dispose();
+            {
+                try { _disposables[i].Dispose(); }
+                catch (Exception ex) { errors.Add(ex); }
+            }
             _disposables.Clear();
             _executionSides.Clear();
             _loadedModules.Clear();
@@ -825,6 +829,7 @@ public class LuaState : IDisposable
             _disposed = true;
             GC.SuppressFinalize(this);
         }
+        if (errors.Count > 0) throw new AggregateException("Lua resource cleanup failed.", errors);
     }
 }
 

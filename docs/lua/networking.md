@@ -247,7 +247,7 @@ Events currently wired:
 | `player.interacted` | same | Successful `Entities.Interact`, including access checks |
 | `world.before_place` / `world.before_break` | player context plus `x,y,z,size,depth,blockId` | Cancellable authoritative terrain request |
 | `world.placed` / `world.broken` | same | Edit committed through existing edit commands and content callbacks |
-| `entity.replicating` | player context plus `entityId` | Cancellable per recipient; deny to hide/remove an entity from that player's replicas |
+| `entity.replicating` | player context plus `entityId` | Cancellable per recipient for the state captured this tick; deny to hide/remove a replica. Same-ID replacements require a new decision next tick |
 | `entity.spawned` | `entity` handle | After entity registration, before its prefab `on_spawn`; restored entities also trigger this notification |
 | `entity.destroying` | `entity` handle | Before entity teardown; recursive destruction of the same entity is ignored |
 
@@ -285,12 +285,18 @@ private Lua state, inventory, and access grants are not copied to clients; expli
 public game properties with `Net.Expose`. Replicas do not run authoritative prefab scripts
 or AI. Entities are visible to all joined players by default; use `entity.replicating` to
 implement game-specific visibility rules.
+Visibility handlers decide whether to send the public state captured for the current tick.
+Mutations appear on the next tick; destroying or replacing the captured entity suppresses
+that send, so a replacement must pass its own visibility decision on a later tick.
 
 Terrain snapshots use the versioned octree codec. Loaded chunks near each player are sent
 initially and when edited; clients replace their generated data and rebuild affected meshes.
 Snapshots received before a local chunk loads are applied when it becomes active. Client
 fluid simulation is disabled on a bound remote terrain runtime. Reliable transfers split
 large snapshots into bounded parts (24 MiB maximum per snapshot).
+Progress receipts keep slow transfers alive. Transfers retry after 30 seconds without
+progress, and application receipts prevent lost acknowledgments from applying state twice.
+Each peer has a 64 MiB pending send limit; backpressure leaves updates eligible for retry.
 Oversized or failed sends log an error and retain the previous client state; later valid
 updates can recover. Malformed incoming snapshots are rejected without stopping polling.
 Chunk snapshot caches are released when chunks leave server interest.
@@ -315,7 +321,8 @@ end)
 
 Requests use the authenticated sender and require client readiness. Terrain selection uses
 the server player's eye position and look direction, the configured edit reach, and depth
-0..8. Placement requires a registered block. The server's existing content pre-events can
+1..7. Placement requires a registered block. Remote brush placement preserves registered
+resource and cover layers. The server's existing content pre-events can
 still reject an edit. The engine sends committed changes through terrain replication.
 Callbacks run on the Lua main thread and receive `false,error` on rejection or timeout.
 
@@ -344,3 +351,6 @@ finite numeric balance between table sections. It rejects insufficient funds, ma
 balances, same-actor transfers, and unrepresentable arithmetic. Both writes happen before
 change notifications, and failed validation leaves both unchanged. Persistence still occurs
 at world save boundaries; this is an in-memory transaction, not a multi-file durable commit.
+The debit and credit must both represent exactly the requested amount; rounded arithmetic
+is rejected. Use `PlayerData.NormalizeActorId(actorId)` when indexing script-side guards
+by actor identity so whitespace and case aliases share the same entry.

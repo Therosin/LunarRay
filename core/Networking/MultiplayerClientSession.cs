@@ -44,7 +44,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
     private int _joinInFlight;
     private bool _disposed;
     private readonly SnapshotTransfer _snapshots;
-    private readonly Dictionary<string, ReplicatedEntity> _entities = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ReplicatedEntity> _entities = new(StringComparer.OrdinalIgnoreCase);
     private EntityManager? _entityManager;
     private OctreeChunkStreamer? _terrain;
     private readonly Dictionary<OctreeChunkCoord, byte[]> _chunks = new();
@@ -54,7 +54,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
     {
         if (_terrain is not null) _terrain.OnChunkLoaded -= ApplyChunkWhenLoaded;
         _terrain = terrain;
-        terrain.EnableFluidSimulation = false;
+        terrain.BindRemoteAuthority();
         terrain.OnChunkLoaded += ApplyChunkWhenLoaded;
         foreach (var coord in _chunks.Keys) ApplyChunkWhenLoaded(coord);
     }
@@ -115,6 +115,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
         {
             var snapshot = JsonSerializer.Deserialize<ReplicatedEntity>(json);
             if (snapshot is null) return;
+            snapshot.Validate();
             if (_entityManager is not null) snapshot.Apply(_entityManager, _entities.GetValueOrDefault(snapshot.Id));
             _entities[snapshot.Id] = snapshot;
             ReconcileAttachments();
@@ -225,9 +226,9 @@ public sealed partial class MultiplayerClientSession : IDisposable
     }
 
     public Task<ServerWorldHost.ActionResponse> EditTerrainAsync(string action, int depth, string? blockId = null,
-        int timeoutMs = 5000, CancellationToken ct = default)
+        int timeoutMs = 5000, CancellationToken ct = default, string? resourceId = null, string? coverId = null)
         => RequestSessionJsonAsync<ServerWorldHost.TerrainEditRequest, ServerWorldHost.ActionResponse>(
-            "terrain_edit", new(action, depth, blockId), timeoutMs, "terrain_edit", ct);
+            "terrain_edit", new(action, depth, blockId, resourceId, coverId), timeoutMs, "terrain_edit", ct);
 
     public async Task<WorldJoinResponse> JoinAsync(
         string? playerName = null,
@@ -291,41 +292,48 @@ public sealed partial class MultiplayerClientSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         string reqJson = JsonSerializer.Serialize(payload, JsonOpts);
-        var tcs = new TaskCompletionSource<TResp>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
-
-        if (_disposed || ct.IsCancellationRequested)
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _pendingJoinCancels[operation] = 0;
+        ct = operation.Token;
+        try
         {
-            tcs.TrySetCanceled(ct);
+            var tcs = new TaskCompletionSource<TResp>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+
+            if (_disposed || ct.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(ct);
+                return await tcs.Task.ConfigureAwait(false);
+            }
+
+            var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
+            sessionCh.RequestJson(
+                _transport.ServerPeerId,
+                eventName,
+                reqJson,
+                (err, respJson) =>
+                {
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        tcs.TrySetException(new InvalidOperationException($"{operationName} failed: {err}"));
+                        return;
+                    }
+                    try
+                    {
+                        var parsed = JsonSerializer.Deserialize<TResp>(respJson ?? string.Empty, JsonOpts)
+                            ?? throw new InvalidDataException($"Empty {operationName} response.");
+                        tcs.TrySetResult(parsed);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                },
+                timeoutMs);
+
             return await tcs.Task.ConfigureAwait(false);
         }
-
-        var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
-        sessionCh.RequestJson(
-            _transport.ServerPeerId,
-            eventName,
-            reqJson,
-            (err, respJson) =>
-            {
-                if (!string.IsNullOrEmpty(err))
-                {
-                    tcs.TrySetException(new InvalidOperationException($"{operationName} failed: {err}"));
-                    return;
-                }
-                try
-                {
-                    var parsed = JsonSerializer.Deserialize<TResp>(respJson ?? string.Empty, JsonOpts)
-                        ?? throw new InvalidDataException($"Empty {operationName} response.");
-                    tcs.TrySetResult(parsed);
-                }
-                catch (Exception ex)
-                {
-                    tcs.TrySetException(ex);
-                }
-            },
-            timeoutMs);
-
-        return await tcs.Task.ConfigureAwait(false);
+        finally { _pendingJoinCancels.TryRemove(operation, out _); }
     }
 
     public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f)
@@ -345,7 +353,10 @@ public sealed partial class MultiplayerClientSession : IDisposable
     public void Pump()
     {
         if (!_disposed)
+        {
             NetRuntime.Pump();
+            _snapshots.Pump();
+        }
     }
 
     public void Dispose()

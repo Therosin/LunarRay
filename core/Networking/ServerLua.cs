@@ -34,15 +34,18 @@ public sealed partial class ServerWorldHost
         if (target is null || Vector3.DistanceSquared(session.Node.Position, target.Position) > _settings.EditReach * _settings.EditReach)
             return JsonSerializer.Serialize(new ActionResponse(false, "Target is missing or out of reach."), JsonOpts);
         var context = PlayerEvent(session);
-        context.Set("entityId", DynValue.NewString(request.EntityId));
+        context.Set("entityId", DynValue.NewString(target.EntityId));
         if (!EmitServerEvent("player.before_interact", context, decision: true))
             return JsonSerializer.Serialize(new ActionResponse(false, context.Get("reason").CastToString() ?? "Interaction rejected."), JsonOpts);
-        bool ok = EntityManager.Interact(request.EntityId, session.ActorId, out string? error);
+        if (!ReferenceEquals(EntityManager.Get(target.EntityId), target)
+            || Vector3.DistanceSquared(session.Node.Position, target.Position) > _settings.EditReach * _settings.EditReach)
+            return JsonSerializer.Serialize(new ActionResponse(false, "Target changed or moved out of reach."), JsonOpts);
+        bool ok = EntityManager.Interact(target.EntityId, session.ActorId, out string? error);
         if (ok) EmitServerEvent("player.interacted", context);
         return JsonSerializer.Serialize(new ActionResponse(ok, error), JsonOpts);
     }
 
-    private readonly Dictionary<int, (string Event, string Owner, DynValue Handler)> _serverHandlers = new();
+    private readonly SortedDictionary<int, (string Event, string Owner, DynValue Handler)> _serverHandlers = new();
     private int _nextServerHandler;
     private bool _disposing;
 
@@ -63,8 +66,9 @@ public sealed partial class ServerWorldHost
             _players.TryGetValue(peer, out var player) ? new ServerPlayerHandle(this, player) : null));
         Lua.RegisterFunction("Server.Dispatch", new Func<string, Table, bool?, bool>((name, context, decision) =>
         {
-            if (!name.StartsWith("game.", StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(name) || !name.StartsWith("game.", StringComparison.Ordinal))
                 throw new ScriptRuntimeException("Custom events must use the game. prefix.");
+            if (context is null) throw new ScriptRuntimeException("Server.Dispatch requires a context table.");
             return EmitServerEvent(name, context, decision ?? false);
         }));
         Lua.RegisterFunction("Server.On", new Func<string, DynValue, string?, int>((name, handler, owner) =>
@@ -104,17 +108,18 @@ public sealed partial class ServerWorldHost
         return table;
     }
 
-    private Table PlayerEvent(ServerPlayerSession session)
+    private Table PlayerEvent(ServerPlayerSession session, float? dt = null)
     {
         var table = ServerEvent("player", new ServerPlayerHandle(this, session));
         table.Set("actorId", DynValue.NewString(session.ActorId));
         table.Set("peerId", DynValue.NewNumber(session.PeerId));
+        if (dt.HasValue) table.Set("dt", DynValue.NewNumber(dt.Value));
         return table;
     }
 
     private bool EmitServerEvent(string name, Table context, bool decision = false)
     {
-        foreach (var entry in _serverHandlers.OrderBy(p => p.Key).ToArray())
+        foreach (var entry in _serverHandlers.Where(p => p.Value.Event == name).ToArray())
         {
             if (entry.Value.Event != name) continue;
             try { Lua.Global.Script.Call(entry.Value.Handler, DynValue.NewTable(context)); }

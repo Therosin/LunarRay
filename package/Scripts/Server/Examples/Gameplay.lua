@@ -17,6 +17,7 @@ function M.Transfer(fromActor, toActor, item, amount)
 end
 
 function M.Damage(actorId, amount, source)
+    actorId = PlayerData.NormalizeActorId(actorId)
     if not positive(amount) or applyingDamage[actorId] then return false end
     applyingDamage[actorId] = true
     local ok, result = pcall(function()

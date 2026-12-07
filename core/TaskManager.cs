@@ -55,7 +55,7 @@ public static class TaskManager
         lua.RegisterFunction("Tasks.set_timeout", new Func<DynValue, int, int>((fn, ms) =>
         {
             if (fn.Type != DataType.Function) return 0;
-            if (ms < 0) ms = 0;
+            if (ms < 1) ms = 1;
             int id = 0;
             id = SetTimeout(() =>
             {

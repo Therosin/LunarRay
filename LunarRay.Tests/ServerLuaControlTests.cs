@@ -168,14 +168,21 @@ public sealed class ServerLuaControlTests
             network.PumpAll(); client.Pump(); // A malformed snapshot cannot terminate client polling.
             target.VisualLabel = new string('x', 25 * 1024 * 1024);
             host.Tick(0.01f); network.PumpAll(); client.Pump();
+            long beforeOversizeRetries = GC.GetAllocatedBytesForCurrentThread();
+            for (int retry = 0; retry < 3; retry++) host.Tick(0.01f);
+            Assert.IsLessThan(2L * 1024 * 1024, GC.GetAllocatedBytesForCurrentThread() - beforeOversizeRetries,
+                "Unchanged oversized snapshots must not be serialized/encoded on every tick.");
             Assert.AreEqual(120000, client.EntityStates[target.EntityId].Label!.Length,
                 "An oversized snapshot leaves the last valid replica intact.");
             target.VisualLabel = new string('x', 120000);
             var savedScale = target.VisualScale;
+            target.VisualLabel = "invalid snapshot must not replace last valid state";
             target.VisualScale = new Vector3(float.NaN, 1, 1);
             host.Tick(0.01f); network.PumpAll(); client.Pump();
             Assert.AreEqual(120000, client.EntityStates[target.EntityId].Label!.Length);
+            Assert.AreEqual(savedScale.X, client.EntityStates[target.EntityId].VisualScale[0]);
             target.VisualScale = savedScale;
+            target.VisualLabel = new string('x', 120000);
             using var latePeer = network.ConnectClient();
             using var lateClient = new MultiplayerClientSession(latePeer);
             var lateJoin = lateClient.JoinAsync("Bob");
@@ -333,7 +340,7 @@ public sealed class ServerLuaControlTests
                 assert(ServerOnly(function() return 'server' end)() == 'server')
                 assert(select('#', ClientOnly(function() error('client callback on server') end)()) == 0)
                 trace = ''
-                Server.On('tick', function(e) trace = trace .. 'a'; assert(e.dt > 0) end, 'keep')
+                Server.On('tick', function(e) trace = trace .. 'a'; observedDt = e.dt end, 'keep')
                 local id = Server.On('tick', function(e) trace = trace .. 'x' end)
                 assert(Server.Off(id) and not Server.Off(id))
                 Server.On('tick', function(e) error('isolated failure') end, 'remove')
@@ -347,6 +354,7 @@ public sealed class ServerLuaControlTests
                 """);
             host.Tick(0.1f);
             Assert.AreEqual("abc", host.Lua.Global.Globals.Get("trace").String);
+            Assert.AreEqual(0.1d, host.Lua.Global.Globals.Get("observedDt").Number, 0.00001d);
             host.Lua.Global.DoString("""
                 Server.RegisterCommand('round', function(e)
                     assert(e.command == 'round' and e.args[1] == 'start')
@@ -366,13 +374,15 @@ public sealed class ServerLuaControlTests
                 Server.On('entity.spawned', function(e) spawnCount = spawnCount + 1 end)
                 Server.On('entity.destroying', function(e)
                     destroyCount = destroyCount + 1
-                    assert(not e.entity:Destroy())
+                    recursiveDestroy = e.entity:Destroy()
                 end)
                 """);
             var entity = host.EntityManager.SpawnBuildableGrid("stone", Vector3.Zero);
             Assert.IsTrue(host.EntityManager.Destroy(entity.EntityId));
             Assert.AreEqual(1d, host.Lua.Global.Globals.Get("spawnCount").Number);
             Assert.AreEqual(1d, host.Lua.Global.Globals.Get("destroyCount").Number);
+            Assert.AreEqual(MoonSharp.Interpreter.DataType.Boolean, host.Lua.Global.Globals.Get("recursiveDestroy").Type);
+            Assert.IsFalse(host.Lua.Global.Globals.Get("recursiveDestroy").Boolean);
         }
         finally
         {

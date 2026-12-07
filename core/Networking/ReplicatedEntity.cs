@@ -13,6 +13,7 @@ using System.Numerics;
 using LunarRay.Core.Entities;
 using LunarRay.Core.Persistence;
 using Raylib_cs;
+using System.Runtime.CompilerServices;
 
 namespace LunarRay.Core.Networking;
 
@@ -49,7 +50,7 @@ public sealed record ReplicatedEntity
     public float AttachedYaw { get; init; }
 
     internal static float[] Array(Vector3 v) => [v.X, v.Y, v.Z];
-    internal static Vector3 Vector(float[] v) => v.Length == 3 && v.All(float.IsFinite)
+    internal static Vector3 Vector(float[] v) => v is {Length: 3} && v.All(float.IsFinite)
         ? new(v[0], v[1], v[2]) : throw new InvalidDataException("Invalid replicated vector.");
 
     public static ReplicatedEntity Capture(EntityNode entity) => new()
@@ -71,6 +72,30 @@ public sealed record ReplicatedEntity
         AttachedYaw = entity.AttachedLocalYawDeg,
     };
 
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Id) || string.IsNullOrWhiteSpace(Prefab) || Name is null
+            || Color is not {Length:4} || !float.IsFinite(Yaw) || !float.IsFinite(AttachedYaw) || Tags is null)
+            throw new InvalidDataException("Invalid replicated entity.");
+        _ = Vector(Position); _ = Vector(Scale); _ = Vector(Size); _ = Vector(Offset);
+        _ = Vector(VisualScale); _ = Vector(VisualOffset);
+        if (AttachedOffset is not null) _ = Vector(AttachedOffset);
+        if (SupportCell is not null && SupportCell.Length != 3) throw new InvalidDataException("Invalid support cell.");
+        if (Grid is not null) { using var decoded = Grid.Restore(); }
+    }
+
+    internal bool SamePublicState(ReplicatedEntity other) => Id == other.Id && Prefab == other.Prefab && Name == other.Name
+        && Yaw == other.Yaw && Solid == other.Solid && Visible == other.Visible && Emissive == other.Emissive
+        && Shape == other.Shape && Texture == other.Texture && ActiveTexture == other.ActiveTexture && EmissiveTexture == other.EmissiveTexture
+        && Label == other.Label && Model == other.Model && Mtl == other.Mtl && ParentId == other.ParentId && AttachedYaw == other.AttachedYaw
+        && Position.SequenceEqual(other.Position) && Scale.SequenceEqual(other.Scale) && Size.SequenceEqual(other.Size)
+        && Offset.SequenceEqual(other.Offset) && Color.SequenceEqual(other.Color) && VisualScale.SequenceEqual(other.VisualScale)
+        && VisualOffset.SequenceEqual(other.VisualOffset) && Tags.SequenceEqual(other.Tags)
+        && (SupportCell ?? []).SequenceEqual(other.SupportCell ?? []) && (AttachedOffset ?? []).SequenceEqual(other.AttachedOffset ?? [])
+        && (Surfaces?.Count ?? 0) == (other.Surfaces?.Count ?? 0)
+        && (Surfaces is null || Surfaces.All(p => other.Surfaces?.GetValueOrDefault(p.Key) == p.Value))
+        && (Grid is null ? other.Grid is null : other.Grid is not null && Grid.SameState(other.Grid));
+
     public EntityNode Apply(EntityManager manager, ReplicatedEntity? previous = null)
     {
         if (Color.Length != 4 || !float.IsFinite(Yaw)) throw new InvalidDataException("Invalid replicated entity.");
@@ -84,14 +109,24 @@ public sealed record ReplicatedEntity
             && oldGrid.VoxelScale == newGrid.VoxelScale && oldGrid.Connectivity == newGrid.Connectivity
             && oldGrid.Origin.SequenceEqual(newGrid.Origin) && oldGrid.Anchor.SequenceEqual(newGrid.Anchor)
             && oldGrid.Min.SequenceEqual(newGrid.Min) && oldGrid.Max.SequenceEqual(newGrid.Max);
-        var grid = sameGrid && entity is not null ? entity.VoxelGrid : Grid?.Restore();
-        if (entity is null || entity.PrefabId != Prefab || !entity.IsReplica)
+        bool inPlace = entity is not null && entity.PrefabId == Prefab && entity.IsReplica;
+        var grid = sameGrid && inPlace ? entity!.VoxelGrid : Grid?.Restore();
+        if (!inPlace)
+        {
+            if (entity is not null)
+                foreach (var child in entity.AttachedChildren.ToArray())
+                {
+                    child.ParentGrid = null;
+                    child.AttachedSupportCell = null;
+                    entity.AttachedChildren.Remove(child);
+                }
             entity = manager.RestoreEntity(Id, Prefab, Name, position, Yaw, scale, size, offset,
                 Solid, Visible, new Color(Color[0], Color[1], Color[2], Color[3]), Emissive, Shape,
                 visualScale, visualOffset, Tags, null, null, null, null, null, grid, replica: true);
+        }
         else
         {
-            entity.DisplayName = Name;
+            entity!.DisplayName = Name;
             entity.IsSolid = Solid;
             if (Visible) entity.Show(); else entity.Hide();
             entity.Color = new Color(Color[0], Color[1], Color[2], Color[3]);
@@ -117,10 +152,26 @@ public sealed record ReplicatedEntity
 public sealed record ReplicatedGrid(byte[] Octree, int RootSize, int BaseDepth, float VoxelScale,
     float[] Origin, int[] Anchor, bool Connectivity, float[] Min, float[] Max)
 {
+    private sealed class Encoded { public long Revision = -1; public byte[] Bytes = []; }
+    private static readonly ConditionalWeakTable<VoxelGridComponent, Encoded> Encodings = new();
+    private static byte[] Encode(VoxelGridComponent grid)
+    {
+        var encoding = Encodings.GetOrCreateValue(grid);
+        if (encoding.Revision != grid.MeshRevision)
+        {
+            encoding.Bytes = OctreeBinaryCodec.Serialize(grid.World);
+            encoding.Revision = grid.MeshRevision;
+        }
+        return encoding.Bytes;
+    }
     public static ReplicatedGrid Capture(VoxelGridComponent grid) => new(
-        OctreeBinaryCodec.Serialize(grid.World), grid.RootSize, grid.BaseDepth, grid.VoxelScale,
+        Encode(grid), grid.RootSize, grid.BaseDepth, grid.VoxelScale,
         ReplicatedEntity.Array(grid.ModelOriginOffset), [grid.AnchorCell.X, grid.AnchorCell.Y, grid.AnchorCell.Z],
         grid.EnforceConnectivity, ReplicatedEntity.Array(grid.ContentMinVoxel), ReplicatedEntity.Array(grid.ContentMaxVoxel));
+
+    internal bool SameState(ReplicatedGrid other) => ReferenceEquals(Octree, other.Octree) && RootSize == other.RootSize
+        && BaseDepth == other.BaseDepth && VoxelScale == other.VoxelScale && Connectivity == other.Connectivity
+        && Origin.SequenceEqual(other.Origin) && Anchor.SequenceEqual(other.Anchor) && Min.SequenceEqual(other.Min) && Max.SequenceEqual(other.Max);
 
     public VoxelGridComponent Restore()
     {

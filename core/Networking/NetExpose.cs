@@ -90,6 +90,7 @@ public sealed class NetExposeRuntime : IDisposable
     private readonly BinarySyncScope _syncScope;
     private readonly List<IDisposable> _transportSubs = [];
     private readonly List<IDisposable> _luaSideLeases = [];
+    private readonly Dictionary<Script, DynValue> _luaIndexers = new();
     private readonly Dictionary<string, ExposedClassSchema> _schemasByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Table, ExposedClassSchema> _schemasByTable = new();
     private readonly Dictionary<string, BoundEntityEntry> _boundEntities = new(StringComparer.Ordinal);
@@ -108,7 +109,7 @@ public sealed class NetExposeRuntime : IDisposable
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _isDedicated = isDedicated;
-        _logError = logError ?? (_ => { });
+        _logError = logError ?? (message => new Logger("Network").LogError(message));
         _channelBus = new NetChannelBus(_transport, logError);
         _channelScope = _channelBus.OpenScope();
         _syncStream = new BinarySyncStream(_transport);
@@ -354,9 +355,9 @@ public sealed class NetExposeRuntime : IDisposable
                 entry.Properties[kv.Key] = decoded;
                 entry.Instance[kv.Key] = decoded;
 
-                var cb = entry.Instance.Get("OnPropertyChanged");
+                var cb = LuaField(entry.Instance, "OnPropertyChanged");
                 if (cb.Type != DataType.Function)
-                    cb = entry.Schema.ClassTable.Get("OnPropertyChanged");
+                    cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
                 if (cb.Type == DataType.Function)
                 {
                     try
@@ -514,7 +515,10 @@ public sealed class NetExposeRuntime : IDisposable
 
         DynValue fn = ResolveLuaHandler(entry, spec);
         if (fn.Type != DataType.Function)
+        {
+            _logError($"Registered RPC '{entry.Schema.ClassName}.{spec.Name}' has no callable Lua handler.");
             return;
+        }
 
         DynValue[] args = DecodeTypedArgs(entry.Instance.OwnerScript, spec.ArgTypes, argsPayload);
         var callArgs = new object[args.Length + 1];
@@ -534,27 +538,34 @@ public sealed class NetExposeRuntime : IDisposable
         }
     }
 
-    private static DynValue ResolveLuaHandler(BoundEntityEntry entry, ExposedMethodSpec spec)
+    private DynValue LuaField(Table table, string key)
+    {
+        if (!_luaIndexers.TryGetValue(table.OwnerScript, out var indexer))
+            _luaIndexers[table.OwnerScript] = indexer = table.OwnerScript.DoString("return function(t,k) return t[k] end");
+        return table.OwnerScript.Call(indexer, DynValue.NewTable(table), DynValue.NewString(key));
+    }
+
+    private DynValue ResolveLuaHandler(BoundEntityEntry entry, ExposedMethodSpec spec)
     {
         string groupKey = spec.IsServerMethod ? "ServerMethods" : "ClientMethods";
-        var instGroup = entry.Instance.Get(groupKey);
+        var instGroup = LuaField(entry.Instance, groupKey);
         if (instGroup.Type == DataType.Table)
         {
-            var fn = instGroup.Table.Get(spec.Name);
+            var fn = LuaField(instGroup.Table, spec.Name);
             if (fn.Type == DataType.Function) return fn;
         }
 
-        var directInst = entry.Instance.Get(spec.Name);
+        var directInst = LuaField(entry.Instance, spec.Name);
         if (directInst.Type == DataType.Function) return directInst;
 
-        var clsGroup = entry.Schema.ClassTable.Get(groupKey);
+        var clsGroup = LuaField(entry.Schema.ClassTable, groupKey);
         if (clsGroup.Type == DataType.Table)
         {
-            var fn = clsGroup.Table.Get(spec.Name);
+            var fn = LuaField(clsGroup.Table, spec.Name);
             if (fn.Type == DataType.Function) return fn;
         }
 
-        return entry.Schema.ClassTable.Get(spec.Name);
+        return LuaField(entry.Schema.ClassTable, spec.Name);
     }
 
     private void SetProperty(string entityId, string key, DynValue value)
@@ -625,9 +636,9 @@ public sealed class NetExposeRuntime : IDisposable
         entry.Properties[key] = decoded;
         entry.Instance[key] = decoded;
 
-        var cb = entry.Instance.Get("OnPropertyChanged");
+        var cb = LuaField(entry.Instance, "OnPropertyChanged");
         if (cb.Type != DataType.Function)
-            cb = entry.Schema.ClassTable.Get("OnPropertyChanged");
+            cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
         if (cb.Type == DataType.Function)
             cb.Function.Call(DynValue.NewTable(entry.Instance), DynValue.NewString(key), decoded);
     }
@@ -661,7 +672,7 @@ public sealed class NetExposeRuntime : IDisposable
             return explicitName.String.Trim();
         foreach (string candidate in new[] { "ClassName", "__name", "PrefabId", "id" })
         {
-            var v = clsTable.Get(candidate);
+            var v = LuaField(clsTable, candidate);
             if (v.Type == DataType.String && !string.IsNullOrWhiteSpace(v.String))
                 return v.String.Trim();
         }
@@ -1007,5 +1018,6 @@ public sealed class NetExposeRuntime : IDisposable
         _channelBus.Dispose();
         foreach (var lease in _luaSideLeases) lease.Dispose();
         _luaSideLeases.Clear();
+        _luaIndexers.Clear();
     }
 }
