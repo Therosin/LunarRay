@@ -227,13 +227,22 @@ public class Logger
             return null;
         }
 
-        string fullPath = Path.GetFullPath(baseFilePath.Trim());
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-            Directory.CreateDirectory(directory);
+        try
+        {
+            string fullPath = Path.GetFullPath(baseFilePath.Trim());
+            string? directory = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                Directory.CreateDirectory(directory);
 
-        Volatile.Write(ref _globalLogFilePath, fullPath);
-        return FileLogger.GetDatedFilePath(fullPath);
+            Volatile.Write(ref _globalLogFilePath, fullPath);
+            return FileLogger.GetDatedFilePath(fullPath);
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _globalLogFilePath, null);
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [WARN] [Engine] Unable to initialize log file '{baseFilePath}': {ex.Message}; continuing without file logging.");
+            return null;
+        }
     }
 
     /// <summary>

@@ -108,6 +108,32 @@ public sealed class LoggerTests
         Assert.IsFalse(Logger.TryParseLogLevel(null, out _));
     }
 
+    [TestMethod]
+    public void ConfigureGlobalLogFile_HandlesUncreatableDirectoryWithoutThrowing()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            // Parent is a regular file, so Directory.CreateDirectory fails cleanly and disables file logging.
+            string invalidLogPath = Path.Combine(tempFile, "logs", "client.log");
+            string? activePath = null;
+            string output = CaptureConsole(() =>
+            {
+                activePath = Logger.ConfigureGlobalLogFile(invalidLogPath);
+            });
+
+            Assert.IsNull(activePath);
+            Assert.IsNull(Logger.GlobalLogFilePath);
+            StringAssert.Contains(output, "Unable to initialize log file");
+        }
+        finally
+        {
+            Logger.ConfigureGlobalLogFile(null);
+            if (File.Exists(tempFile))
+                File.Delete(tempFile);
+        }
+    }
+
     private static string CaptureConsole(Action action)
     {
         var original = Console.Out;

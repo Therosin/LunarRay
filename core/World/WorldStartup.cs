@@ -102,6 +102,21 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
             throw new InvalidOperationException(errorMsg);
         }
 
+        if (opt.EnableBiomeGenerationScaffold && opt.Biomes is { Length: > 0 })
+        {
+            var missing = opt.Biomes
+                .Where(b => !catalog.Keys.Any(k => string.Equals(k, b, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+            if (missing.Length > 0)
+            {
+                string errorMsg =
+                    $"Selected biome(s) failed to load from Assets/World/Biomes/: {string.Join(", ", missing)}. " +
+                    "Fix the biome definition files or remove these names from the biome selection.";
+                _contentLogger.LogError(errorMsg);
+                throw new InvalidOperationException(errorMsg);
+            }
+        }
+
         if (catalog.Count > 0)
             _contentLogger.LogInfo($"Loaded {catalog.Count} biome definitions");
         else

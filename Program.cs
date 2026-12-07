@@ -68,7 +68,7 @@ internal static class Program
         string userTomlPath = EngineSettings.ResolveUserSettingsPath(engineSettings, storageBaseDir);
         var userSettings = new UserSettingsService(engineSettings, userTomlPath);
         engineSettings = userSettings.Current;
-        string effectiveStorageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir) ?? storageBaseDir ?? AppContext.BaseDirectory;
+        string effectiveStorageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir) ?? AppContext.BaseDirectory;
         resolvedDataDir = engineSettings.ResolveDataDirectory(effectiveStorageBaseDir);
 
         LogLevel effectiveLogLevel = engineSettings.LogLevel;

@@ -109,4 +109,31 @@ public sealed class WorldStartupTests
                 Directory.Delete(tempData, recursive: true);
         }
     }
+
+    [TestMethod]
+    public void DefaultWorldRuntimeFactory_ThrowsWhenExplicitlySelectedBiomeIsMissingFromCatalog()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestPaths.FindAssetsPath()));
+        using var lua = new LuaState();
+        var factory = new DefaultWorldRuntimeFactory();
+
+        bool threw = false;
+        try
+        {
+            _ = factory.Create(lua, new WorldStartupOptions
+            {
+                EnableBiomeGenerationScaffold = true,
+                EnableMultiChunkStreaming = true,
+                Biomes = ["NonExistentBiome_" + Guid.NewGuid().ToString("N")],
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            threw = true;
+            StringAssert.Contains(ex.Message, "Selected biome(s) failed to load");
+        }
+
+        Assert.IsTrue(threw, "Expected DefaultWorldRuntimeFactory.Create to reject explicitly selected biomes missing from Assets/World/Biomes/.");
+    }
 }
