@@ -302,6 +302,28 @@ public sealed class AtmosphereManager
         if (state.FogBaseHeight.HasValue) FogBaseHeight = state.FogBaseHeight.Value;
     }
 
+    [LuaBindingGroup("Atmosphere")]
+    [LuaBinding("Atmosphere.GetTimeOfDay", "", "number", "get time of day.")]
+    [LuaBinding("Atmosphere.SetTimeOfDay", "h:number", "void", "set time of day.")]
+    [LuaBinding("Atmosphere.GetTimeScale", "", "number", "get time scale.")]
+    [LuaBinding("Atmosphere.SetTimeScale", "s:number", "void", "set time scale.")]
+    [LuaBinding("Atmosphere.SetSun", "opts:any", "void", "set sun.")]
+    [LuaBinding("Atmosphere.SetSky", "opts:any", "void", "set sky.")]
+    [LuaBinding("Atmosphere.SetFog", "opts:any", "void", "set fog.")]
+    [LuaBinding("Atmosphere.ResetOverrides", "", "void", "reset overrides.")]
+    [LuaBinding("Atmosphere.IsShadowsEnabled", "", "boolean", "is shadows enabled.")]
+    [LuaBinding("Atmosphere.SetShadowsEnabled", "v:boolean", "void", "set shadows enabled.")]
+    [LuaBinding("Atmosphere.GetShadowMapSize", "", "integer", "get shadow map size.")]
+    [LuaBinding("Atmosphere.SetShadowMapSize", "arg1:integer", "void", "set shadow map size.")]
+    [LuaBinding("Atmosphere.GetShadowDistance", "", "number", "get shadow distance.")]
+    [LuaBinding("Atmosphere.SetShadowDistance", "d:number", "void", "set shadow distance.")]
+    [LuaBinding("Atmosphere.GetShadowStrength", "", "number", "get shadow strength.")]
+    [LuaBinding("Atmosphere.SetShadowStrength", "s:number", "void", "set shadow strength.")]
+    [LuaBinding("Atmosphere.GetMaxPointLights", "", "integer", "get max point lights.")]
+    [LuaBinding("Atmosphere.SetMaxPointLights", "arg1:integer", "void", "set max point lights.")]
+    [LuaBinding("Atmosphere.GetPointLightDistance", "", "number", "get point light distance.")]
+    [LuaBinding("Atmosphere.SetPointLightDistance", "d:number", "void", "set point light distance.")]
+    [LuaBinding("Atmosphere.GetState", "", "any", "get state.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

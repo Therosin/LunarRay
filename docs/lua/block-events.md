@@ -36,8 +36,36 @@ script:
 | `on_destroy` | After the cell is cleared | — |
 | `on_before_place` | Before a block is written | `ctx.Cancel = true` |
 | `on_place` | After the block and layers are written | — |
+| `on_update` | Scheduled cellular simulation tick for cells belonging to this content type | — |
 
 Cancelling stops the dispatch chain and aborts the edit.
+
+## Generic cellular simulation (`on_update` & `simulation:`)
+
+Blocks, resources, covers, and effects can drive autonomous per-voxel simulation directly from Lua via `VoxelUpdateSystem` (used by `Assets/Blocks/water.yml` + `Scripts/Content/Water.lua` and `lava.yml` + `Lava.lua`):
+
+```yaml
+simulation:
+  interval: 0.25         # seconds per step
+  auto_discover: true    # queue loaded chunk cells automatically on world stream
+script:
+  file: Content/Water.lua
+  events:
+    on_update: on_update
+```
+
+`ScriptEventContext` exposes neighbor queries, direct zero-alloc voxel mutation, and delayed self/neighbor scheduling:
+
+| Field / Method | Notes |
+|---|---|
+| `CellX`, `CellY`, `CellZ` | Current world voxel coordinates |
+| `FluidLevel`, `SubmergedFluidId` | Fluid depth (`0` = source) and occupying fluid ID |
+| `ctx:GetNeighbor(dx, dy, dz)` | Returns `{ blockId, resourceId, coverId, effectId, fluidLevel, submergedFluidId, isSolid, isFluid }` |
+| `ctx:SetBlock(dx, dy, dz, blockId, fluidLevel?)` | Sets block/fluid at relative cell |
+| `ctx:Clear(dx, dy, dz)` | Clears voxel at relative cell |
+| `ctx:SetCover(dx, dy, dz, coverId?)` / `ctx:SetEffect(dx, dy, dz, effectId?)` | Mutates overlay layer |
+| `ctx:Schedule(dx, dy, dz, delaySeconds)` / `ctx:ScheduleSelf(delaySeconds)` | Queues delayed `on_update` |
+| `ctx:StepFluid(maxSpreadDist?, minFalloff?)` | Invokes engine fluid step from Lua |
 
 ## Dispatch order
 

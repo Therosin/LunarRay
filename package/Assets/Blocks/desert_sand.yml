@@ -1,0 +1,11 @@
+id: desert_sand
+name: Desert Sand
+baseMaterial: sand
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: short
+biomeBlend: true
+textures:
+  all: Textures/Atlas/DirtySpaceRedux/t001.png#12,14@16x16

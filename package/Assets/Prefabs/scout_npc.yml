@@ -1,0 +1,33 @@
+id: scout_npc
+name: Frontier Scout
+kind: entity
+solid: true
+tags: [npc, scout]
+bounds:
+  size: [0.8, 1.8, 0.8]
+  offset: [0.0, 0.9, 0.0]
+visual:
+  shape: box
+  color: [110, 185, 220, 255]
+  emissive: false
+  wireframe_border: true
+ai:
+  enabled: true
+  role: scout
+  dialogueRole: any
+  sightRadius: 20
+  hearingRadius: 30
+  moveSpeed: 3.6
+  decisionCooldown: 1.5
+  traitBiases:
+    curiosity: 18
+    courage: 10
+script:
+  source: |
+    function on_ai_decision(ctx)
+      ctx.state.last_task = ctx.action.task
+    end
+
+    function on_npc_speak(ctx)
+      ctx:Log("[" .. tostring(ctx.tone) .. "] " .. tostring(ctx.text))
+    end

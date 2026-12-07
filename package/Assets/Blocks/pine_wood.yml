@@ -1,0 +1,13 @@
+id: pine_wood
+name: Pine Timber
+baseMaterial: wood
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: none
+biomeBlend: false
+textures:
+  top: Textures/Blocks/default_pine_tree_top.png
+  bottom: Textures/Blocks/default_pine_tree_top.png
+  sides: Textures/Blocks/default_pine_tree.png

@@ -9,7 +9,7 @@ description: Build LunarRay from source or run the packaged build, and know whic
 
 If `package/LunarRay.exe` exists on Windows, run it. A normal build copies the
 application and its dependencies there; it is not necessarily self-contained, so the
-.NET 9 runtime may also be required. The package contains:
+.NET 10 runtime may also be required. The package contains:
 
 ```text
 package/
@@ -34,8 +34,8 @@ and `package/`, so edit the root file before rebuilding. See the
 
 Requirements:
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download)
-- A platform supported by the .NET 9 and Raylib runtimes, with a working graphics environment
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- A platform supported by the .NET 10 and Raylib runtimes, with a working graphics environment
 
 ```sh
 dotnet build LunarRay.sln

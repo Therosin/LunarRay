@@ -19,9 +19,10 @@ Unlike conventional voxel engines, LunarRay uses **adaptive octree geometry**, a
 - **Lua-first development:** Create gameplay systems, scripted entities, custom interfaces, commands, and game-specific mechanics without modifying the underlying C# engine.
 - **Interactive construction:** Build with editable voxel entities, multi-resolution prefabs, custom brushes, and structurally connected grids.
 - **Programmable worlds:** Connect devices through typed IO networks, channel-based pub/sub messaging, and isolated, resource-budgeted Lua sandboxes.
+- **Multiplayer & dedicated server:** Host authoritative worlds with the separate headless `LunarRay.Server` binary over LiteNetLib UDP, with binary player transform sync, CryEngine-style `Net.Expose` RPCs/properties, scoped `Net.Channel` messaging, and remote player avatars.
 - **Integrated authoring tools:** Design multi-resolution voxel prefabs with **AssetStudio**, sculpt worlds in real time with the in-game editor, and build interfaces with **LunarUI**.
 
-Built with **C# (.NET 9)**, **Raylib**, and **MoonSharp**, LunarRay is designed to stay lightweight, modular, and approachable while giving developers the freedom to build complex, interconnected systems.
+Built with **C# (.NET 10)**, **Raylib**, and **MoonSharp**, LunarRay is designed to stay lightweight, modular, and approachable while giving developers the freedom to build complex, interconnected systems.
 
 More than a voxel sandbox, LunarRay is a foundation for building your own sandbox — with your own rules, content, and identity.
 
@@ -33,13 +34,19 @@ More than a voxel sandbox, LunarRay is a foundation for building your own sandbo
 
 ### Prerequisites
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### Build & Run
 
 ```bash
-dotnet build LunarRay.csproj
+dotnet build LunarRay.sln
 dotnet run --project LunarRay.csproj
+```
+
+Run the dedicated server headless binary (`--port 27015` default):
+
+```bash
+dotnet run --project LunarRay.Server/LunarRay.Server.csproj -- --port 27015 --world default
 ```
 
 ### Run Tests & World Validation
@@ -61,8 +68,9 @@ dotnet test LunarRay.Tests/LunarRay.Tests.csproj
 
 ```text
 LunarRay/
-├── core/                  # C# engine: octree terrain, entities, IO network, sandbox, UI host
+├── core/                  # C# engine: octree terrain, entities, IO network, networking, sandbox, UI host
 ├── Lua/                   # MoonSharp runtime, script loader, namespaces
+├── LunarRay.Server/       # Headless dedicated server binary sharing core/ and Lua/
 ├── engine.toml            # Engine, graphics, keybinding, and brush configuration
 ├── package/
 │   ├── Assets/            # YAML blocks, biomes, templates, stamps, textures, prefabs

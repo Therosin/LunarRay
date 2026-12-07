@@ -1,0 +1,13 @@
+id: acacia_wood
+name: Acacia Timber
+baseMaterial: wood
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: none
+biomeBlend: false
+textures:
+  top: Textures/Blocks/default_acacia_tree_top.png
+  bottom: Textures/Blocks/default_acacia_tree_top.png
+  sides: Textures/Blocks/default_acacia_tree.png

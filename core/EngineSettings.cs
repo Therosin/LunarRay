@@ -105,7 +105,13 @@ public sealed record EngineSettings(
     float AmbientVolume = 0.70f,
     float UiVolume = 0.80f,
     int TerrainShadowTaps = 4,
-    bool TerrainMacroVariation = true)
+    bool TerrainMacroVariation = true,
+    // [simulation] generic cellular voxel update scheduler
+    bool SimulationEnabled = true,
+    float SimulationRadius = 64.0f,
+    int SimulationMaxUpdatesPerTick = 64,
+    float SimulationBudgetMs = 2.0f,
+    double OfflineCatchupMaxSeconds = 86400.0)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -212,8 +218,14 @@ public sealed record EngineSettings(
         };
 
     public IReadOnlyDictionary<string, string> EffectiveKeyBindings => KeyBindings ?? DefaultKeyBindings;
-    public static EngineSettings Load()
+    public static EngineSettings Load() => Load(dataDirOverride: null);
+
+    public static EngineSettings Load(string? dataDirOverride)
     {
+        EngineSettings baseSettings = Default;
+        string? baseToml = null;
+        string? sourcePath = null;
+
         foreach (var candidate in EnumerateConfigCandidates())
         {
             if (!File.Exists(candidate))
@@ -221,7 +233,10 @@ public sealed record EngineSettings(
 
             try
             {
-                return LoadFromToml(File.ReadAllText(candidate), candidate);
+                baseToml = File.ReadAllText(candidate);
+                sourcePath = candidate;
+                baseSettings = LoadFromToml(baseToml, candidate);
+                break;
             }
             catch (Exception ex)
             {
@@ -230,13 +245,67 @@ public sealed record EngineSettings(
             }
         }
 
-        return Default;
+        string userPath = !string.IsNullOrWhiteSpace(dataDirOverride)
+            ? Path.Combine(Path.GetFullPath(dataDirOverride), "user.toml")
+            : ResolveUserSettingsPath(baseSettings, ContentPathResolver.ResolveStorageBaseDir(baseSettings.DataDir));
+        if (File.Exists(userPath))
+        {
+            try
+            {
+                string userToml = File.ReadAllText(userPath);
+                return LoadFromTomlWithOverlay(baseToml ?? string.Empty, userToml, sourcePath);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"User settings load failed '{userPath}': {ex.Message}");
+            }
+        }
+
+        return baseSettings;
     }
+
+    public static string ResolveUserSettingsPath(EngineSettings settings, string? baseDir = null)
+        => Path.Combine(settings.ResolveDataDirectory(baseDir), "user.toml");
 
     public static EngineSettings LoadFromToml(string tomlText, string? sourcePath = null)
     {
         var model = Toml.Parse(tomlText).ToModel();
         return Parse(model, sourcePath);
+    }
+
+    /// <summary>
+    /// Parses <paramref name="baseTomlText"/> and recursively overlays any sections/keys present
+    /// in <paramref name="userTomlText"/> (e.g. <c>&lt;data_dir&gt;/user.toml</c>), overriding only
+    /// what the user file explicitly specifies.
+    /// </summary>
+    public static EngineSettings LoadFromTomlWithOverlay(string baseTomlText, string? userTomlText, string? sourcePath = null)
+    {
+        var baseModel = string.IsNullOrWhiteSpace(baseTomlText)
+            ? new TomlTable()
+            : Toml.Parse(baseTomlText).ToModel();
+
+        if (!string.IsNullOrWhiteSpace(userTomlText))
+        {
+            var overlayModel = Toml.Parse(userTomlText).ToModel();
+            MergeTomlTables(baseModel, overlayModel);
+        }
+
+        return Parse(baseModel, sourcePath);
+    }
+
+    internal static void MergeTomlTables(TomlTable target, TomlTable overlay)
+    {
+        foreach (var kv in overlay)
+        {
+            if (kv.Value is TomlTable overlaySub && target.TryGetValue(kv.Key, out var existing) && existing is TomlTable targetSub)
+            {
+                MergeTomlTables(targetSub, overlaySub);
+            }
+            else
+            {
+                target[kv.Key] = kv.Value;
+            }
+        }
     }
 
     public static EngineSettings Default { get; } = new(
@@ -296,14 +365,52 @@ public sealed record EngineSettings(
         OrganicBiomeBlending: true,
         BootScript: "init.lua",
         CaptureCursorOnStart: true,
-        ShowDevHud: true,
+        ShowDevHud: false,
         SourcePath: null);
 
-    private static IEnumerable<string> EnumerateConfigCandidates()
+    internal static IEnumerable<string> EnumerateConfigCandidates()
+        => EnumerateConfigCandidates(AppContext.BaseDirectory, Environment.CurrentDirectory);
+
+    public static IReadOnlyList<string> EnumerateConfigCandidates(string baseDir, string currentDir)
     {
-        yield return Path.Combine(AppContext.BaseDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "package", "engine.toml");
+        var seen = new HashSet<string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+        var ordered = new List<string>();
+
+        static void AddImmediate(string? dir, HashSet<string> visited, List<string> results)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+                return;
+            string full = Path.GetFullPath(dir);
+            string direct = Path.Combine(full, "engine.toml");
+            if (visited.Add(direct))
+                results.Add(direct);
+            string pkg = Path.Combine(full, "package", "engine.toml");
+            if (visited.Add(pkg))
+                results.Add(pkg);
+        }
+
+        static void AddAncestors(string? startDir, HashSet<string> visited, List<string> results)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+                return;
+
+            var dir = new DirectoryInfo(Path.GetFullPath(startDir)).Parent;
+            while (dir is not null)
+            {
+                AddImmediate(dir.FullName, visited, results);
+                dir = dir.Parent;
+            }
+        }
+
+        // Check immediate executable and CWD directories before walking upward ancestors
+        // so an explicit CWD engine.toml is never shadowed by ancestor directories of the executable.
+        AddImmediate(baseDir, seen, ordered);
+        AddImmediate(currentDir, seen, ordered);
+        AddAncestors(baseDir, seen, ordered);
+        AddAncestors(currentDir, seen, ordered);
+        return ordered;
     }
 
     private static EngineSettings Parse(object? model, string? sourcePath)
@@ -321,6 +428,7 @@ public sealed record EngineSettings(
         var storage = GetSection(root, "storage");
         var atmosphere = GetSection(root, "atmosphere");
         var audio = GetSection(root, "audio");
+        var simulation = GetSection(root, "simulation");
         var diagnostics = GetSection(root, "diagnostics");
 
         bool debug = ReadBool(root, engine, "debug", Default.Debug);
@@ -423,6 +531,14 @@ public sealed record EngineSettings(
         float musicVolume = ReadFloat(root, audio, "music_volume", Default.MusicVolume, 0f, 1f);
         float ambientVolume = ReadFloat(root, audio, "ambient_volume", Default.AmbientVolume, 0f, 1f);
         float uiVolume = ReadFloat(root, audio, "ui_volume", Default.UiVolume, 0f, 1f);
+
+        bool simulationEnabled = TryReadBool(simulation, "enabled", out var simEnabledVal)
+            ? simEnabledVal
+            : fluidSimulation;
+        float simulationRadius = ReadFloat(root, simulation, "radius", Default.SimulationRadius, 16f, 256f);
+        int simulationMaxUpdatesPerTick = ReadInt(root, simulation, "max_updates_per_tick", Default.SimulationMaxUpdatesPerTick, 1, 512);
+        float simulationBudgetMs = ReadFloat(root, simulation, "budget_ms", Default.SimulationBudgetMs, 0.25f, 16f);
+        double offlineCatchupMaxSeconds = ReadOfflineCatchupSeconds(root, simulation, "offline_catchup_max_seconds", Default.OfflineCatchupMaxSeconds);
 
         var keybindingsSection = GetSection(root, "keybindings");
         var keyBindings = new Dictionary<string, string>(DefaultKeyBindings, StringComparer.OrdinalIgnoreCase);
@@ -565,7 +681,12 @@ public sealed record EngineSettings(
             AmbientVolume: ambientVolume,
             UiVolume: uiVolume,
             TerrainShadowTaps: terrainShadowTaps == 9 ? 9 : 4,
-            TerrainMacroVariation: terrainMacroVariation);
+            TerrainMacroVariation: terrainMacroVariation,
+            SimulationEnabled: simulationEnabled,
+            SimulationRadius: simulationRadius,
+            SimulationMaxUpdatesPerTick: simulationMaxUpdatesPerTick,
+            SimulationBudgetMs: simulationBudgetMs,
+            OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)
@@ -594,6 +715,18 @@ public sealed record EngineSettings(
             ? v
             : (TryReadFloat(root, key, out var rootValue) ? rootValue : fallback);
         return Math.Clamp(raw, min, max);
+    }
+
+    private static double ReadOfflineCatchupSeconds(TomlTable root, TomlTable? section, string key, double fallback)
+    {
+        double raw = TryReadDouble(section, key, out var v)
+            ? v
+            : (TryReadDouble(root, key, out var rootValue) ? rootValue : fallback);
+        if (!double.IsFinite(raw))
+            return fallback;
+        if (raw < 0.0)
+            return -1.0;
+        return Math.Min(raw, 365.0 * 86400.0);
     }
 
     private static string ReadString(TomlTable root, TomlTable? section, string key, string fallback)
@@ -670,6 +803,26 @@ public sealed record EngineSettings(
         }
     }
 
+    private static bool TryReadDouble(TomlTable? table, string key, out double value)
+    {
+        value = 0.0;
+        if (table is null || !table.TryGetValue(key, out var raw) || raw is null)
+            return false;
+
+        switch (raw)
+        {
+            case double d when double.IsFinite(d): value = d; return true;
+            case float f when float.IsFinite(f): value = f; return true;
+            case int i: value = i; return true;
+            case long l: value = l; return true;
+            case string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed):
+                value = parsed;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static bool TryReadString(TomlTable? table, string key, out string value)
     {
         value = string.Empty;
@@ -687,19 +840,7 @@ public sealed record EngineSettings(
     }
 
     private static LogLevel ParseLogLevel(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return LogLevel.Info;
-
-        return value.Trim().ToLowerInvariant() switch
-        {
-            "debug" => LogLevel.Debug,
-            "warning" => LogLevel.Warning,
-            "warn" => LogLevel.Warning,
-            "error" => LogLevel.Error,
-            _ => LogLevel.Info,
-        };
-    }
+        => Logger.TryParseLogLevel(value, out var parsed) ? parsed : LogLevel.Info;
 
     private static TextureFilter ParseTextureFilter(string value)
     {

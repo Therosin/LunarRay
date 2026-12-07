@@ -56,6 +56,7 @@ public sealed class EntityLuaHandle
         _entity.DisplayName = string.IsNullOrWhiteSpace(name) ? _entity.PrefabId : name.Trim();
     }
 
+    [LuaMember("Get the entity position.", Returns = "number, number, number")]
     public DynValue GetPosition()
     {
         var p = _entity.Position;
@@ -68,6 +69,7 @@ public sealed class EntityLuaHandle
         _entity.SetPosition(new Vector3((float)x, (float)y, (float)z));
     }
 
+    [LuaMember("Get the center of the entity.", Returns = "number, number, number")]
     public DynValue GetCenter()
     {
         var c = _entity.WorldCenter;
@@ -115,6 +117,85 @@ public sealed class EntityLuaHandle
     {
         EnsureValid();
         _entity.IsEmissive = emissive;
+    }
+
+    public void SetVisualLabel(string? label)
+    {
+        EnsureValid();
+        _entity.VisualLabel = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
+    }
+
+    public void SetVisualTexture(string? texture, string? activeTexture = null)
+    {
+        EnsureValid();
+        _entity.VisualTexture = string.IsNullOrWhiteSpace(texture) ? null : texture.Trim();
+        if (activeTexture is not null)
+            _entity.VisualActiveTexture = string.IsNullOrWhiteSpace(activeTexture) ? null : activeTexture.Trim();
+    }
+
+    public void SetSurfaceOverride(
+        string slot,
+        string texture,
+        double offsetU = 0.0,
+        double offsetV = 0.0,
+        double scaleU = 1.0,
+        double scaleV = 1.0,
+        double rotationDeg = 0.0)
+    {
+        EnsureValid();
+        if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(texture))
+            return;
+        _entity.SetSurfaceOverride(slot, new SurfaceTextureOverride(
+            texture.Trim(),
+            (float)offsetU,
+            (float)offsetV,
+            (float)scaleU,
+            (float)scaleV,
+            (float)rotationDeg));
+    }
+
+    public DynValue GetSurfaceOverride(string slot)
+    {
+        EnsureValid();
+        if (string.IsNullOrWhiteSpace(slot) || _entity.SurfaceOverrides is null)
+            return DynValue.Nil;
+        return _entity.SurfaceOverrides.TryGetValue(slot.Trim(), out var ov)
+            ? ToSurfaceTable(ov)
+            : DynValue.Nil;
+    }
+
+    public DynValue ResolveSurfaceOverride(string faceName)
+    {
+        EnsureValid();
+        if (string.IsNullOrWhiteSpace(faceName))
+            return DynValue.Nil;
+        return _entity.TryResolveSurfaceOverride(faceName, out var ov)
+            ? ToSurfaceTable(ov)
+            : DynValue.Nil;
+    }
+
+    public bool ClearSurfaceOverride(string? slot = null)
+    {
+        EnsureValid();
+        return _entity.ClearSurfaceOverride(slot);
+    }
+
+    public string ResolveLocalFace(double nx, double ny, double nz)
+    {
+        EnsureValid();
+        return _entity.ResolveLocalFaceFromWorldNormal(new Vector3((float)nx, (float)ny, (float)nz));
+    }
+
+    private static DynValue ToSurfaceTable(in SurfaceTextureOverride ov)
+    {
+        var tbl = new Table(null);
+        tbl["texture"] = ov.Texture;
+        tbl["offsetU"] = ov.OffsetU;
+        tbl["offsetV"] = ov.OffsetV;
+        tbl["scaleU"] = ov.ScaleU;
+        tbl["scaleV"] = ov.ScaleV;
+        tbl["rotationDeg"] = ov.RotationDeg;
+        return DynValue.NewTable(tbl);
     }
 
     /// <summary>Attaches or updates a dynamic local point light following this entity.</summary>

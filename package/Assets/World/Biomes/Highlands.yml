@@ -4,13 +4,23 @@ material: grass
 relativeToSeaLevel: true
 macroGridSize: 128
 biomeRegionWorldSize: 256
-macroSmoothPasses: 3
+macroSmoothPasses: 6
 macroWarpStrength: 8.5
 templateScatterCount: 6
 templateCategories:
   - Temperate
+  - Alpine
 templates:
   - Highland Strip
+  - Glacial Trough
+  - Mountain Pass
+stampCategories:
+  - Alpine
+  - Temperate
+stamps:
+  - Jagged Ridge
+  - Escarpment
+  - Rolling Hills
 symbolHeights:
   ".": -1
   "0": 6
@@ -69,6 +79,26 @@ props:
     scaleMin: 0.80
     scaleMax: 1.40
     minSpacing: 6.0
+  - id: mossy_boulder
+    model: Prefabs/Props/mossy_boulder.yml
+    density: 0.20
+    minHeight: 2.0
+    maxHeight: 42.0
+    maxSlope: 0.80
+    voxelScale: 0.55
+    scaleMin: 0.80
+    scaleMax: 1.30
+    minSpacing: 7.0
+  - id: shrub
+    model: Prefabs/Props/shrub.yml
+    density: 0.30
+    minHeight: 2.0
+    maxHeight: 32.0
+    maxSlope: 0.60
+    voxelScale: 0.70
+    scaleMin: 0.80
+    scaleMax: 1.25
+    minSpacing: 6.5
 caves:
   enabled: true
   density: 0.55

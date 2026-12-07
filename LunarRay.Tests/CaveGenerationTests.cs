@@ -655,4 +655,92 @@ public sealed class CaveGenerationTests
             OctreeBiomeTerrainGenerator.ConfigureWorldScale(256);
         }
     }
+
+    [TestMethod]
+    public void MacroHydrology_ContainedLakesRespectSpillBounds_AndOceanCavesFloodToSeaLevel()
+    {
+        OctreeBiomeTerrainGenerator.ConfigureWorldScale(128, seaLevelOverride: 48f);
+        CaveMacroWorld.ClearCache();
+
+        var templates = new TemplateCatalog();
+
+        // 1. Inland mountain biome: contained underground lakes must never exceed their lowest outgoing spillY
+        var inlandProvider = new SingleBiomeProvider("InlandHydro");
+        var inlandCatalog = new Dictionary<string, BiomeAssetDefinition>(StringComparer.Ordinal)
+        {
+            ["InlandHydro"] = CreateDeepStoneBiome("InlandHydro", new BiomeCaveSettings
+            {
+                Enabled = true,
+                Density = 1.4f,
+                MinY = 2f,
+                MinDepthBelowSurface = 4f,
+                SurfaceOpeningChance = 0.1f,
+                AquiferChance = 1.0f,
+                AllowLava = false,
+            }),
+        };
+
+        int totalChambers = 0;
+        int totalLakes = 0;
+        for (int rx = 0; rx < 3; rx++)
+        {
+            for (int rz = 0; rz < 3; rz++)
+            {
+                var summary = CaveMacroWorld.GetRegionHydrologySummary(9001, rx, rz, inlandProvider, inlandCatalog, templates);
+                totalChambers += summary.TotalChambers;
+                totalLakes += summary.ContainedLakeChambers;
+                Assert.IsTrue(summary.AllLakesWithinSpillBounds, $"All contained underground lakes in region ({rx},{rz}) must stay at or below spillY.");
+            }
+        }
+        Assert.IsGreaterThan(0, totalChambers, "Expected macro cave chambers to generate.");
+        Assert.IsGreaterThan(0, totalLakes, "Expected naturally contained underground lakes.");
+
+        // 2. Submerged seafloor biome (surface below SeaLevel=48): ocean-connected caves must be flooded at generation
+        var oceanBiome = new BiomeAssetDefinition
+        {
+            Name = "SubmergedBasin",
+            Category = "Ocean",
+            Material = "stone",
+            MacroGridSize = 64,
+            BiomeRegionWorldSize = 128,
+            TemplateScatterCount = 0,
+            SymbolHeights = new Dictionary<string, float>(StringComparer.Ordinal)
+            {
+                ["."] = 22f,
+                ["0"] = 24f,
+                ["1"] = 26f,
+                ["2"] = 28f,
+            },
+            Terrain = new BiomeTerrainProfile
+            {
+                BaseHeight = 24f,
+                Relief = 2f,
+                Frequency = 0.02f,
+                Octaves = 2,
+            },
+            Caves = new BiomeCaveSettings
+            {
+                Enabled = true,
+                Density = 1.4f,
+                MinY = 2f,
+                MinDepthBelowSurface = 2f,
+                SurfaceOpeningChance = 0.75f,
+                AquiferChance = 0.0f,
+            },
+        };
+
+        var oceanProvider = new SingleBiomeProvider("SubmergedBasin");
+        var oceanCatalog = new Dictionary<string, BiomeAssetDefinition>(StringComparer.Ordinal)
+        {
+            ["SubmergedBasin"] = oceanBiome,
+        };
+
+        int oceanFlooded = 0;
+        for (int rx = 0; rx < 3; rx++)
+        {
+            var summary = CaveMacroWorld.GetRegionHydrologySummary(9002, rx, 0, oceanProvider, oceanCatalog, templates);
+            oceanFlooded += summary.OceanFloodedChambers;
+        }
+        Assert.IsGreaterThan(0, oceanFlooded, "Caves opening under the ocean must be flooded to SeaLevel at generation time.");
+    }
 }

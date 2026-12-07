@@ -1,0 +1,1044 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using LunarRay.Assets;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
+using LunarRay.Core.IO;
+using LunarRay.Core.Persistence;
+using LunarRay.Core.Sandbox;
+using LunarRay.Core.World;
+using LunarRay.Core.World.Content;
+using LunarRay.FileSystem;
+using LunarRay.Lua;
+using MoonSharp.Interpreter;
+
+namespace LunarRay.Core.Networking;
+
+public sealed record AuthChallengeRequest(string PublicKey);
+
+public sealed record AuthChallengeResponse(string NonceBase64);
+
+public sealed record WorldJoinRequest(string? PlayerName, string? PublicKey = null, string? Signature = null);
+
+public sealed record WorldJoinResponse(
+    long PeerId,
+    uint NetId,
+    string ActorId,
+    string WorldId,
+    int Seed,
+    int WorldHeight,
+    float SeaLevel,
+    int ChunkDepth,
+    int BiomeRegionSize,
+    bool OrganicBiomeBlending,
+    float SpawnX,
+    float SpawnY,
+    float SpawnZ,
+    float Yaw,
+    float Pitch,
+    IReadOnlyList<string>? Biomes = null);
+
+public sealed record PlayerInputCommand(
+    uint Sequence,
+    float MoveForward,
+    float MoveRight,
+    float Yaw,
+    float Pitch,
+    bool Jump,
+    bool Sprint,
+    bool Crouch,
+    float Dt);
+
+public sealed record PlayerJoinedNotice(long PeerId, uint NetId, string ActorId, string DisplayName);
+
+public sealed record PlayerLeftNotice(long PeerId, uint NetId, string ActorId);
+
+public sealed class ServerPlayerSession
+{
+    public required long PeerId { get; init; }
+    public required uint NetId { get; init; }
+    public required string PlayerId { get; init; }
+    public required string ActorId { get; init; }
+    public required string DisplayName { get; init; }
+    public required PlayerNode Node { get; init; }
+    public uint LastAckedSequence { get; set; }
+    public PlayerInputCommand? LatestInput { get; set; }
+    public bool PendingJump { get; set; }
+    public float TimeSinceLastInputSec { get; set; }
+    public SyncEntityState? LastSyncedState { get; set; }
+    public bool IsClientReady { get; set; }
+    public float PendingReadyElapsedSec { get; set; }
+}
+
+/// <summary>
+/// Shared headless authoritative world host powering both LunarRay.Server and singleplayer/listen hosts.
+/// Owns chunk streaming, physics collisions, entity/IO/sandbox ticks, player sessions, and binary sync.
+/// </summary>
+public sealed partial class ServerWorldHost : IDisposable
+{
+    public const string SessionChannelName = "LunarRay:Session";
+    public const string PlayerSyncStreamName = "players";
+    public const float FullSyncIntervalSec = 1.0f;
+    private const float StaleInputTimeoutSec = 0.35f;
+    private const double AuthChallengeTtlSeconds = 30.0;
+    public float ClientReadyTimeoutSec { get; set; } = 45.0f;
+
+    private sealed record PendingAuthChallenge(byte[] Nonce, string PublicKeyBase64, DateTime IssuedUtc);
+
+    private static readonly Logger _logger = new("ServerWorld");
+    private static readonly Logger _persistenceLogger = new("Persistence");
+    private static readonly Logger _networkLogger = new("Network");
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly INetTransport _transport;
+    private readonly NetScope _sessionScope;
+    private readonly BinarySyncScope _syncScope;
+    private readonly EngineSettings _settings;
+    private readonly GameBootConfig _bootConfig;
+    private readonly IPlayerIdentityProvider _identityProvider;
+    private readonly Dictionary<long, ServerPlayerSession> _players = new();
+    private readonly Dictionary<long, PendingAuthChallenge> _pendingChallenges = new();
+    private uint _nextNetId = 100;
+    private float _fullSyncTimer;
+    private float _autosaveTimer;
+    private bool _disposed;
+    private readonly WorldManagerNode? _worldManager;
+
+    public LuaState Lua { get; }
+    public NetExposeRuntime NetRuntime { get; }
+    public WorldPersistenceService Persistence { get; }
+    public Node SceneRoot { get; }
+    public PlayersNode PlayersRoot { get; }
+    public OctreeChunkStreamer? Streamer { get; }
+    public BrushRegistry BrushRegistry { get; }
+    public AccessManager AccessManager { get; }
+    public EntityManager EntityManager { get; }
+    public AtmosphereManager Atmosphere { get; }
+    public IONetworkManager IoNetwork { get; }
+    public SandboxManager SandboxManager { get; }
+    public PlayerDataStore PlayerDataStore { get; }
+    public ConditionObserverHost ConditionHost { get; }
+    public WorldStartupOptions WorldOptions { get; }
+
+    public IReadOnlyDictionary<long, ServerPlayerSession> Players => _players;
+
+    private ServerWorldHost(
+        INetTransport transport,
+        EngineSettings settings,
+        GameBootConfig bootConfig,
+        LuaState lua,
+        NetExposeRuntime netRuntime,
+        WorldPersistenceService persistence,
+        Node sceneRoot,
+        PlayersNode playersRoot,
+        OctreeChunkStreamer? streamer,
+        BrushRegistry brushRegistry,
+        AccessManager accessManager,
+        EntityManager entityManager,
+        AtmosphereManager atmosphere,
+        IONetworkManager ioNetwork,
+        SandboxManager sandboxManager,
+        PlayerDataStore playerDataStore,
+        ConditionObserverHost conditionHost,
+        WorldStartupOptions worldOptions,
+        IPlayerIdentityProvider? identityProvider)
+    {
+        _transport = transport;
+        _settings = settings;
+        _bootConfig = bootConfig;
+        _identityProvider = identityProvider ?? new KeypairIdentityProvider();
+        Lua = lua;
+        NetRuntime = netRuntime;
+        Persistence = persistence;
+        SceneRoot = sceneRoot;
+        _worldManager = sceneRoot.FindChild("WorldManager", recursive: false) as WorldManagerNode;
+        PlayersRoot = playersRoot;
+        Streamer = streamer;
+        BrushRegistry = brushRegistry;
+        AccessManager = accessManager;
+        EntityManager = entityManager;
+        Atmosphere = atmosphere;
+        IoNetwork = ioNetwork;
+        SandboxManager = sandboxManager;
+        PlayerDataStore = playerDataStore;
+        ConditionHost = conditionHost;
+        WorldOptions = worldOptions;
+
+        _sessionScope = NetRuntime.ChannelBus.OpenScope();
+        _syncScope = NetRuntime.SyncStream.OpenScope();
+
+        var sessionCh = _sessionScope.Channel(SessionChannelName, "server_session");
+        sessionCh.HandleJson("auth_challenge", HandleAuthChallenge);
+        sessionCh.HandleJson("join", HandleJoinRequest);
+        sessionCh.OnJson("client_ready", HandleClientReady);
+        sessionCh.OnJson("input", HandleInputNotification);
+        sessionCh.HandleJson("interact", HandleInteractRequest);
+        sessionCh.HandleJson("terrain_edit", HandleTerrainEdit);
+
+        _transport.IncomingPeerFilter = IsIncomingMessageAllowed;
+        _transport.OnPeerDisconnected += HandlePeerDisconnected;
+        BindServerLua();
+    }
+
+    private bool IsIncomingMessageAllowed(long senderPeerId, string channel, string eventName)
+    {
+        if (_players.ContainsKey(senderPeerId))
+            return true;
+
+        return string.Equals(channel, SessionChannelName, StringComparison.Ordinal)
+            && (string.Equals(eventName, "auth_challenge", StringComparison.Ordinal)
+                || string.Equals(eventName, "join", StringComparison.Ordinal));
+    }
+
+    public static ServerWorldHost Create(
+        INetTransport transport,
+        EngineSettings settings,
+        string dataDir,
+        string? worldId = null,
+        int? seedOverride = null,
+        bool newWorld = false,
+        bool isDedicated = true,
+        bool enableScaffold = true,
+        string? serverScriptOverride = null,
+        IPlayerIdentityProvider? identityProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        if (!transport.IsServer)
+            throw new InvalidOperationException("ServerWorldHost requires a transport running in server mode.");
+        ArgumentNullException.ThrowIfNull(settings);
+
+        LuaMainThread.MarkMainThread();
+        TaskManager.Start(targetFps: settings.TaskTargetFps, backgroundWorkers: settings.TaskBackgroundWorkers);
+        var lua = new LuaState(executionSide: LuaExecutionSide.Server);
+        try
+        {
+            LuaFSBinder.BindLua(lua);
+            var gameKeys = new GameKeyRegistry();
+            gameKeys.BindLua(lua);
+            TaskManager.BindLua(lua);
+            var bootConfig = GameBootConfig.LoadAndRun(lua, settings);
+
+            string resolvedWorldId = string.IsNullOrWhiteSpace(worldId) ? bootConfig.WorldId : worldId.Trim();
+            int resolvedSeed = seedOverride ?? bootConfig.WorldSeed;
+
+            var persistence = new WorldPersistenceService(
+                dataDir,
+                resolvedWorldId,
+                settings.InitialDataPrefix);
+            persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
+            persistence.ScopeGameKeysToWorld = true;
+            persistence.EnsureInitialDataOnFirstBoot();
+            if (!newWorld) persistence.ImportLegacyGameKeys();
+            persistence.LoadGameKeys(gameKeys);
+
+            var baseOpts = bootConfig.ToWorldStartupOptions(settings, enableScaffold);
+            baseOpts = new WorldStartupOptions
+            {
+                Biomes = baseOpts.Biomes,
+                BiomeSeed = resolvedSeed,
+                BiomeRegionSize = baseOpts.BiomeRegionSize,
+                WorldHeight = baseOpts.WorldHeight,
+                SeaLevel = baseOpts.SeaLevel,
+                ChunkDepth = baseOpts.ChunkDepth,
+                ChunkResolution = baseOpts.ChunkResolution,
+                CellSize = baseOpts.CellSize,
+                LoadRadius = baseOpts.LoadRadius,
+                MinStreamChunkY = baseOpts.MinStreamChunkY,
+                MaxStreamChunkY = baseOpts.MaxStreamChunkY,
+                UseOrganicBiomeBlending = baseOpts.UseOrganicBiomeBlending,
+                EnableMultiChunkStreaming = baseOpts.EnableMultiChunkStreaming,
+                EnableBiomeGenerationScaffold = baseOpts.EnableBiomeGenerationScaffold,
+            };
+
+            var worldOptions = newWorld ? baseOpts : persistence.ApplySavedWorldMetadata(baseOpts);
+
+            IWorldRuntimeFactory factory = new DefaultWorldRuntimeFactory();
+            var worldRuntime = factory.Create(lua, worldOptions);
+            var sceneTree = GameSceneTree.Create(worldRuntime, GameScenePreset.HeadlessServer);
+            var streamer = sceneTree.Root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
+            if (streamer is not null)
+            {
+                streamer.ApplyEngineSettings(settings);
+                streamer.AllowEmptyFocusIdle = isDedicated;
+            }
+
+            var contentRegistry = streamer?.ContentRegistry ?? new WorldContentRegistry();
+            var brushRegistry = BrushRegistry.FromSettings(settings, contentRegistry);
+            var accessManager = new AccessManager();
+            var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamer);
+            var atmosphere = new AtmosphereManager(settings);
+            var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, settings.LogicTickHz);
+            var sandboxManager = new SandboxManager(entityManager, ioNetwork);
+            var playerDataStore = new PlayerDataStore();
+            var conditionHost = new ConditionObserverHost(defaultIntervalMs: 250);
+            var netRuntime = new NetExposeRuntime(transport, isDedicated, msg => _logger.LogError(msg));
+
+            // Bind shared non-UI Lua APIs onto server Lua state
+            AssetLoader.BindLua(lua);
+            brushRegistry.BindLua(lua);
+            entityManager.BindLua(lua, streamer);
+            accessManager.BindLua(lua, entityManager);
+            atmosphere.BindLua(lua);
+            ioNetwork.BindLua(lua, overlay: null);
+            sandboxManager.BindLua(lua);
+            playerDataStore.BindLua(lua);
+            conditionHost.BindLua(lua);
+            netRuntime.BindLua(lua);
+
+            persistence.BindRuntime(
+                streamer,
+                entityManager,
+                ioNetwork,
+                sandboxManager,
+                player: null,
+                gameKeys: gameKeys,
+                lua: lua,
+                wireOverlay: null,
+                worldOptions: worldOptions,
+                playerData: playerDataStore,
+                atmosphere: atmosphere,
+                pointLights: null,
+                props: null);
+            persistence.BindLua(lua);
+
+            if (newWorld)
+            {
+                if (!persistence.NewGame(resolvedWorldId, out var newErr))
+                    throw new InvalidOperationException($"ServerWorldHost NewGame failed: {newErr}");
+                _persistenceLogger.LogInfo($"Created new world '{resolvedWorldId}' (data='{dataDir}')");
+            }
+            else if (File.Exists(persistence.GetWorldMetadataPath()))
+            {
+                if (!persistence.LoadWorld(resolvedWorldId, out var loadErr, reloadChunks: false))
+                    throw new InvalidOperationException($"ServerWorldHost LoadWorld failed: {loadErr}");
+                _persistenceLogger.LogInfo(
+                    $"Loaded world '{resolvedWorldId}' (data='{dataDir}', entities={entityManager.Count}, wires={ioNetwork.WireCount}, sandboxes={sandboxManager.Count})");
+                if (streamer is not null && streamer.AppliedOfflineCatchupSeconds > 0.0)
+                {
+                    _persistenceLogger.LogInfo(
+                        $"Applied {streamer.AppliedOfflineCatchupSeconds:F1}s offline world time catch-up (elapsed={streamer.OfflineElapsedSeconds:F1}s)");
+                }
+            }
+            else
+            {
+                _persistenceLogger.LogInfo($"Initialized fresh world '{resolvedWorldId}' (data='{dataDir}')");
+            }
+
+            var host = new ServerWorldHost(
+                transport,
+                settings,
+                bootConfig,
+                lua,
+                netRuntime,
+                persistence,
+                sceneTree.Root,
+                sceneTree.Players,
+                streamer,
+                brushRegistry,
+                accessManager,
+                entityManager,
+                atmosphere,
+                ioNetwork,
+                sandboxManager,
+                playerDataStore,
+                conditionHost,
+                worldOptions,
+                identityProvider);
+            persistence.BeforeSave += host.BeforeServerSave;
+            persistence.AfterSave += host.AfterServerSave;
+            var startupEntities = entityManager.GetAll().ToArray();
+            entityManager.OnEntitySpawned += (entity, _) => host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(entity)));
+            entityManager.OnEntityDestroying += entity => host.EmitServerEvent("entity.destroying", host.ServerEvent("entity", entityManager.GetHandle(entity)));
+
+            // Execute optional dedicated server entry script if present in scripts VFS
+            string? srvScript = !string.IsNullOrWhiteSpace(serverScriptOverride)
+                ? serverScriptOverride.Trim()
+                : "Server/main.lua";
+            var scriptsVfs = LuaFSBinder.UseVFS("scripts");
+            if (scriptsVfs is not null && scriptsVfs.Exists(srvScript))
+            {
+                try
+                {
+                    lua.Global.DoString(scriptsVfs.ReadAllText(srvScript), $"Scripts/{srvScript}");
+                    host.InvokeLuaGlobal("OnServerWorldReady", resolvedWorldId);
+                    _logger.LogInfo($"Executed server script 'Scripts/{srvScript}'");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError($"Server script '{srvScript}' failed: {ex.Message}");
+                }
+            }
+
+            foreach (var restored in startupEntities)
+            {
+                if (ReferenceEquals(entityManager.Get(restored.EntityId), restored))
+                    host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(restored)));
+            }
+
+            host.EmitServerEvent("world.ready", host.ServerEvent("worldId", persistence.WorldId));
+            return host;
+        }
+        catch { lua.Dispose(); throw; }
+    }
+
+    public bool IsPlayerChunkLoaded(long peerId)
+    {
+        if (!_players.TryGetValue(peerId, out var session))
+            return false;
+        return Streamer is null || Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height);
+    }
+
+    public void Tick(float dt)
+    {
+        if (_disposed) return;
+
+        float worldDt = Math.Clamp(dt, 0.0001f, 2.0f);
+        float playerDt = Math.Clamp(dt, 0.0001f, 0.1f);
+        NetRuntime.Pump();
+        _snapshotTransfer?.Pump();
+        LuaMainThread.RunQueued();
+        EmitServerEvent("tick", ServerEvent("dt", worldDt));
+
+        if (_players.Count > 0)
+        {
+            Vector3 firstPos = default;
+            bool hasFirst = false;
+            foreach (var p in _players.Values)
+            {
+                if (!hasFirst)
+                {
+                    firstPos = p.Node.Position;
+                    hasFirst = true;
+                }
+            }
+            if (_worldManager is not null && hasFirst)
+                _worldManager.FallbackFocusPosition = firstPos;
+            Streamer?.SetFocusPositions(_players.Values.Select(static p => p.Node.Position));
+        }
+        else
+        {
+            Streamer?.SetFocusPositions(null);
+        }
+
+        SceneRoot.Update(worldDt);
+        StepPlayers(playerDt, worldDt);
+        EntityManager.Tick(worldDt);
+        int maxIoTicks = Math.Max(IONetworkManager.MaxCatchUpTicksPerFrame, (int)MathF.Ceiling(worldDt * IoNetwork.LogicTickHz) + 1);
+        IoNetwork.Advance(worldDt, maxIoTicks);
+        SandboxManager.TickAll();
+        Atmosphere.Update(worldDt);
+        ConditionHost.Advance(worldDt * 1000.0);
+
+        BroadcastPlayerSync(worldDt);
+        ReplicateEntities();
+        ReplicateTerrain();
+
+        if (_settings.AutosaveIntervalSeconds > 0)
+        {
+            _autosaveTimer += worldDt;
+            if (_autosaveTimer >= _settings.AutosaveIntervalSeconds)
+            {
+                _autosaveTimer = 0f;
+                SaveWorld(out _);
+            }
+        }
+    }
+
+    public void CaptureConnectedPlayerTransforms()
+    {
+        foreach (var p in _players.Values)
+            SavePlayerTransform(p);
+    }
+
+    private void BeforeServerSave()
+    {
+        EmitServerEvent("world.saving", ServerEvent("worldId", Persistence.WorldId));
+        CaptureConnectedPlayerTransforms();
+    }
+
+    private void AfterServerSave(bool success, string? error)
+    {
+        var context = ServerEvent("worldId", Persistence.WorldId);
+        context.Set("error", error is null ? DynValue.Nil : DynValue.NewString(error));
+        EmitServerEvent(success ? "world.saved" : "world.save_failed", context);
+    }
+
+    public bool SaveWorld(out string? error)
+    {
+        CaptureConnectedPlayerTransforms();
+        return Persistence.SaveWorld(out error);
+    }
+
+    private string HandleAuthChallenge(NetMessage msg, string json)
+    {
+        AuthChallengeRequest? req = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(json))
+                req = JsonSerializer.Deserialize<AuthChallengeRequest>(json, JsonOpts);
+        }
+        catch
+        {
+            req = null;
+        }
+
+        string? publicKey = req?.PublicKey?.Trim();
+        if (string.IsNullOrWhiteSpace(publicKey))
+            throw new InvalidOperationException("Auth challenge requires a client public key.");
+
+        if (_identityProvider is KeypairIdentityProvider
+            && !PlayerIdentity.IsValidPublicKey(publicKey, out _, out string? keyErr))
+        {
+            throw new InvalidOperationException(keyErr ?? "Invalid player identity public key.");
+        }
+
+        if (_pendingChallenges.Count > 256)
+        {
+            DateTime cutoff = DateTime.UtcNow.AddSeconds(-AuthChallengeTtlSeconds);
+            foreach (long stalePeer in _pendingChallenges.Where(kv => kv.Value.IssuedUtc < cutoff).Select(kv => kv.Key).ToArray())
+                _pendingChallenges.Remove(stalePeer);
+        }
+
+        byte[] nonce = RandomNumberGenerator.GetBytes(32);
+        _pendingChallenges[msg.SenderPeerId] = new PendingAuthChallenge(nonce, publicKey, DateTime.UtcNow);
+        return JsonSerializer.Serialize(new AuthChallengeResponse(Convert.ToBase64String(nonce)), JsonOpts);
+    }
+
+    private string HandleJoinRequest(NetMessage msg, string json)
+    {
+        WorldJoinRequest? req = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(json))
+                req = JsonSerializer.Deserialize<WorldJoinRequest>(json, JsonOpts);
+        }
+        catch
+        {
+            req = null;
+        }
+
+        if (_players.TryGetValue(msg.SenderPeerId, out var existing))
+        {
+            return JsonSerializer.Serialize(BuildJoinResponse(existing), JsonOpts);
+        }
+
+        if (!_pendingChallenges.Remove(msg.SenderPeerId, out var challenge))
+            throw new InvalidOperationException("Missing auth challenge for peer; request auth_challenge before join.");
+
+        if ((DateTime.UtcNow - challenge.IssuedUtc).TotalSeconds > AuthChallengeTtlSeconds)
+            throw new InvalidOperationException("Auth challenge expired; retry join handshake.");
+
+        string? reqKey = req?.PublicKey?.Trim();
+        if (string.IsNullOrWhiteSpace(reqKey) || !string.Equals(reqKey, challenge.PublicKeyBase64, StringComparison.Ordinal))
+            throw new InvalidOperationException("Join public key does not match issued auth challenge.");
+
+        if (!_identityProvider.TryVerifyChallenge(
+            challenge.PublicKeyBase64,
+            challenge.Nonce,
+            req?.Signature ?? string.Empty,
+            out string verifiedPlayerId,
+            out string? authErr))
+        {
+            throw new InvalidOperationException(authErr ?? "Identity verification failed.");
+        }
+
+        if (_players.Values.Any(p => p.PeerId != msg.SenderPeerId && string.Equals(p.PlayerId, verifiedPlayerId, StringComparison.Ordinal)))
+            throw new InvalidOperationException($"Player identity '{verifiedPlayerId}' is already connected.");
+
+        string safeName = SanitizePlayerName(req?.PlayerName, msg.SenderPeerId);
+        string safeIdentityId = SanitizeIdentityId(verifiedPlayerId, msg.SenderPeerId);
+        string actorId = $"player:{safeIdentityId}";
+        var admission = ServerEvent("playerId", verifiedPlayerId);
+        admission.Set("peerId", DynValue.NewNumber(msg.SenderPeerId));
+        admission.Set("actorId", DynValue.NewString(actorId));
+        admission.Set("name", DynValue.NewString(safeName));
+        if (!EmitServerEvent("player.connecting", admission, decision: true))
+            throw new InvalidOperationException(admission.Get("reason").CastToString() ?? "Admission rejected by server rules.");
+        uint netId = ++_nextNetId;
+
+        var playerNode = new PlayerNode(safeName)
+        {
+            WalkSpeed = _settings.WalkSpeed,
+            SprintMultiplier = _settings.SprintMultiplier,
+            FlySpeed = _settings.FlySpeed,
+            JumpHeight = _settings.JumpHeight,
+            Gravity = _settings.Gravity,
+            StepHeight = _settings.StepHeight,
+            Radius = 0.35f,
+            Height = 1.8f,
+        };
+        playerNode.BindWorld(Streamer, lua: null, settings: _settings);
+        playerNode.BindEntityManager(EntityManager);
+
+        if (TryLoadPlayerTransform(actorId, out var pos, out float yaw, out float pitch))
+        {
+            const float MaxValidHorizontalCoord = 1_000_000f;
+            float chunkSize = Streamer?.ChunkWorldSize ?? 16f;
+            float minValidY = (Streamer?.MinStreamChunkY ?? 0) * chunkSize;
+            float maxValidY = ((Streamer?.MaxStreamChunkY ?? 15) + 1) * chunkSize;
+            bool finite = float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z);
+            bool inHorizontalBounds = finite
+                && MathF.Abs(pos.X) <= MaxValidHorizontalCoord
+                && MathF.Abs(pos.Z) <= MaxValidHorizontalCoord;
+            if (!finite || !inHorizontalBounds || pos.Y < minValidY || pos.Y >= maxValidY)
+            {
+                float safeX = inHorizontalBounds ? pos.X : _bootConfig.SpawnX;
+                float safeZ = inHorizontalBounds ? pos.Z : _bootConfig.SpawnZ;
+                pos = ResolveSafeSpawnPosition(safeX, safeZ);
+                _logger.LogWarning($"Recovered out-of-bounds saved position for '{actorId}' to surface {pos}.");
+            }
+            playerNode.Position = pos;
+            playerNode.Yaw = float.IsFinite(yaw) ? yaw : -0.65f;
+            playerNode.Pitch = float.IsFinite(pitch) ? Math.Clamp(pitch, -1.52f, 1.52f) : -0.14f;
+        }
+        else
+        {
+            playerNode.Position = ResolveSafeSpawnPosition(_bootConfig.SpawnX, _bootConfig.SpawnZ);
+            playerNode.Yaw = -0.65f;
+            playerNode.Pitch = -0.14f;
+        }
+
+        PlayersRoot.AddChild(playerNode);
+        if (_worldManager is not null)
+            _worldManager.FallbackFocusPosition = playerNode.Position;
+        if (Streamer is not null)
+            Streamer.FocusPosition = playerNode.Position;
+
+        var session = new ServerPlayerSession
+        {
+            PeerId = msg.SenderPeerId,
+            NetId = netId,
+            PlayerId = verifiedPlayerId,
+            ActorId = actorId,
+            DisplayName = safeName,
+            Node = playerNode,
+        };
+        _players[msg.SenderPeerId] = session;
+        EmitServerEvent("player.spawned", PlayerEvent(session));
+
+        // Broadcast display name roster and initial binary transform state
+        string joinedJson = JsonSerializer.Serialize(
+            new PlayerJoinedNotice(msg.SenderPeerId, netId, actorId, safeName),
+            JsonOpts);
+        _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_joined", joinedJson, NetDelivery.ReliableOrdered);
+        _syncScope.Send(
+            _transport.EverybodyPeerId,
+            PlayerSyncStreamName,
+            [ToSyncState(session)],
+            NetDelivery.ReliableOrdered);
+        foreach (var other in _players.Values)
+        {
+            if (other.PeerId != msg.SenderPeerId)
+            {
+                string otherJson = JsonSerializer.Serialize(
+                    new PlayerJoinedNotice(other.PeerId, other.NetId, other.ActorId, other.DisplayName),
+                    JsonOpts);
+                _sessionScope.Emit(msg.SenderPeerId, SessionChannelName, "player_joined", otherJson, NetDelivery.ReliableOrdered);
+                _syncScope.Send(
+                    msg.SenderPeerId,
+                    PlayerSyncStreamName,
+                    [ToSyncState(other)],
+                    NetDelivery.ReliableOrdered);
+            }
+        }
+
+        InvokeLuaGlobal("OnPlayerJoined", msg.SenderPeerId, actorId, (int)netId);
+        EmitServerEvent("player.joined", PlayerEvent(session));
+        _networkLogger.LogInfo(
+            $"Player '{safeName}' joined (peer={msg.SenderPeerId}, netId={netId}, actor={actorId}, " +
+            $"spawn=({playerNode.Position.X:F1}, {playerNode.Position.Y:F1}, {playerNode.Position.Z:F1}))");
+        return JsonSerializer.Serialize(BuildJoinResponse(session), JsonOpts);
+    }
+
+    private Vector3 ResolveSafeSpawnPosition(float x, float z)
+    {
+        float seaLevel = WorldOptions.SeaLevel ?? _bootConfig.SeaLevel;
+        float sy = Streamer?.SampleTerrainHeightAt(x, z) ?? (seaLevel + 2f);
+        return new Vector3(x, MathF.Max(sy + 0.1f, seaLevel + 0.2f), z);
+    }
+
+    private void HandleClientReady(NetMessage msg, string json)
+    {
+        if (!_players.TryGetValue(msg.SenderPeerId, out var session))
+            return;
+
+        if (!session.IsClientReady)
+        {
+            session.IsClientReady = true;
+            session.PendingReadyElapsedSec = 0f;
+            session.Node.Velocity = Vector3.Zero;
+            session.TimeSinceLastInputSec = 0f;
+            session.LastSyncedState = null;
+            EmitServerEvent("player.ready", PlayerEvent(session));
+            _networkLogger.LogInfo($"Peer {msg.SenderPeerId} ('{session.DisplayName}', netId={session.NetId}) signaled client_ready.");
+        }
+    }
+
+    private void HandleInputNotification(NetMessage msg, string json)
+    {
+        if (!_players.TryGetValue(msg.SenderPeerId, out var session) || !session.IsClientReady)
+            return;
+
+        PlayerInputCommand? cmd;
+        try
+        {
+            cmd = JsonSerializer.Deserialize<PlayerInputCommand>(json, JsonOpts);
+        }
+        catch
+        {
+            return;
+        }
+        if (cmd is null || cmd.Sequence <= session.LastAckedSequence)
+            return;
+        if (!float.IsFinite(cmd.MoveForward) || !float.IsFinite(cmd.MoveRight)
+            || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)) return;
+
+        if (float.IsFinite(cmd.Yaw))
+            session.Node.Yaw = cmd.Yaw;
+        if (float.IsFinite(cmd.Pitch))
+            session.Node.Pitch = Math.Clamp(cmd.Pitch, -1.52f, 1.52f);
+
+        session.LatestInput = cmd;
+        if (cmd.Jump)
+            session.PendingJump = true;
+        session.TimeSinceLastInputSec = 0f;
+        session.LastAckedSequence = cmd.Sequence;
+    }
+
+    private void StepPlayers(float stepDt, float elapsedDt)
+    {
+        if (_players.Count == 0)
+            return;
+
+        List<long>? timedOutPeers = null;
+        foreach (var session in _players.Values)
+        {
+            if (!session.IsClientReady)
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingReadyElapsedSec += elapsedDt;
+                if (ClientReadyTimeoutSec > 0f && session.PendingReadyElapsedSec >= ClientReadyTimeoutSec)
+                {
+                    timedOutPeers ??= [];
+                    timedOutPeers.Add(session.PeerId);
+                }
+                continue;
+            }
+
+            // General simulation invariant: never apply gravity or movement unless collision chunks around
+            // and beneath the player are loaded (protects spawn, teleportation, and fast movement).
+            if (Streamer is not null
+                && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+            {
+                session.TimeSinceLastInputSec += elapsedDt;
+                session.PendingJump = false;
+                session.Node.Velocity = Vector3.Zero;
+                continue;
+            }
+
+            session.TimeSinceLastInputSec += stepDt;
+            var stepEvent = PlayerEvent(session);
+            stepEvent.Set("dt", DynValue.NewNumber(stepDt));
+            if (!EmitServerEvent("player.before_step", stepEvent, decision: true))
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingJump = false;
+                continue;
+            }
+            if (Streamer is not null && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingJump = false;
+                continue;
+            }
+            if (stepEvent.Get("overrideVelocity").CastToBool())
+            {
+                var x = stepEvent.Get("vx"); var y = stepEvent.Get("vy"); var z = stepEvent.Get("vz");
+                if (x.Type != DataType.Number || y.Type != DataType.Number || z.Type != DataType.Number
+                    || !float.IsFinite((float)x.Number) || !float.IsFinite((float)y.Number) || !float.IsFinite((float)z.Number))
+                {
+                    _logger.LogError("player.before_step overrideVelocity requires finite vx, vy, vz.");
+                    session.Node.Velocity = Vector3.Zero;
+                    continue;
+                }
+                session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
+                session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+                session.PendingJump = false;
+                EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
+                continue;
+            }
+
+            bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+            var cmd = session.LatestInput;
+
+            float fwdInput = fresh ? Math.Clamp(cmd!.MoveForward, -1f, 1f) : 0f;
+            float rightInput = fresh ? Math.Clamp(cmd!.MoveRight, -1f, 1f) : 0f;
+            bool sprint = fresh && cmd!.Sprint;
+            bool crouch = fresh && cmd!.Crouch;
+            bool jump = session.PendingJump || (fresh && cmd!.Jump);
+            session.PendingJump = false;
+
+            float cosYaw = MathF.Cos(session.Node.Yaw);
+            float sinYaw = MathF.Sin(session.Node.Yaw);
+            var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
+            var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
+
+            var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
+            if (moveDir.LengthSquared() > 1f)
+                moveDir = Vector3.Normalize(moveDir);
+
+            float speed = session.Node.WalkSpeed * (sprint ? session.Node.SprintMultiplier : 1f);
+            if (crouch) speed *= 0.55f;
+
+            var vel = session.Node.Velocity;
+            vel.X = moveDir.X * speed;
+            vel.Z = moveDir.Z * speed;
+            if (jump && session.Node.IsGrounded)
+                vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
+            else
+                vel.Y -= session.Node.Gravity * stepDt;
+
+            session.Node.Velocity = vel;
+            session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+            EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
+        }
+
+        if (timedOutPeers is not null)
+        {
+            foreach (long peerId in timedOutPeers)
+            {
+                _networkLogger.LogWarning($"Disconnecting peer {peerId} after {ClientReadyTimeoutSec:F1}s client-readiness timeout.");
+                _transport.DisconnectPeer(peerId, "Timed out waiting for client readiness.");
+                HandlePeerDisconnected(peerId);
+            }
+        }
+    }
+
+    private void HandlePeerDisconnected(long peerId)
+    {
+        _pendingChallenges.Remove(peerId);
+        if (!_players.TryGetValue(peerId, out var session))
+            return;
+
+        EmitServerEvent("player.disconnecting", PlayerEvent(session));
+        _players.Remove(peerId);
+        _sentEntities.Remove(peerId);
+        _sentChunks.Remove(peerId);
+        _snapshotTransfer?.ForgetPeer(peerId);
+        SavePlayerTransform(session);
+        PlayersRoot.RemoveChild(session.Node);
+
+        string leftJson = JsonSerializer.Serialize(new PlayerLeftNotice(peerId, session.NetId, session.ActorId), JsonOpts);
+        _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_left", leftJson, NetDelivery.ReliableOrdered);
+        InvokeLuaGlobal("OnPlayerLeft", peerId, session.ActorId, (int)session.NetId);
+        EmitServerEvent("player.left", PlayerEvent(session));
+        _networkLogger.LogInfo($"Player '{session.DisplayName}' left (peer={peerId}, netId={session.NetId}, actor={session.ActorId})");
+    }
+
+    private void BroadcastPlayerSync(float dt)
+    {
+        if (_players.Count == 0)
+            return;
+
+        _fullSyncTimer += dt;
+        bool forceFullSnapshot = _fullSyncTimer >= FullSyncIntervalSec;
+        if (forceFullSnapshot)
+            _fullSyncTimer = 0f;
+
+        var batch = new List<SyncEntityState>(_players.Count);
+        foreach (var p in _players.Values)
+        {
+            var current = ToSyncState(p);
+            if (forceFullSnapshot || p.LastSyncedState is null)
+            {
+                batch.Add(current);
+                p.LastSyncedState = current;
+                continue;
+            }
+
+            var delta = BinarySyncStream.Diff(p.LastSyncedState, current, step: 0.005f);
+            if (delta is not null)
+            {
+                batch.Add(delta);
+                p.LastSyncedState = current;
+            }
+        }
+
+        if (batch.Count > 0)
+        {
+            const int MaxStatesPerPacket = 24;
+            for (int i = 0; i < batch.Count; i += MaxStatesPerPacket)
+            {
+                int len = Math.Min(MaxStatesPerPacket, batch.Count - i);
+                var slice = i == 0 && len == batch.Count ? batch : batch.GetRange(i, len);
+                _syncScope.Send(_transport.EverybodyPeerId, PlayerSyncStreamName, slice, NetDelivery.Sequenced);
+            }
+        }
+    }
+
+    private static SyncEntityState ToSyncState(ServerPlayerSession s) => new()
+    {
+        NetId = s.NetId,
+        X = BinarySyncStream.Quantise(s.Node.Position.X, 0.005f),
+        Y = BinarySyncStream.Quantise(s.Node.Position.Y, 0.005f),
+        Z = BinarySyncStream.Quantise(s.Node.Position.Z, 0.005f),
+        Yaw = BinarySyncStream.Quantise(s.Node.Yaw, 0.005f),
+        Pitch = BinarySyncStream.Quantise(s.Node.Pitch, 0.005f),
+        Flags = (byte)(s.Node.IsGrounded ? 1 : 0),
+    };
+
+    private WorldJoinResponse BuildJoinResponse(ServerPlayerSession s) => new(
+        s.PeerId,
+        s.NetId,
+        s.ActorId,
+        Persistence.WorldId,
+        WorldOptions.BiomeSeed,
+        WorldOptions.WorldHeight,
+        WorldOptions.SeaLevel ?? _bootConfig.SeaLevel,
+        WorldOptions.ChunkDepth,
+        WorldOptions.BiomeRegionSize,
+        WorldOptions.UseOrganicBiomeBlending,
+        s.Node.Position.X,
+        s.Node.Position.Y,
+        s.Node.Position.Z,
+        s.Node.Yaw,
+        s.Node.Pitch,
+        WorldOptions.Biomes?.ToArray());
+
+    private void SavePlayerTransform(ServerPlayerSession s)
+    {
+        var tbl = new Dictionary<string, IOValue>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["x"] = IOValue.FromNumber(s.Node.Position.X),
+            ["y"] = IOValue.FromNumber(s.Node.Position.Y),
+            ["z"] = IOValue.FromNumber(s.Node.Position.Z),
+            ["yaw"] = IOValue.FromNumber(s.Node.Yaw),
+            ["pitch"] = IOValue.FromNumber(s.Node.Pitch),
+        };
+        PlayerDataStore.SetSection(s.ActorId, "transform", IOValue.FromTable(tbl));
+    }
+
+    private bool TryLoadPlayerTransform(string actorId, out Vector3 position, out float yaw, out float pitch)
+    {
+        position = Vector3.Zero;
+        yaw = 0f;
+        pitch = 0f;
+
+        var sec = PlayerDataStore.GetSection(actorId, "transform");
+        if (sec.Kind != IOValueKind.Table || sec.TableEntries is null)
+            return false;
+
+        if (!TryGetNum(sec.TableEntries, "x", out double x)
+            || !TryGetNum(sec.TableEntries, "y", out double y)
+            || !TryGetNum(sec.TableEntries, "z", out double z))
+            return false;
+
+        TryGetNum(sec.TableEntries, "yaw", out double yw);
+        TryGetNum(sec.TableEntries, "pitch", out double pt);
+        position = new Vector3((float)x, (float)y, (float)z);
+        yaw = (float)yw;
+        pitch = (float)pt;
+        return true;
+
+        static bool TryGetNum(IReadOnlyDictionary<IOTableKey, IOValue> entries, string key, out double val)
+        {
+            if (entries.TryGetValue(IOTableKey.FromString(key), out var v) && v.Kind == IOValueKind.Number && double.IsFinite(v.NumberValue))
+            {
+                val = v.NumberValue;
+                return true;
+            }
+            val = 0;
+            return false;
+        }
+    }
+
+    private static string SanitizePlayerName(string? rawName, long peerId)
+        => SanitizeIdentifier(rawName, 48, $"Peer_{peerId}");
+
+    private static string SanitizeIdentityId(string? rawId, long peerId)
+        => SanitizeIdentifier(rawId, 128, $"Peer_{peerId}");
+
+    private static string SanitizeIdentifier(string? raw, int maxLen, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return fallback;
+
+        Span<char> buf = maxLen <= 128 ? stackalloc char[Math.Min(raw.Length, maxLen)] : new char[Math.Min(raw.Length, maxLen)];
+        int n = 0;
+        foreach (char c in raw.Trim())
+        {
+            if (n >= buf.Length) break;
+            buf[n++] = (char.IsLetterOrDigit(c) || c == '_' || c == '-') ? c : '_';
+        }
+        return n > 0 ? new string(buf[..n]) : fallback;
+    }
+
+    private void InvokeLuaGlobal(string name, params object[] args)
+    {
+        if (_disposed) return;
+        if (!LuaMainThread.IsMainThread)
+        {
+            LuaMainThread.Post(() => InvokeLuaGlobal(name, args));
+            return;
+        }
+        var fn = Lua.Global.Globals.Get(name);
+        if (fn.Type != DataType.Function) return;
+        try { fn.Function.Call(args); }
+        catch (Exception ex) { _logger.LogError($"Lua callback '{name}' failed: {ex.Message}"); }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed || _disposing) return;
+        _disposing = true;
+        EmitServerEvent("shutdown", ServerEvent("worldId", Persistence.WorldId));
+        _transport.OnPeerDisconnected -= HandlePeerDisconnected;
+        _transport.IncomingPeerFilter = null;
+        if (_settings.SaveOnExit)
+        {
+            if (SaveWorld(out string? saveError)) _logger.LogInfo("Saved world state on exit.");
+            else _logger.LogError($"Failed to save world state on exit: {saveError}");
+        }
+        _disposed = true;
+        Persistence.BeforeSave -= BeforeServerSave;
+        Persistence.AfterSave -= AfterServerSave;
+        _serverHandlers.Clear();
+        _commands.Clear();
+        _sentEntities.Clear();
+        _sentChunks.Clear();
+        _chunkSnapshots.Clear();
+        _snapshotWarnings.Clear();
+        _entityCaptures.Clear();
+        _snapshotTransfer?.Clear();
+
+        _pendingChallenges.Clear();
+        _syncScope.Dispose();
+        _sessionScope.Dispose();
+        NetRuntime.Dispose();
+        SandboxManager.Dispose();
+        IoNetwork.Dispose();
+        EntityManager.ClearAll();
+        PlayerDataStore.ClearAll();
+        AccessManager.ClearPolicy();
+        Streamer?.StopStreaming();
+        Streamer?.UnloadAllGpuResources();
+        Lua.Dispose();
+        _players.Clear();
+    }
+}

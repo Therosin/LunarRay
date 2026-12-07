@@ -8,4 +8,4 @@ canContainResource: true
 feather: none
 biomeBlend: false
 textures:
-  all: .local/textures/modern/default_leaves.png
+  all: Textures/Foliage/default_leaves.png

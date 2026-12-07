@@ -23,6 +23,8 @@ namespace LunarRay.Core.World;
 
 public static class BiomeAssetCatalog
 {
+    private static readonly Logger _logger = new("Content");
+
     public static IReadOnlyDictionary<string, BiomeAssetDefinition> LoadFromAssetsVfs()
     {
         var files = AssetLoader.List("World/Biomes")
@@ -35,7 +37,16 @@ public static class BiomeAssetCatalog
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var loaded = AssetLoader.LoadYaml<BiomeAssetDefinition>(file);
+            BiomeAssetDefinition? loaded;
+            try
+            {
+                loaded = AssetLoader.LoadYaml<BiomeAssetDefinition>(file);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to parse biome definition '{file}': {ex.Message}");
+                continue;
+            }
             if (loaded is null)
                 continue;
 

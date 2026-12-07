@@ -574,6 +574,125 @@ organic_biome_blending = false
     }
 
     [TestMethod]
+    public void FluidSimulation_SeedExposedFluids_KeepsSettledBasinDormant_AndWakesExposedCells()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        var registry = WorldContentRegistry.LoadFromAssetsVfs();
+
+        var streamer = new OctreeChunkStreamer
+        {
+            ChunkResolution = 16,
+            CellSize = 1f,
+            ContentRegistry = registry,
+        };
+
+        // Build a fully contained stone basin around (6, 5, 6) with air ONLY above at y=6
+        for (int x = 5; x <= 7; x++)
+        {
+            for (int z = 5; z <= 7; z++)
+                Assert.IsTrue(streamer.TrySetSolidBlockAt(x, 4, z, "stone"));
+        }
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(5, 5, 6, "stone"));
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(7, 5, 6, "stone"));
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(6, 5, 5, "stone"));
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(6, 5, 7, "stone"));
+        Assert.IsTrue(streamer.TrySetFluidVoxelAt(6, 5, 6, "water", 0));
+        streamer.FluidSim.Clear();
+
+        // Settled basin water must remain dormant (0 seeded cells)
+        int dormantSeeded = streamer.SeedExposedFluidsInChunk(new OctreeChunkCoord(0, 0, 0), streamer.EditableWorld);
+        Assert.AreEqual(0, dormantSeeded, "Settled contained water must not enter the simulation frontier.");
+        Assert.AreEqual(0, streamer.FluidSim.PendingCellCount);
+
+        // Open one wall at (7, 5, 6) and extend floor at (7, 4, 6) -> seeding wakes (6, 5, 6)
+        Assert.IsTrue(streamer.TryClearVoxelAt(7, 5, 6));
+        int exposedSeeded = streamer.SeedExposedFluidsInChunk(new OctreeChunkCoord(0, 0, 0), streamer.EditableWorld);
+        Assert.IsGreaterThan(0, exposedSeeded, "Water adjacent to open space must be enqueued.");
+
+        int mutated = 0;
+        for (int i = 0; i < 4; i++)
+            mutated += streamer.FluidSim.Tick(0.20f, streamer, registry);
+
+        Assert.IsGreaterThan(0, mutated);
+        Assert.IsTrue(streamer.TryInspectVoxelAt(7, 5, 6, out bool flowedSolid, out var flowedBlock, out _));
+        Assert.IsTrue(flowedSolid);
+        Assert.AreEqual("water", flowedBlock);
+    }
+
+    [TestMethod]
+    public void FluidSimulation_TryPaintAtGrid_WithWater_WakesAndSpreads()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        var registry = WorldContentRegistry.LoadFromAssetsVfs();
+
+        var streamer = new OctreeChunkStreamer
+        {
+            ChunkResolution = 16,
+            CellSize = 1f,
+            ContentRegistry = registry,
+        };
+
+        for (int x = 4; x <= 8; x++)
+        {
+            for (int z = 4; z <= 8; z++)
+                Assert.IsTrue(streamer.TrySetSolidBlockAt(x, 4, z, "stone"));
+        }
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(6, 5, 6, "stone"));
+
+        Assert.IsTrue(streamer.TryRaycast(new Vector3(6.5f, 8.0f, 6.5f), -Vector3.UnitY, 10f, out var hit));
+        Assert.IsTrue(streamer.TryPaintAtGrid(hit, targetDepth: 4, "water", singleFaceOnly: false));
+
+        int mutated = 0;
+        for (int i = 0; i < 6; i++)
+            mutated += streamer.VoxelSim.Tick(0.20f, streamer.FocusPosition, streamer, registry);
+
+        Assert.IsGreaterThan(0, mutated, "Painting a block into water should wake VoxelUpdateSystem.");
+        Assert.IsTrue(streamer.TryInspectVoxelAt(7, 5, 6, out bool spreadSolid, out var spreadBlock, out _));
+        Assert.IsTrue(spreadSolid);
+        Assert.AreEqual("water", spreadBlock);
+    }
+
+    [TestMethod]
+    public void FluidSimulation_SubVoxelCarve_AllowsWaterFlowIntoOpening()
+    {
+        var assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        var registry = WorldContentRegistry.LoadFromAssetsVfs();
+
+        var streamer = new OctreeChunkStreamer
+        {
+            ChunkResolution = 16,
+            CellSize = 1f,
+            ContentRegistry = registry,
+        };
+
+        for (int x = 4; x <= 7; x++)
+        {
+            for (int z = 5; z <= 7; z++)
+                Assert.IsTrue(streamer.TrySetSolidBlockAt(x, 4, z, "stone"));
+        }
+        Assert.IsTrue(streamer.TrySetSolidBlockAt(6, 5, 6, "stone"));
+        Assert.IsTrue(streamer.TrySetFluidVoxelAt(5, 5, 6, "water", 0));
+
+        // Subdivide (6, 5, 6) to depth 5 and carve a sub-voxel
+        Assert.IsTrue(streamer.TryRaycast(new Vector3(6.25f, 8.0f, 6.25f), -Vector3.UnitY, 10f, out var hit));
+        Assert.IsTrue(streamer.TrySubdivideAtHit(hit));
+        Assert.IsTrue(streamer.TryRaycast(new Vector3(6.25f, 8.0f, 6.25f), -Vector3.UnitY, 10f, out var subHit));
+        Assert.IsTrue(streamer.TryCarveAtHit(subHit));
+
+        int mutated = 0;
+        for (int i = 0; i < 6; i++)
+            mutated += streamer.VoxelSim.Tick(0.20f, streamer.FocusPosition, streamer, registry);
+
+        Assert.IsGreaterThan(0, mutated, "Sub-voxel carve next to water should allow fluid entry.");
+        Assert.IsTrue(streamer.TryInspectVoxelAt(6, 5, 6, out bool floodedSolid, out var floodedBlock, out _));
+        Assert.IsTrue(floodedSolid);
+        Assert.AreEqual("water", floodedBlock);
+    }
+
+    [TestMethod]
     public void PlayerNode_LuaScriptController_GravityJumpStepUpSwimAndFly()
     {
         var assetsPath = TestPaths.FindAssetsPath();

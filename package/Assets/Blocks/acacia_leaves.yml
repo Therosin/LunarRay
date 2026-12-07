@@ -1,0 +1,11 @@
+id: acacia_leaves
+name: Acacia Leaves
+baseMaterial: leaves
+opacity: cutout
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: none
+biomeBlend: false
+textures:
+  all: Textures/Foliage/default_acacia_leaves.png

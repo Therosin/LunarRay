@@ -1,0 +1,18 @@
+name: Volcanic Cone
+description: Steep basalt stratovolcano cone topped by a small summit crater.
+category: Volcanic
+stamp:
+  source: World/Stamps/volcanic_cone.png
+  operation: add
+  strength: 1.0
+  amplitude: 48.0
+  worldSize: 155
+  cellSpacing: 210
+  spawnChance: 0.64
+  edgeFade: 0.18
+  warpStrength: 0.09
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.30]
+  verticalScale: [0.85, 1.25]
+  weight: 1.4

@@ -9,7 +9,7 @@ LunarRay is GPL-3.0. Source files carry the copyright header; keep it intact.
 
 ## Prerequisites
 
-- .NET 9 SDK
+- .NET 10 SDK
 - A GPU with OpenGL 3.3+ (Raylib)
 - Optional: bun, for the documentation site
 
@@ -110,4 +110,4 @@ Guidelines:
 
 - Biome `rules` authoring coverage and template override consumption.
 - More render batching / atlas capacity beyond 256 tiles.
-- Multiplayer/network layer (currently a single-player engine, despite headless presets).
+- Multiplayer: server Lua controls, authoritative action requests, terrain/entity snapshots, `Net.Expose`, and player transform/avatar sync are available. Custom rigged player models and broader multiplayer authoring-tool support remain follow-ups. See the networking reference for current bounds.

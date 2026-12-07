@@ -45,7 +45,8 @@ public static class OctreeMesher
         bool IsOpaqueFlush,
         string? BlockId,
         string? SubmergedFluidId = null,
-        string? TopMaterialKey = null);
+        string? TopMaterialKey = null,
+        byte FluidLevel = 0);
 
     private readonly record struct SolidLeaf(
         EditableOctreeNode Node,
@@ -184,6 +185,8 @@ public static class OctreeMesher
                 result.FoliageSurfaces);
         }
 
+        SnapMicroHeightSeams(buffers, origin, size);
+
         foreach (var kv in buffers)
         {
             var material = kv.Key;
@@ -200,6 +203,113 @@ public static class OctreeMesher
         }
 
         return result;
+    }
+
+    private const float MicroHeightSnapTolerance = 0.12f;
+
+    /// <summary>
+    /// Snaps interior opaque-terrain vertices that share the exact same (X, Z) column and differ
+    /// in height by at most <see cref="MicroHeightSnapTolerance"/> to their cluster average Y.
+    /// Closes tiny sculpting/slope micro-slivers while keeping stair steps, cliffs, and chunk
+    /// outer boundaries untouched.
+    /// </summary>
+    private static void SnapMicroHeightSeams(
+        Dictionary<string, MaterialBuffer> buffers,
+        Vector3 chunkOrigin,
+        float chunkSize)
+    {
+        float minX = chunkOrigin.X + 0.01f;
+        float maxX = chunkOrigin.X + chunkSize - 0.01f;
+        float minZ = chunkOrigin.Z + 0.01f;
+        float maxZ = chunkOrigin.Z + chunkSize - 0.01f;
+
+        var byColumn = new Dictionary<(int Qx, int Qz), List<(MaterialBuffer Buf, int VertIdx, float Y)>>(256);
+
+        foreach (var buffer in buffers.Values)
+        {
+            if (buffer.Opacity != VoxelOpacity.Opaque)
+                continue;
+
+            var verts = buffer.Vertices;
+            for (int i = 0; i < verts.Count; i++)
+            {
+                var v = verts[i];
+                if (v.X <= minX || v.X >= maxX || v.Z <= minZ || v.Z >= maxZ)
+                    continue;
+
+                var key = ((int)MathF.Round(v.X * 1000f), (int)MathF.Round(v.Z * 1000f));
+                if (!byColumn.TryGetValue(key, out var list))
+                {
+                    list = new List<(MaterialBuffer, int, float)>(4);
+                    byColumn[key] = list;
+                }
+                list.Add((buffer, i, v.Y));
+            }
+        }
+
+        foreach (var list in byColumn.Values)
+        {
+            if (list.Count < 2)
+                continue;
+
+            // Fast skip if all vertices in this column already have identical Y
+            float firstY = list[0].Y;
+            bool anyDiff = false;
+            for (int i = 1; i < list.Count; i++)
+            {
+                if (MathF.Abs(list[i].Y - firstY) > 1e-4f)
+                {
+                    anyDiff = true;
+                    break;
+                }
+            }
+            if (!anyDiff)
+                continue;
+
+            list.Sort(static (a, b) => a.Y.CompareTo(b.Y));
+
+            int clusterStart = 0;
+            while (clusterStart < list.Count)
+            {
+                int clusterEnd = clusterStart + 1;
+                float clusterMinY = list[clusterStart].Y;
+                while (clusterEnd < list.Count && (list[clusterEnd].Y - clusterMinY) <= MicroHeightSnapTolerance)
+                    clusterEnd++;
+
+                int count = clusterEnd - clusterStart;
+                if (count >= 2 && (list[clusterEnd - 1].Y - clusterMinY) > 1e-4f)
+                {
+                    float sumY = 0f;
+                    var mergedSmoothNormal = Vector3.Zero;
+                    for (int i = clusterStart; i < clusterEnd; i++)
+                    {
+                        var (buf, idx, y) = list[i];
+                        sumY += y;
+                        var nAcc = buf.NormalAccumulator[idx];
+                        if (nAcc.LengthSquared() > 1e-8f)
+                            mergedSmoothNormal += nAcc;
+                    }
+                    float avgY = sumY / count;
+                    bool hasMergedNormal = mergedSmoothNormal.LengthSquared() > 1e-8f;
+
+                    for (int i = clusterStart; i < clusterEnd; i++)
+                    {
+                        var (buf, idx, _) = list[i];
+                        var v = buf.Vertices[idx];
+                        var snapped = new Vector3(v.X, avgY, v.Z);
+                        buf.Vertices[idx] = snapped;
+                        if (hasMergedNormal && buf.NormalAccumulator[idx].LengthSquared() > 1e-8f)
+                        {
+                            buf.NormalAccumulator[idx] = mergedSmoothNormal;
+                            if (buf.SharedSmoothNormalByPos.Count > 0)
+                                buf.SharedSmoothNormalByPos[QuantizePos(snapped)] = mergedSmoothNormal;
+                        }
+                    }
+                }
+
+                clusterStart = clusterEnd;
+            }
+        }
     }
 
     private static void CollectSolidLeaves(
@@ -465,24 +575,30 @@ public static class OctreeMesher
         return true;
     }
 
+    private static float ComputeFluidTopYForLevel(float minY, float size, string? blockId, byte fluidLevel, WorldContentRegistry? registry)
+    {
+        float fullTop = minY + size;
+        if (fluidLevel == 0)
+        {
+            float recess = MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, size * 0.12f);
+            return fullTop - recess;
+        }
+
+        int maxLevel = 7;
+        if (registry is not null && registry.TryGetBlock(blockId, out var fDef) && fDef.Fluid is not null)
+            maxLevel = Math.Clamp(fDef.Fluid.MaxLevel, 1, 7);
+
+        float ratio = Math.Clamp(fluidLevel / (maxLevel + 0.5f), 0.14f, 0.86f);
+        return minY + (size * ratio);
+    }
+
     private static float ComputeFluidTopY(SolidLeaf leaf, bool fluidHasFluidAbove, WorldContentRegistry? registry)
     {
         float fullTop = leaf.Min.Y + leaf.Size;
         if (!leaf.IsFluid || fluidHasFluidAbove)
             return fullTop;
 
-        if (leaf.Node.FluidLevel == 0)
-        {
-            float recess = MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, leaf.Size * 0.12f);
-            return fullTop - recess;
-        }
-
-        int maxLevel = 7;
-        if (registry is not null && registry.TryGetBlock(leaf.Node.BlockId, out var fDef) && fDef.Fluid is not null)
-            maxLevel = Math.Clamp(fDef.Fluid.MaxLevel, 1, 7);
-
-        float ratio = Math.Clamp(leaf.Node.FluidLevel / (maxLevel + 0.5f), 0.14f, 0.86f);
-        return leaf.Min.Y + (leaf.Size * ratio);
+        return ComputeFluidTopYForLevel(leaf.Min.Y, leaf.Size, leaf.Node.BlockId, leaf.Node.FluidLevel, registry);
     }
 
     private static float ComputeFluidCornerY(
@@ -496,8 +612,7 @@ public static class OctreeMesher
         Func<Vector3, ExternalNeighborSample>? externalNeighborSampler,
         WorldContentRegistry? registry)
     {
-        // Only slope top corners for flowing (non-source) fluid cells; sources stay crisp and level!
-        if (!leaf.IsFluid || leaf.Node.FluidLevel == 0)
+        if (!leaf.IsFluid)
             return fallbackTopY;
 
         float probeY = leaf.Min.Y + (leaf.Size * 0.5f);
@@ -507,7 +622,10 @@ public static class OctreeMesher
         float sumY = 0f;
         int count = 0;
         bool hasHigherFull = false;
+        bool hasSource = false;
 
+        // Symmetric 4-quadrant evaluation around (cornerX, cornerZ) so all adjacent fluid cells
+        // (source or flowing, intra-chunk or cross-chunk) compute the exact same shared corner Y.
         ReadOnlySpan<(float Dx, float Dz)> offsets = [(-step, -step), (step, -step), (-step, step), (step, step)];
         for (int i = 0; i < offsets.Length; i++)
         {
@@ -520,25 +638,58 @@ public static class OctreeMesher
             }
 
             var nLeaf = FindLeafAtPoint(root, rootOrigin, rootSize, samplePt, out var nMin, out var nSize);
-            if (nLeaf is not null && nLeaf.LeafState == OctreeCellState.Solid)
+            if (nLeaf is not null)
             {
-                if (string.Equals(nLeaf.BlockId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
+                if (nLeaf.LeafState == OctreeCellState.Solid)
                 {
-                    float topY = ComputeFluidTopY(new SolidLeaf(nLeaf, nMin, nSize, leaf.Opacity, true), false, registry);
-                    sumY += topY;
-                    count++;
+                    if (string.Equals(nLeaf.BlockId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (nLeaf.FluidLevel == 0)
+                        {
+                            hasSource = true;
+                        }
+                        else
+                        {
+                            sumY += ComputeFluidTopYForLevel(nMin.Y, nSize, nLeaf.BlockId, nLeaf.FluidLevel, registry);
+                            count++;
+                        }
+                    }
+                    else if (string.Equals(nLeaf.SubmergedFluidId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSource = true;
+                    }
                 }
-                else if (string.Equals(nLeaf.SubmergedFluidId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
+            }
+            else if (externalNeighborSampler is not null)
+            {
+                var ext = externalNeighborSampler(samplePt);
+                if (string.Equals(ext.BlockId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
                 {
-                    float recess = MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, nSize * 0.12f);
-                    sumY += (nMin.Y + nSize) - recess;
-                    count++;
+                    if (ext.FluidLevel == 0)
+                    {
+                        hasSource = true;
+                    }
+                    else
+                    {
+                        sumY += ComputeFluidTopYForLevel(leaf.Min.Y, leaf.Size, ext.BlockId, ext.FluidLevel, registry);
+                        count++;
+                    }
+                }
+                else if (string.Equals(ext.SubmergedFluidId, leaf.Node.BlockId, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSource = true;
                 }
             }
         }
 
         if (hasHigherFull)
             return leaf.Min.Y + leaf.Size;
+
+        if (hasSource)
+        {
+            float recess = MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, leaf.Size * 0.12f);
+            return (leaf.Min.Y + leaf.Size) - recess;
+        }
 
         return count > 0 ? (sumY / count) : fallbackTopY;
     }
@@ -565,7 +716,7 @@ public static class OctreeMesher
         float topRF = maxY;
         float topLB = maxY;
         float topRB = maxY;
-        if (leaf.IsFluid && !fluidHasFluidAbove && leaf.Node.FluidLevel > 0)
+        if (leaf.IsFluid && !fluidHasFluidAbove)
         {
             topLF = ComputeFluidCornerY(root, rootOrigin, rootSize, leaf, minX, minZ, maxY, externalNeighborSampler, registry);
             topRF = ComputeFluidCornerY(root, rootOrigin, rootSize, leaf, maxX, minZ, maxY, externalNeighborSampler, registry);
@@ -1194,7 +1345,7 @@ public static class OctreeMesher
                 p.X < rootOrigin.X + rootSize && p.Y < rootOrigin.Y + rootSize && p.Z < rootOrigin.Z + rootSize)
             {
                 var found = FindLeafAtPoint(root, rootOrigin, rootSize, p);
-                if (found is null || found.LeafState != OctreeCellState.Solid)
+                if (found is null || !found.IsFullOpaqueCube)
                     return false;
                 if (registry is not null && registry.TryGetBlock(found.BlockId, out var blk))
                     return blk.ParsedOpacity == VoxelOpacity.Opaque;

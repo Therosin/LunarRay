@@ -11,6 +11,10 @@ visual:
   color: [122, 134, 150, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Atlas/DirtySpaceRedux/t002.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [11, 1]
 io:
   inputs:
     open:
@@ -24,7 +28,7 @@ io:
       default: false
       anchor: [0.0, 0.4, 0.0]
 script:
-  file: Devices/Prefabs/AutoDoor.lua
+  file: Core/Devices/Prefabs/AutoDoor.lua
   events:
     on_spawn: on_spawn
     on_input_changed: on_input_changed

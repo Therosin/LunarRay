@@ -1,0 +1,18 @@
+name: Rolling Hills
+description: Smooth undulating temperate hills with gentle crest transitions.
+category: Temperate
+stamp:
+  source: World/Stamps/rolling_hills.png
+  operation: add
+  strength: 0.85
+  amplitude: 16.0
+  worldSize: 145
+  cellSpacing: 170
+  spawnChance: 0.72
+  edgeFade: 0.24
+  warpStrength: 0.14
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.45]
+  verticalScale: [0.75, 1.25]
+  weight: 1.4

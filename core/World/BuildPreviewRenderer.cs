@@ -196,6 +196,12 @@ public sealed class BuildPreviewRenderer
         }
     }
 
+    [LuaBindingGroup("Build preview")]
+    [LuaBinding("World.Preview.SetBox", "opts:any", "void", "set box.")]
+    [LuaBinding("World.Preview.SetGridCell", "entOrId:any;cx:integer;cy:integer;cz:integer;opts?:any|nil", "boolean", "set grid cell.")]
+    [LuaBinding("World.Preview.Clear", "", "void", "clear.")]
+    [LuaBinding("World.Preview.IsVisible", "", "boolean", "is visible.")]
+    [LuaBinding("World.Preview.GetState", "", "any", "get state.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);

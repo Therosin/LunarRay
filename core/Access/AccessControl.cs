@@ -253,6 +253,17 @@ public sealed class AccessManager
         entity.Access.DefaultPermissions = permission;
     }
 
+    [LuaBindingGroup("Access")]
+    [LuaBinding("Access.Can", "actorId:string;entityOrId:any;perm:string", "boolean", "can.")]
+    [LuaBinding("Access.SetOwner", "entityOrId:any;ownerId?:string|nil", "void", "set owner.")]
+    [LuaBinding("Access.GetOwner", "entityOrId:any", "string|nil", "get owner.")]
+    [LuaBinding("Access.SetGroup", "entityOrId:any;group?:string|nil", "void", "set group.")]
+    [LuaBinding("Access.GetGroup", "entityOrId:any", "string|nil", "get group.")]
+    [LuaBinding("Access.Grant", "entityOrId:any;actorId:string;perm:string", "void", "grant.")]
+    [LuaBinding("Access.Revoke", "entityOrId:any;actorId:string;perm:string", "void", "revoke.")]
+    [LuaBinding("Access.SetDefault", "entityOrId:any;perm?:string|nil", "void", "set default.")]
+    [LuaBinding("Access.SetPolicy", "fn:function", "void", "set policy.")]
+    [LuaBinding("Access.ClearPolicy", "", "void", "clear policy.")]
     public void BindLua(LuaState lua, EntityManager entityManager)
     {
         ArgumentNullException.ThrowIfNull(lua);

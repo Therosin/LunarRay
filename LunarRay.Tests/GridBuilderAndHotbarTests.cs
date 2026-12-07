@@ -107,10 +107,10 @@ public sealed class GridBuilderAndHotbarTests
             using (sandboxes)
             {
                 var res = lua.Global.DoString("""
-                    local Catalog = require("Build.Catalog")
-                    local Inventory = require("lib.Inventory")
-                    local Stats = require("lib.Stats")
-                    local Hotbar = require("lib.Hotbar")
+                    local Catalog = require("Core.Build.Catalog")
+                    local Inventory = require("Core.Inventory")
+                    local Stats = require("Core.Stats")
+                    local Hotbar = require("Core.Hotbar")
 
                     Catalog.Clear()
                     Catalog.RegisterDefaultPack()
@@ -149,9 +149,9 @@ public sealed class GridBuilderAndHotbarTests
                 Assert.IsTrue(persistence.LoadWorld("build_test", out var err, reloadChunks: false), err);
 
                 var res = lua.Global.DoString("""
-                    local Inventory = require("lib.Inventory")
-                    local Stats = require("lib.Stats")
-                    local Hotbar = require("lib.Hotbar")
+                    local Inventory = require("Core.Inventory")
+                    local Stats = require("Core.Stats")
+                    local Hotbar = require("Core.Hotbar")
                     local actor = "player:Player01"
 
                     local stones = Inventory.Count(actor, "grid_stone")
@@ -187,10 +187,10 @@ public sealed class GridBuilderAndHotbarTests
         using (sandboxes)
         {
             var res = lua.Global.DoString("""
-                local Catalog = require("Build.Catalog")
-                local GridBuilder = require("Build.GridBuilder")
-                local Hotbar = require("lib.Hotbar")
-                local Inventory = require("lib.Inventory")
+                local Catalog = require("Core.Build.Catalog")
+                local GridBuilder = require("Core.Build.GridBuilder")
+                local Hotbar = require("Core.Hotbar")
+                local Inventory = require("Core.Inventory")
 
                 Catalog.Clear()
                 Catalog.RegisterDefaultPack()
@@ -288,7 +288,7 @@ public sealed class GridBuilderAndHotbarTests
 
             var res = lua.Global.DoString("""
                 local UI = require("lib.LunarUI")
-                local Build = require("Build")
+                local Build = require("Core.Build")
                 Build.Shutdown()
                 Build.Init()
 
@@ -349,12 +349,12 @@ public sealed class GridBuilderAndHotbarTests
             keyReg.BindLua(lua, tokenRegistry);
 
             var res = lua.Global.DoString("""
-                local Build = require("Build")
-                local Catalog = require("Build.Catalog")
-                local GridBuilder = require("Build.GridBuilder")
-                local Hotbar = require("lib.Hotbar")
-                local Stats = require("lib.Stats")
-                local Inventory = require("lib.Inventory")
+                local Build = require("Core.Build")
+                local Catalog = require("Core.Build.Catalog")
+                local GridBuilder = require("Core.Build.GridBuilder")
+                local Hotbar = require("Core.Hotbar")
+                local Stats = require("Core.Stats")
+                local Inventory = require("Core.Inventory")
 
                 Build.Shutdown()
                 Build.Init()
@@ -441,13 +441,13 @@ public sealed class GridBuilderAndHotbarTests
             // Trigger toggle_inventory just as Program.cs does while suppressed & not typing
             Assert.IsTrue(keyReg.TriggerActionPress("toggle_inventory"));
             var closedAfterToggle = lua.Global.DoString("""
-                local Build = require("Build")
+                local Build = require("Core.Build")
                 local isOpen = Build.BuildCatalogUI.IsOpen()
                 local stillSuppressed = Input.Suppress.IsActive()
                 -- Verify enforceConnectivity=false survived on a fresh grid without pruning
-                local Catalog = require("Build.Catalog")
-                local GridBuilder = require("Build.GridBuilder")
-                local Hotbar = require("lib.Hotbar")
+                local Catalog = require("Core.Build.Catalog")
+                local GridBuilder = require("Core.Build.GridBuilder")
+                local Hotbar = require("Core.Hotbar")
                 Hotbar.SetSlot("player:Player01", 1, "floating_block")
                 Hotbar.Select("player:Player01", 1)
                 local _, fid = GridBuilder.PrimaryAction("player:Player01", {
@@ -475,9 +475,9 @@ public sealed class GridBuilderAndHotbarTests
         using (sandboxes)
         {
             var res = lua.Global.DoString("""
-                local Build = require("Build")
-                local Hotbar = require("lib.Hotbar")
-                local Inventory = require("lib.Inventory")
+                local Build = require("Core.Build")
+                local Hotbar = require("Core.Hotbar")
+                local Inventory = require("Core.Inventory")
 
                 Build.Shutdown()
                 Build.Init()

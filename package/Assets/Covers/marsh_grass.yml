@@ -1,0 +1,33 @@
+id: marsh_grass
+name: Marsh Grass Cover
+feather: medium
+biomeBlend: true
+overlay:
+  top: Textures/Covers/default_grass.png
+  sides: Textures/Covers/default_grass_side.png
+foliageDensity: 0.55
+foliage:
+  - texture: Textures/Foliage/default_junglegrass.png
+    weight: 2.8
+    minScale: 0.70
+    maxScale: 1.15
+  - texture: Textures/Foliage/default_papyrus.png
+    weight: 1.4
+    minScale: 0.90
+    maxScale: 1.45
+  - texture: Textures/Foliage/default_grass_3.png
+    weight: 1.8
+    minScale: 0.70
+    maxScale: 1.00
+  - texture: Textures/Foliage/flowers_mushroom_brown.png
+    weight: 0.45
+    minScale: 0.55
+    maxScale: 0.85
+  - texture: Textures/Foliage/flowers_mushroom_red.png
+    weight: 0.25
+    minScale: 0.55
+    maxScale: 0.80
+  - texture: Textures/Foliage/flowers_waterlily.png
+    weight: 0.35
+    minScale: 0.65
+    maxScale: 0.95

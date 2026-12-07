@@ -35,6 +35,16 @@ using Raylib_cs;
 
 namespace LunarRay.Core.Persistence;
 
+public sealed class SavedStreamingAnchor
+{
+    public string Id { get; set; } = string.Empty;
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+    public int RadiusChunks { get; set; } = 1;
+    public string Owner { get; set; } = "script";
+}
+
 public sealed class SavedWorldMetadata
 {
     public int FormatVersion { get; set; } = 1;
@@ -46,8 +56,10 @@ public sealed class SavedWorldMetadata
     public int BiomeRegionSize { get; set; } = 256;
     public bool OrganicBiomeBlending { get; set; } = true;
     public DateTime SavedUtc { get; set; } = DateTime.UtcNow;
+    public double WorldTimeSeconds { get; set; }
     public SavedPlayerState? Player { get; set; }
     public SavedAtmosphereState? Atmosphere { get; set; }
+    public List<SavedStreamingAnchor>? Anchors { get; set; }
 }
 
 /// <summary>
@@ -187,6 +199,7 @@ public sealed class WorldPersistenceService
 
     public string DataDirectory { get; }
     public string WorldId { get; private set; }
+    public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
     public event Action<string, bool>? OnWorldLoaded;
 
     private readonly List<(long Id, Closure Callback)> _luaWorldLoadedListeners = [];
@@ -250,8 +263,20 @@ public sealed class WorldPersistenceService
     public string GetPropDeltasPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "prop_deltas.json");
 
+    public bool ScopeGameKeysToWorld { get; set; }
+
     public string GetGameKeysPath()
-        => Path.Combine(DataDirectory, "game_keys.json");
+        => Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(WorldId) : DataDirectory, "game_keys.json");
+
+    /// <summary>Preserve legacy dedicated-server keys when opening an existing world for the first time.</summary>
+    public void ImportLegacyGameKeys(string? worldId = null)
+    {
+        string targetWorldId = worldId ?? WorldId;
+        string legacy = Path.Combine(DataDirectory, "game_keys.json");
+        string target = Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(targetWorldId) : DataDirectory, "game_keys.json");
+        if (ScopeGameKeysToWorld && File.Exists(GetWorldMetadataPath(targetWorldId)) && !File.Exists(target) && File.Exists(legacy))
+            OctreeBinaryCodec.WriteBytesAtomic(target, File.ReadAllBytes(legacy));
+    }
 
     public string GetPlayersDirectory(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "players");
@@ -545,11 +570,23 @@ public sealed class WorldPersistenceService
 
     // ==================== Full World Save / Load / NewGame ====================
 
+    /// <summary>Raised right before capturing world metadata/player state and flushing chunks to disk.</summary>
+    public event Action? BeforeSave;
+    public event Action<bool, string?>? AfterSave;
+    private bool _saving;
+
     public bool SaveWorld(out string? error)
     {
         error = null;
+        if (_saving)
+        {
+            error = "A world save is already in progress.";
+            return false;
+        }
+        _saving = true;
         try
         {
+            BeforeSave?.Invoke();
             Directory.CreateDirectory(ActiveWorldDirectory);
 
             // 1. Flush unsaved edited chunks
@@ -580,7 +617,19 @@ public sealed class WorldPersistenceService
                         IsFlying = _player.ScriptContext?.is_flying ?? false,
                     }
                     : existingMeta?.Player,
+                WorldTimeSeconds = _streamer?.WorldTimeSeconds ?? existingMeta?.WorldTimeSeconds ?? 0.0,
                 Atmosphere = _atmosphere?.ExportState() ?? existingMeta?.Atmosphere,
+                Anchors = _streamer?.GetPersistentAnchors()
+                    .Select(static a => new SavedStreamingAnchor
+                    {
+                        Id = a.Id,
+                        X = a.Position.X,
+                        Y = a.Position.Y,
+                        Z = a.Position.Z,
+                        RadiusChunks = a.RadiusChunks,
+                        Owner = a.Owner,
+                    })
+                    .ToList(),
             };
             OctreeBinaryCodec.WriteTextAtomic(GetWorldMetadataPath(), JsonSerializer.Serialize(meta, JsonOpts));
 
@@ -597,20 +646,23 @@ public sealed class WorldPersistenceService
             int savedSandboxes = SaveSandboxesInternal();
 
             // 6. Save per-actor PlayerData (inventory, stats, hotbar, equipment, custom Lua sections)
-            int savedPlayers = SavePlayerDataInternal();
+            int savedProfiles = SavePlayerDataInternal();
 
             // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, actorProfiles={savedProfiles}).");
+            AfterSave?.Invoke(true, null);
             return true;
         }
         catch (Exception ex)
         {
             error = ex.Message;
             _logger.LogError($"SaveWorld('{WorldId}') failed: {ex.Message}");
+            AfterSave?.Invoke(false, error);
             return false;
         }
+        finally { _saving = false; }
     }
 
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)
@@ -693,6 +745,7 @@ public sealed class WorldPersistenceService
     private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
         error = null;
+        if (_saving) { error = "Cannot switch worlds during a save."; return false; }
         try
         {
             string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
@@ -704,6 +757,11 @@ public sealed class WorldPersistenceService
                 error = deltaError;
                 return false;
             }
+
+            // Stage the legacy key import for the target world before committing WorldId, so a
+            // failed import leaves the previous world (and WorldId) intact for autosave.
+            if (!isNewGame)
+                ImportLegacyGameKeys(targetWorldId);
 
             WorldId = targetWorldId;
 
@@ -720,7 +778,7 @@ public sealed class WorldPersistenceService
             _props?.RestoreRemovedPropIds(propDeltas);
 
             // Restore GameKeys
-            if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
+            if (_gameKeys is not null && (ScopeGameKeysToWorld || File.Exists(GetGameKeysPath())))
             {
                 _gameKeys.ClearAll();
                 LoadGameKeys(_gameKeys);
@@ -751,6 +809,38 @@ public sealed class WorldPersistenceService
             if (_atmosphere is not null)
             {
                 _atmosphere.RestoreState(meta?.Atmosphere);
+            }
+            if (_streamer is not null)
+            {
+                double rawOffline = !isNewGame && meta is not null && meta.SavedUtc != default
+                    ? Math.Max(0.0, (DateTime.UtcNow - meta.SavedUtc.ToUniversalTime()).TotalSeconds)
+                    : 0.0;
+                double cap = OfflineCatchupMaxSeconds;
+                double appliedCatchup = !isNewGame
+                    ? (cap < 0.0 ? rawOffline : (cap == 0.0 ? 0.0 : Math.Min(rawOffline, cap)))
+                    : 0.0;
+                _streamer.OfflineElapsedSeconds = rawOffline;
+                _streamer.AppliedOfflineCatchupSeconds = appliedCatchup;
+                _streamer.WorldTimeSeconds = !isNewGame
+                    ? (Math.Max(0.0, meta?.WorldTimeSeconds ?? 0.0) + appliedCatchup)
+                    : 0.0;
+                _streamer.ClearAnchors();
+                if (!isNewGame && meta?.Anchors is { Count: > 0 })
+                {
+                    foreach (var anchor in meta.Anchors)
+                    {
+                        if (string.IsNullOrWhiteSpace(anchor.Id))
+                            continue;
+                        if (!float.IsFinite(anchor.X) || !float.IsFinite(anchor.Y) || !float.IsFinite(anchor.Z))
+                            continue;
+                        _streamer.SetAnchor(
+                            anchor.Id,
+                            new Vector3(anchor.X, anchor.Y, anchor.Z),
+                            anchor.RadiusChunks,
+                            anchor.Owner,
+                            persist: true);
+                    }
+                }
             }
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)
@@ -815,6 +905,7 @@ public sealed class WorldPersistenceService
     public bool NewGame(string? worldId, out string? error)
     {
         error = null;
+        if (_saving) { error = "Cannot create a world during a save."; return false; }
         try
         {
             if (!string.IsNullOrWhiteSpace(worldId))
@@ -840,6 +931,15 @@ public sealed class WorldPersistenceService
             // Re-materialize Assets/InitialData/ cleanly into writable data/ without clobbering other worlds
             MaterializeInitialData(overwriteExisting: true, scopedWorldId: WorldId);
 
+            // If GameKeys are scoped per world, ensure authored Assets/InitialData/game_keys.json is seeded for the new world.
+            if (ScopeGameKeysToWorld && !File.Exists(keysPath) && !string.IsNullOrEmpty(_initialDataPrefix))
+            {
+                var vfs = _assetsVfsProvider();
+                string authoredKeysPath = $"{_initialDataPrefix.Trim('/')}/game_keys.json";
+                if (vfs is not null && vfs.Exists(authoredKeysPath))
+                    OctreeBinaryCodec.WriteBytesAtomic(keysPath, vfs.ReadAllBytes(authoredKeysPath));
+            }
+
             // Reload world state (chunks + any InitialData entities/IO/sandboxes/GameKeys)
             return LoadWorldCore(WorldId, out error, reloadChunks: true, isNewGame: true);
         }
@@ -853,12 +953,26 @@ public sealed class WorldPersistenceService
 
     // ==================== Lua Bindings (`Save.*`) ====================
 
-    public void BindLua(LuaState lua)
+    private bool _luaAllowMutations = true;
+
+    [LuaBindingGroup("World persistence")]
+    [LuaBinding("Save.SaveWorld", "", "boolean, string|nil", "save world.")]
+    [LuaBinding("Save.LoadWorld", "worldId?:string|nil", "boolean, string|nil", "load world.")]
+    [LuaBinding("Save.NewGame", "worldId?:string|nil", "boolean, string|nil", "new game.")]
+    [LuaBinding("Save.GetDataDir", "", "string", "get data dir.")]
+    [LuaBinding("Save.GetWorldId", "", "string", "get world id.")]
+    [LuaBinding("Save.HasInitialData", "", "boolean", "has initial data.")]
+    [LuaBinding("Save.ListWorlds", "", "string[]", "list worlds.")]
+    [LuaBinding("Save.OnWorldLoaded", "fn:function", "function", "on world loaded.")]
+    public void BindLua(LuaState lua, bool allowMutations = true)
     {
         ArgumentNullException.ThrowIfNull(lua);
+        _luaAllowMutations = allowMutations;
 
         lua.RegisterFunction("Save.SaveWorld", new Func<DynValue>(() =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = SaveWorld(out var err);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
@@ -867,6 +981,8 @@ public sealed class WorldPersistenceService
 
         lua.RegisterFunction("Save.LoadWorld", new Func<string?, DynValue>(worldId =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = LoadWorld(worldId, out var err, reloadChunks: true);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
@@ -875,6 +991,8 @@ public sealed class WorldPersistenceService
 
         lua.RegisterFunction("Save.NewGame", new Func<string?, DynValue>(worldId =>
         {
+            if (!_luaAllowMutations)
+                return DynValue.NewTuple(DynValue.False, DynValue.NewString("Local world saves are disabled while connected to a remote server."));
             bool ok = NewGame(worldId, out var err);
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
@@ -975,6 +1093,24 @@ public sealed class WorldPersistenceService
 
             SerializedIOValue? customSaveData = onSaveData.GetValueOrDefault(ent.EntityId);
 
+            Dictionary<string, SavedSurfaceOverride>? savedSurfaces = null;
+            if (ent.SurfaceOverrides is { Count: > 0 })
+            {
+                savedSurfaces = new Dictionary<string, SavedSurfaceOverride>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in ent.SurfaceOverrides)
+                {
+                    savedSurfaces[kv.Key] = new SavedSurfaceOverride
+                    {
+                        Texture = kv.Value.Texture,
+                        OffsetU = kv.Value.OffsetU,
+                        OffsetV = kv.Value.OffsetV,
+                        ScaleU = kv.Value.ScaleU,
+                        ScaleV = kv.Value.ScaleV,
+                        RotationDeg = kv.Value.RotationDeg,
+                    };
+                }
+            }
+
             file.Entities.Add(new SavedEntityEntry
             {
                 Id = ent.EntityId,
@@ -990,6 +1126,9 @@ public sealed class WorldPersistenceService
                 Color = [ent.Color.R, ent.Color.G, ent.Color.B, ent.Color.A],
                 IsEmissive = ent.IsEmissive,
                 VisualShape = ent.VisualShape,
+                VisualModel = ent.VisualModel,
+                VisualMtlOverride = ent.VisualMtlOverride,
+                SurfaceOverrides = savedSurfaces,
                 VisualScale = ToArr(ent.VisualScale),
                 VisualOffset = ToArr(ent.VisualOffset),
                 Tags = ent.Tags.Count > 0 ? ent.Tags.OrderBy(static t => t, StringComparer.OrdinalIgnoreCase).ToList() : null,
@@ -1118,6 +1257,31 @@ public sealed class WorldPersistenceService
 
             if (e.CustomAffordances is not null)
                 restored.CustomAffordances = e.CustomAffordances.Clone();
+
+            if (!string.IsNullOrWhiteSpace(e.VisualModel))
+            {
+                restored.VisualModel = e.VisualModel.Trim();
+                restored.DrawWireframeBorder = false;
+            }
+            if (!string.IsNullOrWhiteSpace(e.VisualMtlOverride))
+                restored.VisualMtlOverride = e.VisualMtlOverride.Trim();
+
+            if (e.SurfaceOverrides is { Count: > 0 })
+            {
+                foreach (var kv in e.SurfaceOverrides)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value.Texture))
+                    {
+                        restored.SetSurfaceOverride(kv.Key, new SurfaceTextureOverride(
+                            kv.Value.Texture,
+                            kv.Value.OffsetU,
+                            kv.Value.OffsetV,
+                            kv.Value.ScaleU,
+                            kv.Value.ScaleV,
+                            kv.Value.RotationDeg));
+                    }
+                }
+            }
 
             if (e.Ai is not null)
                 RestoreNpcAi(restored, e.Ai, _entities.Ai.ElapsedSec);
@@ -1547,6 +1711,9 @@ public sealed class WorldPersistenceService
         public byte[]? Color { get; set; }
         public bool IsEmissive { get; set; }
         public string? VisualShape { get; set; }
+        public string? VisualModel { get; set; }
+        public string? VisualMtlOverride { get; set; }
+        public Dictionary<string, SavedSurfaceOverride>? SurfaceOverrides { get; set; }
         public float[]? VisualScale { get; set; }
         public float[]? VisualOffset { get; set; }
         public List<string>? Tags { get; set; }
@@ -1564,6 +1731,16 @@ public sealed class WorldPersistenceService
         public float? AttachedLocalYawDeg { get; set; }
         public EntityAffordances? CustomAffordances { get; set; }
         public SavedNpcAiMeta? Ai { get; set; }
+    }
+
+    private sealed class SavedSurfaceOverride
+    {
+        public string Texture { get; set; } = string.Empty;
+        public float OffsetU { get; set; }
+        public float OffsetV { get; set; }
+        public float ScaleU { get; set; } = 1f;
+        public float ScaleV { get; set; } = 1f;
+        public float RotationDeg { get; set; }
     }
 
     private sealed class SavedNpcAiMeta

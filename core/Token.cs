@@ -397,6 +397,17 @@ public sealed class TokenGate : IDisposable
     /// Exposes this gate to Lua under <paramref name="prefix"/> (e.g. "Screen.Cursor" or "Input.Suppress"):
     /// BindToken(tokenOrName), UnbindToken(tokenOrName), IsActive(), GetActiveTokens(), OnChanged(fn).
     /// </summary>
+    [LuaBindingGroup("Token gates")]
+    [LuaBinding("Input.Suppress.BindToken", "tokenOrName:any", "boolean", "bind token.")]
+    [LuaBinding("Input.Suppress.UnbindToken", "tokenOrName:any", "boolean", "unbind token.")]
+    [LuaBinding("Input.Suppress.IsActive", "", "boolean", "is active.")]
+    [LuaBinding("Input.Suppress.GetActiveTokens", "", "table", "get active tokens.")]
+    [LuaBinding("Input.Suppress.OnChanged", "fn:function", "function", "on changed.")]
+    [LuaBinding("Screen.Cursor.BindToken", "tokenOrName:any", "boolean", "bind token.")]
+    [LuaBinding("Screen.Cursor.UnbindToken", "tokenOrName:any", "boolean", "unbind token.")]
+    [LuaBinding("Screen.Cursor.IsActive", "", "boolean", "is active.")]
+    [LuaBinding("Screen.Cursor.GetActiveTokens", "", "table", "get active tokens.")]
+    [LuaBinding("Screen.Cursor.OnChanged", "fn:function", "function", "on changed.")]
     public void BindLua(LuaState lua, string prefix, TokenRegistry? registry = null)
     {
         if (lua is null) throw new ArgumentNullException(nameof(lua));
@@ -694,6 +705,12 @@ public sealed class TokenRegistry
             all[i].ReleaseAll();
     }
 
+    [LuaBindingGroup("Tokens")]
+    [LuaBinding("Tokens.Create", "name:string;opts?:any|nil", "LuaLeaseToken", "create.")]
+    [LuaBinding("Tokens.Get", "name:string", "LuaLeaseToken|nil", "get.")]
+    [LuaBinding("Tokens.Has", "name:string", "boolean", "has.")]
+    [LuaBinding("Tokens.List", "", "table", "list.")]
+    [LuaBindingType(typeof(LuaLeaseToken))]
     public void BindLua(LuaState lua)
     {
         if (lua is null) throw new ArgumentNullException(nameof(lua));

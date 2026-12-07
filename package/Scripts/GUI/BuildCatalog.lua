@@ -15,10 +15,10 @@
 
 local UI = require("lib.LunarUI")
 local ActionBar = require("GUI.Components.ActionBar")
-local Catalog = require("Build.Catalog")
-local Hotbar = require("lib.Hotbar")
-local Inventory = require("lib.Inventory")
-local Stats = require("lib.Stats")
+local Catalog = require("Core.Build.Catalog")
+local Hotbar = require("Core.Hotbar")
+local Inventory = require("Core.Inventory")
+local Stats = require("Core.Stats")
 
 local BuildCatalog = {
     _window = nil,
@@ -87,21 +87,63 @@ local function buildLibraryTab(body, actor)
     local entries = Catalog.List(BuildCatalog._activeCategory)
     local activeSlot = Hotbar.GetActiveIndex(actor)
 
-    local grid = body:Column({
-        style = { width = "100%", height = 300, gap = 4, padding = 4, background = UI.Theme.surface },
+    local grid = body:ScrollView({
+        name = "catalog_items_scroll",
+        style = { width = "100%", flexGrow = 1, minHeight = 140, gap = 6, padding = 6, background = UI.Theme.surface },
     })
 
     local perRow = 3
     local rowPanel = nil
     for i, entry in ipairs(entries) do
         if ((i - 1) % perRow) == 0 then
-            rowPanel = grid:Row({ style = { width = "100%", height = 34, gap = 6 } })
+            rowPanel = grid:Row({ style = { width = "100%", height = 42, gap = 6 } })
         end
-        local btn = rowPanel:Button({
-            text = string.format("[%s] %s", entry.shortLabel, entry.name),
-            style = { flexGrow = 1, height = 32, fontSize = 12 },
+        local card = rowPanel:Row({
+            pointerEvents = true,
+            style = {
+                flexGrow = 1,
+                height = 40,
+                padding = 4,
+                gap = 8,
+                alignItems = "center",
+                background = UI.Theme.control,
+                borderColor = UI.Theme.border,
+                borderWidth = 1,
+            },
         })
-        btn:On("Click", function()
+        if type(entry.icon) == "string" and entry.icon ~= "" then
+            card:Image({
+                texture = entry.icon,
+                pointerEvents = false,
+                style = { width = 30, height = 30 },
+            })
+        else
+            local c = entry.color or { r = 110, g = 125, b = 150, a = 255 }
+            card:Label({
+                text = entry.shortLabel or "?",
+                align = "center",
+                pointerEvents = false,
+                style = {
+                    width = 30,
+                    height = 30,
+                    fontSize = 10,
+                    background = UI.Color(math.floor(c.r * 0.45), math.floor(c.g * 0.45), math.floor(c.b * 0.45), 255),
+                    color = UI.Theme.text,
+                },
+            })
+        end
+        card:Label({
+            text = entry.name,
+            pointerEvents = false,
+            style = { flexGrow = 1, height = 28, fontSize = 12, color = UI.Theme.text },
+        })
+        card:On("PointerEnter", function()
+            card:SetStyle({ background = UI.Theme.hover, borderColor = UI.Theme.accent })
+        end)
+        card:On("PointerLeave", function()
+            card:SetStyle({ background = UI.Theme.control, borderColor = UI.Theme.border })
+        end)
+        card:On("Click", function()
             Hotbar.SetSlot(actor, activeSlot, entry.id)
             if BuildCatalog._statusLabel then
                 BuildCatalog._statusLabel:SetText(string.format("Assigned '%s' to Hotbar slot %d.", entry.name, activeSlot))
@@ -111,7 +153,7 @@ local function buildLibraryTab(body, actor)
 end
 
 local function buildCharacterTab(body, actor)
-    local cols = body:Row({ style = { width = "100%", height = 330, gap = 10 } })
+    local cols = body:Row({ style = { width = "100%", flexGrow = 1, minHeight = 160, gap = 10 } })
 
     -- Left column: Stats & Equipment
     local left = cols:Column({
@@ -210,8 +252,6 @@ function BuildCatalog.Open(actorId)
     ensureToken()
 
     if not BuildCatalog._window then
-        local sw = (Screen and Screen.GetWidth and Screen.GetWidth()) or 1280
-        local sh = (Screen and Screen.GetHeight and Screen.GetHeight()) or 720
         local w, h = 680, 470
 
         local win = UI.Window({
@@ -222,8 +262,8 @@ function BuildCatalog.Open(actorId)
             closeable = true,
             style = {
                 position = "absolute",
-                left = math.floor((sw - w) * 0.5),
-                top = math.floor((sh - h) * 0.5),
+                alignX = "center",
+                alignY = "center",
                 width = w,
                 height = h,
                 minWidth = 520,
@@ -234,6 +274,18 @@ function BuildCatalog.Open(actorId)
                 zIndex = 90,
             },
         })
+        win:On("ViewportResize", function(_, evt)
+            if win.style.left ~= nil or win.style.top ~= nil then
+                local curW = win.bounds and win.bounds.width or w
+                local curH = win.bounds and win.bounds.height or h
+                local maxX = math.max(0, (evt.width or 1280) - math.min(curW, 120))
+                local maxY = math.max(0, (evt.height or 720) - math.min(curH, 80))
+                win:SetPosition(
+                    math.max(0, math.min(win.style.left or 0, maxX)),
+                    math.max(0, math.min(win.style.top or 0, maxY))
+                )
+            end
+        end)
         win:On("Closed", function()
             releaseLease()
             if Screen and Screen.ClearFocus then
@@ -269,7 +321,7 @@ function BuildCatalog.Open(actorId)
 
         BuildCatalog._body = win:Column({
             name = "catalog_body",
-            style = { width = "100%", height = 345, gap = 6 },
+            style = { width = "100%", flexGrow = 1, minHeight = 180, gap = 6 },
         })
 
         BuildCatalog._statusLabel = win:Label({

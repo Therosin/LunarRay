@@ -65,8 +65,19 @@ public sealed class BundledDevicesTests
             foreach (var id in expected)
                 Assert.IsTrue(content.TryGetPrefab(id, out var def) && def.IsEntityPrefab, $"Expected entity prefab '{id}' to load from Assets/Prefabs.");
 
+            Assert.AreEqual("Textures/Atlas/LunarRay/logic-controls_EM.png", entities.Spawn("logic_xor", new Vector3(8, 0, 0)).VisualEmissiveTexture);
+
+            var chest = entities.Spawn("treasure_chest", new Vector3(10, 0, 0));
+            Assert.IsTrue(chest.TryResolveSurfaceOverride("front", out var front));
+            Assert.AreEqual("Textures/Objects/default_chest_front.png", front.Texture);
+            Assert.IsTrue(chest.TryResolveSurfaceOverride("top", out var top));
+            Assert.AreEqual("Textures/Objects/default_chest_top.png", top.Texture);
+            Assert.IsTrue(chest.TryResolveSurfaceOverride("left", out var side));
+            Assert.AreEqual("Textures/Objects/default_chest_side.png", side.Texture);
+
             // Switch -> NOT -> Lamp
             var sw = entities.Spawn("switch", new Vector3(0, 0, 0));
+            Assert.AreEqual("Textures/Atlas/SM0201/t002_EM.png", sw.VisualEmissiveTexture);
             var notGate = entities.Spawn("logic_not", new Vector3(2, 0, 0));
             var lamp = entities.Spawn("lamp", new Vector3(4, 0, 0));
             Assert.IsTrue(io.TryConnect(sw.EntityId, "out", notGate.EntityId, "in", out _, out _));
@@ -146,7 +157,7 @@ public sealed class BundledDevicesTests
 
             // WiringTool StarMade toggle + auto-hide on leaving 40m range + NPC inspect denial
             var res = lua.Global.DoString($$"""
-                local WiringTool = require("Devices.WiringTool")
+                local WiringTool = require("Core.Devices.WiringTool")
 
                 -- Show player network
                 local okShow, state1 = WiringTool.ToggleNetworkForEntity("{{door.EntityId}}", "player:Player01")
@@ -314,7 +325,7 @@ public sealed class BundledDevicesTests
                     end
                 end
 
-                local Devices = require("Devices")
+                local Devices = require("Core.Devices")
                 Devices.Shutdown()
                 Devices.Init()
                 local countAfterInit = #registered

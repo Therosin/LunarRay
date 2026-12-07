@@ -1,0 +1,86 @@
+name: Wetlands
+category: Wetlands
+material: grass
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 5
+macroWarpStrength: 9.5
+templateScatterCount: 6
+templateCategories:
+  - Wetlands
+templates:
+  - Marsh Islands
+  - Broad Valley
+stampCategories:
+  - Wetlands
+stamps:
+  - Marsh Basin
+  - Floodplain Channel
+symbolHeights:
+  ".": -4
+  "0": -1
+  "1": 1.5
+  "2": 4
+  "3": 7
+  "4": 10
+terrain:
+  baseHeight: 1.2
+  relief: 2.4
+  featureWidth: 68
+  roughness: 0.46
+  ridgeSharpness: 0.05
+  octaves: 3
+  lacunarity: 2.0
+  terraces: 0
+rules: []
+surfaceLayers:
+  - block: clay
+    maxHeight: -0.6
+    noiseMin: 0.40
+    noiseScale: 16
+  - block: sand
+    maxHeight: 0.5
+    maxSlope: 1.0
+  - block: dirt
+    cover: wet_soil
+    minHeight: 0.5
+    maxHeight: 2.2
+    noiseMin: 0.52
+    noiseScale: 18
+  - block: dirt
+    cover: marsh_grass
+    minHeight: 0.5
+props:
+  - id: reed_clump
+    model: Prefabs/Props/reed_clump.yml
+    density: 0.58
+    minHeight: -0.4
+    maxHeight: 3.5
+    maxSlope: 0.45
+    voxelScale: 0.75
+    scaleMin: 0.85
+    scaleMax: 1.30
+    minSpacing: 5.5
+  - id: dead_tree
+    model: Prefabs/Props/dead_tree.yml
+    density: 0.14
+    minHeight: 1.0
+    maxHeight: 12.0
+    maxSlope: 0.50
+    voxelScale: 0.85
+    scaleMin: 0.80
+    scaleMax: 1.20
+    minSpacing: 12.0
+  - id: mossy_boulder
+    model: Prefabs/Props/mossy_boulder.yml
+    density: 0.20
+    minHeight: 0.8
+    maxHeight: 14.0
+    maxSlope: 0.70
+    voxelScale: 0.55
+    scaleMin: 0.80
+    scaleMax: 1.30
+    minSpacing: 7.5
+caves:
+  enabled: false

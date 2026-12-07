@@ -52,6 +52,8 @@ local vm = Sandbox.Create({
 | `vm:Stop()` | — | Halts any active coroutine and clears queued callbacks |
 | `vm:Reset()` | — | Rebuilds VM, clears `memory`, resets clock and error state |
 | `vm:GetLogs()` / `vm:ClearLogs()` | `string[]` / — | Read or clear the per-VM `print()` ring buffer |
+| `vm:GetMemoryKeys()` | `string[]` | Sorted list of all keys stored via `memory.set` |
+| `vm:GetMemoryValue(key)` | `any` | Marshaled value (`number`, `string`, `bool`, or nested `table`) for inspecting memory in editor tools (e.g. `GUI.DeviceEditor.CodeTerminal`) |
 | `vm:ClearMemory()` | — | Clear all `memory.*` entries |
 | `vm:AttachEntityIO(entityOrId)` | `bool` | Mounts the `io.*` capability and auto-dispatches `on_input` / `on_message` |
 | `vm:SetCapability(name, value)` | — | Mounts a safe custom host value or bridged callback table |

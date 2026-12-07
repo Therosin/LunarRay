@@ -54,6 +54,13 @@ ent:SetColor(r, g, b, a?)
 ent:IsEmissive() / SetEmissive(bool)
 ent:SetVisualScale(sx, sy, sz)
 ent:SetVisualOffset(ox, oy, oz)
+ent:SetVisualLabel(label?)
+ent:SetVisualTexture(texture?, activeTexture?)  -- supports #col,row@colsxrows atlas slices
+ent:SetSurfaceOverride(slot, texture, offsetU?, offsetV?, scaleU?, scaleV?, rotationDeg?)
+ent:GetSurfaceOverride(slot) -> table?           -- exact slot: all|top|bottom|sides|front|back|left|right
+ent:ResolveSurfaceOverride(faceName) -> table?   -- resolves exact face -> sides -> all
+ent:ClearSurfaceOverride(slot?) -> bool          -- clears one slot, or all if nil
+ent:ResolveLocalFace(nx, ny, nz) -> string       -- yaw-aware world normal -> "top"|"bottom"|"front"|"back"|"left"|"right"
 ent:AddTag(tag) / RemoveTag(tag) / HasTag(tag)
 ent:GetState() -> table          -- per-instance flyweight state table
 

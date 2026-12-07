@@ -11,6 +11,12 @@ visual:
   color: [176, 108, 138, 255]
   emissive: true
   wireframe_border: true
+  texture: Textures/Atlas/LunarRay/logic-buttons.png
+  emissiveTexture: Textures/Atlas/LunarRay/logic-buttons_EM.png
+  atlasCols: 2
+  atlasRows: 4
+  tile: [0, 2]
+  activeTile: [1, 2]
 io:
   inputs:
     in:
@@ -24,7 +30,7 @@ io:
       default: true
       anchor: [0.35, 0.4, 0.0]
 script:
-  file: Devices/Prefabs/LogicGate.lua
+  file: Core/Devices/Prefabs/LogicGate.lua
   events:
     on_spawn: on_spawn
     on_input_changed: on_input_changed

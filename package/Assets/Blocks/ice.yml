@@ -1,0 +1,11 @@
+id: ice
+name: Glacial Ice
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: short
+biomeBlend: false
+textures:
+  all: Textures/Blocks/default_ice.png

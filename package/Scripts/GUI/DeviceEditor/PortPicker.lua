@@ -169,7 +169,7 @@ function PortPicker.Open(srcEnt, dstEnt, actorId)
         end)
 
         PortPicker._content = win:Column({
-            style = { width = "100%", height = 230, gap = 4 },
+            style = { width = "100%", flexGrow = 1, minHeight = 120, gap = 4 },
         })
 
         local footer = win:Row({

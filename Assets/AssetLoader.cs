@@ -10,6 +10,7 @@ using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 using Tomlyn;
 using Tomlyn.Model;
+using LunarRay.Core.World.Content;
 
 namespace LunarRay.Assets;
 
@@ -70,6 +71,7 @@ public static class AssetLoader
     // --------- built-in YAML loader ---------
     private static readonly IDeserializer _yaml = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
+        .WithTypeConverter(new TextureSourceSpecYamlConverter())
         .IgnoreUnmatchedProperties()
         .Build();
 
@@ -180,12 +182,30 @@ public static class AssetLoader
     }
 
     // ---------------- Lua binder (generic) ----------------
+    [LuaBindingGroup("Assets")]
+    [LuaBinding("Assets.SetVFS", "name:string", "void", "set vfs.")]
+    [LuaBinding("Assets.List", "prefix?:string|nil", "string[]", "list.")]
+    [LuaBinding("Assets.ReadAllText", "path:string", "string", "read all text.")]
+    [LuaBinding("Assets.LoadYaml", "path:string", "any", "load yaml.")]
+    [LuaBinding("Assets.LoadJson", "path:string", "any", "load json.")]
+    [LuaBinding("Assets.LoadToml", "path:string", "any", "load toml.")]
+    [LuaBinding("Assets.LoadYamlInto", "path:string;target:string", "boolean", "load yaml into.")]
+    [LuaBinding("Assets.LoadJsonInto", "path:string;target:string", "boolean", "load json into.")]
+    [LuaBinding("Assets.LoadTomlInto", "path:string;target:string", "boolean", "load toml into.")]
+    [LuaBinding("Assets.ToLua", "dv:any", "any", "to lua.")]
     public static bool BindLua(LuaState lua)
     {
         try
         {
             lua.RegisterFunction("Assets.SetVFS", new Action<string>(SetVFS));
-            lua.RegisterFunction("Assets.List", new Func<string?, IEnumerable<string>>(List));
+            lua.RegisterFunction("Assets.List", new Func<string?, DynValue>(prefix =>
+            {
+                var tbl = lua.CreateTable();
+                int idx = 1;
+                foreach (var entry in List(prefix))
+                    tbl[idx++] = entry;
+                return DynValue.NewTable(tbl);
+            }));
             lua.RegisterFunction("Assets.ReadAllText", new Func<string, string>(ReadAllText));
             // Return native Lua tables when possible
             lua.RegisterFunction("Assets.LoadYaml", new Func<string, DynValue>(path => ToLuaDyn(lua, LoadYaml(path))));

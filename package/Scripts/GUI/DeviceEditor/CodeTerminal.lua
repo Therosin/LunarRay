@@ -3,6 +3,7 @@
 -- Acquires its own Tokens lease bound to Screen.Cursor and Input.Suppress.
 
 local UI = require("lib.LunarUI")
+local Inspect = require("lib.Inspect")
 local ActionBar = require("GUI.Components.ActionBar")
 
 local CodeTerminal = {
@@ -11,6 +12,11 @@ local CodeTerminal = {
     _portsLabel = nil,
     _editor = nil,
     _logBox = nil,
+    _memHeader = nil,
+    _memKeysScroll = nil,
+    _memValHeader = nil,
+    _memValueBox = nil,
+    _selectedMemKey = nil,
     _token = nil,
     _release = nil,
     _entityId = nil,
@@ -57,6 +63,75 @@ local function formatPortsSummary(ent)
     return "IN[" .. table.concat(ins, ", ") .. "]  OUT[" .. table.concat(outs, ", ") .. "]"
 end
 
+local function selectMemoryKey(vm, key)
+    CodeTerminal._selectedMemKey = key
+    if CodeTerminal._memValHeader then
+        CodeTerminal._memValHeader:SetText(key and ("Value: " .. key) or "Value")
+    end
+    if not CodeTerminal._memValueBox then return end
+    if not vm or not key or not vm.GetMemoryValue then
+        CodeTerminal._memValueBox:SetText("")
+        return
+    end
+    local val = vm:GetMemoryValue(key)
+    local text = (val == nil) and "nil" or (type(val) == "table" and Inspect(val) or tostring(val))
+    CodeTerminal._memValueBox:SetText(text)
+    CodeTerminal._memValueBox:ScrollToTop()
+end
+
+local function refreshMemoryInspector(vm)
+    if not CodeTerminal._memKeysScroll then return end
+    local keys = (vm and vm.GetMemoryKeys) and (vm:GetMemoryKeys() or {}) or {}
+
+    if CodeTerminal._memHeader then
+        CodeTerminal._memHeader:SetText(string.format("Memory (%d)", #keys))
+    end
+
+    local hasSelected = false
+    if CodeTerminal._selectedMemKey then
+        for _, k in ipairs(keys) do
+            if k == CodeTerminal._selectedMemKey then
+                hasSelected = true
+                break
+            end
+        end
+    end
+    if not hasSelected then
+        CodeTerminal._selectedMemKey = keys[1]
+    end
+
+    CodeTerminal._memKeysScroll:Clear(true)
+    if #keys == 0 then
+        CodeTerminal._memKeysScroll:Label({
+            text = "(no memory set)",
+            style = { width = "100%", height = 22, fontSize = 11, color = UI.Theme.muted },
+        })
+        selectMemoryKey(vm, nil)
+        return
+    end
+
+    for _, key in ipairs(keys) do
+        local k = key
+        local isSel = (k == CodeTerminal._selectedMemKey)
+        local btn = CodeTerminal._memKeysScroll:Button({
+            text = k,
+            style = {
+                width = "100%",
+                height = 24,
+                fontSize = 12,
+                background = isSel and UI.Theme.active or UI.Theme.control,
+                borderColor = isSel and UI.Theme.accent or UI.Theme.border,
+            },
+        })
+        btn:On("Click", function()
+            CodeTerminal._selectedMemKey = k
+            refreshMemoryInspector(getActiveVm())
+        end)
+    end
+
+    selectMemoryKey(vm, CodeTerminal._selectedMemKey)
+end
+
 function CodeTerminal.RefreshState()
     local ent = CodeTerminal._entityId and Entities and Entities.Get(CodeTerminal._entityId) or nil
     local vm = getActiveVm()
@@ -80,6 +155,7 @@ function CodeTerminal.RefreshState()
         CodeTerminal._logBox:SetText(table.concat(logs, "\n"))
         CodeTerminal._logBox:ScrollToBottom()
     end
+    refreshMemoryInspector(vm)
 end
 
 function CodeTerminal.Close()
@@ -104,7 +180,7 @@ function CodeTerminal.Open(entity)
     if not CodeTerminal._window then
         local sw = (Screen and Screen.GetWidth and Screen.GetWidth()) or 1280
         local sh = (Screen and Screen.GetHeight and Screen.GetHeight()) or 720
-        local w, h = 680, 500
+        local w, h = 900, 520
         local win = UI.Window({
             title = "Programmable Block Terminal",
             draggable = true,
@@ -116,7 +192,7 @@ function CodeTerminal.Open(entity)
                 top = math.floor((sh - h) / 2),
                 width = w,
                 height = h,
-                minWidth = 520,
+                minWidth = 680,
                 minHeight = 380,
                 direction = "column",
                 gap = 6,
@@ -140,10 +216,20 @@ function CodeTerminal.Open(entity)
             style = { fontSize = 12, color = UI.Theme.muted },
         })
 
-        CodeTerminal._editor = win:TextArea({
+        local mainRow = win:Row({
+            name = "code_terminal_main",
+            style = { width = "100%", flexGrow = 1, minHeight = 260, gap = 8 },
+        })
+
+        local leftCol = mainRow:Column({
+            name = "code_terminal_left",
+            style = { flexGrow = 1, height = "100%", gap = 6 },
+        })
+
+        CodeTerminal._editor = leftCol:TextArea({
             text = "",
             showLineNumbers = true,
-            style = { width = "100%", height = 240, fontSize = 13 },
+            style = { width = "100%", flexGrow = 1, minHeight = 140, fontSize = 13 },
         })
 
         local bar = ActionBar.Create({
@@ -203,12 +289,55 @@ function CodeTerminal.Open(entity)
                 },
             },
         })
-        win:Add(bar)
+        leftCol:Add(bar)
 
-        CodeTerminal._logBox = win:TextBox({
+        CodeTerminal._logBox = leftCol:TextBox({
             text = "",
             maxLines = 200,
             style = { width = "100%", height = 115, fontSize = 12 },
+        })
+
+        local memCol = mainRow:Column({
+            name = "code_terminal_memory",
+            style = {
+                width = 250,
+                height = "100%",
+                gap = 5,
+                padding = 6,
+                background = UI.Theme.surface,
+                borderColor = UI.Theme.border,
+                borderWidth = 1,
+            },
+        })
+
+        CodeTerminal._memHeader = memCol:Label({
+            text = "Memory (0)",
+            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.accent },
+        })
+
+        CodeTerminal._memKeysScroll = memCol:ScrollView({
+            name = "code_terminal_mem_keys",
+            style = {
+                width = "100%",
+                flexGrow = 1,
+                minHeight = 90,
+                gap = 3,
+                padding = 3,
+                background = UI.Theme.input,
+            },
+        })
+
+        CodeTerminal._memValHeader = memCol:Label({
+            text = "Value",
+            style = { width = "100%", height = 16, fontSize = 11, color = UI.Theme.muted },
+        })
+
+        CodeTerminal._memValueBox = memCol:TextBox({
+            name = "code_terminal_mem_value",
+            text = "",
+            wordWrap = true,
+            maxLines = 400,
+            style = { width = "100%", flexGrow = 1, minHeight = 110, fontSize = 12 },
         })
 
         CodeTerminal._window = win

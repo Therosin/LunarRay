@@ -6,4 +6,4 @@ maxYield: 1
 allowedBlocks:
   - stone
 overlay:
-  all: .local/textures/modern/default_mineral_diamond.png
+  all: Textures/Resources/default_mineral_diamond.png

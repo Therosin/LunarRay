@@ -511,6 +511,22 @@ public static class LuaFSBinder
     }
 
     // ---------------- binder ----------------
+    [LuaBindingGroup("File system")]
+    [LuaBinding("FS.Exists", "path:string", "boolean", "exists.")]
+    [LuaBinding("FS.ReadAllBytes", "path:string", "integer[]", "read all bytes.")]
+    [LuaBinding("FS.ReadAllText", "path:string", "string", "read all text.")]
+    [LuaBinding("FS.WriteAllBytes", "path:string;bytes:integer[]", "boolean", "write all bytes.")]
+    [LuaBinding("FS.WriteAllText", "path:string;text:string", "boolean", "write all text.")]
+    [LuaBinding("FS.AppendAllText", "path:string;text:string", "boolean", "append all text.")]
+    [LuaBinding("FS.Delete", "path:string", "boolean", "delete.")]
+    [LuaBinding("FS.EnsureDir", "path:string", "boolean", "ensure dir.")]
+    [LuaBinding("FS.List", "prefix?:string|nil", "string[]", "list.")]
+    [LuaBinding("FS.GetFileInfo", "path:string", "VfsFileInfo|nil", "get file info.")]
+    [LuaBinding("FS.SetRoot", "path:string", "void", "set root.")]
+    [LuaBinding("FS.MountVFS", "arg1:string;arg2:table", "boolean", "mount vfs.")]
+    [LuaBinding("FS.UseVFS", "name:string", "VirtualFileSystem|nil", "use vfs.")]
+    [LuaBindingType(typeof(VirtualFileSystem))]
+    [LuaBindingType(typeof(VfsFileInfo))]
     internal static bool BindLua(LuaState lua)
     {
         try

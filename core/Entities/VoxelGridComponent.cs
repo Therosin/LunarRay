@@ -87,7 +87,7 @@ public sealed class VoxelGridComponent : IDisposable
                 _meshDirty = false;
         }
     }
-    internal long MeshRevision { get; private set; }
+    public long MeshRevision { get; private set; }
     public bool IsConnectivityDirty { get; private set; }
     public int OccupiedCellCount => _occupiedCells.Count;
 

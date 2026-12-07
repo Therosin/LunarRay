@@ -47,6 +47,10 @@ public sealed class ScriptEventContext
 {
     private static readonly Logger _logger = new("LuaBlockEvent");
 
+    private readonly OctreeChunkStreamer? _streamer;
+    private readonly VoxelUpdateSystem? _sim;
+    private readonly WorldContentRegistry? _registry;
+
     public string EventName { get; }
     public string? BlockId { get; }
     public string? ResourceId { get; }
@@ -55,8 +59,16 @@ public sealed class ScriptEventContext
     public float WorldX { get; }
     public float WorldY { get; }
     public float WorldZ { get; }
+    public int CellX { get; }
+    public int CellY { get; }
+    public int CellZ { get; }
+    public byte FluidLevel { get; }
+    public string? SubmergedFluidId { get; }
     public string Face { get; }
     public bool Cancel { get; set; }
+
+    [MoonSharpHidden]
+    internal int MutationsApplied { get; private set; }
 
     public ScriptEventContext(
         string eventName,
@@ -66,6 +78,41 @@ public sealed class ScriptEventContext
         string? effectId,
         Vector3 worldPosition,
         OctreeFace face)
+        : this(
+            eventName,
+            blockId,
+            resourceId,
+            coverId,
+            effectId,
+            worldPosition,
+            face,
+            cellX: (int)MathF.Floor(worldPosition.X),
+            cellY: (int)MathF.Floor(worldPosition.Y),
+            cellZ: (int)MathF.Floor(worldPosition.Z),
+            fluidLevel: 0,
+            submergedFluidId: null,
+            streamer: null,
+            sim: null,
+            registry: null)
+    {
+    }
+
+    internal ScriptEventContext(
+        string eventName,
+        string? blockId,
+        string? resourceId,
+        string? coverId,
+        string? effectId,
+        Vector3 worldPosition,
+        OctreeFace face,
+        int cellX,
+        int cellY,
+        int cellZ,
+        byte fluidLevel,
+        string? submergedFluidId,
+        OctreeChunkStreamer? streamer,
+        VoxelUpdateSystem? sim,
+        WorldContentRegistry? registry)
     {
         EventName = eventName;
         BlockId = blockId;
@@ -75,13 +122,156 @@ public sealed class ScriptEventContext
         WorldX = worldPosition.X;
         WorldY = worldPosition.Y;
         WorldZ = worldPosition.Z;
+        CellX = cellX;
+        CellY = cellY;
+        CellZ = cellZ;
+        FluidLevel = fluidLevel;
+        SubmergedFluidId = submergedFluidId;
         Face = face.ToString();
+        _streamer = streamer;
+        _sim = sim;
+        _registry = registry;
     }
 
     public void Log(string message)
     {
         if (!string.IsNullOrWhiteSpace(message))
             _logger.LogInfo($"[{EventName}:{BlockId ?? "none"}] {message}");
+    }
+
+    /// <summary>
+    /// Inspects a neighbor voxel at (CellX + dx, CellY + dy, CellZ + dz).
+    /// Returns a Lua table { x, y, z, solid, block, resource, cover, effect, fluidLevel, submergedFluid },
+    /// or nil if the target chunk is unloaded or no streamer is bound.
+    /// </summary>
+    public DynValue GetNeighbor(Script script, int dx, int dy, int dz)
+    {
+        if (_streamer is null || script is null)
+            return DynValue.Nil;
+
+        int nx = CellX + dx;
+        int ny = CellY + dy;
+        int nz = CellZ + dz;
+        if (!_streamer.TryInspectVoxelLayersAt(
+                nx, ny, nz,
+                out bool isSolid,
+                out var blockId,
+                out var resourceId,
+                out var coverId,
+                out var effectId,
+                out var fluidLevel,
+                out var submergedFluidId))
+        {
+            return DynValue.Nil;
+        }
+
+        var tbl = new Table(script);
+        tbl["x"] = nx;
+        tbl["y"] = ny;
+        tbl["z"] = nz;
+        tbl["solid"] = isSolid;
+        tbl["block"] = blockId is not null ? DynValue.NewString(blockId) : DynValue.Nil;
+        tbl["resource"] = resourceId is not null ? DynValue.NewString(resourceId) : DynValue.Nil;
+        tbl["cover"] = coverId is not null ? DynValue.NewString(coverId) : DynValue.Nil;
+        tbl["effect"] = effectId is not null ? DynValue.NewString(effectId) : DynValue.Nil;
+        tbl["fluidLevel"] = (int)fluidLevel;
+        tbl["submergedFluid"] = submergedFluidId is not null ? DynValue.NewString(submergedFluidId) : DynValue.Nil;
+        return DynValue.NewTable(tbl);
+    }
+
+    public bool SetBlock(int x, int y, int z, string blockId, int fluidLevel = 0)
+    {
+        if (_streamer is null || string.IsNullOrWhiteSpace(blockId))
+            return false;
+
+        bool isFluid = _registry is not null
+            && _registry.TryGetBlock(blockId, out var def)
+            && def.IsFluid;
+
+        bool ok = isFluid
+            ? _streamer.TrySetFluidVoxelAt(x, y, z, blockId.Trim(), (byte)Math.Clamp(fluidLevel, 0, 7))
+            : _streamer.TrySetSolidBlockAt(x, y, z, blockId.Trim());
+
+        if (ok)
+        {
+            MutationsApplied++;
+            _sim?.ScheduleCellAndNeighbors(x, y, z);
+        }
+        return ok;
+    }
+
+    public bool SetCover(int x, int y, int z, string? coverId)
+    {
+        if (_streamer is null)
+            return false;
+
+        bool ok = _streamer.TrySetVoxelCoverAt(x, y, z, coverId);
+        if (ok)
+        {
+            MutationsApplied++;
+            _sim?.ScheduleCellAndNeighbors(x, y, z);
+        }
+        return ok;
+    }
+
+    public bool SetEffect(int x, int y, int z, string? effectId)
+    {
+        if (_streamer is null)
+            return false;
+
+        bool ok = _streamer.TrySetVoxelEffectAt(x, y, z, effectId);
+        if (ok)
+        {
+            MutationsApplied++;
+            _sim?.ScheduleCellAndNeighbors(x, y, z);
+        }
+        return ok;
+    }
+
+    public bool Clear(int x, int y, int z)
+    {
+        if (_streamer is null)
+            return false;
+
+        bool ok = _streamer.TryClearVoxelAt(x, y, z);
+        if (ok)
+        {
+            MutationsApplied++;
+            _sim?.ScheduleCellAndNeighbors(x, y, z);
+        }
+        return ok;
+    }
+
+    public void ScheduleSelf(double delaySec = -1)
+        => _sim?.Schedule(CellX, CellY, CellZ, delaySec);
+
+    public void Schedule(int x, int y, int z, double delaySec = -1)
+        => _sim?.Schedule(x, y, z, delaySec);
+
+    /// <summary>
+    /// Native fast-path helper callable from fluid Lua scripts (e.g. Water.lua / Lava.lua):
+    /// performs one cellular fluid step (gravity, downhill slope seeking, horizontal spread,
+    /// renewable promotion, drainage, and opposing-fluid reactions).
+    /// </summary>
+    public int StepFluid()
+    {
+        if (_streamer is null || _registry is null)
+            return 0;
+
+        int mutated = FluidSimulation.StepCell(
+            CellX,
+            CellY,
+            CellZ,
+            tickCounter: 0,
+            enforceViscosityTick: false,
+            _streamer,
+            _registry,
+            (sx, sy, sz) => _sim?.ScheduleCellAndNeighbors(sx, sy, sz),
+            out _,
+            out _);
+
+        MutationsApplied += mutated;
+        return mutated;
     }
 }
 
@@ -107,6 +297,8 @@ public sealed class CompiledScriptBinding
         _eventHandlers = eventHandlers;
     }
 
+    [LuaBindingGroup("Content script context")]
+    [LuaBindingType(typeof(ScriptEventContext))]
     public static CompiledScriptBinding? TryCompile(LuaState lua, string ownerKey, ScriptSpec? spec)
     {
         if (lua is null || spec is null || !spec.HasScript)
@@ -171,7 +363,9 @@ public sealed class CompiledScriptBinding
                 }
             }
 
-            // Also auto-discover optional entity persistence and AI hooks if declared in the script
+            // Also auto-discover optional voxel cellular update, entity persistence, and AI hooks if declared in the script
+            if (!resolved.ContainsKey("on_update") && ns.IsFunction("on_update"))
+                resolved["on_update"] = "on_update";
             if (!resolved.ContainsKey("on_save") && ns.IsFunction("on_save"))
                 resolved["on_save"] = "on_save";
             if (!resolved.ContainsKey("on_load") && ns.IsFunction("on_load"))

@@ -1,0 +1,18 @@
+name: Sandstone Spire
+description: Steep fluted desert hoodoo pinnacle rising from a talus apron.
+category: Canyon
+stamp:
+  source: World/Stamps/sandstone_spire.png
+  operation: add
+  strength: 0.95
+  amplitude: 36.0
+  worldSize: 95
+  cellSpacing: 150
+  spawnChance: 0.56
+  edgeFade: 0.16
+  warpStrength: 0.08
+  rotation: random
+  mirror: true
+  horizontalScale: [0.80, 1.25]
+  verticalScale: [0.85, 1.30]
+  weight: 1.2

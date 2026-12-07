@@ -4,11 +4,11 @@
 # Runtime distribution
 # Ignore compiled runtime files but retain game content.
 /package/*
-!/package/Assets/
 !/package/Scripts/
-!/package/data/
-/package/data/*
-!/package/data/.gitkeep
+!/package/Assets/
+# Default game assets are included; optional models and legacy materials are not.
+/package/Assets/Models/
+/package/Assets/Materials/
 
 # Secrets and local environment configuration
 .env

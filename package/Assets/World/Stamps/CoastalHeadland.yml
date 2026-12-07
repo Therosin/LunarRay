@@ -1,0 +1,18 @@
+name: Coastal Headland
+description: Elongated rocky promontory jutting into coastal waters.
+category: Coastal
+stamp:
+  source: World/Stamps/coastal_headland.png
+  operation: add
+  strength: 0.92
+  amplitude: 22.0
+  worldSize: 135
+  cellSpacing: 185
+  spawnChance: 0.62
+  edgeFade: 0.20
+  warpStrength: 0.12
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.35]
+  verticalScale: [0.80, 1.20]
+  weight: 1.3

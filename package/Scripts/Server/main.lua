@@ -1,0 +1,11 @@
+-- Dedicated server entry point. Replace or extend with your game's rules.
+Server.ClearOwner("server_main")
+Server.On("world.ready", function(event)
+    print("Lua server ready: " .. event.worldId)
+end, "server_main")
+Server.On("player.joined", function(event)
+    print("Joined: " .. event.player:GetName() .. " (" .. event.actorId .. ")")
+end, "server_main")
+Server.On("shutdown", function(event)
+    print("Lua server stopping: " .. event.worldId)
+end, "server_main")

@@ -20,7 +20,9 @@
 using System.Numerics;
 using LunarRay.Core;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Streaming;
 using LunarRay.Lua;
+using MoonSharp.Interpreter;
 using Raylib_cs;
 
 namespace LunarRay.Core.World;
@@ -79,12 +81,46 @@ public interface IWorldRuntimeFactory
 /// </summary>
 public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
 {
+    private static readonly Logger _contentLogger = new("Content");
+    private static readonly Logger _worldLogger = new("World");
+    private static readonly Logger _streamingLogger = new("Streaming");
+    private static readonly Logger _physicsLogger = new("Physics");
+
     public IWorldRuntime Create(LuaState lua, WorldStartupOptions? options = null)
     {
         if (lua == null) throw new ArgumentNullException(nameof(lua));
 
         var opt = options ?? new WorldStartupOptions();
         var catalog = BiomeAssetCatalog.LoadFromAssetsVfs();
+
+        if (opt.EnableBiomeGenerationScaffold && catalog.Count == 0)
+        {
+            const string errorMsg =
+                "Loaded 0 biome definitions from Assets/World/Biomes/ while procedural terrain generation is enabled. " +
+                "Verify the Assets VFS mount or disable procedural terrain generation for an intentionally empty/Lua-managed world.";
+            _contentLogger.LogError(errorMsg);
+            throw new InvalidOperationException(errorMsg);
+        }
+
+        if (opt.EnableBiomeGenerationScaffold && opt.Biomes is { Length: > 0 })
+        {
+            var missing = opt.Biomes
+                .Where(b => !catalog.Keys.Any(k => string.Equals(k, b, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+            if (missing.Length > 0)
+            {
+                string errorMsg =
+                    $"Selected biome(s) failed to load from Assets/World/Biomes/: {string.Join(", ", missing)}. " +
+                    "Fix the biome definition files or remove these names from the biome selection.";
+                _contentLogger.LogError(errorMsg);
+                throw new InvalidOperationException(errorMsg);
+            }
+        }
+
+        if (catalog.Count > 0)
+            _contentLogger.LogInfo($"Loaded {catalog.Count} biome definitions");
+        else
+            _contentLogger.LogInfo("Loaded 0 biome definitions (procedural terrain generation disabled)");
 
         // Auto-discover all biomes in Assets/World/Biomes/ when none were explicitly pinned in init.lua
         string[] activeBiomes = (opt.Biomes is { Length: > 0 })
@@ -116,6 +152,11 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
         _ = BiomeLuaBinder.BindLua(lua);
 
         var contentRegistry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        _contentLogger.LogInfo(
+            $"Loaded content registry (blocks={contentRegistry.Blocks.Count}, resources={contentRegistry.Resources.Count}, " +
+            $"covers={contentRegistry.Covers.Count}, effects={contentRegistry.Effects.Count}, prefabs={contentRegistry.Prefabs.Count}, " +
+            $"situations={contentRegistry.Situations.Count}, dialoguePools={contentRegistry.DialoguePools.Count})");
+
         int maxChunkY = opt.EnableMultiChunkStreaming
             ? Math.Max(opt.MaxStreamChunkY, (OctreeBiomeTerrainGenerator.WorldHeight / chunkRes) - 1)
             : opt.MaxStreamChunkY;
@@ -131,34 +172,74 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
             ContentRegistry = contentRegistry,
         };
 
-        if (catalog.Count > 0)
+        if (opt.EnableMultiChunkStreaming && opt.EnableBiomeGenerationScaffold && catalog.Count > 0)
         {
-            if (opt.EnableMultiChunkStreaming && opt.EnableBiomeGenerationScaffold)
-            {
-                var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
-                var stamps = StampAssetCatalog.LoadFromAssetsVfs();
-                BiomeMacroWorld.ActiveStampCatalog = stamps;
-                streamer.ConfigureStreamingWorld(catalog, templates, opt.BiomeSeed, chunkDepth, stamps);
-            }
-            else if (opt.EnableBiomeGenerationScaffold)
-            {
-                _ = streamer.RequestGenerateBiomeTerrainAsync(
-                    catalog,
-                    new OctreeBiomeGenerationSettings
-                    {
-                        Seed = opt.BiomeSeed,
-                        TargetDepth = opt.GenerationDepth,
-                        OriginX = opt.GenerationOriginX,
-                        OriginY = opt.GenerationOriginY,
-                        OriginZ = opt.GenerationOriginZ,
-                    });
-            }
+            var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
+            var stamps = StampAssetCatalog.LoadFromAssetsVfs();
+            _contentLogger.LogInfo($"Loaded {templates.Templates.Count} terrain templates");
+            _contentLogger.LogInfo($"Loaded {stamps.Stamps.Count} stamps");
+            BiomeMacroWorld.ActiveStampCatalog = stamps;
+            streamer.ConfigureStreamingWorld(catalog, templates, opt.BiomeSeed, chunkDepth, stamps);
+            _worldLogger.LogInfo(
+                $"Seed: {opt.BiomeSeed}, height: {OctreeBiomeTerrainGenerator.WorldHeight}, " +
+                $"sea level: {OctreeBiomeTerrainGenerator.SeaLevel:F1}, chunk size: {chunkRes}");
+            _streamingLogger.LogInfo($"Multi-chunk streaming enabled (loadRadius={opt.LoadRadius}, chunkDepth={chunkDepth})");
+            _physicsLogger.LogInfo("Octree collision enabled");
+        }
+        else if (opt.EnableBiomeGenerationScaffold && catalog.Count > 0)
+        {
+            _worldLogger.LogInfo($"Seed: {opt.BiomeSeed}, height: {opt.WorldHeight}, chunk size: {chunkRes}");
+            _streamingLogger.LogInfo($"Single-chunk biome scaffold enabled (depth={opt.GenerationDepth})");
+            _physicsLogger.LogInfo("Octree collision enabled");
+            _ = streamer.RequestGenerateBiomeTerrainAsync(
+                catalog,
+                new OctreeBiomeGenerationSettings
+                {
+                    Seed = opt.BiomeSeed,
+                    TargetDepth = opt.GenerationDepth,
+                    OriginX = opt.GenerationOriginX,
+                    OriginY = opt.GenerationOriginY,
+                    OriginZ = opt.GenerationOriginZ,
+                });
+        }
+        else
+        {
+            _worldLogger.LogInfo(
+                $"Seed: {opt.BiomeSeed}, height: {OctreeBiomeTerrainGenerator.WorldHeight}, " +
+                $"chunk size: {chunkRes}");
+            _streamingLogger.LogInfo("Procedural terrain generation disabled (empty/Lua-managed world)");
+            _physicsLogger.LogInfo("Octree collision enabled");
         }
 
         BindWorldLuaHelpers(lua, streamer);
         return new DefaultWorldRuntime(streamer);
     }
 
+    [LuaBindingGroup("World")]
+    [LuaBinding("World.GetTerrainHeight", "x:number;z:number", "number", "get terrain height.")]
+    [LuaBinding("World.GetHeight", "", "integer", "get height.")]
+    [LuaBinding("World.GetSeaLevel", "", "number", "get sea level.")]
+    [LuaBinding("World.GetActiveChunkCount", "", "integer", "get active chunk count.")]
+    [LuaBinding("World.GetTriangleCount", "", "integer", "get triangle count.")]
+    [LuaBinding("World.GetRenderDistance", "", "integer", "get render distance.")]
+    [LuaBinding("World.SetRenderDistance", "radius:integer", "void", "set render distance.")]
+    [LuaBinding("World.GetDrawCallCount", "", "integer", "get draw call count.")]
+    [LuaBinding("World.GetAtlasTileCount", "", "integer", "get atlas tile count.")]
+    [LuaBinding("World.SetMaterialTint", "mat:string;r:integer;g:integer;b:integer", "void", "set material tint.")]
+    [LuaBinding("World.ClearMaterialTint", "mat:string", "void", "clear material tint.")]
+    [LuaBinding("World.IsChunkLoaded", "x:number;y:number;z:number", "boolean", "check whether the chunk containing the world position is active.")]
+    [LuaBinding("World.GetWorldTime", "", "number", "get persistent world simulation time in seconds.")]
+    [LuaBinding("World.SetWorldTime", "seconds:number", "void", "set persistent world simulation time in seconds.")]
+    [LuaBinding("World.GetOfflineElapsedSeconds", "", "number", "get raw wall-clock seconds elapsed between the last world save and load.")]
+    [LuaBinding("World.GetAppliedOfflineCatchupSeconds", "", "number", "get clamped offline catch-up seconds automatically added to world time on load.")]
+    [LuaBinding("World.OnChunkLoaded", "fn:function", "function", "subscribe to chunk load callbacks (cx, cy, cz) -> unsubscribe.")]
+    [LuaBinding("World.OnChunkUnloaded", "fn:function", "function", "subscribe to chunk unload callbacks (cx, cy, cz) -> unsubscribe.")]
+    [LuaBinding("World.Anchors.Set", "id:string;x:number;y:number;z:number;radiusChunks?:integer;opts?:table", "table", "create or update a named streaming chunkloader anchor.")]
+    [LuaBinding("World.Anchors.Remove", "id:string", "boolean", "remove a streaming anchor by id.")]
+    [LuaBinding("World.Anchors.Clear", "owner?:string", "integer", "clear streaming anchors, optionally filtered by owner.")]
+    [LuaBinding("World.Anchors.Has", "id:string", "boolean", "check whether a streaming anchor exists.")]
+    [LuaBinding("World.Anchors.Get", "id:string", "table|nil", "get details for a streaming anchor.")]
+    [LuaBinding("World.Anchors.List", "", "table[]", "list active streaming anchors.")]
     private static void BindWorldLuaHelpers(LuaState lua, OctreeChunkStreamer streamer)
     {
         lua.RegisterFunction("World.GetTerrainHeight", new Func<float, float, float>((x, z) =>
@@ -187,6 +268,114 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
                 255))));
         lua.RegisterFunction("World.ClearMaterialTint", new Action<string>(mat =>
             streamer.ClearMaterialVertexColorOverride(mat)));
+
+        lua.RegisterFunction("World.IsChunkLoaded", new Func<float, float, float, bool>((x, y, z) =>
+            float.IsFinite(x) && float.IsFinite(y) && float.IsFinite(z)
+            && streamer.IsChunkActiveAt(new Vector3(x, y, z))));
+        lua.RegisterFunction("World.GetWorldTime", new Func<double>(() => streamer.WorldTimeSeconds));
+        lua.RegisterFunction("World.SetWorldTime", new Action<double>(seconds =>
+        {
+            if (double.IsFinite(seconds) && seconds >= 0.0)
+                streamer.WorldTimeSeconds = seconds;
+        }));
+        lua.RegisterFunction("World.GetOfflineElapsedSeconds", new Func<double>(() => streamer.OfflineElapsedSeconds));
+        lua.RegisterFunction("World.GetAppliedOfflineCatchupSeconds", new Func<double>(() => streamer.AppliedOfflineCatchupSeconds));
+
+        lua.RegisterFunction("World.OnChunkLoaded", new Func<DynValue, DynValue>(fn =>
+        {
+            if (fn.Type != DataType.Function || fn.Function is null)
+                throw new ScriptRuntimeException("World.OnChunkLoaded requires a function callback.");
+            Action<OctreeChunkCoord> handler = coord =>
+            {
+                try { fn.Function.Call(coord.X, coord.Y, coord.Z); }
+                catch (Exception ex) { new Logger("World").LogError($"OnChunkLoaded callback failed: {ex.Message}"); }
+            };
+            streamer.OnChunkLoaded += handler;
+            bool unsubscribed = false;
+            return DynValue.NewCallback((_, _) =>
+            {
+                if (!unsubscribed)
+                {
+                    unsubscribed = true;
+                    streamer.OnChunkLoaded -= handler;
+                }
+                return DynValue.True;
+            });
+        }));
+
+        lua.RegisterFunction("World.OnChunkUnloaded", new Func<DynValue, DynValue>(fn =>
+        {
+            if (fn.Type != DataType.Function || fn.Function is null)
+                throw new ScriptRuntimeException("World.OnChunkUnloaded requires a function callback.");
+            Action<OctreeChunkCoord> handler = coord =>
+            {
+                try { fn.Function.Call(coord.X, coord.Y, coord.Z); }
+                catch (Exception ex) { new Logger("World").LogError($"OnChunkUnloaded callback failed: {ex.Message}"); }
+            };
+            streamer.OnChunkUnloaded += handler;
+            bool unsubscribed = false;
+            return DynValue.NewCallback((_, _) =>
+            {
+                if (!unsubscribed)
+                {
+                    unsubscribed = true;
+                    streamer.OnChunkUnloaded -= handler;
+                }
+                return DynValue.True;
+            });
+        }));
+
+        static Table AnchorToLuaTable(LuaState luaState, StreamingAnchor a)
+        {
+            var t = luaState.CreateTable();
+            t["id"] = a.Id;
+            t["x"] = a.Position.X;
+            t["y"] = a.Position.Y;
+            t["z"] = a.Position.Z;
+            t["radius"] = a.RadiusChunks;
+            t["owner"] = a.Owner;
+            t["persist"] = a.Persist;
+            return t;
+        }
+
+        lua.RegisterFunction("World.Anchors.Set", new Func<string, float, float, float, DynValue, DynValue, DynValue>((id, x, y, z, radiusArg, optsArg) =>
+        {
+            int radius = radiusArg.Type == DataType.Number && double.IsFinite(radiusArg.Number)
+                ? (int)Math.Round(radiusArg.Number)
+                : 1;
+            string owner = "script";
+            bool persist = false;
+            if (optsArg.Type == DataType.Table && optsArg.Table is { } optsTbl)
+            {
+                var ov = optsTbl.Get("owner");
+                if (ov.Type == DataType.String && !string.IsNullOrWhiteSpace(ov.String))
+                    owner = ov.String;
+                var pv = optsTbl.Get("persist");
+                if (pv.Type == DataType.Boolean)
+                    persist = pv.Boolean;
+            }
+            var created = streamer.SetAnchor(id, new Vector3(x, y, z), radius, owner, persist);
+            return DynValue.NewTable(AnchorToLuaTable(lua, created));
+        }));
+
+        lua.RegisterFunction("World.Anchors.Remove", new Func<string, bool>(id =>
+            streamer.RemoveAnchor(id)));
+        lua.RegisterFunction("World.Anchors.Clear", new Func<DynValue, int>(ownerArg =>
+            streamer.ClearAnchors(ownerArg.Type == DataType.String ? ownerArg.String : null)));
+        lua.RegisterFunction("World.Anchors.Has", new Func<string, bool>(id =>
+            streamer.TryGetAnchor(id, out _)));
+        lua.RegisterFunction("World.Anchors.Get", new Func<string, DynValue>(id =>
+            streamer.TryGetAnchor(id, out var found)
+                ? DynValue.NewTable(AnchorToLuaTable(lua, found))
+                : DynValue.Nil));
+        lua.RegisterFunction("World.Anchors.List", new Func<DynValue>(() =>
+        {
+            var anchors = streamer.GetAnchors();
+            var tbl = lua.CreateTable();
+            for (int i = 0; i < anchors.Count; i++)
+                tbl[i + 1] = AnchorToLuaTable(lua, anchors[i]);
+            return DynValue.NewTable(tbl);
+        }));
     }
 
     private sealed class DefaultWorldRuntime(OctreeChunkStreamer streamer) : IWorldRuntime

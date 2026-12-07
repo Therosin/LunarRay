@@ -1,0 +1,11 @@
+id: mossy_cobble
+name: Mossy Cobblestone
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: false
+feather: short
+biomeBlend: false
+textures:
+  all: Textures/Blocks/default_mossycobble.png

@@ -14,9 +14,9 @@
 
 local Command = require("Core.Command")
 local CommandManager = require("Core.Command.Manager")
-local Catalog = require("Build.Catalog")
-local GridBuilder = require("Build.GridBuilder")
-local Inventory = require("lib.Inventory")
+local Catalog = require("Core.Build.Catalog")
+local GridBuilder = require("Core.Build.GridBuilder")
+local Inventory = require("Core.Inventory")
 
 local function argAt(parsed, index)
     if not parsed then return nil end

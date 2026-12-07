@@ -11,6 +11,12 @@ visual:
   color: [95, 110, 128, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Atlas/DirtySpaceRedux/t002.png
+  emissiveTexture: Textures/Atlas/SM0201/t002_EM.png
+  atlasCols: 16
+  atlasRows: 16
+  tile: [4, 0]
+  activeTile: [5, 0]
 io:
   outputs:
     out:
@@ -18,7 +24,7 @@ io:
       default: false
       anchor: [0.0, 0.35, 0.0]
 script:
-  file: Devices/Prefabs/Switch.lua
+  file: Core/Devices/Prefabs/Switch.lua
   events:
     on_spawn: on_spawn
     on_interact: on_interact

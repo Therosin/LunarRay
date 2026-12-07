@@ -10,11 +10,14 @@ using LunarRay.Core.Access;
 using LunarRay.Core.Audio;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
+using LunarRay.Core.Networking;
 using LunarRay.Core.Persistence;
+using LunarRay.Core.Rendering;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
+using MoonSharp.Interpreter;
 using LunarRay.Assets;
 
 namespace LunarRay;
@@ -29,12 +32,77 @@ internal static class Program
     private const float SculptStep = 0.125f;
 
     [System.STAThread]
+    [LuaBindingGroup("Game lifecycle")]
+    [LuaBinding("Game.GetState", "", "string", "get state.")]
+    [LuaBinding("Game.GetLoadProgress", "", "table", "get load progress.")]
+    [LuaBinding("Game.IsWorldLoaded", "", "boolean", "is world loaded.")]
+    [LuaBinding("Game.IsRemoteClient", "", "boolean", "Whether the active world is hosted on a remote server.")]
+    [LuaBinding("Game.IsPaused", "", "boolean", "is paused.")]
+    [LuaBinding("Game.IsEditMode", "", "boolean", "is edit mode.")]
+    [LuaBinding("World.IsEditMode", "", "boolean", "is edit mode.")]
+    [LuaBinding("Game.SetPaused", "arg1:boolean", "void", "set paused.")]
+    [LuaBinding("Game.TogglePause", "", "void", "toggle pause.")]
+    [LuaBinding("Game.SaveWorld", "", "boolean", "save world.")]
+    [LuaBinding("Game.LoadWorld", "opts:any", "void", "load world.")]
+    [LuaBinding("Game.ConnectServer", "opts:any", "void", "connect server.")]
+    [LuaBinding("Game.ListWorlds", "", "table", "list worlds.")]
+    [LuaBinding("Game.ReturnToMenu", "saveArg:any", "void", "return to menu.")]
+    [LuaBinding("Game.Quit", "saveArg:any", "void", "quit.")]
     public static void Main(string[] args)
     {
+        if (Bindings.TryHandleCli(args))
+            return;
+
+        string? logLevelArg = null;
+        string? logFileOverride = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--log-level", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                logLevelArg = args[++i];
+            else if (string.Equals(args[i], "--log-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                logFileOverride = args[++i];
+        }
+
         var engineSettings = EngineSettings.Load();
-        Logger.ConfigureGlobalDebug(engineSettings.Debug);
-        Logger.ConfigureGlobalLogLevel(engineSettings.LogLevel);
-        _logger.LogInfo($"Engine config: {(engineSettings.SourcePath ?? "<default>")} | debug={engineSettings.Debug}");
+        string? storageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir);
+        string resolvedDataDir = engineSettings.ResolveDataDirectory(storageBaseDir);
+        string userTomlPath = EngineSettings.ResolveUserSettingsPath(engineSettings, storageBaseDir);
+        var userSettings = new UserSettingsService(engineSettings, userTomlPath);
+        engineSettings = userSettings.Current;
+        string effectiveStorageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir) ?? AppContext.BaseDirectory;
+        resolvedDataDir = engineSettings.ResolveDataDirectory(effectiveStorageBaseDir);
+
+        LogLevel effectiveLogLevel = engineSettings.LogLevel;
+        bool invalidLogLevel = false;
+        if (!string.IsNullOrWhiteSpace(logLevelArg))
+        {
+            if (Logger.TryParseLogLevel(logLevelArg, out var cliLevel))
+                effectiveLogLevel = cliLevel;
+            else
+                invalidLogLevel = true;
+        }
+
+        bool debugEnabled = engineSettings.Debug || effectiveLogLevel == LogLevel.Debug;
+        Logger.ConfigureGlobalDebug(debugEnabled);
+        Logger.ConfigureGlobalLogLevel(effectiveLogLevel);
+        string? activeLogFile = Logger.ConfigureGlobalLogFile(
+            string.IsNullOrWhiteSpace(logFileOverride)
+                ? Path.Combine(resolvedDataDir, "logs", "client.log")
+                : logFileOverride);
+
+        var engineLogger = new Logger("Engine");
+        var configLogger = new Logger("Config");
+        var vfsLogger = new Logger("VFS");
+        string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "1.0.0";
+        engineLogger.LogInfo($"LunarRay starting (Client, version={version}, pid={Environment.ProcessId})");
+        if (engineSettings.SourcePath is not null)
+            configLogger.LogInfo($"Loaded engine config: {engineSettings.SourcePath}");
+        else
+            configLogger.LogWarning("engine.toml not found; using built-in defaults");
+        if (invalidLogLevel)
+            configLogger.LogWarning($"Unrecognized --log-level '{logLevelArg}'; keeping '{effectiveLogLevel}'.");
+        if (activeLogFile is not null)
+            engineLogger.LogInfo($"Log file: {activeLogFile} (level={effectiveLogLevel}, debug={debugEnabled})");
 
         if (TryHandleValidationCli(args, engineSettings))
             return;
@@ -49,8 +117,11 @@ internal static class Program
 
         LuaFSBinder.BindLua(lua);
         AssetLoader.BindLua(lua);
-        string resolvedDataDir = engineSettings.ResolveDataDirectory(AppContext.BaseDirectory);
+        userSettings.BindLua(lua);
+
         LuaFSBinder.SetRoot(resolvedDataDir);
+        using var localPlayerIdentity = PlayerIdentity.LoadOrCreate(resolvedDataDir);
+        _logger.LogInfo($"Player identity: {localPlayerIdentity.ShortPlayerId} (id={localPlayerIdentity.PlayerId}, file={localPlayerIdentity.FilePath})");
         TaskManager.BindLua(lua);
         Tokens.BindLua(lua);
         GameKeys.BindLua(lua);
@@ -62,12 +133,19 @@ internal static class Program
         // Bind engine-owned tokens into Screen.Cursor and Input.Suppress gates
         var altCursorToken = Tokens.Create("cursor_alt_hold", "Hold Alt cursor unlock");
         var tabCursorToken = Tokens.Create("cursor_tab_latch", "Manual Tab cursor unlock latch");
+        var menuCursorToken = Tokens.Create("cursor_main_menu", "Main Menu / Loading cursor unlock");
+        var pauseCursorToken = Tokens.Create("cursor_pause_menu", "Pause Menu cursor unlock");
+        var pauseSuppressToken = Tokens.Create("suppress_pause_menu", "Pause Menu gameplay input suppression");
         screenOverlay.CursorGate.BindToken(altCursorToken);
         screenOverlay.CursorGate.BindToken(tabCursorToken);
+        screenOverlay.CursorGate.BindToken(menuCursorToken);
+        screenOverlay.CursorGate.BindToken(pauseCursorToken);
         KeyBindingManager.SuppressGate.BindToken(screenOverlay.TextInputToken);
+        KeyBindingManager.SuppressGate.BindToken(pauseSuppressToken);
 
         Container.ClearAll();
         Container.Register(engineSettings);
+        Container.Register(userSettings);
         Container.Register(lua);
         Container.Register(Tokens.Default);
         Container.Register(GameKeys.Default);
@@ -76,25 +154,10 @@ internal static class Program
         Container.Register(KeyBindingManager.Default);
         Container.Register(screenOverlay);
 
-        var scriptsPath = ResolveScriptsPath();
-        var assetsPath = ResolveAssetsPath();
-        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
-        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        ContentPathResolver.MountDefaultContent(vfsLogger);
 
-        var loadedVfs = string.Join(", ", LuaFSBinder.ListMountedVFS());
-        _logger.LogInfo("Mounted VFS: " + (string.IsNullOrWhiteSpace(loadedVfs) ? "<none>" : loadedVfs));
-
-        // Execute scripts/init.lua (Minetest/Onset-style game boot returning world/game overrides)
+        // Execute scripts/init.lua (boot & pre-world setup in shared Lua environment)
         var bootConfig = GameBootConfig.LoadAndRun(lua, engineSettings);
-
-        // Initialize portable world persistence & materialize Assets/InitialData/ once on first boot
-        var persistence = new WorldPersistenceService(
-            resolvedDataDir,
-            bootConfig.WorldId,
-            engineSettings.InitialDataPrefix);
-        persistence.EnsureInitialDataOnFirstBoot();
-        persistence.LoadGameKeys(GameKeys.Default);
-        Container.Register(persistence);
 
         ConfigFlags configFlags = 0;
         if (engineSettings.WindowVSync) configFlags |= ConfigFlags.VSyncHint;
@@ -103,146 +166,639 @@ internal static class Program
         if (engineSettings.WindowMsaa4x) configFlags |= ConfigFlags.Msaa4xHint;
         if (engineSettings.WindowFullscreen) configFlags |= ConfigFlags.FullscreenMode;
         if (engineSettings.WindowBorderless) configFlags |= ConfigFlags.BorderlessWindowMode;
+        Raylib.SetTraceLogLevel(engineSettings.Debug || engineSettings.LogLevel == LogLevel.Debug
+            ? TraceLogLevel.Info
+            : TraceLogLevel.Warning);
         Raylib.SetConfigFlags(configFlags);
         Raylib.InitWindow(engineSettings.WindowWidth, engineSettings.WindowHeight, bootConfig.WindowTitle);
+        Raylib.SetExitKey(KeyboardKey.Null); // Esc opens Pause Menu instead of killing the window
         if (engineSettings.TargetFps > 0)
             Raylib.SetTargetFPS(engineSettings.TargetFps);
 
-        // --- World runtime & scene tree ---
+        var audioManager = new AudioManager(engineSettings);
+        audioManager.TryInitializeDevice();
+        audioManager.BindLua(lua);
+        Container.Register(audioManager);
+
+        TaskManager.Start(targetFps: engineSettings.TaskTargetFps, backgroundWorkers: engineSettings.TaskBackgroundWorkers);
+
+        // --- Game Lifecycle State Machine (Menu -> Loading -> Playing <-> Paused) ---
         bool enableScaffold = !string.Equals(
             Environment.GetEnvironmentVariable("LUNARRAY_PHASE2_GENERATE_SCAFFOLD"),
             "0",
             StringComparison.Ordinal);
-
-        var worldOptions = persistence.ApplySavedWorldMetadata(
-            bootConfig.ToWorldStartupOptions(engineSettings, enableScaffold));
-
-        IWorldRuntimeFactory worldFactory = new DefaultWorldRuntimeFactory();
-        var worldRuntime = worldFactory.Create(lua, worldOptions);
-
         var scenePreset = ResolveScenePreset(args, engineSettings);
         _logger.LogDebug($"Boot scene preset: {scenePreset}");
-        var sceneTree = GameSceneTree.Create(worldRuntime, scenePreset);
-        var root = sceneTree.Root;
-        var streamerNode = root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
-        streamerNode?.ApplyEngineSettings(engineSettings);
 
-        // Bind C# Player01 entity to octree world & external Lua movement script (scripts/player.lua)
-        var player = sceneTree.Player01 ?? new PlayerNode("Player01");
-        float spawnX = bootConfig.SpawnX;
-        float spawnZ = bootConfig.SpawnZ;
-        player.Position = new Vector3(spawnX, streamerNode?.SampleTerrainHeightAt(spawnX, spawnZ) ?? (bootConfig.SeaLevel + 6f), spawnZ);
-        player.Yaw = -0.65f;
-        player.Pitch = -0.14f;
-        player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
-        player.SnapToGround();
-        lua.RegisterType<PlayerScriptContext>();
-        lua.Global.SetValue("Player", player.ScriptContext);
+        const int WarmupTargetRadius = 8;
+        const float WarmupTimeoutSeconds = 20f;
 
-        if (streamerNode is not null)
-        {
-            Container.Register(streamerNode);
-            if (streamerNode.ContentRegistry is not null)
-                Container.Register(streamerNode.ContentRegistry);
-        }
-        Container.Register(player);
-
-        var initialEye = player.GetVisualEyePosition();
-        Camera3D camera = new()
-        {
-            Position = initialEye,
-            Target = initialEye + player.GetLookDirection(),
-            Up = Vector3.UnitY,
-            FovY = engineSettings.FieldOfView,
-            Projection = CameraProjection.Perspective
-        };
-        sceneTree.PlayerManager.SetRenderCameraProvider(() => camera);
-
-        var contentRegistry = streamerNode?.ContentRegistry ?? new WorldContentRegistry();
-        var brushRegistry = BrushRegistry.FromSettings(engineSettings, contentRegistry);
-        brushRegistry.BindLua(lua);
-        var accessManager = new AccessManager();
-        var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
-        var atmosphere = new AtmosphereManager(engineSettings);
-        var audioManager = new AudioManager(engineSettings);
-        audioManager.TryInitializeDevice();
-        var pointLights = new PointLightManager();
-        var skyDome = new SkyDomeRenderer();
-        var shadowMap = new ShadowMapRenderer();
-        pointLights.AttachEntityManager(entityManager);
-        var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
-        var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
-        var buildPreview = new BuildPreviewRenderer(entityManager);
-        var biomeProps = new BiomePropManager(streamerNode, contentRegistry, brushRegistry, entityManager, engineSettings);
-        var sandboxManager = new SandboxManager(entityManager, ioNetwork);
-        var playerDataStore = new PlayerDataStore();
-        player.BindEntityManager(entityManager);
-        entityManager.BindLua(lua, streamerNode, () => camera);
-        accessManager.BindLua(lua, entityManager);
-        atmosphere.BindLua(lua);
-        audioManager.BindLua(lua);
-        pointLights.BindLua(lua);
-        ioNetwork.BindLua(lua, wireOverlay);
-        buildPreview.BindLua(lua);
-        biomeProps.BindLua(lua);
-        sandboxManager.BindLua(lua);
-        playerDataStore.BindLua(lua);
-        Container.Register(brushRegistry);
-        Container.Register(accessManager);
-        Container.Register(entityManager);
-        Container.Register(atmosphere);
-        Container.Register(audioManager);
-        Container.Register(pointLights);
-        Container.Register(ioNetwork);
-        Container.Register(wireOverlay);
-        Container.Register(buildPreview);
-        Container.Register(biomeProps);
-        Container.Register(sandboxManager);
-        Container.Register(playerDataStore);
-
-        persistence.BindRuntime(streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
-        persistence.BindLua(lua);
-        bool editMode = false; // B toggles Cube 2 / Sauerbraten edit mode
-        lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
-        bool startupLoadFailed = false;
-        if (File.Exists(persistence.GetWorldMetadataPath()))
-        {
-            startupLoadFailed = !persistence.LoadWorld(persistence.WorldId, out var loadError, reloadChunks: false);
-            if (startupLoadFailed)
-            {
-                _logger.LogError($"Startup world load failed: {loadError}");
-                Environment.ExitCode = 1;
-            }
-            var restoredEye = player.GetVisualEyePosition();
-            camera.Position = restoredEye;
-            camera.Target = restoredEye + player.GetLookDirection();
-        }
-
-        // Invoke scripts/init.lua on_world_ready()
-        if (!startupLoadFailed && bootConfig.LoadedFromInitLua)
-            bootConfig.InvokeOnWorldReady();
-
-        var playerInput = new PlayerInputSnapshot();
-        IDisposable? altCursorClaim = null;
-        IDisposable? tabCursorClaim = engineSettings.CaptureCursorOnStart ? null : tabCursorToken.Acquire("Engine", "StartUnlocked");
-        bool cameraCaptured = !screenOverlay.CursorGate.IsActive;
+        GameLifecycleState gameState = GameLifecycleState.Menu;
+        WorldSession? session = null;
+        WorldLoadRequest? pendingLoad = null;
+        RemoteConnectRequest? pendingConnect = null;
+        LiteNetTransport? connectingTransport = null;
+        MultiplayerClientSession? connectingClient = null;
+        Task<WorldJoinResponse>? joiningTask = null;
+        string connectingPlayerName = "Player";
+        float connectElapsedSec = 0f;
+        int loadingFramesRendered = 0;
+        string loadStage = "idle";
+        float loadProgress = 0f;
+        string loadDetail = string.Empty;
+        OctreeChunkStreamer.WorldWarmupProgress lastWarmupProgress = default;
+        float warmupElapsedSec = 0f;
+        (int Loads, int BgLoads, int GpuUploads)? savedWarmupBudgets = null;
+        bool quitRequested = false;
+        bool saveOnQuit = engineSettings.SaveOnExit;
+        bool editMode = false;
         bool showHud = engineSettings.ShowDevHud;
         bool wireframeMode = false;
         int editGridDepth = Math.Clamp(engineSettings.DefaultEditGridDepth, MinEditGridDepth, MaxEditGridDepth);
         int selectedMaterialIndex = 2; // stone
+        float autosaveTimer = 0f;
+        double? lastAutosaveMs = null;
 
+        IDisposable? altCursorClaim = null;
+        IDisposable? tabCursorClaim = null;
+        IDisposable? menuCursorClaim = menuCursorToken.Acquire("Engine", "Menu");
+        IDisposable? pauseCursorClaim = null;
+        IDisposable? pauseSuppressClaim = null;
+
+        void InvokeLuaGlobal(string name, params object[] callArgs)
+        {
+            var fn = lua.Global.Globals.Get(name);
+            if (fn.Type != DataType.Function)
+                return;
+            try
+            {
+                fn.Function.Call(callArgs);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Lua callback '{name}' failed: {ex.Message}");
+            }
+        }
+
+        void EmitLoadProgress(string stage, float progress, string detail)
+        {
+            loadStage = stage;
+            loadProgress = Math.Clamp(progress, 0f, 1f);
+            loadDetail = detail;
+            InvokeLuaGlobal("OnLoadProgress", loadStage, loadProgress, loadDetail);
+        }
+
+        void RestoreWarmupBudgets()
+        {
+            if (savedWarmupBudgets is { } budgets && session?.Streamer is { } s)
+            {
+                s.MaxChunkLoadsPerTick = budgets.Loads;
+                s.MaxBackgroundLoadSchedulesPerTick = budgets.BgLoads;
+                s.MaxGpuUploadsPerTick = budgets.GpuUploads;
+            }
+            savedWarmupBudgets = null;
+        }
+
+        void CleanupPendingConnect()
+        {
+            joiningTask = null;
+            connectingClient?.Dispose();
+            connectingClient = null;
+            connectingTransport?.Dispose();
+            connectingTransport = null;
+            pendingConnect = null;
+            connectElapsedSec = 0f;
+        }
+
+        void FailLoadingToMenu(string errorLog)
+        {
+            _logger.LogError(errorLog);
+            RestoreWarmupBudgets();
+            CleanupPendingConnect();
+            session?.Dispose();
+            session = null;
+            gameState = GameLifecycleState.Menu;
+            menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Menu");
+            InvokeLuaGlobal("OnGameStateChanged", "menu");
+            InvokeLuaGlobal("OnReturnToMenu");
+        }
+
+        void StartWarmupOrFinish()
+        {
+            if (session is null)
+                return;
+
+            EmitLoadProgress("scripts", 0.25f, "Running world scripts...");
+            bootConfig.RunMainScriptAndInvokeAllLoaded(lua);
+
+            if (session.Streamer is { } warmupStreamer)
+            {
+                savedWarmupBudgets = (
+                    warmupStreamer.MaxChunkLoadsPerTick,
+                    warmupStreamer.MaxBackgroundLoadSchedulesPerTick,
+                    warmupStreamer.MaxGpuUploadsPerTick);
+                warmupStreamer.MaxChunkLoadsPerTick = Math.Max(warmupStreamer.MaxChunkLoadsPerTick, 32);
+                warmupStreamer.MaxBackgroundLoadSchedulesPerTick = Math.Max(warmupStreamer.MaxBackgroundLoadSchedulesPerTick, 32);
+                warmupStreamer.MaxGpuUploadsPerTick = Math.Max(warmupStreamer.MaxGpuUploadsPerTick, 24);
+                warmupStreamer.FocusPosition = session.Player.Position;
+                warmupElapsedSec = 0f;
+                lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
+                if (lastWarmupProgress.IsReady)
+                    FinishWorldLoadingIntoPlaying();
+                else
+                    EmitLoadProgress("streaming", 0.25f, $"Streaming terrain (0/{lastWarmupProgress.TargetChunks} chunks)...");
+            }
+            else
+            {
+                FinishWorldLoadingIntoPlaying();
+            }
+        }
+
+        void FinishWorldLoadingIntoPlaying()
+        {
+            if (session is null)
+                return;
+
+            session.ClientSession?.SendClientReady();
+            RestoreWarmupBudgets();
+            EmitLoadProgress("ready", 1f, "World ready");
+            InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId);
+            menuCursorClaim?.Dispose();
+            menuCursorClaim = null;
+            if (!engineSettings.CaptureCursorOnStart)
+                tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
+            gameState = GameLifecycleState.Playing;
+            InvokeLuaGlobal("OnGameStateChanged", "playing");
+        }
+
+        void SetPaused(bool paused)
+        {
+            if (session is null || (gameState != GameLifecycleState.Playing && gameState != GameLifecycleState.Paused))
+                return;
+            bool currentlyPaused = gameState == GameLifecycleState.Paused;
+            if (paused == currentlyPaused)
+                return;
+
+            gameState = paused ? GameLifecycleState.Paused : GameLifecycleState.Playing;
+            if (paused)
+            {
+                pauseCursorClaim ??= pauseCursorToken.Acquire("Engine", "PauseMenu");
+                pauseSuppressClaim ??= pauseSuppressToken.Acquire("Engine", "PauseMenu");
+            }
+            else
+            {
+                pauseCursorClaim?.Dispose();
+                pauseCursorClaim = null;
+                pauseSuppressClaim?.Dispose();
+                pauseSuppressClaim = null;
+            }
+            InvokeLuaGlobal("OnPauseChanged", paused);
+            InvokeLuaGlobal("OnGameStateChanged", gameState.ToString().ToLowerInvariant());
+        }
+
+        void UnloadActiveWorld(bool saveFirst)
+        {
+            CleanupPendingConnect();
+            if (session is null)
+                return;
+
+            RestoreWarmupBudgets();
+            if (saveFirst && !session.IsRemoteClient)
+                session.Persistence.SaveWorld(out _);
+
+            GameBootConfig.InvokeOnWorldUnloading(lua);
+
+            pauseCursorClaim?.Dispose();
+            pauseCursorClaim = null;
+            pauseSuppressClaim?.Dispose();
+            pauseSuppressClaim = null;
+            altCursorClaim?.Dispose();
+            altCursorClaim = null;
+            tabCursorClaim?.Dispose();
+            tabCursorClaim = null;
+            editMode = false;
+
+            session.Dispose();
+            session = null;
+            autosaveTimer = 0f;
+            lastAutosaveMs = null;
+        }
+
+        void BeginLoadingState(string initialDetail)
+        {
+            loadingFramesRendered = 0;
+            warmupElapsedSec = 0f;
+            lastWarmupProgress = default;
+            gameState = GameLifecycleState.Loading;
+            menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Loading");
+            InvokeLuaGlobal("OnGameStateChanged", "loading");
+            EmitLoadProgress("initializing", 0.05f, initialDetail);
+        }
+
+        void RequestLoadWorld(string? worldId, int? seed, bool newWorld)
+        {
+            string resolvedId = string.IsNullOrWhiteSpace(worldId) ? bootConfig.WorldId : worldId.Trim();
+            if (session is not null)
+                UnloadActiveWorld(saveFirst: engineSettings.SaveOnExit);
+            else
+                CleanupPendingConnect();
+
+            pendingLoad = new WorldLoadRequest(resolvedId, seed ?? bootConfig.WorldSeed, newWorld);
+            BeginLoadingState("Preparing world...");
+        }
+
+        void RequestConnectServer(string host, int port, string playerName, string key)
+        {
+            if (session is not null)
+                UnloadActiveWorld(saveFirst: engineSettings.SaveOnExit);
+            else
+                CleanupPendingConnect();
+
+            pendingLoad = null;
+            pendingConnect = new RemoteConnectRequest(
+                string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim(),
+                Math.Clamp(port, 1, 65535),
+                string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim(),
+                string.IsNullOrWhiteSpace(key) ? "LunarRay:v1" : key.Trim());
+            BeginLoadingState($"Connecting to {pendingConnect.Host}:{pendingConnect.Port}...");
+        }
+
+        // Bind Game.* lifecycle API (available in init.lua, main.lua, and all GUI scripts)
+        lua.RegisterFunction("Game.GetState", new Func<string>(() => gameState.ToString().ToLowerInvariant()));
+        lua.RegisterFunction("Game.GetLoadProgress", new Func<DynValue>(() =>
+        {
+            var tbl = new Table(lua.Global.Globals.OwnerScript)
+            {
+                ["stage"] = loadStage,
+                ["progress"] = loadProgress,
+                ["detail"] = loadDetail,
+                ["loadedChunks"] = lastWarmupProgress.LoadedChunks,
+                ["targetChunks"] = lastWarmupProgress.TargetChunks,
+                ["playerChunkLoaded"] = lastWarmupProgress.PlayerChunkLoaded,
+                ["isReady"] = lastWarmupProgress.IsReady,
+            };
+            return DynValue.NewTable(tbl);
+        }));
+        lua.RegisterFunction("Game.IsWorldLoaded", new Func<bool>(() => session is not null));
+        lua.RegisterFunction("Game.IsRemoteClient", new Func<bool>(() => session?.IsRemoteClient == true));
+        lua.RegisterFunction("Game.IsPaused", new Func<bool>(() => gameState == GameLifecycleState.Paused));
+        lua.RegisterFunction("Game.IsEditMode", new Func<bool>(() => editMode));
+        lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
+        lua.RegisterFunction("Game.SetPaused", new Action<bool>(SetPaused));
+        lua.RegisterFunction("Game.TogglePause", new Action(() => SetPaused(gameState != GameLifecycleState.Paused)));
+        lua.RegisterFunction("Game.SaveWorld", new Func<bool>(() =>
+        {
+            if (session is null || session.IsRemoteClient) return false;
+            long saveStart = Stopwatch.GetTimestamp();
+            bool ok = session.Persistence.SaveWorld(out _);
+            lastAutosaveMs = Stopwatch.GetElapsedTime(saveStart).TotalMilliseconds;
+            return ok;
+        }));
+        lua.RegisterFunction("Game.LoadWorld", new Action<DynValue>(opts =>
+        {
+            string? wid = null;
+            int? seed = null;
+            bool isNew = false;
+            if (opts.Type == DataType.Table && opts.Table is Table t)
+            {
+                var wv = t.Get("world_id");
+                if (wv.Type == DataType.String && !string.IsNullOrWhiteSpace(wv.String))
+                    wid = wv.String.Trim();
+                var sv = t.Get("seed");
+                if (sv.Type == DataType.Number && double.IsFinite(sv.Number))
+                    seed = (int)Math.Round(sv.Number);
+                var nv = t.Get("new_world");
+                if (nv.Type == DataType.Boolean)
+                    isNew = nv.Boolean;
+            }
+            else if (opts.Type == DataType.String && !string.IsNullOrWhiteSpace(opts.String))
+            {
+                wid = opts.String.Trim();
+            }
+            RequestLoadWorld(wid, seed, isNew);
+        }));
+        lua.RegisterFunction("Game.ConnectServer", new Action<DynValue>(opts =>
+        {
+            string host = "127.0.0.1";
+            int port = 27015;
+            string playerName = "Player";
+            string key = "LunarRay:v1";
+            if (opts.Type == DataType.Table && opts.Table is Table t)
+            {
+                var hv = t.Get("host");
+                if (hv.Type == DataType.String && !string.IsNullOrWhiteSpace(hv.String))
+                    host = hv.String.Trim();
+                var pv = t.Get("port");
+                if (pv.Type == DataType.Number && double.IsFinite(pv.Number))
+                    port = (int)Math.Round(pv.Number);
+                var nv = t.Get("player_name");
+                if (nv.Type == DataType.String && !string.IsNullOrWhiteSpace(nv.String))
+                    playerName = nv.String.Trim();
+                var kv = t.Get("key");
+                if (kv.Type == DataType.String && !string.IsNullOrWhiteSpace(kv.String))
+                    key = kv.String.Trim();
+            }
+            RequestConnectServer(host, port, playerName, key);
+        }));
+        lua.RegisterFunction("Game.ListWorlds", new Func<DynValue>(() =>
+        {
+            var tbl = new Table(lua.Global.Globals.OwnerScript);
+            string worldsDir = Path.Combine(resolvedDataDir, "worlds");
+            if (Directory.Exists(worldsDir))
+            {
+                int idx = 1;
+                foreach (var dir in Directory.GetDirectories(worldsDir).OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    string name = Path.GetFileName(dir);
+                    if (!string.IsNullOrWhiteSpace(name))
+                        tbl[idx++] = name;
+                }
+            }
+            return DynValue.NewTable(tbl);
+        }));
+        lua.RegisterFunction("Game.ReturnToMenu", new Action<DynValue>(saveArg =>
+        {
+            bool save = saveArg.Type == DataType.Boolean ? saveArg.Boolean : engineSettings.SaveOnExit;
+            UnloadActiveWorld(saveFirst: save);
+            gameState = GameLifecycleState.Menu;
+            menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Menu");
+            InvokeLuaGlobal("OnGameStateChanged", "menu");
+            InvokeLuaGlobal("OnReturnToMenu");
+        }));
+        lua.RegisterFunction("Game.Quit", new Action<DynValue>(saveArg =>
+        {
+            saveOnQuit = saveArg.Type == DataType.Boolean ? saveArg.Boolean : engineSettings.SaveOnExit;
+            quitRequested = true;
+        }));
+
+        // Live-apply user settings changes immediately to running engine & world session
+        userSettings.OnSettingsChanged += updated =>
+        {
+            engineSettings = updated;
+            Container.Register(engineSettings);
+            KeyBindingManager.ApplySettings(updated);
+            showHud = updated.ShowDevHud;
+            saveOnQuit = updated.SaveOnExit;
+            audioManager.ApplySettings(updated);
+            if (updated.TargetFps >= 0)
+                Raylib.SetTargetFPS(updated.TargetFps);
+            session?.ApplySettings(updated);
+        };
+
+        // Stage 1: fire OnInitPreloaded() (init.lua boot / main menu / settings / loading screen setup)
+        bootConfig.InvokeOnInitPreloaded();
+
+        if (!bootConfig.DeferWorldLoad)
+        {
+            RequestLoadWorld(bootConfig.WorldId, bootConfig.WorldSeed, newWorld: false);
+        }
+
+        bool cameraCaptured = !screenOverlay.CursorGate.IsActive;
         if (cameraCaptured) Raylib.DisableCursor();
         else Raylib.EnableCursor();
 
-        TaskManager.Start(targetFps: engineSettings.TaskTargetFps, backgroundWorkers: engineSettings.TaskBackgroundWorkers);
+        var playerInput = new PlayerInputSnapshot();
+        var frameProf = new FrameProfilerState();
 
-        float autosaveTimer = 0f;
-        double? lastAutosaveMs = null;
-        while (!startupLoadFailed && !Raylib.WindowShouldClose())
+        while (!quitRequested && !Raylib.WindowShouldClose())
         {
+            long frameStart = Stopwatch.GetTimestamp();
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
 
-            if (engineSettings.AutosaveIntervalSeconds > 0)
+            // Handle pending deferred world load or server connect after rendering at least 1 LoadingScreen frame
+            if (gameState == GameLifecycleState.Loading && pendingLoad is not null && loadingFramesRendered >= 1)
+            {
+                var req = pendingLoad;
+                pendingLoad = null;
+                try
+                {
+                    EmitLoadProgress("loading_world", 0.10f, "Loading world state and entities...");
+                    session = WorldSession.Create(
+                        req,
+                        resolvedDataDir,
+                        engineSettings,
+                        bootConfig,
+                        scenePreset,
+                        enableScaffold,
+                        lua,
+                        audioManager,
+                        out bool loadOk,
+                        out string? loadErr);
+
+                    if (!loadOk || session is null)
+                    {
+                        FailLoadingToMenu($"World load failed: {loadErr}");
+                    }
+                    else
+                    {
+                        StartWarmupOrFinish();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    FailLoadingToMenu($"World load exception: {ex.Message}");
+                }
+            }
+            else if (gameState == GameLifecycleState.Loading && pendingConnect is not null && loadingFramesRendered >= 1)
+            {
+                var req = pendingConnect;
+                pendingConnect = null;
+                try
+                {
+                    connectingPlayerName = req.PlayerName;
+                    connectElapsedSec = 0f;
+                    connectingTransport = LiteNetTransport.ConnectClient(req.Host, req.Port, req.Key);
+                    connectingClient = new MultiplayerClientSession(connectingTransport, lua, localPlayerIdentity);
+                    EmitLoadProgress("connecting", 0.08f, $"Connecting to {req.Host}:{req.Port}...");
+                }
+                catch (Exception ex)
+                {
+                    FailLoadingToMenu($"Server connect failed: {ex.Message}");
+                }
+            }
+
+            // --- Menu / Loading Frame (including remote handshake + Stage 3 chunk-burst warmup before entering Playing) ---
+            if (session is null || gameState is GameLifecycleState.Menu or GameLifecycleState.Loading)
+            {
+                if (gameState == GameLifecycleState.Loading && session is null && pendingLoad is null && pendingConnect is null && connectingTransport is not null && connectingClient is not null)
+                {
+                    connectElapsedSec += dt;
+                    connectingClient.Pump();
+
+                    if (joiningTask is null)
+                    {
+                        if (connectingTransport.ConnectedPeers.Count > 0)
+                        {
+                            joiningTask = connectingClient.JoinAsync(connectingPlayerName, timeoutMs: 10_000);
+                            EmitLoadProgress("joining", 0.14f, $"Joining world as {connectingPlayerName}...");
+                        }
+                        else if (connectElapsedSec >= 10f)
+                        {
+                            FailLoadingToMenu($"Timed out connecting to server after {connectElapsedSec:F1}s.");
+                        }
+                    }
+                    else if (joiningTask.IsFaulted)
+                    {
+                        FailLoadingToMenu($"World join failed: {joiningTask.Exception?.GetBaseException().Message}");
+                    }
+                    else if (joiningTask.IsCanceled)
+                    {
+                        FailLoadingToMenu("World join canceled.");
+                    }
+                    else if (joiningTask.IsCompletedSuccessfully)
+                    {
+                        var joinResp = joiningTask.Result;
+                        joiningTask = null;
+                        var transport = connectingTransport;
+                        var client = connectingClient;
+                        connectingTransport = null;
+                        connectingClient = null;
+                        try
+                        {
+                            EmitLoadProgress("loading_world", 0.18f, $"Building remote world '{joinResp.WorldId}'...");
+                            var remoteReq = new WorldLoadRequest(joinResp.WorldId, joinResp.Seed, false);
+                            session = WorldSession.Create(
+                                remoteReq,
+                                resolvedDataDir,
+                                engineSettings,
+                                bootConfig,
+                                scenePreset,
+                                enableScaffold,
+                                lua,
+                                audioManager,
+                                out bool loadOk,
+                                out string? loadErr,
+                                remoteJoin: joinResp,
+                                remoteTransport: transport,
+                                remoteClient: client);
+
+                            if (!loadOk || session is null)
+                            {
+                                client.Dispose();
+                                transport.Dispose();
+                                FailLoadingToMenu($"Remote world init failed: {loadErr}");
+                            }
+                            else
+                            {
+                                StartWarmupOrFinish();
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            client.Dispose();
+                            transport.Dispose();
+                            FailLoadingToMenu($"Remote world init exception: {ex.Message}");
+                        }
+                    }
+                }
+                else if (gameState == GameLifecycleState.Loading && session is not null && pendingLoad is null)
+                {
+                    session.ClientSession?.Pump();
+                    if (session.IsRemoteClient && session.ClientTransport is { ConnectedPeers.Count: 0 })
+                    {
+                        FailLoadingToMenu("Disconnected from server while streaming spawn terrain.");
+                        continue;
+                    }
+                    if (session.ClientSession is { } loadingClient
+                        && loadingClient.LocalJoinInfo is { } loadingJoin
+                        && loadingClient.PlayerStates.TryGetValue(loadingJoin.NetId, out var initAuthState)
+                        && initAuthState.X is { } iax && float.IsFinite(iax)
+                        && initAuthState.Y is { } iay && float.IsFinite(iay)
+                        && initAuthState.Z is { } iaz && float.IsFinite(iaz))
+                    {
+                        session.Player.Position = new Vector3(iax, iay, iaz);
+                    }
+                    if (session.Streamer is { } warmupStreamer)
+                    {
+                        warmupElapsedSec += dt;
+                        warmupStreamer.FocusPosition = session.Player.Position;
+                        warmupStreamer.Update(dt);
+
+                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
+                        lastWarmupProgress = wp;
+                        float overallProgress = 0.25f + (0.75f * wp.Progress01);
+                        EmitLoadProgress(
+                            "streaming",
+                            overallProgress,
+                            $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
+
+                        bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
+                            && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
+                        if (timedOut && !wp.PlayerChunkLoaded && session.IsRemoteClient)
+                        {
+                            FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");
+                            continue;
+                        }
+                        if (wp.IsReady || timedOut)
+                        {
+                            if (timedOut && !wp.IsReady)
+                            {
+                                _logger.LogWarning(
+                                    $"World load warmup timed out after {warmupElapsedSec:F1}s " +
+                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}).");
+                            }
+                            FinishWorldLoadingIntoPlaying();
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        FinishWorldLoadingIntoPlaying();
+                        continue;
+                    }
+                }
+
+                LuaMainThread.RunQueued();
+                audioManager.Update(dt, Vector3.Zero, Vector3.UnitZ, Vector3.UnitY);
+
+                bool menuUnlocked = screenOverlay.CursorGate.IsActive;
+                if (!menuUnlocked != cameraCaptured)
+                {
+                    cameraCaptured = !menuUnlocked;
+                    if (cameraCaptured) Raylib.DisableCursor();
+                    else Raylib.EnableCursor();
+                }
+
+                Raylib.BeginDrawing();
+                Raylib.ClearBackground(new Color(14, 18, 26, 255));
+                screenOverlay.RenderFrame(menuUnlocked, null);
+                Raylib.EndDrawing();
+
+                if (gameState == GameLifecycleState.Loading)
+                    loadingFramesRendered++;
+                continue;
+            }
+
+            // --- Active World Frame (Playing or Paused) ---
+            var streamerNode = session.Streamer;
+            var player = session.Player;
+            var persistence = session.Persistence;
+            var brushRegistry = session.BrushRegistry;
+            var entityManager = session.EntityManager;
+            var atmosphere = session.Atmosphere;
+            var pointLights = session.PointLights;
+            var skyDome = session.SkyDome;
+            var shadowMap = session.ShadowMap;
+            var ioNetwork = session.IoNetwork;
+            var wireOverlay = session.WireOverlay;
+            var buildPreview = session.BuildPreview;
+            var biomeProps = session.BiomeProps;
+            var sandboxManager = session.SandboxManager;
+            var root = session.SceneRoot;
+            var camera = session.Camera;
+
+            // Esc toggles Pause Menu when no text input or other modal is open
+            if (Raylib.IsKeyPressed(KeyboardKey.Escape) && !screenOverlay.ConsumedTextInput)
+            {
+                if (gameState == GameLifecycleState.Paused)
+                    SetPaused(false);
+                else if (!KeyBindingManager.SuppressGate.IsActive)
+                    SetPaused(true);
+            }
+
+            bool isPaused = gameState == GameLifecycleState.Paused;
+
+            if (!isPaused && !session.IsRemoteClient && engineSettings.AutosaveIntervalSeconds > 0)
             {
                 autosaveTimer += dt;
                 if (autosaveTimer >= engineSettings.AutosaveIntervalSeconds)
@@ -256,8 +812,7 @@ internal static class Program
             }
 
             // --- Token-based Cursor & Input Suppression ---
-            // Hold [Alt] strictly owns its own lease token (never reverses Console, Inventory, or Tab).
-            bool altDown = KeyBindingManager.IsDown("cursor_unlock");
+            bool altDown = !isPaused && KeyBindingManager.IsDown("cursor_unlock");
             if (altDown && altCursorClaim is null)
                 altCursorClaim = altCursorToken.Acquire("Input", "AltHold");
             else if (!altDown && altCursorClaim is not null)
@@ -266,8 +821,7 @@ internal static class Program
                 altCursorClaim = null;
             }
 
-            // [Tab] strictly toggles its own manual latch token when gameplay keys are not suppressed.
-            if (!KeyBindingManager.SuppressGate.IsActive && KeyBindingManager.WasPressed("cursor_toggle"))
+            if (!isPaused && !KeyBindingManager.SuppressGate.IsActive && KeyBindingManager.WasPressed("cursor_toggle"))
             {
                 if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
                 else
@@ -286,29 +840,26 @@ internal static class Program
                 else Raylib.EnableCursor();
             }
 
-            bool suppressGameplayKeys = KeyBindingManager.SuppressGate.IsActive;
+            bool suppressGameplayKeys = isPaused || KeyBindingManager.SuppressGate.IsActive;
 
             // --- Action-based key/mouse bindings (C# & Lua Input.* / KeyBindingManager.*) ---
             if (!suppressGameplayKeys)
             {
                 KeyBindingManager.Update();
             }
-            else
+            else if (!isPaused)
             {
                 if (KeyBindingManager.WasPressed("toggle_console"))
                 {
-                    // Allow the console toggle key (`) to close the console even while typing in its Input box
                     KeyBindingManager.TriggerActionPress("toggle_console");
                 }
                 else if (!screenOverlay.ConsumedTextInput && KeyBindingManager.WasPressed("toggle_inventory"))
                 {
-                    // Allow the inventory/catalog toggle key (I) to close the catalog while suppressed,
-                    // without intercepting typing inside a focused text input (e.g. Console or CodeTerminal).
                     KeyBindingManager.TriggerActionPress("toggle_inventory");
                 }
             }
 
-            // --- Mode & diagnostic toggles (driven by [keybindings] in engine.toml) ---
+            // --- Mode & diagnostic toggles ---
             if (!suppressGameplayKeys)
             {
                 if (KeyBindingManager.WasPressed("toggle_edit"))
@@ -324,7 +875,6 @@ internal static class Program
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_up"))
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius + 1, 2, 24);
 
-                // Block/layer palette 1..8
                 if (KeyBindingManager.WasPressed("palette_1")) selectedMaterialIndex = 0;
                 if (KeyBindingManager.WasPressed("palette_2")) selectedMaterialIndex = 1;
                 if (KeyBindingManager.WasPressed("palette_3")) selectedMaterialIndex = 2;
@@ -335,20 +885,82 @@ internal static class Program
                 if (KeyBindingManager.WasPressed("palette_8")) selectedMaterialIndex = 7;
             }
 
-            // --- Lua-driven Player Controller (scripts/player.lua + C# OctreeCollider) ---
-            PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode, engineSettings);
-            player.Step(playerInput, dt);
-            var eyePos = player.GetVisualEyePosition();
-            camera.Position = eyePos;
-            camera.Target = eyePos + player.GetLookDirection();
+            if (session.ClientSession is { } activeNetClient)
+            {
+                activeNetClient.Pump();
+                if (session.IsRemoteClient && session.ClientTransport is { ConnectedPeers.Count: 0 })
+                {
+                    _logger.LogWarning("Lost connection to multiplayer server; returning to main menu.");
+                    UnloadActiveWorld(saveFirst: false);
+                    gameState = GameLifecycleState.Menu;
+                    menuCursorClaim ??= menuCursorToken.Acquire("Engine", "Menu");
+                    InvokeLuaGlobal("OnGameStateChanged", "menu");
+                    InvokeLuaGlobal("OnReturnToMenu");
+                    continue;
+                }
+                session.RemotePlayers?.SyncFromSession(activeNetClient, dt);
+            }
 
-            // --- Drain Lua main-thread queue, tick scene, entities, IO logic & evaluate observed conditions ---
-            LuaMainThread.RunQueued();
-            root.Update(dt);
-            entityManager.Tick(dt);
-            ioNetwork.Advance(dt);
-            sandboxManager.TickAll();
-            conditionHost.Advance(dt * 1000.0);
+            // --- Lua-driven Player Controller & World Simulation (frozen while Paused) ---
+            double physMs = 0, luaQMs = 0, worldMs = 0, entIoMs = 0;
+            if (!isPaused)
+            {
+                long tPhysStart = Stopwatch.GetTimestamp();
+                PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode, engineSettings);
+                player.Step(playerInput, dt);
+                if (session.ClientSession is { } netClient)
+                {
+                    netClient.SendInput(
+                        playerInput.forward,
+                        playerInput.strafe,
+                        player.Yaw,
+                        player.Pitch,
+                        playerInput.jump_down,
+                        playerInput.sprint_down,
+                        playerInput.crouch_down,
+                        dt);
+
+                    if (netClient.LocalJoinInfo is { } joinInfo
+                        && netClient.PlayerStates.TryGetValue(joinInfo.NetId, out var authState)
+                        && authState.X is { } ax
+                        && authState.Y is { } ay
+                        && authState.Z is { } az)
+                    {
+                        var authPos = new Vector3(ax, ay, az);
+                        float errSq = Vector3.DistanceSquared(player.Position, authPos);
+                        if (errSq > 9f)
+                            player.Position = authPos;
+                        else if (errSq > 0.04f)
+                            player.Position = Vector3.Lerp(player.Position, authPos, Math.Clamp(dt * 10f, 0f, 1f));
+                    }
+                }
+                var eyePos = player.GetVisualEyePosition();
+                camera.Position = eyePos;
+                camera.Target = eyePos + player.GetLookDirection();
+                session.Camera = camera;
+                long tLuaQStart = Stopwatch.GetTimestamp();
+                physMs = Stopwatch.GetElapsedTime(tPhysStart, tLuaQStart).TotalMilliseconds;
+
+                LuaMainThread.RunQueued();
+                long tWorldStart = Stopwatch.GetTimestamp();
+                luaQMs = Stopwatch.GetElapsedTime(tLuaQStart, tWorldStart).TotalMilliseconds;
+
+                root.Update(dt);
+                long tEntStart = Stopwatch.GetTimestamp();
+                worldMs = Stopwatch.GetElapsedTime(tWorldStart, tEntStart).TotalMilliseconds;
+
+                entityManager.Tick(dt);
+                ioNetwork.Advance(dt);
+                sandboxManager.TickAll();
+                conditionHost.Advance(dt * 1000.0);
+                entIoMs = Stopwatch.GetElapsedTime(tEntStart).TotalMilliseconds;
+            }
+            else
+            {
+                long tLuaQStart = Stopwatch.GetTimestamp();
+                LuaMainThread.RunQueued();
+                luaQMs = Stopwatch.GetElapsedTime(tLuaQStart).TotalMilliseconds;
+            }
 
             // --- Sauerbraten / Cube 2 octree editing ---
             OctreeRaycastHit? currentTargetHit = null;
@@ -369,21 +981,18 @@ internal static class Program
                             currentGridSel = sel;
                     }
 
-                    // Undo / Redo
-                    if (KeyBindingManager.WasPressed("edit_undo"))
+                    if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_undo"))
                         streamerNode.UndoEdit();
-                    else if (KeyBindingManager.WasPressed("edit_redo"))
+                    else if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_redo"))
                         streamerNode.RedoEdit();
 
-                    // Scroll-wheel driven Sauerbraten editing
                     float wheel = Raylib.GetMouseWheelMove();
                     if (MathF.Abs(wheel) > 0.05f)
                     {
-                        int scrollDir = wheel > 0f ? 1 : -1; // +1 = UP (away/carve/finer), -1 = DOWN (toward/place/coarser)
+                        int scrollDir = wheel > 0f ? 1 : -1;
 
                         if (ctrlDown)
                         {
-                            // Ctrl + Scroll changes grid size (detail)
                             editGridDepth = Math.Clamp(editGridDepth + scrollDir, MinEditGridDepth, MaxEditGridDepth);
                             if (currentTargetHit.HasValue && streamerNode.TryGetGridSelection(currentTargetHit.Value, editGridDepth, stepOutward: false, out var refreshed))
                                 currentGridSel = refreshed;
@@ -393,15 +1002,19 @@ internal static class Program
                             var activeHit = currentTargetHit.Value;
                             var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
 
-                            if (fDown)
+                            if (session.ClientSession is { } terrainClient)
                             {
-                                // Scroll + F: Push/Pull face (Up = push away, Down = pull toward)
+                                if (!fDown && !rDown)
+                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId,
+                                        resourceId: activeItem.ResourceId, coverId: activeItem.CoverId));
+                            }
+                            else if (fDown)
+                            {
                                 float faceDelta = scrollDir > 0 ? -SculptStep : SculptStep;
                                 streamerNode.TryPushPullFaceAtGrid(activeHit, editGridDepth, faceDelta, activeItem.BlockId);
                             }
                             else if (rDown && currentGridSel.HasValue)
                             {
-                                // Scroll + R: Push/Pull nearest corner of the faced face
                                 var normal = OctreeRaycaster.GetFaceNormal(currentGridSel.Value.Face);
                                 var cornerDelta = (scrollDir > 0 ? -normal : normal) * SculptStep;
                                 streamerNode.TryPushPullCornerAtGrid(
@@ -413,7 +1026,6 @@ internal static class Program
                             }
                             else
                             {
-                                // Plain Scroll: Up = carve (push away), Down = place (pull toward)
                                 if (scrollDir > 0)
                                     streamerNode.TryCarveAtGrid(activeHit, editGridDepth);
                                 else
@@ -422,8 +1034,7 @@ internal static class Program
                         }
                     }
 
-                    // Clicks & dynamic layer toggles in Edit Mode
-                    if (cameraCaptured && currentTargetHit.HasValue)
+                    if (!session.IsRemoteClient && cameraCaptured && currentTargetHit.HasValue)
                     {
                         var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
                         if (Raylib.IsMouseButtonPressed(MouseButton.Left))
@@ -437,25 +1048,30 @@ internal static class Program
                     }
                 }
 
+                long tFrustStart = Stopwatch.GetTimestamp();
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                     : 16f / 9f;
                 streamerNode.UpdateFrustumVisibility(camera, aspect,
                     (float)Rlgl.GetCullDistanceNear(), (float)Rlgl.GetCullDistanceFar());
+                frameProf.SampleFrustum(Stopwatch.GetElapsedTime(tFrustStart).TotalMilliseconds);
             }
 
             // --- Atmosphere & Directional Shadow Map Pass ---
-            atmosphere.Update(dt);
+            if (!isPaused)
+                atmosphere.Update(dt);
             audioManager.Update(dt, camera.Position, camera.Target - camera.Position, camera.Up);
             var atmo = atmosphere.Evaluate();
+            long tPropsPrepStart = Stopwatch.GetTimestamp();
             biomeProps.PrepareFrame(camera.Position);
-            long shadowStart = showHud ? Stopwatch.GetTimestamp() : 0;
+            double propsPrepMs = Stopwatch.GetElapsedTime(tPropsPrepStart).TotalMilliseconds;
+            long shadowStart = Stopwatch.GetTimestamp();
             shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager, biomeProps);
-            double shadowCpuMs = showHud ? Stopwatch.GetElapsedTime(shadowStart).TotalMilliseconds : 0;
+            double shadowCpuMs = Stopwatch.GetElapsedTime(shadowStart).TotalMilliseconds;
             streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
 
             // --- Render ---
-            long colorStart = showHud ? Stopwatch.GetTimestamp() : 0;
+            long colorStart = Stopwatch.GetTimestamp();
             if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
             Raylib.BeginDrawing();
             Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
@@ -468,27 +1084,31 @@ internal static class Program
             if (wireframeMode) Rlgl.EnableWireMode();
             root.Draw(dt);
 
+            long tPropsDrawStart = Stopwatch.GetTimestamp();
             float propAspect = Raylib.GetScreenHeight() > 0
                 ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                 : 16f / 9f;
             biomeProps.Draw3D(camera, propAspect);
+            double propsDrawMs = Stopwatch.GetElapsedTime(tPropsDrawStart).TotalMilliseconds;
             if (wireframeMode) Rlgl.DisableWireMode();
 
             if (engineSettings.ShowWater && streamerNode?.HasVoxelWaterEnabled != true)
                 DrawWaterPlane(camera.Position, streamerNode);
 
             if (editMode && currentGridSel.HasValue)
-            {
                 DrawSauerbratenSelection(currentGridSel.Value, fDown, rDown);
-            }
 
             wireOverlay.Draw3D((float)Raylib.GetTime());
             buildPreview.Draw3D();
+            session.RemotePlayers?.Draw3D();
 
             Raylib.EndMode3D();
-            double colorCpuMs = showHud ? Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds : 0;
+            double colorCpuMs = Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds;
 
-            // Subtle underwater / submerged-fluid full-screen tint when eyes dip beneath a fluid surface
+            frameProf.SampleUpdate(physMs, luaQMs, worldMs, entIoMs, propsPrepMs + propsDrawMs, shadowCpuMs, colorCpuMs, streamerNode);
+            if (!isPaused)
+                session.RemotePlayers?.DrawNametags2D(camera);
+
             if (player.IsHeadInFluid)
             {
                 Color tint = string.Equals(player.FluidBlockId, "lava", StringComparison.OrdinalIgnoreCase)
@@ -497,8 +1117,7 @@ internal static class Program
                 Raylib.DrawRectangle(0, 0, Raylib.GetScreenWidth(), Raylib.GetScreenHeight(), tint);
             }
 
-            // Crosshair when cursor captured
-            if (cameraCaptured)
+            if (cameraCaptured && !isPaused)
             {
                 int cx = Raylib.GetScreenWidth() / 2;
                 int cy = Raylib.GetScreenHeight() / 2;
@@ -509,7 +1128,7 @@ internal static class Program
                 Raylib.DrawLine(cx, cy - 7, cx, cy + 7, crossColor);
             }
 
-            if (showHud)
+            if (showHud && !isPaused)
             {
                 DrawDevHud(
                     camera,
@@ -529,33 +1148,36 @@ internal static class Program
                     shadowMap.ReusedLastFrame,
                     shadowCpuMs,
                     colorCpuMs,
-                    lastAutosaveMs);
+                    lastAutosaveMs,
+                    frameProf);
             }
 
+            if (isPaused)
+                Raylib.DrawRectangle(0, 0, Raylib.GetScreenWidth(), Raylib.GetScreenHeight(), new Color(8, 12, 18, 130));
+
             // --- Topmost Lua Screen Overlay (raw Screen.Draw.* + retained lib.LunarUI tree) ---
+            long tUiStart = Stopwatch.GetTimestamp();
             screenOverlay.RenderFrame(cursorUnlocked, camera);
+            long tEndDrawStart = Stopwatch.GetTimestamp();
+            double uiMs = Stopwatch.GetElapsedTime(tUiStart, tEndDrawStart).TotalMilliseconds;
 
             Raylib.EndDrawing();
+            long frameEnd = Stopwatch.GetTimestamp();
+            double endDrawMs = Stopwatch.GetElapsedTime(tEndDrawStart, frameEnd).TotalMilliseconds;
+            double totalFrameMs = Stopwatch.GetElapsedTime(frameStart, frameEnd).TotalMilliseconds;
+            frameProf.SamplePresent(uiMs, endDrawMs, totalFrameMs);
         }
 
         // Clean shutdown
         TaskManager.Stop();
-        if (!startupLoadFailed && engineSettings.SaveOnExit)
-            persistence.SaveWorld(out _);
+        if (session is not null)
+            UnloadActiveWorld(saveFirst: saveOnQuit);
+        menuCursorClaim?.Dispose();
+        pauseCursorClaim?.Dispose();
+        pauseSuppressClaim?.Dispose();
         altCursorClaim?.Dispose();
         tabCursorClaim?.Dispose();
-        wireOverlay.Clear();
-        buildPreview.Clear();
-        pointLights.Clear();
         audioManager.Dispose();
-        biomeProps.Dispose();
-        shadowMap.Dispose();
-        skyDome.Dispose();
-        sandboxManager.Dispose();
-        ioNetwork.Dispose();
-        entityManager.ClearAll();
-        playerDataStore.ClearAll();
-        accessManager.ClearPolicy();
         screenOverlay.ClearAll();
         conditionHost.Dispose();
         KeyBindingManager.ClearAll();
@@ -563,7 +1185,6 @@ internal static class Program
         Tokens.ClearAll();
         GameKeys.ClearAll();
         Container.ClearAll();
-        streamerNode?.UnloadAllGpuResources();
         lua.Dispose();
         Raylib.CloseWindow();
     }
@@ -661,12 +1282,13 @@ internal static class Program
         bool shadowReused,
         double shadowCpuMs,
         double colorCpuMs,
-        double? lastAutosaveMs)
+        double? lastAutosaveMs,
+        FrameProfilerState prof)
     {
         float gridSize = streamer is not null ? streamer.ChunkWorldSize / (1 << editGridDepth) : 1f;
 
-        Raylib.DrawRectangle(10, 10, 540, 190, new Color(14, 20, 30, 180));
-        Raylib.DrawRectangleLines(10, 10, 540, 190, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
+        Raylib.DrawRectangle(10, 10, 620, 266, new Color(14, 20, 30, 185));
+        Raylib.DrawRectangleLines(10, 10, 620, 266, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
 
         int fps = Raylib.GetFPS();
         string biome = streamer?.CurrentBiome ?? "?";
@@ -721,8 +1343,19 @@ internal static class Program
         Raylib.DrawText($"3D draws (terrain/props/grids/shadow)  {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " (cached)" : "")}",
             20, 158, 14, new Color(180, 232, 195, 255));
         string saveTime = lastAutosaveMs is { } ms ? $" | Last autosave {ms:F1} ms" : string.Empty;
-        Raylib.DrawText($"CPU shadow {shadowCpuMs:F1} ms | 3D color {colorCpuMs:F1} ms{saveTime}",
-            20, 178, 14, new Color(180, 190, 205, 255));
+        Raylib.DrawText($"Frame {prof.TotalFrameMs:F1}ms | Phys/Plr {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2} | World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2} | Frust {prof.FrustumMs:F2}",
+            20, 178, 13, new Color(255, 232, 160, 255));
+        Raylib.DrawText($"World: Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2} | GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}",
+            20, 196, 13, new Color(185, 220, 255, 255));
+        Raylib.DrawText($"Render: Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2} | 3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | EndDraw {prof.EndDrawMs:F1}{saveTime}",
+            20, 214, 13, new Color(180, 232, 195, 255));
+        long heapMb = GC.GetTotalMemory(false) / (1024 * 1024);
+        int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+        var sim = streamer?.VoxelSim;
+        Raylib.DrawText($"SimQ: {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp ({sim?.LastProcessedCount ?? 0}/tk, {sim?.LastMutatedCount ?? 0} mut) | Dirty {streamer?.DirtyChunkCount ?? 0} | InFlt {streamer?.PendingRemeshInFlightCount ?? 0} | Up {streamer?.LastGpuUploadCount ?? 0}",
+            20, 232, 13, new Color(210, 200, 245, 255));
+        Raylib.DrawText($"GC Heap: {heapMb} MB | Collections (G0/G1/G2): {g0}/{g1}/{g2}",
+            20, 250, 13, new Color(180, 190, 205, 255));
 
         int h = Raylib.GetScreenHeight();
         string footer = editMode
@@ -756,7 +1389,7 @@ internal static class Program
         if (args.Contains("--phase2-validate", StringComparer.OrdinalIgnoreCase)
             || string.Equals(Environment.GetEnvironmentVariable("LUNARRAY_PHASE2_VALIDATE"), "1", StringComparison.Ordinal))
         {
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+            ContentPathResolver.MountVfsRoot("assets", "Assets");
             var biomeCatalog = BiomeAssetCatalog.LoadFromAssetsVfs();
             var report = OctreePhase2Validation.RunDeterministicGenerationScenario(biomeCatalog, seed: 1337, depth: 4);
             Console.WriteLine($"Phase2Validation.Success={report.Success}");
@@ -773,7 +1406,7 @@ internal static class Program
         if (args.Contains("--phase3-validate", StringComparer.OrdinalIgnoreCase)
             || string.Equals(Environment.GetEnvironmentVariable("LUNARRAY_PHASE3_VALIDATE"), "1", StringComparison.Ordinal))
         {
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+            ContentPathResolver.MountVfsRoot("assets", "Assets");
             var biomeCatalog = BiomeAssetCatalog.LoadFromAssetsVfs();
             if (biomeCatalog == null || biomeCatalog.Count == 0)
             {
@@ -914,8 +1547,7 @@ internal static class Program
         using var bootLua = new LuaState();
         LuaFSBinder.BindLua(bootLua);
         AssetLoader.BindLua(bootLua);
-        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", ResolveScriptsPath()));
-        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+        ContentPathResolver.MountDefaultContent(new Logger("VFS"));
 
         var bootConfig = GameBootConfig.LoadAndRun(bootLua, engineSettings);
         int worldHeight = GameBootConfig.NormalizeWorldHeight(worldHeightArg ?? bootConfig.WorldHeight, bootConfig.ChunkResolution);
@@ -952,41 +1584,6 @@ internal static class Program
         return true;
     }
 
-    private static string ResolveAssetsPath() => ResolvePackageSubdir("Assets");
-    private static string ResolveScriptsPath() => ResolvePackageSubdir("Scripts");
-
-    private static string ResolvePackageSubdir(string subdir)
-    {
-        static string? FindUpward(string startDir, string target)
-        {
-            var current = new DirectoryInfo(startDir);
-            while (current is not null)
-            {
-                var packagePath = Path.Combine(current.FullName, "package", target);
-                if (Directory.Exists(packagePath))
-                    return packagePath;
-
-                var directPath = Path.Combine(current.FullName, target);
-                if (Directory.Exists(directPath))
-                    return directPath;
-
-                current = current.Parent;
-            }
-
-            return null;
-        }
-
-        var fromBase = FindUpward(AppContext.BaseDirectory, subdir);
-        if (!string.IsNullOrWhiteSpace(fromBase))
-            return fromBase;
-
-        var fromCwd = FindUpward(Environment.CurrentDirectory, subdir);
-        if (!string.IsNullOrWhiteSpace(fromCwd))
-            return fromCwd;
-
-        return Path.Combine(AppContext.BaseDirectory, subdir);
-    }
-
     private static GameScenePreset ResolveScenePreset(string[] args, EngineSettings settings)
     {
         var env = Environment.GetEnvironmentVariable("LUNARRAY_SCENE_PRESET");
@@ -1020,5 +1617,388 @@ internal static class Program
             return GameScenePreset.SinglePlayerDefault;
 
         return GameScenePreset.SinglePlayerDefault;
+    }
+
+    private sealed class FrameProfilerState
+    {
+        private const double Alpha = 0.12;
+        private bool _initialized;
+
+        public double TotalFrameMs { get; private set; }
+        public double PhysMs { get; private set; }
+        public double LuaQMs { get; private set; }
+        public double WorldMs { get; private set; }
+        public double EntIoMs { get; private set; }
+        public double FrustumMs { get; private set; }
+        public double PropsMs { get; private set; }
+        public double ShadowMs { get; private set; }
+        public double ColorMs { get; private set; }
+        public double UiMs { get; private set; }
+        public double EndDrawMs { get; private set; }
+        public double SimMs { get; private set; }
+        public double RemeshMs { get; private set; }
+        public double StreamMs { get; private set; }
+        public double GpuUpMs { get; private set; }
+        public double GpuUnMs { get; private set; }
+
+        private static double Smooth(double prev, double sample, bool init)
+            => init ? (prev + (sample - prev) * Alpha) : sample;
+
+        public void SampleFrustum(double frustumMs)
+            => FrustumMs = Smooth(FrustumMs, frustumMs, _initialized);
+
+        public void SampleUpdate(
+            double physMs,
+            double luaQMs,
+            double worldMs,
+            double entIoMs,
+            double propsMs,
+            double shadowMs,
+            double colorMs,
+            OctreeChunkStreamer? streamer)
+        {
+            PhysMs = Smooth(PhysMs, physMs, _initialized);
+            LuaQMs = Smooth(LuaQMs, luaQMs, _initialized);
+            WorldMs = Smooth(WorldMs, worldMs, _initialized);
+            EntIoMs = Smooth(EntIoMs, entIoMs, _initialized);
+            PropsMs = Smooth(PropsMs, propsMs, _initialized);
+            ShadowMs = Smooth(ShadowMs, shadowMs, _initialized);
+            ColorMs = Smooth(ColorMs, colorMs, _initialized);
+            if (streamer is not null)
+            {
+                SimMs = Smooth(SimMs, streamer.LastSimTickMs, _initialized);
+                RemeshMs = Smooth(RemeshMs, streamer.LastRemeshDispatchMs, _initialized);
+                StreamMs = Smooth(StreamMs, streamer.LastStreamEnqueueMs, _initialized);
+                GpuUpMs = Smooth(GpuUpMs, streamer.LastGpuUploadMs, _initialized);
+                GpuUnMs = Smooth(GpuUnMs, streamer.LastGpuUnloadMs, _initialized);
+            }
+        }
+
+        public void SamplePresent(double uiMs, double endDrawMs, double totalFrameMs)
+        {
+            UiMs = Smooth(UiMs, uiMs, _initialized);
+            EndDrawMs = Smooth(EndDrawMs, endDrawMs, _initialized);
+            TotalFrameMs = Smooth(TotalFrameMs, totalFrameMs, _initialized);
+            _initialized = true;
+        }
+    }
+
+    private enum GameLifecycleState
+    {
+        Menu = 0,
+        Loading = 1,
+        Playing = 2,
+        Paused = 3,
+    }
+
+    private sealed record WorldLoadRequest(string WorldId, int Seed, bool NewWorld);
+    private static async Task ReportTerrainEditAsync(Task<ServerWorldHost.ActionResponse> request)
+    {
+        try
+        {
+            var result = await request.ConfigureAwait(false);
+            if (!result.Ok) new Logger("Editor").LogWarning(result.Error ?? "Server rejected terrain edit.");
+        }
+        catch (Exception ex) { new Logger("Editor").LogWarning($"Terrain request failed: {ex.Message}"); }
+    }
+
+    private sealed record RemoteConnectRequest(string Host, int Port, string PlayerName, string Key);
+
+    private sealed class WorldSession : IDisposable
+    {
+        public WorldPersistenceService Persistence { get; }
+        public Node SceneRoot { get; }
+        public OctreeChunkStreamer? Streamer { get; }
+        public PlayerNode Player { get; }
+        public Camera3D Camera { get; set; }
+        public BrushRegistry BrushRegistry { get; }
+        public AccessManager AccessManager { get; }
+        public EntityManager EntityManager { get; }
+        public AtmosphereManager Atmosphere { get; }
+        public PointLightManager PointLights { get; }
+        public SkyDomeRenderer SkyDome { get; }
+        public ShadowMapRenderer ShadowMap { get; }
+        public IONetworkManager IoNetwork { get; }
+        public WireOverlayRenderer WireOverlay { get; }
+        public BuildPreviewRenderer BuildPreview { get; }
+        public BiomePropManager BiomeProps { get; }
+        public SandboxManager SandboxManager { get; }
+        public PlayerDataStore PlayerDataStore { get; }
+        public LiteNetTransport? ClientTransport { get; }
+        public MultiplayerClientSession? ClientSession { get; }
+        public RemotePlayerRenderer? RemotePlayers { get; }
+        public bool IsRemoteClient => ClientSession is not null;
+
+        private WorldSession(
+            WorldPersistenceService persistence,
+            Node sceneRoot,
+            OctreeChunkStreamer? streamer,
+            PlayerNode player,
+            Camera3D camera,
+            BrushRegistry brushRegistry,
+            AccessManager accessManager,
+            EntityManager entityManager,
+            AtmosphereManager atmosphere,
+            PointLightManager pointLights,
+            SkyDomeRenderer skyDome,
+            ShadowMapRenderer shadowMap,
+            IONetworkManager ioNetwork,
+            WireOverlayRenderer wireOverlay,
+            BuildPreviewRenderer buildPreview,
+            BiomePropManager biomeProps,
+            SandboxManager sandboxManager,
+            PlayerDataStore playerDataStore,
+            LiteNetTransport? clientTransport,
+            MultiplayerClientSession? clientSession,
+            RemotePlayerRenderer? remotePlayers)
+        {
+            Persistence = persistence;
+            SceneRoot = sceneRoot;
+            Streamer = streamer;
+            Player = player;
+            Camera = camera;
+            BrushRegistry = brushRegistry;
+            AccessManager = accessManager;
+            EntityManager = entityManager;
+            Atmosphere = atmosphere;
+            PointLights = pointLights;
+            SkyDome = skyDome;
+            ShadowMap = shadowMap;
+            IoNetwork = ioNetwork;
+            WireOverlay = wireOverlay;
+            BuildPreview = buildPreview;
+            BiomeProps = biomeProps;
+            SandboxManager = sandboxManager;
+            PlayerDataStore = playerDataStore;
+            ClientTransport = clientTransport;
+            ClientSession = clientSession;
+            RemotePlayers = remotePlayers;
+        }
+
+        public static WorldSession? Create(
+            WorldLoadRequest request,
+            string resolvedDataDir,
+            EngineSettings engineSettings,
+            GameBootConfig bootConfig,
+            GameScenePreset scenePreset,
+            bool enableScaffold,
+            LuaState lua,
+            AudioManager audioManager,
+            out bool ok,
+            out string? error,
+            WorldJoinResponse? remoteJoin = null,
+            LiteNetTransport? remoteTransport = null,
+            MultiplayerClientSession? remoteClient = null)
+        {
+            ok = true;
+            error = null;
+            bool isRemote = remoteJoin is not null && remoteClient is not null;
+
+            var persistence = new WorldPersistenceService(
+                resolvedDataDir,
+                request.WorldId,
+                engineSettings.InitialDataPrefix);
+            persistence.OfflineCatchupMaxSeconds = engineSettings.OfflineCatchupMaxSeconds;
+            persistence.EnsureInitialDataOnFirstBoot();
+            persistence.LoadGameKeys(GameKeys.Default);
+            Container.Register(persistence);
+
+            var baseOptions = bootConfig.ToWorldStartupOptions(engineSettings, enableScaffold);
+            baseOptions = new WorldStartupOptions
+            {
+                Biomes = remoteJoin?.Biomes is { Count: > 0 } ? remoteJoin.Biomes.ToArray() : baseOptions.Biomes,
+                BiomeSeed = remoteJoin?.Seed ?? request.Seed,
+                BiomeRegionSize = remoteJoin?.BiomeRegionSize ?? baseOptions.BiomeRegionSize,
+                WorldHeight = remoteJoin?.WorldHeight ?? baseOptions.WorldHeight,
+                SeaLevel = remoteJoin?.SeaLevel ?? baseOptions.SeaLevel,
+                ChunkDepth = remoteJoin?.ChunkDepth ?? baseOptions.ChunkDepth,
+                ChunkResolution = baseOptions.ChunkResolution,
+                CellSize = baseOptions.CellSize,
+                LoadRadius = baseOptions.LoadRadius,
+                MinStreamChunkY = baseOptions.MinStreamChunkY,
+                MaxStreamChunkY = baseOptions.MaxStreamChunkY,
+                UseOrganicBiomeBlending = remoteJoin?.OrganicBiomeBlending ?? baseOptions.UseOrganicBiomeBlending,
+                EnableMultiChunkStreaming = baseOptions.EnableMultiChunkStreaming,
+                EnableBiomeGenerationScaffold = baseOptions.EnableBiomeGenerationScaffold,
+            };
+
+            var worldOptions = (request.NewWorld || isRemote)
+                ? baseOptions
+                : persistence.ApplySavedWorldMetadata(baseOptions);
+
+            IWorldRuntimeFactory worldFactory = new DefaultWorldRuntimeFactory();
+            var worldRuntime = worldFactory.Create(lua, worldOptions);
+            var sceneTree = GameSceneTree.Create(worldRuntime, scenePreset);
+            var root = sceneTree.Root;
+            var streamerNode = root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
+            streamerNode?.ApplyEngineSettings(engineSettings);
+
+            var player = sceneTree.Player01 ?? new PlayerNode("Player01");
+            if (remoteJoin is not null)
+            {
+                player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
+                player.Yaw = remoteJoin.Yaw;
+                player.Pitch = remoteJoin.Pitch;
+                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+            }
+            else
+            {
+                float spawnX = bootConfig.SpawnX;
+                float spawnZ = bootConfig.SpawnZ;
+                player.Position = new Vector3(spawnX, streamerNode?.SampleTerrainHeightAt(spawnX, spawnZ) ?? (bootConfig.SeaLevel + 6f), spawnZ);
+                player.Yaw = -0.65f;
+                player.Pitch = -0.14f;
+                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+                player.SnapToGround();
+            }
+            if (streamerNode is not null)
+                streamerNode.FocusPosition = player.Position;
+            lua.RegisterType<PlayerScriptContext>();
+            lua.Global.SetValue("Player", player.ScriptContext);
+
+            if (streamerNode is not null)
+            {
+                Container.Register(streamerNode);
+                if (streamerNode.ContentRegistry is not null)
+                    Container.Register(streamerNode.ContentRegistry);
+            }
+            Container.Register(player);
+
+            var initialEye = player.GetVisualEyePosition();
+            Camera3D camera = new()
+            {
+                Position = initialEye,
+                Target = initialEye + player.GetLookDirection(),
+                Up = Vector3.UnitY,
+                FovY = engineSettings.FieldOfView,
+                Projection = CameraProjection.Perspective,
+            };
+
+            var contentRegistry = streamerNode?.ContentRegistry ?? new WorldContentRegistry();
+            var brushRegistry = BrushRegistry.FromSettings(engineSettings, contentRegistry);
+            brushRegistry.BindLua(lua);
+            var accessManager = new AccessManager();
+            var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+            remoteClient?.BindEntities(entityManager);
+            if (streamerNode is not null) remoteClient?.BindTerrain(streamerNode);
+            var atmosphere = new AtmosphereManager(engineSettings);
+            var pointLights = new PointLightManager();
+            var skyDome = new SkyDomeRenderer();
+            var shadowMap = new ShadowMapRenderer();
+            pointLights.AttachEntityManager(entityManager);
+            var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
+            var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
+            var buildPreview = new BuildPreviewRenderer(entityManager);
+            var biomeProps = new BiomePropManager(streamerNode, contentRegistry, brushRegistry, entityManager, engineSettings);
+            var sandboxManager = new SandboxManager(entityManager, ioNetwork);
+            var playerDataStore = new PlayerDataStore();
+
+            var remotePlayers = remoteClient is not null ? new RemotePlayerRenderer() : null;
+
+            var session = new WorldSession(
+                persistence, root, streamerNode, player, camera,
+                brushRegistry, accessManager, entityManager, atmosphere,
+                pointLights, skyDome, shadowMap, ioNetwork, wireOverlay,
+                buildPreview, biomeProps, sandboxManager, playerDataStore,
+                remoteTransport, remoteClient, remotePlayers);
+
+            sceneTree.PlayerManager.SetRenderCameraProvider(() => session.Camera);
+            player.BindEntityManager(entityManager);
+            entityManager.BindLua(lua, streamerNode, () => session.Camera);
+            accessManager.BindLua(lua, entityManager);
+            atmosphere.BindLua(lua);
+            pointLights.BindLua(lua);
+            ioNetwork.BindLua(lua, wireOverlay);
+            buildPreview.BindLua(lua);
+            biomeProps.BindLua(lua);
+            sandboxManager.BindLua(lua);
+            playerDataStore.BindLua(lua);
+
+            Container.Register(brushRegistry);
+            Container.Register(accessManager);
+            Container.Register(entityManager);
+            Container.Register(atmosphere);
+            Container.Register(pointLights);
+            Container.Register(ioNetwork);
+            Container.Register(wireOverlay);
+            Container.Register(buildPreview);
+            Container.Register(biomeProps);
+            Container.Register(sandboxManager);
+            Container.Register(playerDataStore);
+
+            persistence.BindRuntime(isRemote ? null : streamerNode, entityManager, ioNetwork, sandboxManager, player, GameKeys.Default, lua, wireOverlay, worldOptions, playerDataStore, atmosphere, pointLights, biomeProps);
+            persistence.BindLua(lua, allowMutations: !isRemote);
+
+            if (isRemote)
+            {
+                // Remote worlds are authoritative on the server; do not load or overwrite local chunks/world files.
+                if (streamerNode is not null)
+                {
+                    streamerNode.ChunkPersistenceLoader = null;
+                    streamerNode.ChunkPersistenceSaver = null;
+                }
+            }
+            else if (request.NewWorld)
+            {
+                persistence.NewGame(request.WorldId, out var newErr);
+                if (!string.IsNullOrWhiteSpace(newErr))
+                {
+                    ok = false;
+                    error = newErr;
+                    session.Dispose();
+                    return null;
+                }
+            }
+            else if (File.Exists(persistence.GetWorldMetadataPath()))
+            {
+                if (!persistence.LoadWorld(persistence.WorldId, out var loadErr, reloadChunks: false))
+                {
+                    ok = false;
+                    error = loadErr;
+                    session.Dispose();
+                    return null;
+                }
+                var restoredEye = player.GetVisualEyePosition();
+                var cam = session.Camera;
+                cam.Position = restoredEye;
+                cam.Target = restoredEye + player.GetLookDirection();
+                session.Camera = cam;
+                if (streamerNode is not null)
+                    streamerNode.FocusPosition = player.Position;
+            }
+
+            return session;
+        }
+
+        public void ApplySettings(EngineSettings settings)
+        {
+            Streamer?.ApplyEngineSettings(settings);
+            Atmosphere.ApplySettings(settings);
+            BiomeProps.Enabled = settings.PropsEnabled;
+            BiomeProps.RenderDistance = settings.PropDistance;
+            var cam = Camera;
+            cam.FovY = settings.FieldOfView;
+            Camera = cam;
+        }
+
+        public void Dispose()
+        {
+            RemotePlayers?.Clear();
+            ClientSession?.Dispose();
+            ClientTransport?.Dispose();
+            WireOverlay.Clear();
+            BuildPreview.Clear();
+            PointLights.Clear();
+            BiomeProps.Dispose();
+            ShadowMap.Dispose();
+            SkyDome.Dispose();
+            SandboxManager.Dispose();
+            IoNetwork.Dispose();
+            EntityManager.ClearAll();
+            PlayerDataStore.ClearAll();
+            AccessManager.ClearPolicy();
+            Streamer?.StopStreaming();
+            Streamer?.UnloadAllGpuResources();
+        }
     }
 }

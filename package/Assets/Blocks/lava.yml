@@ -7,11 +7,20 @@ canHostCover: false
 canContainResource: false
 alpha: 0.92
 textures:
-  all: .local/textures/modern/default_lava.png
+  all: Textures/Fluids/default_lava.png
 fluid:
   maxLevel: 7
   spreadRange: 3
   viscosity: 4
   renewable: false
   damagePerSec: 8
-  flowingTexture: .local/textures/modern/default_lava_flowing_animated.png
+  flowingTexture: Textures/Fluids/default_lava_flowing_animated.png
+simulation:
+  activation:
+    - on_load_exposed
+    - on_neighbor_changed
+  interval: 0.75
+script:
+  file: Content/Lava.lua
+  events:
+    on_update: update

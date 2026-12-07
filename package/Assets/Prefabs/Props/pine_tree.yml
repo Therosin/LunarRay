@@ -2,8 +2,8 @@ gridsize: [6, 6]
 
 brushes:
   0: null
-  1: "wood"
-  2: "leaves"
+  1: "pine_wood"
+  2: "pine_leaves"
 
 Layers:
   layer_0:

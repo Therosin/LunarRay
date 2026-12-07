@@ -1,0 +1,11 @@
+id: obsidian
+name: Obsidian
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: false
+canContainResource: true
+feather: short
+biomeBlend: false
+textures:
+  all: Textures/Blocks/default_obsidian.png

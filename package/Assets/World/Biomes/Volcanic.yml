@@ -1,0 +1,88 @@
+name: Volcanic
+category: Volcanic
+material: stone
+relativeToSeaLevel: true
+macroGridSize: 128
+biomeRegionWorldSize: 256
+macroSmoothPasses: 1
+macroWarpStrength: 5.5
+templateScatterCount: 6
+templateCategories:
+  - Volcanic
+templates:
+  - Volcanic Caldera Field
+  - Rising Ridgeline
+stampCategories:
+  - Volcanic
+stamps:
+  - Volcanic Caldera
+  - Volcanic Cone
+  - Lava Fissure
+symbolHeights:
+  ".": 2
+  "0": 14
+  "1": 28
+  "2": 46
+  "3": 64
+  "4": 82
+terrain:
+  baseHeight: 34
+  relief: 15.0
+  featureWidth: 88
+  roughness: 0.74
+  ridgeSharpness: 0.78
+  octaves: 5
+  lacunarity: 2.15
+  terraces: 0
+rules: []
+surfaceLayers:
+  - block: obsidian
+    minHeight: 42
+    noiseMin: 0.54
+    noiseScale: 16
+    allowOres: true
+  - block: stone
+    minSlope: 1.05
+    strataBlocks: [obsidian, stone, cobble, stone]
+    allowOres: true
+  - block: gravel
+    maxSlope: 1.05
+    noiseMin: 0.45
+    noiseScale: 20
+  - block: cobble
+    maxHeight: 16
+  - block: stone
+    allowOres: true
+props:
+  - id: dead_tree
+    model: Prefabs/Props/dead_tree.yml
+    density: 0.16
+    minHeight: 2.5
+    maxHeight: 38.0
+    maxSlope: 0.55
+    voxelScale: 0.85
+    scaleMin: 0.85
+    scaleMax: 1.25
+    minSpacing: 11.0
+  - id: boulder
+    model: Prefabs/Props/boulder.yml
+    density: 0.35
+    minHeight: 2.0
+    maxHeight: 78.0
+    maxSlope: 0.90
+    voxelScale: 0.65
+    scaleMin: 0.80
+    scaleMax: 1.50
+    minSpacing: 6.5
+caves:
+  enabled: true
+  density: 0.78
+  minY: 4
+  minDepthBelowSurface: 3
+  surfaceOpeningChance: 0.40
+  cheeseStrength: 0.72
+  spaghettiStrength: 0.75
+  noodleStrength: 0.45
+  aquiferChance: 0.32
+  allowLava: true
+  lavaMaxY: 28

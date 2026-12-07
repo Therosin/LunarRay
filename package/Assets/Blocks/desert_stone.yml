@@ -1,0 +1,11 @@
+id: desert_stone
+name: Red Desert Stone
+baseMaterial: stone
+opacity: opaque
+collision: solid
+canHostCover: true
+canContainResource: true
+feather: short
+biomeBlend: false
+textures:
+  all: Textures/Blocks/default_desert_stone.png

@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="LiteNetLib" Version="1.3.1" />
     <PackageReference Include="MoonSharp" Version="2.0.0" />
     <PackageReference Include="Raylib-cs" Version="7.0.2" />
     <PackageReference Include="YamlDotNet" Version="15.1.2" />
@@ -24,10 +25,12 @@
   <ItemGroup>
     <Compile Remove="LunarRay.Tests\**\*.cs" />
     <None Remove="LunarRay.Tests\**\*" />
+    <Compile Remove="LunarRay.Server\**\*.cs" />
+    <None Remove="LunarRay.Server\**\*" />
   </ItemGroup>
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -41,7 +44,7 @@
 
   <!-- Tasks -->
 
-  <!-- Copy build output from bin/Debug/net9.0/ to project root /package/ -->
+  <!-- Copy build output from bin/Debug/net10.0/ to project root /package/ -->
   <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(SkipPackageCopy)' != 'true'">
     <!-- Create destination folder -->
     <MakeDir Directories="$(ProjectDir)package\" />

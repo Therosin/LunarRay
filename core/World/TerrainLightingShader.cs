@@ -120,6 +120,9 @@ uniform float shadowDistance;
 uniform int terrainShadowTaps;
 uniform int terrainMacroVariation;
 
+uniform float uFluidTime;
+uniform int uFluidPass;
+
 uniform int uLightCount;
 uniform vec4 uLightPosRadius[16];
 uniform vec4 uLightColorIntensity[16];
@@ -214,6 +217,13 @@ float computeShadow(vec3 worldPos, vec3 N, vec3 L, float ndotl)
 
 void main()
 {
+    vec2 sampleUv = fragTexCoord;
+    if (uFluidPass != 0)
+    {
+        sampleUv += vec2(uFluidTime * 0.14, uFluidTime * 0.09)
+                  + vec2(sin(fragPosition.z * 1.4 + uFluidTime * 2.1), cos(fragPosition.x * 1.4 + uFluidTime * 1.8)) * 0.025;
+    }
+
     vec4 texelColor;
     if (fragBlendMeta.y > 1.5)
     {
@@ -221,10 +231,10 @@ void main()
         float tileB = fragTiles.y;
         float bw = clamp(fragBlendMeta.x, 0.0, 1.0);
 
-        vec4 colA = sampleAtlas(tileA, fragTexCoord);
+        vec4 colA = sampleAtlas(tileA, sampleUv);
         if (bw > 0.004 && abs(tileA - tileB) > 0.25)
         {
-            vec4 colB = sampleAtlas(tileB, fragTexCoord);
+            vec4 colB = sampleAtlas(tileB, sampleUv);
 
             float n = 0.5;
             if (terrainMacroVariation != 0)
@@ -243,7 +253,7 @@ void main()
     }
     else
     {
-        texelColor = texture(texture0, fragTexCoord);
+        texelColor = texture(texture0, sampleUv);
     }
 
     vec4 baseColor = texelColor * colDiffuse * fragColor;
@@ -252,6 +262,13 @@ void main()
         discard;
 
     vec3 N = normalize(fragNormal);
+    if (uFluidPass != 0)
+    {
+        N = normalize(N + vec3(
+            sin(fragPosition.x * 1.7 + uFluidTime * 2.4) * 0.07,
+            0.0,
+            cos(fragPosition.z * 1.7 + uFluidTime * 2.0) * 0.07));
+    }
     vec3 L = normalize(sunDir);
 
     // Subtle multi-scale world-space macro variation to break tile repetition across wide landforms
@@ -328,6 +345,7 @@ void main()
     private int _shadowTaps = 4;
     private bool _macroVariation = true;
     private float _alphaCutoff = float.NaN;
+    private int _fluidPass = -1;
 
     public TerrainLightingShader(bool instanced = false) => _instanced = instanced;
 
@@ -371,6 +389,8 @@ void main()
     private int _locLightCount = -1;
     private int _locLightPosRadius = -1;
     private int _locLightColorIntensity = -1;
+    private int _locFluidTime = -1;
+    private int _locFluidPass = -1;
 
     public bool IsReady => _loaded && _shader.Id > 0;
     public Shader Shader => _shader;
@@ -435,10 +455,13 @@ void main()
             _locLightCount = Raylib.GetShaderLocation(_shader, "uLightCount");
             _locLightPosRadius = Raylib.GetShaderLocation(_shader, "uLightPosRadius");
             _locLightColorIntensity = Raylib.GetShaderLocation(_shader, "uLightColorIntensity");
+            _locFluidTime = Raylib.GetShaderLocation(_shader, "uFluidTime");
+            _locFluidPass = Raylib.GetShaderLocation(_shader, "uFluidPass");
 
             _loaded = true;
             UpdateQualityUniforms();
             SetAlphaCutoff(0.0f);
+            SetFluidPass(false, 0f);
             return true;
         }
         catch
@@ -454,6 +477,20 @@ void main()
             return;
         Raylib.SetShaderValue(_shader, _locAlphaCutoff, cutoff, ShaderUniformDataType.Float);
         _alphaCutoff = cutoff;
+    }
+
+    public void SetFluidPass(bool enabled, float elapsedTime)
+    {
+        if (!IsReady)
+            return;
+        int flag = enabled ? 1 : 0;
+        if (_locFluidPass >= 0 && _fluidPass != flag)
+        {
+            Raylib.SetShaderValue(_shader, _locFluidPass, flag, ShaderUniformDataType.Int);
+            _fluidPass = flag;
+        }
+        if (enabled && _locFluidTime >= 0)
+            Raylib.SetShaderValue(_shader, _locFluidTime, elapsedTime, ShaderUniformDataType.Float);
     }
 
     public void UpdateUniforms(Vector3 viewPosition, Vector3 sunDirection, Color fogColor, float fogStart, float fogEnd)

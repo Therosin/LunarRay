@@ -712,6 +712,13 @@ public sealed class GameKeyRegistry
         }
     }
 
+    [LuaBindingGroup("Game keys")]
+    [LuaBinding("GameKeys.Create", "name:string;initialValue?:any|nil;opts?:any|nil", "LuaGameKey", "create.")]
+    [LuaBinding("GameKeys.Get", "name:string", "LuaGameKey|nil", "get.")]
+    [LuaBinding("GameKeys.GetById", "id:string", "LuaGameKey|nil", "get by id.")]
+    [LuaBinding("GameKeys.Has", "name:string", "boolean", "has.")]
+    [LuaBinding("GameKeys.List", "", "table", "list.")]
+    [LuaBindingType(typeof(LuaGameKey))]
     public void BindLua(LuaState lua)
     {
         if (lua is null) throw new ArgumentNullException(nameof(lua));

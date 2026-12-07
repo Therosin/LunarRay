@@ -1,0 +1,18 @@
+name: Floodplain Channel
+description: Braided low-lying channels meandering across saturated floodplains.
+category: Wetlands
+stamp:
+  source: World/Stamps/floodplain_channel.png
+  operation: subtract
+  strength: 0.82
+  amplitude: 7.0
+  worldSize: 155
+  cellSpacing: 180
+  spawnChance: 0.62
+  edgeFade: 0.22
+  warpStrength: 0.16
+  rotation: random
+  mirror: true
+  horizontalScale: [0.90, 1.40]
+  verticalScale: [0.75, 1.15]
+  weight: 1.2

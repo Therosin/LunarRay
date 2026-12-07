@@ -11,6 +11,12 @@ visual:
   color: [86, 92, 102, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Atlas/LunarRay/indicator-lamps.png
+  emissiveTexture: Textures/Atlas/LunarRay/indicator-lamps_EM.png
+  atlasCols: 2
+  atlasRows: 4
+  tile: [0, 0]
+  activeTile: [1, 0]
 io:
   inputs:
     on:
@@ -19,7 +25,7 @@ io:
       default: false
       anchor: [0.0, 0.35, 0.0]
 script:
-  file: Devices/Prefabs/Lamp.lua
+  file: Core/Devices/Prefabs/Lamp.lua
   events:
     on_spawn: on_spawn
     on_load: on_load

@@ -1,0 +1,32 @@
+id: lamp_green
+name: Green Indicator Lamp
+kind: entity
+solid: true
+tags: [device, logic, output]
+bounds:
+  size: [0.7, 0.7, 0.7]
+  offset: [0.0, 0.35, 0.0]
+visual:
+  shape: box
+  color: [86, 92, 102, 255]
+  emissive: false
+  wireframe_border: true
+  texture: Textures/Atlas/LunarRay/indicator-lamps.png
+  emissiveTexture: Textures/Atlas/LunarRay/indicator-lamps_EM.png
+  atlasCols: 2
+  atlasRows: 4
+  tile: [0, 2]
+  activeTile: [1, 2]
+io:
+  inputs:
+    on:
+      type: boolean
+      mode: single
+      default: false
+      anchor: [0.0, 0.35, 0.0]
+script:
+  file: Core/Devices/Prefabs/Lamp.lua
+  events:
+    on_spawn: on_spawn
+    on_load: on_load
+    on_input_changed: on_input_changed

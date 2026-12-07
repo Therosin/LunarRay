@@ -165,12 +165,24 @@ Controls portable/profile world saves, autosave, and `Assets/InitialData/` mater
 | `save_on_exit` | `true` | Automatically save the active world on clean shutdown |
 | `autosave_interval_seconds` | `120` | Periodic autosave interval in seconds (`0` disables) |
 
+## `[simulation]`
+
+Controls the generic cellular voxel update scheduler (`VoxelUpdateSystem`), driving fluids (`Water.lua`, `Lava.lua`) and any Lua-scripted `on_update` block/cover/resource/effect:
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | bool | Master toggle for cellular voxel simulation (inherits `fluid_simulation` if omitted) |
+| `radius` | `64.0` | 16–256 | Active simulation radius around each player focus in world units (streaming anchors also keep their full anchored chunk columns active independently) |
+| `max_updates_per_tick` | `64` | 1–512 | Maximum queued cell updates dispatched per simulation tick |
+| `budget_ms` | `2.0` | 0.25–16 | Frame time budget allocated to cellular simulation steps |
+| `offline_catchup_max_seconds` | `86400.0` | `-1`, `0`, `0–31536000` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on load (`0` pauses while stopped; `-1` uncapped; `LunarRay.Server --offline-catchup-max-sec` overrides) |
+
 ## `[diagnostics]`
 
 | Key | Default | Meaning |
 |---|---|---|
 | `capture_cursor_on_start` | `true` | Lock the cursor at launch |
-| `show_dev_hud` | `true` | Show the developer HUD |
+| `show_dev_hud` | `false` | Show the developer HUD |
 
 ## `[keybindings]`
 
@@ -217,7 +229,10 @@ snowy_stone = "stone+snow"
 ## Precedence
 
 ```text
-defaults  <  engine.toml  <  init.lua world/game overrides
+defaults  <  engine.toml  <  <data_dir>/user.toml (Settings.*)  <  init.lua world/game overrides
+```
+
+Use `Settings.Set` / `Settings.Save()` (or the in-game **Settings** menu) to persist player graphics, audio, simulation, and keybinding preferences in `user.toml` without modifying `engine.toml`.
 ```
 
 `init.lua` cannot override window, graphics, performance, diagnostics or keybindings —

@@ -1,0 +1,17 @@
+id: wet_soil
+name: Wet Soil Cover
+feather: short
+biomeBlend: true
+overlay:
+  top: Textures/Covers/farming_soil_wet.png
+  sides: Textures/Covers/farming_soil_wet_side.png
+foliageDensity: 0.25
+foliage:
+  - texture: Textures/Foliage/default_papyrus.png
+    weight: 1.8
+    minScale: 0.85
+    maxScale: 1.35
+  - texture: Textures/Foliage/flowers_mushroom_brown.png
+    weight: 0.65
+    minScale: 0.55
+    maxScale: 0.80

@@ -478,6 +478,24 @@ public sealed class ConditionObserverHost : IDisposable
         _defaultObserver = new ConditionObserver(defaultIntervalMs, msg => _logger.LogWarning(msg));
     }
 
+    [LuaBindingGroup("Conditions")]
+    [LuaBinding("Conditions.Observe", "name:string;predicate:function", "void", "observe.")]
+    [LuaBinding("Conditions.Remove", "name:string", "boolean", "remove.")]
+    [LuaBinding("Conditions.Is", "name:string", "boolean", "is.")]
+    [LuaBinding("Conditions.Has", "arg1:string", "boolean", "has.")]
+    [LuaBinding("Conditions.Changed", "arg1:string", "boolean", "changed.")]
+    [LuaBinding("Conditions.Reset", "arg1:string", "boolean", "reset.")]
+    [LuaBinding("Conditions.Clear", "", "void", "clear.")]
+    [LuaBinding("Conditions.EvaluateNow", "name:string", "boolean", "evaluate now.")]
+    [LuaBinding("Conditions.HandlerCount", "event:string", "integer", "handler count.")]
+    [LuaBinding("Conditions.Snapshot", "", "table", "snapshot.")]
+    [LuaBinding("Conditions.On", "event:string;fn:function", "function", "on.")]
+    [LuaBinding("Conditions.Once", "event:string;fn:function", "function", "once.")]
+    [LuaBinding("Conditions.GetInterval", "", "number", "get interval.")]
+    [LuaBinding("Conditions.SetInterval", "ms:number", "void", "set interval.")]
+    [LuaBinding("Conditions.Count", "", "integer", "count.")]
+    [LuaBinding("Conditions.Create", "intervalMs?:number|nil", "LuaConditionObserver", "create.")]
+    [LuaBindingType(typeof(LuaConditionObserver))]
     public void BindLua(LuaState lua)
     {
         if (lua is null) throw new ArgumentNullException(nameof(lua));

@@ -1,0 +1,18 @@
+name: Marsh Basin
+description: Shallow flat-bottomed wetland basin holding standing water and reeds.
+category: Wetlands
+stamp:
+  source: World/Stamps/marsh_basin.png
+  operation: subtract
+  strength: 0.85
+  amplitude: 8.5
+  worldSize: 140
+  cellSpacing: 165
+  spawnChance: 0.68
+  edgeFade: 0.24
+  warpStrength: 0.15
+  rotation: random
+  mirror: true
+  horizontalScale: [0.85, 1.40]
+  verticalScale: [0.75, 1.15]
+  weight: 1.4

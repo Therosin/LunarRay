@@ -47,24 +47,38 @@ palettes (after adding a brush) or painted by the generator.
 | `fluid` | map | Fluid simulation + damage properties |
 | `script` | map | Lua behaviour (see below) |
 
-### Textures
+### Textures & Sprite Sheet Atlases
 
 ```yaml
 textures:
-  all: .local/textures/modern/default_stone.png
+  all: Textures/Blocks/default_stone.png
 ```
 
 or per face:
 
 ```yaml
 textures:
-  top: .local/textures/modern/default_tree_top.png
-  bottom: .local/textures/modern/default_tree_top.png
-  sides: .local/textures/modern/default_wood.png
+  top: Textures/Blocks/default_tree_top.png
+  bottom: Textures/Blocks/default_tree_top.png
+  sides: Textures/Blocks/default_wood.png
 ```
 
-Paths are **relative to the assets folder**. `.local/textures/modern/...` is where the
-bundled Minetest-style texture pack lives.
+You can also slice any grid sprite sheet / texture atlas (`16×16` default or any `cols×rows`) without splitting PNGs — using either explicit YAML keys or inline `#col,row@colsxrows` syntax (`0`-indexed):
+
+```yaml
+textures:
+  all: Textures/Blocks/SM0201/t000.png
+  atlasCols: 16
+  atlasRows: 16
+  topTile: [2, 0]
+  sidesTile: [2, 1]
+  bottomTile: [2, 2]
+
+# Or inline on any texture string across blocks, resources, covers, foliage, and prefabs:
+#   all: Textures/Blocks/DirtySpaceRedux/64/t001.png#5,11@16x16
+```
+
+Paths are **relative to the assets folder** (`Assets/`).
 
 ### Feathering
 

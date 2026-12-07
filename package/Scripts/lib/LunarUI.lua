@@ -79,7 +79,7 @@ local layoutStyleKeys = {
     padding=true,margin=true,gap=true,lineGap=true,direction=true,
     alignItems=true,justifyContent=true,alignContent=true,alignSelf=true,
     flexGrow=true,flexShrink=true,flexBasis=true,wrap=true,position=true,
-    left=true,top=true,right=true,bottom=true,fontSize=true,
+    left=true,top=true,right=true,bottom=true,alignX=true,alignY=true,fontSize=true,
 }
 function Element:SetStyle(s)
     local layoutChanged=false
@@ -228,10 +228,12 @@ measure=function(el,ctx,aw,ah,forceW,forceH)
     local iw=w and max(0,w-p.left-p.right) or nil
     local ih=h and max(0,h-p.top-p.bottom) or nil
     local mw,mh=el:MeasureContent(ctx,iw,ih)
-    local lines,row=linesFor(el,ctx,iw,ih); local main,cross=0,0
-    for _,line in ipairs(lines) do main=max(main,line.main); cross=cross+line.cross end
-    cross=cross+max(0,#lines-1)*(s.lineGap or s.gap or 0)
-    mw=max(mw,row and main or cross); mh=max(mh,row and cross or main)
+    if not el._isScrollView then
+        local lines,row=linesFor(el,ctx,iw,ih); local main,cross=0,0
+        for _,line in ipairs(lines) do main=max(main,line.main); cross=cross+line.cross end
+        cross=cross+max(0,#lines-1)*(s.lineGap or s.gap or 0)
+        mw=max(mw,row and main or cross); mh=max(mh,row and cross or main)
+    end
     return bound(w or mw+p.left+p.right,s,'width',aw),bound(h or mh+p.top+p.bottom,s,'height',ah)
 end
 local function distribute(line,available,gap,row)
@@ -265,18 +267,28 @@ local function placement(mode,free,count,gap)
 end
 arrange=function(el,ctx,r)
     el.bounds=r; local s=el.style; local inner=inset(r,edges(s.padding)); el.contentBounds=inner
-    local lines,row=linesFor(el,ctx,inner.width,inner.height)
-    local mainSize=row and inner.width or inner.height; local crossSize=row and inner.height or inner.width
+    local isScroll=el._isScrollView==true
+    local layoutInner=isScroll and rect(inner.x,inner.y,max(0,inner.width-8),inner.height) or inner
+    local lines,row=linesFor(el,ctx,layoutInner.width,layoutInner.height)
+    local mainSize=row and layoutInner.width or layoutInner.height; local crossSize=row and layoutInner.height or layoutInner.width
     local gap=s.gap or 0; local lineGap=s.lineGap or gap
+    local totalContentMain=0
     for _,line in ipairs(lines) do
-        distribute(line,mainSize,gap,row)
+        distribute(line,isScroll and not row and 1e9 or mainSize,gap,row)
+        totalContentMain=max(totalContentMain,line.main)
         -- Re-measure auto cross sizes with the allocated main size (e.g. wrapped text).
         line.cross=0
         for _,i in ipairs(line.items) do
             local fw,fh=nil,nil; if row then fw=i.main else fh=i.main end
-            local cw,ch=measure(i.el,ctx,inner.width,inner.height,fw,fh)
+            local cw,ch=measure(i.el,ctx,layoutInner.width,layoutInner.height,fw,fh)
             i.cross=row and ch or cw; line.cross=max(line.cross,i.cross+i.crossBefore+i.crossAfter)
         end
+    end
+    local scrollOffsetY=0
+    if isScroll and not row then
+        el.maxScrollY=max(0,totalContentMain-layoutInner.height)
+        el.scrollY=clamp(el.scrollY or 0,0,el.maxScrollY)
+        scrollOffsetY=el.scrollY
     end
     if #lines==1 and not s.wrap then lines[1].cross=crossSize end
     local totalCross=max(0,#lines-1)*lineGap
@@ -286,7 +298,7 @@ arrange=function(el,ctx,r)
     end
     local crossCursor,crossGap=placement(s.alignContent,crossSize-totalCross,#lines,lineGap)
     for _,line in ipairs(lines) do
-        local cursor,step=placement(s.justifyContent,mainSize-line.main,#line.items,gap)
+        local cursor,step=placement(s.justifyContent,isScroll and not row and 0 or (mainSize-line.main),#line.items,gap)
         for _,i in ipairs(line.items) do
             local alignment=i.s.alignSelf or s.alignItems; local axis=row and 'height' or 'width'
             local room=max(0,line.cross-i.crossBefore-i.crossAfter); local size=i.cross
@@ -296,9 +308,9 @@ arrange=function(el,ctx,r)
             if alignment=='center' then offset=offset+(room-size)/2 elseif alignment=='end' or alignment=='flex-end' then offset=offset+room-size end
             local a=cursor+i.before; local b=crossCursor+offset
             local x,y,w,h
-            if row then x,y,w,h=inner.x+a,inner.y+b,i.main,size else x,y,w,h=inner.x+b,inner.y+a,size,i.main end
-            x=x+(resolve(i.s.left,inner.width) or -(resolve(i.s.right,inner.width) or 0))
-            y=y+(resolve(i.s.top,inner.height) or -(resolve(i.s.bottom,inner.height) or 0))
+            if row then x,y,w,h=layoutInner.x+a,layoutInner.y+b,i.main,size else x,y,w,h=layoutInner.x+b,layoutInner.y+a-scrollOffsetY,size,i.main end
+            x=x+(resolve(i.s.left,layoutInner.width) or -(resolve(i.s.right,layoutInner.width) or 0))
+            y=y+(resolve(i.s.top,layoutInner.height) or -(resolve(i.s.bottom,layoutInner.height) or 0))
             arrange(i.el,ctx,rect(x,y,w,h)); cursor=cursor+i.before+i.main+i.after+step
         end
         crossCursor=crossCursor+line.cross+crossGap
@@ -327,6 +339,7 @@ function UI.Raylib(screen,types)
             border=function(r,w,c) d.RectLines(r.x,r.y,r.width,r.height,w,c) end,
             text=function(str,x,y,size,c) d.Text(str,floor(x),floor(y),floor(size),c) end,
             measure=function(str,size) return d.MeasureText(str,floor(size)) end,
+            image=d.Texture and function(spec,r,c) d.Texture(spec,r.x,r.y,r.width,r.height,c) end or nil,
             clipStack = (d.PushScissor ~= nil and d.PopScissor ~= nil),
             clip=function(r) local x,y=floor(r.x),floor(r.y); local w,h=max(0,math.ceil(r.x+r.width)-x),max(0,math.ceil(r.y+r.height)-y); if d.PushScissor then return d.PushScissor(x,y,w,h) end; d.BeginScissor(x,y,w,h); return w>0 and h>0 end,
             unclip=function() if d.PopScissor then d.PopScissor() else d.EndScissor() end end,
@@ -389,7 +402,19 @@ function Context:Layout(roots,viewport)
             local rr,b=resolve(s.right,viewport.width),resolve(s.bottom,viewport.height)
             if l and rr and resolve(s.width,viewport.width)==nil then w=bound(viewport.width-l-rr,s,'width',viewport.width) end
             if t and b and resolve(s.height,viewport.height)==nil then h=bound(viewport.height-t-b,s,'height',viewport.height) end
-            arrange(root,self,rect(viewport.x+(l or (rr and viewport.width-rr-w) or 0),viewport.y+(t or (b and viewport.height-b-h) or 0),w,h))
+            local rx
+            if l~=nil then rx=viewport.x+l
+            elseif rr~=nil then rx=viewport.x+viewport.width-rr-w
+            elseif s.alignX=='center' then rx=viewport.x+math.floor((viewport.width-w)*0.5)
+            elseif s.alignX=='right' or s.alignX=='end' then rx=viewport.x+viewport.width-w
+            else rx=viewport.x end
+            local ry
+            if t~=nil then ry=viewport.y+t
+            elseif b~=nil then ry=viewport.y+viewport.height-b-h
+            elseif s.alignY=='center' then ry=viewport.y+math.floor((viewport.height-h)*0.5)
+            elseif s.alignY=='bottom' or s.alignY=='end' then ry=viewport.y+viewport.height-h
+            else ry=viewport.y end
+            arrange(root,self,rect(rx,ry,w,h))
         end
     end
 end
@@ -528,6 +553,14 @@ function Context:Frame(roots,viewport,input)
             end
         end
         if stale then
+            local resized = self._layoutW ~= nil and (self._layoutW ~= w or self._layoutH ~= h)
+            if resized then
+                local evt = { width = w, height = h, prevWidth = self._layoutW, prevHeight = self._layoutH }
+                for i=1,count do
+                    local r = roots[i]
+                    if r and not r.destroyed and r.Emit then r:Emit('ViewportResize', evt) end
+                end
+            end
             self:Layout(roots,viewport)
             self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
             self._layoutX,self._layoutY=vx,vy
@@ -975,9 +1008,60 @@ function TextArea:Draw(ctx)
     end)
 end
 
-UI.Element=Element; UI.Panel=Panel; UI.Label=Label; UI.Button=Button; UI.Toggle=Toggle; UI.Slider=Slider; UI.Input=Input; UI.TextBox=TextBox; UI.TextArea=TextArea; UI.Window=Window
+-- Vertical scrollable container with clipped children, wheel scrolling, and scrollbar overlay.
+local ScrollView=Panel:Extend('LunarUIScrollView')
+function ScrollView:Init(o)
+    o=controlOptions(o,{direction='column',overflow='hidden',gap=4,padding=4},false,false)
+    Panel.Init(self,o)
+    self._isScrollView=true
+    self.scrollY=0
+    self.maxScrollY=0
+    self.scrollSpeed=o.scrollSpeed or 34
+end
+function ScrollView:ScrollToTop() self.scrollY=0; UI.InvalidateLayout(); return self end
+function ScrollView:ScrollToBottom() self.scrollY=self.maxScrollY; UI.InvalidateLayout(); return self end
+function ScrollView:OnWheel(e)
+    if self.maxScrollY<=0 then return end
+    local nextY=clamp((self.scrollY or 0)-e.delta*self.scrollSpeed,0,self.maxScrollY)
+    if nextY~=self.scrollY then
+        self.scrollY=nextY
+        UI.InvalidateLayout()
+        e:StopPropagation()
+    end
+end
+function ScrollView:DrawOverlay(ctx)
+    if (self.maxScrollY or 0)<=0 then return end
+    local r=self.contentBounds
+    if r.height<=8 or r.width<=10 then return end
+    local trackW=6
+    local trackX=r.x+r.width-trackW
+    ctx.draw.fill(rect(trackX,r.y,trackW,r.height),T.input)
+    local totalH=r.height+self.maxScrollY
+    local thumbH=max(20,floor(r.height*(r.height/max(1,totalH))))
+    local ratio=clamp(self.scrollY/max(1,self.maxScrollY),0,1)
+    local thumbY=r.y+floor((r.height-thumbH)*ratio)
+    ctx.draw.fill(rect(trackX,thumbY,trackW,thumbH),T.accent)
+end
+
+local Image=Element:Extend('LunarUIImage')
+function Image:Init(o)
+    o=copy(o); o.acceptsChildren=false; if o.pointerEvents==nil then o.pointerEvents=false end
+    Element.Init(self,o)
+    self.texture=o.texture or ''
+    self.tint=o.tint
+end
+function Image:SetTexture(tex) self.texture=tex or ''; return self end
+function Image:SetTint(c) self.tint=c; return self end
+function Image:Draw(ctx)
+    ctx:Box(self.bounds,self.style)
+    if self.texture~='' and ctx.draw.image then
+        ctx.draw.image(self.texture,self.contentBounds,self.tint or rgba(255,255,255,255))
+    end
+end
+
+UI.Element=Element; UI.Panel=Panel; UI.Label=Label; UI.Image=Image; UI.Button=Button; UI.Toggle=Toggle; UI.Slider=Slider; UI.Input=Input; UI.TextBox=TextBox; UI.TextArea=TextArea; UI.Window=Window; UI.ScrollView=ScrollView
 UI.LunarUIElement=Element; UI.LunarUIPanel=Panel
-for name,widget in pairs({Label=Label,Button=Button,Toggle=Toggle,Slider=Slider,Input=Input,TextBox=TextBox,TextArea=TextArea,Window=Window}) do
+for name,widget in pairs({Label=Label,Image=Image,Button=Button,Toggle=Toggle,Slider=Slider,Input=Input,TextBox=TextBox,TextArea=TextArea,Window=Window,ScrollView=ScrollView}) do
     local cls=widget; Panel[name]=function(self,opts) return self:Add(cls(opts)) end
 end
 return UI
