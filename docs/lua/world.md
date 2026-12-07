@@ -22,8 +22,10 @@ description: Query terrain, biomes, streaming statistics and material tints from
 | `World.GetAtlasTileCount()` | int | Composited texture atlas tiles |
 | `World.GetRenderDistance()` | int | Chunk radius (2–24) |
 | `World.SetRenderDistance(radius)` | — | Clamped to 2–24 |
-| `World.IsChunkLoaded(x, y, z)` | bool | True when the chunk containing `(x, y, z)` is active in memory |
-| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persistent simulation clock (saved in world metadata) |
+| `World.IsChunkLoaded(x, y, z)` | bool | True when the chunk containing `(x, y, z)` is `Active` in memory |
+| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persistent simulation clock (auto-advances across shutdowns up to `offline_catchup_max_seconds`) |
+| `World.GetOfflineElapsedSeconds()` | number | Raw uncapped wall-clock downtime elapsed between last world save and load |
+| `World.GetAppliedOfflineCatchupSeconds()` | number | Clamped offline catch-up seconds automatically added to `WorldTimeSeconds` on load |
 | `World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?)` | table? | Unified terrain + entity raycast |
 | `World.RaycastFromCamera(maxDist?, opts?)` | table? | Unified terrain + entity raycast from the active camera |
 
@@ -139,6 +141,9 @@ end
 | `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persisted simulation clock (continues ticking on `LunarRay.Server` at 0 players, and auto-advances across process shutdowns up to `offline_catchup_max_seconds`, default `86400`s / 24h) |
 | `World.GetOfflineElapsedSeconds()` | number | Raw wall-clock seconds elapsed while the world was shut down between last save and load (uncapped, so scripts can compute decay, catch-up summaries, or custom offline logic) |
 | `World.GetAppliedOfflineCatchupSeconds()` | number | Clamped offline catch-up seconds actually added to `WorldTimeSeconds` on load |
+
+- **Full-radius vertical & voxel coverage:** anchors preserve their anchor-height vertical band across their entire configured chunk radius (keeping underground or elevated bases loaded even when `radius > 3`) and keep cellular voxel simulation (`VoxelUpdateSystem`) active across all loaded anchor chunk columns regardless of player distance.
+- **Unattended server idling & shutdown catch-up:** when `0` players are connected on `LunarRay.Server`, unanchored chunks unload to save memory and the tick loop throttles to `--idle-tickrate` (default `2 Hz`) while preserving full 20 Hz IO logic steps, substepped NPC locomotion, and `World.GetWorldTime()`. Across server shutdowns, `World.GetWorldTime()` automatically catches up on load up to `[simulation] offline_catchup_max_seconds` (default `86400`s / 24h), while `World.GetOfflineElapsedSeconds()` always reports the full elapsed downtime.
 
 ## Streaming statistics
 

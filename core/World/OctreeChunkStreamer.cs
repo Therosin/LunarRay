@@ -104,7 +104,7 @@ public sealed class OctreeChunkStreamer : Node
     private readonly List<Vector3> _multiFocusPositions = [];
     private readonly Dictionary<string, StreamingAnchor> _anchors = new(StringComparer.Ordinal);
     private readonly List<SimulationInterestRegion> _voxelSimInterests = [];
-    private readonly HashSet<(OctreeChunkCoord Coord, int Radius)> _lastStreamInterest = [];
+    private readonly HashSet<(OctreeChunkCoord Coord, int Radius, int AnchorRadius)> _lastStreamInterest = [];
     private bool _anchorsDirty;
     private int _lastStreamLoadRadius = -1;
     private bool _streamHasPendingWork = true;
@@ -2135,35 +2135,38 @@ public sealed class OctreeChunkStreamer : Node
     private void EnqueueStreamingRequests(float dt)
     {
         float chunkSize = ChunkWorldSize;
-        var interestByCoord = new Dictionary<OctreeChunkCoord, int>();
+        var interestByCoord = new Dictionary<OctreeChunkCoord, (int Radius, int AnchorRadius)>();
 
-        void AddInterest(Vector3 pos, int radius)
+        void AddInterest(Vector3 pos, int radius, bool isAnchor)
         {
             var coord = OctreeChunkCoord.FromWorldPosition(pos, chunkSize);
             int clamped = Math.Clamp(radius, 0, 24);
-            if (!interestByCoord.TryGetValue(coord, out int existing) || clamped > existing)
-                interestByCoord[coord] = clamped;
+            int anchorRad = isAnchor ? clamped : -1;
+            if (!interestByCoord.TryGetValue(coord, out var existing))
+                interestByCoord[coord] = (clamped, anchorRad);
+            else
+                interestByCoord[coord] = (Math.Max(existing.Radius, clamped), Math.Max(existing.AnchorRadius, anchorRad));
         }
 
         if (_multiFocusPositions.Count > 0)
         {
             for (int i = 0; i < _multiFocusPositions.Count; i++)
-                AddInterest(_multiFocusPositions[i], LoadRadius);
+                AddInterest(_multiFocusPositions[i], LoadRadius, isAnchor: false);
         }
         else if (!AllowEmptyFocusIdle)
         {
-            AddInterest(FocusPosition, LoadRadius);
+            AddInterest(FocusPosition, LoadRadius, isAnchor: false);
         }
 
         foreach (var anchor in _anchors.Values)
-            AddInterest(anchor.Position, anchor.RadiusChunks);
+            AddInterest(anchor.Position, anchor.RadiusChunks, isAnchor: true);
 
         bool interestChanged = _anchorsDirty || interestByCoord.Count != _lastStreamInterest.Count;
         if (!interestChanged)
         {
             foreach (var kv in interestByCoord)
             {
-                if (!_lastStreamInterest.Contains((kv.Key, kv.Value)))
+                if (!_lastStreamInterest.Contains((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius)))
                 {
                     interestChanged = true;
                     break;
@@ -2190,11 +2193,11 @@ public sealed class OctreeChunkStreamer : Node
 
         _anchorsDirty = false;
         _lastStreamInterest.Clear();
-        var interestEntries = new List<(OctreeChunkCoord Coord, int Radius)>(interestByCoord.Count);
+        var interestEntries = new List<(OctreeChunkCoord Coord, int Radius, int AnchorRadius)>(interestByCoord.Count);
         foreach (var kv in interestByCoord)
         {
-            _lastStreamInterest.Add((kv.Key, kv.Value));
-            interestEntries.Add((kv.Key, kv.Value));
+            _lastStreamInterest.Add((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius));
+            interestEntries.Add((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius));
         }
         _lastStreamLoadRadius = LoadRadius;
         _streamRescanCooldown = 0.08f;
@@ -2204,7 +2207,7 @@ public sealed class OctreeChunkStreamer : Node
 
         for (int fi = 0; fi < interestEntries.Count; fi++)
         {
-            var (focusCoord, focusRadius) = interestEntries[fi];
+            var (focusCoord, focusRadius, anchorRadius) = interestEntries[fi];
             int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - focusRadius;
             int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + focusRadius;
             bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
@@ -2230,9 +2233,14 @@ public sealed class OctreeChunkStreamer : Node
                         int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
                         int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
 
-                        // Near the focus/anchor, include both surface & anchor vertical band (for digging/flying).
-                        // Further out, stream only the visible terrain/water surface band so tall 256-512 worlds stream blazing fast!
-                        bool nearFocus = (x * x) + (z * z) <= Math.Min(9, (focusRadius * focusRadius) + 1);
+                        // Near player focuses, include both surface & player vertical band (for digging/flying).
+                        // For streaming anchors, preserve the anchor vertical band across the full anchor radius so
+                        // underground or skyward bases inside wider anchors (radius > 3) remain loaded after restarts.
+                        bool withinAnchorRadius = anchorRadius >= 0
+                            && Math.Abs(x) <= anchorRadius
+                            && Math.Abs(z) <= anchorRadius
+                            && ((x * x) + (z * z)) <= (anchorRadius * anchorRadius) + 1;
+                        bool nearFocus = withinAnchorRadius || ((x * x) + (z * z)) <= Math.Min(9, (focusRadius * focusRadius) + 1);
                         colMinY = Math.Clamp(nearFocus ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
                         colMaxY = Math.Clamp(nearFocus ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
                     }
@@ -2297,7 +2305,7 @@ public sealed class OctreeChunkStreamer : Node
                 bool keepForAnyInterest = false;
                 for (int fi = 0; fi < interestEntries.Count; fi++)
                 {
-                    var (fc, fr) = interestEntries[fi];
+                    var (fc, fr, _) = interestEntries[fi];
                     int ur = fr + Math.Max(0, UnloadHysteresisChunks);
                     int minY = ClampVerticalStreaming ? MinStreamChunkY : fc.Y - fr;
                     int maxY = ClampVerticalStreaming ? MaxStreamChunkY : fc.Y + fr;

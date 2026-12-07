@@ -172,9 +172,10 @@ Controls the generic cellular voxel update scheduler (`VoxelUpdateSystem`), driv
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | bool | Master toggle for cellular voxel simulation (inherits `fluid_simulation` if omitted) |
-| `radius` | `64.0` | 16–256 | Active simulation radius around the player in world units |
+| `radius` | `64.0` | 16–256 | Active simulation radius around each player focus in world units (streaming anchors also keep their full anchored chunk columns active independently) |
 | `max_updates_per_tick` | `64` | 1–512 | Maximum queued cell updates dispatched per simulation tick |
 | `budget_ms` | `2.0` | 0.25–16 | Frame time budget allocated to cellular simulation steps |
+| `offline_catchup_max_seconds` | `86400.0` | `-1`, `0`, `0–31536000` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on load (`0` pauses while stopped; `-1` uncapped; `LunarRay.Server --offline-catchup-max-sec` overrides) |
 
 ## `[diagnostics]`
 

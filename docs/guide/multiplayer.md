@@ -39,6 +39,8 @@ Or run the compiled `LunarRay.Server` executable directly.
 | `--key <string>` | `"LunarRay:v1"` | Connection handshake key shared with joining clients |
 | `--smoke-test` | `false` | Boot the server, run 2 ticks, save cleanly, and exit `0` |
 
+With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).
+
 Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and connected player transforms before exiting.
 
 ---
