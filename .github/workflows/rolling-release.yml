@@ -19,8 +19,10 @@ jobs:
     steps:
       - name: Reject unsupported branch runs
         if: github.ref_name != 'main' && github.ref_name != 'develop'
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          echo "::error::Rolling releases only support 'main' and 'develop' (got '${{ github.ref_name }}')."
+          echo "::error::Rolling releases only support 'main' and 'develop' (got '$REF_NAME')."
           exit 1
 
       - uses: actions/checkout@v4
@@ -115,28 +117,30 @@ jobs:
       - name: Update Rolling Tag & GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.ref_name }}" = "main" ]; then
+          if [ "$REF_NAME" = "main" ]; then
             TAG="main-rolling"
             TITLE="LunarRay Rolling (main)"
             PRERELEASE_FLAG="--latest"
-          elif [ "${{ github.ref_name }}" = "develop" ]; then
+          elif [ "$REF_NAME" = "develop" ]; then
             TAG="develop-rolling"
             TITLE="LunarRay Rolling (develop)"
             PRERELEASE_FLAG="--prerelease"
           else
-            echo "::error::Rolling releases only support 'main' and 'develop' (got '${{ github.ref_name }}')."
+            echo "::error::Rolling releases only support 'main' and 'develop' (got '$REF_NAME')."
             exit 1
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "$TAG" "${{ github.sha }}"
+          git tag -f "$TAG" "$TARGET_SHA"
           git push -f origin "refs/tags/$TAG"
 
-          SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="Rolling build from \`${{ github.ref_name }}\` at commit \`${SHORT_SHA}\` (${GITHUB_SHA})."
+          SHORT_SHA="${TARGET_SHA::7}"
+          NOTES="Rolling build from \`$REF_NAME\` at commit \`${SHORT_SHA}\` (${TARGET_SHA})."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber

@@ -116,7 +116,7 @@ public sealed class VoxelUpdateSystem
 
     public void ResumeChunksInRegions(ReadOnlySpan<SimulationInterestRegion> interestRegions, float chunkWorldSize)
     {
-        if (_suspendedByChunk.Count == 0 || chunkWorldSize <= 0f || interestRegions.IsEmpty)
+        if (_suspendedByChunk.Count == 0 || chunkWorldSize <= 0f || (SimulationRadius > 0f && interestRegions.IsEmpty))
             return;
 
         float halfChunk = chunkWorldSize * 0.5f;
