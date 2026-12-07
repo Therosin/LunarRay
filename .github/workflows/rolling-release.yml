@@ -18,11 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Reject unsupported branch runs
-        if: github.ref_name != 'main' && github.ref_name != 'develop'
+        if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop'
         env:
-          REF_NAME: ${{ github.ref_name }}
+          FULL_REF: ${{ github.ref }}
         run: |
-          echo "::error::Rolling releases only support 'main' and 'develop' (got '$REF_NAME')."
+          echo "::error::Rolling releases only support branch heads 'refs/heads/main' and 'refs/heads/develop' (got '$FULL_REF')."
           exit 1
 
       - uses: actions/checkout@v4
@@ -117,20 +117,21 @@ jobs:
       - name: Update Rolling Tag & GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FULL_REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "$REF_NAME" = "main" ]; then
+          if [ "$FULL_REF" = "refs/heads/main" ]; then
             TAG="main-rolling"
             TITLE="LunarRay Rolling (main)"
             PRERELEASE_FLAG="--latest"
-          elif [ "$REF_NAME" = "develop" ]; then
+          elif [ "$FULL_REF" = "refs/heads/develop" ]; then
             TAG="develop-rolling"
             TITLE="LunarRay Rolling (develop)"
             PRERELEASE_FLAG="--prerelease"
           else
-            echo "::error::Rolling releases only support 'main' and 'develop' (got '$REF_NAME')."
+            echo "::error::Rolling releases only support branch heads 'refs/heads/main' and 'refs/heads/develop' (got '$FULL_REF')."
             exit 1
           fi
 

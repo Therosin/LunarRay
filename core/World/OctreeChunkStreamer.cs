@@ -1091,7 +1091,15 @@ public sealed class OctreeChunkStreamer : Node
 
         float chunkSize = ChunkWorldSize;
         foreach (var anchor in _anchors.Values)
-            target.Add(new SimulationInterestRegion(anchor.Position, MathF.Max((anchor.RadiusChunks + 1) * chunkSize, chunkSize)));
+        {
+            var anchorCoord = OctreeChunkCoord.FromWorldPosition(anchor.Position, chunkSize);
+            target.Add(new SimulationInterestRegion(
+                anchor.Position,
+                0f,
+                IsAnchorColumn: true,
+                AnchorCoord: anchorCoord,
+                AnchorRadiusChunks: Math.Clamp(anchor.RadiusChunks, 0, 24)));
+        }
     }
 
     public bool TryGetLeafAtWorldPoint(Vector3 worldPoint, out EditableOctreeNode? leaf, out Vector3 leafMin, out float leafSize)

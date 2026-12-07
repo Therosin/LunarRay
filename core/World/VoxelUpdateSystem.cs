@@ -26,7 +26,12 @@ namespace LunarRay.Core.World;
 
 public readonly record struct VoxelCellCoord(int X, int Y, int Z);
 
-public readonly record struct SimulationInterestRegion(Vector3 Position, float Radius);
+public readonly record struct SimulationInterestRegion(
+    Vector3 Position,
+    float Radius,
+    bool IsAnchorColumn = false,
+    OctreeChunkCoord AnchorCoord = default,
+    int AnchorRadiusChunks = 0);
 
 /// <summary>
 /// Generic, fluid-agnostic, deduplicated, budgeted cellular voxel update scheduler.
@@ -134,6 +139,16 @@ public sealed class VoxelUpdateSystem
                 for (int r = 0; r < interestRegions.Length; r++)
                 {
                     var region = interestRegions[r];
+                    if (region.IsAnchorColumn)
+                    {
+                        if (IsChunkInAnchorColumn(kv.Key, region.AnchorCoord, region.AnchorRadiusChunks))
+                        {
+                            chunkInRange = true;
+                            break;
+                        }
+                        continue;
+                    }
+
                     if (region.Radius <= 0f)
                     {
                         chunkInRange = true;
@@ -165,7 +180,7 @@ public sealed class VoxelUpdateSystem
             foreach (var cell in bucket)
             {
                 var cellCenter = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
-                if (SimulationRadius <= 0f || IsWithinAnyInterestRegion(cellCenter, interestRegions))
+                if (SimulationRadius <= 0f || IsWithinAnyInterestRegion(cellCenter, chunkWorldSize, interestRegions))
                     _resumeCellScratch.Add(cell);
             }
 
@@ -187,11 +202,32 @@ public sealed class VoxelUpdateSystem
         }
     }
 
-    private static bool IsWithinAnyInterestRegion(Vector3 point, ReadOnlySpan<SimulationInterestRegion> regions)
+    private static bool IsChunkInAnchorColumn(OctreeChunkCoord coord, OctreeChunkCoord anchorCoord, int radiusChunks)
+    {
+        int r = Math.Clamp(radiusChunks, 0, 24);
+        int dx = coord.X - anchorCoord.X;
+        int dz = coord.Z - anchorCoord.Z;
+        return Math.Abs(dx) <= r
+            && Math.Abs(dz) <= r
+            && ((dx * dx) + (dz * dz)) <= (r * r) + 1;
+    }
+
+    private static bool IsWithinAnyInterestRegion(Vector3 point, float chunkWorldSize, ReadOnlySpan<SimulationInterestRegion> regions)
     {
         for (int i = 0; i < regions.Length; i++)
         {
             var region = regions[i];
+            if (region.IsAnchorColumn)
+            {
+                if (chunkWorldSize > 0f)
+                {
+                    var cellChunk = OctreeChunkCoord.FromWorldPosition(point, chunkWorldSize);
+                    if (IsChunkInAnchorColumn(cellChunk, region.AnchorCoord, region.AnchorRadiusChunks))
+                        return true;
+                }
+                continue;
+            }
+
             if (region.Radius <= 0f)
                 return true;
 
@@ -266,7 +302,7 @@ public sealed class VoxelUpdateSystem
             _scheduledAt.Remove(cell);
 
             var cellCenter = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
-            if (SimulationRadius > 0f && !IsWithinAnyInterestRegion(cellCenter, interestRegions))
+            if (SimulationRadius > 0f && !IsWithinAnyInterestRegion(cellCenter, chunkSize, interestRegions))
             {
                 SuspendCell(cell, chunkSize, streamer.MultiChunkStreamingEnabled);
                 continue;
