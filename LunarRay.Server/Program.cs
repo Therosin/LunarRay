@@ -31,6 +31,7 @@ internal static class Program
         string? dataDirOverride = null;
         int tickRate = 30;
         int idleTickRate = 2;
+        double? offlineCatchupMaxSecOverride = null;
         int maxPlayers = 16;
         string key = "LunarRay:v1";
         bool smokeTest = false;
@@ -64,6 +65,10 @@ internal static class Program
                     idleTickRate = Math.Clamp(itr, 0, 120);
                     i++;
                     break;
+                case "--offline-catchup-max-sec" when i + 1 < args.Length && double.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ocm) && double.IsFinite(ocm):
+                    offlineCatchupMaxSecOverride = ocm < 0.0 ? -1.0 : Math.Min(ocm, 365.0 * 86400.0);
+                    i++;
+                    break;
                 case "--max-players" when i + 1 < args.Length && int.TryParse(args[i + 1], out int mp):
                     maxPlayers = Math.Clamp(mp, 1, 128);
                     i++;
@@ -78,6 +83,8 @@ internal static class Program
         }
 
         var settings = EngineSettings.Load();
+        if (offlineCatchupMaxSecOverride.HasValue)
+            settings = settings with { OfflineCatchupMaxSeconds = offlineCatchupMaxSecOverride.Value };
         Logger.ConfigureGlobalDebug(settings.Debug);
         Logger.ConfigureGlobalLogLevel(settings.LogLevel);
         var logger = new Logger("DedicatedServer");

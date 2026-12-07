@@ -136,7 +136,9 @@ end
 | `World.IsChunkLoaded(x, y, z)` | bool | True when the chunk at `(x, y, z)` is active |
 | `World.OnChunkLoaded(fn(cx, cy, cz))` | function | Returns unsubscribe function |
 | `World.OnChunkUnloaded(fn(cx, cy, cz))` | function | Returns unsubscribe function |
-| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persisted simulation clock (continues ticking on `LunarRay.Server` even at 0 players) |
+| `World.GetWorldTime()` / `SetWorldTime(sec)` | number / — | Persisted simulation clock (continues ticking on `LunarRay.Server` at 0 players, and auto-advances across process shutdowns up to `offline_catchup_max_seconds`, default `86400`s / 24h) |
+| `World.GetOfflineElapsedSeconds()` | number | Raw wall-clock seconds elapsed while the world was shut down between last save and load (uncapped, so scripts can compute decay, catch-up summaries, or custom offline logic) |
+| `World.GetAppliedOfflineCatchupSeconds()` | number | Clamped offline catch-up seconds actually added to `WorldTimeSeconds` on load |
 
 ## Streaming statistics
 

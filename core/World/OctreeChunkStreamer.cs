@@ -167,6 +167,8 @@ public sealed class OctreeChunkStreamer : Node
     public bool ClampVerticalStreaming { get; set; } = true;
     public bool AllowEmptyFocusIdle { get; set; }
     public double WorldTimeSeconds { get; set; }
+    public double OfflineElapsedSeconds { get; internal set; }
+    public double AppliedOfflineCatchupSeconds { get; internal set; }
     public Vector3 FocusPosition { get; set; } = Vector3.Zero;
 
     public event Action<OctreeChunkCoord>? OnChunkLoaded;

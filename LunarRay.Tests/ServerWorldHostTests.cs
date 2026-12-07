@@ -11,6 +11,7 @@
 
 using System.Diagnostics;
 using System.Numerics;
+using System.Text.Json;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
 using LunarRay.Core.Persistence;
@@ -1233,6 +1234,99 @@ public sealed class ServerWorldHostTests
 
             Assert.IsGreaterThanOrEqualTo(19L, elapsedTicks, "Idle world ticks (2 x 0.5s) at 20Hz IO logic rate should preserve accumulator without discarding ticks.");
             Assert.IsLessThanOrEqualTo(20L, elapsedTicks, "Elapsed IO ticks across 1.0s at 20Hz should not exceed 20.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void WorldPersistence_AppliesOfflineCatchupAndExposesRawOfflineSeconds()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_offline_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var jsonOpts = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                PropertyNameCaseInsensitive = true,
+            };
+
+            string metaPath;
+            var baseSettings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using (var net1 = new LoopbackNetwork())
+            using (var host1 = ServerWorldHost.Create(net1.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: 4545, newWorld: true, isDedicated: true, enableScaffold: false))
+            {
+                metaPath = host1.Persistence.GetWorldMetadataPath();
+                Assert.IsTrue(host1.SaveWorld(out string? err), err);
+            }
+
+            void SetSavedMeta(double worldTimeSeconds, double ageHours)
+            {
+                var meta = JsonSerializer.Deserialize<SavedWorldMetadata>(File.ReadAllText(metaPath), jsonOpts)!;
+                meta.WorldTimeSeconds = worldTimeSeconds;
+                meta.SavedUtc = DateTime.UtcNow.AddHours(-ageHours);
+                File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, jsonOpts));
+            }
+
+            // 1. 1 hour offline with default 24h cap: both raw and applied catch-up ~3600s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 1.0);
+            using (var net2 = new LoopbackNetwork())
+            using (var host2 = ServerWorldHost.Create(net2.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host2.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host2.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host2.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(3590.0, rawOffline);
+                Assert.IsLessThan(3620.0, rawOffline);
+                Assert.AreEqual(rawOffline, applied, 1.0);
+                Assert.AreEqual(500.0 + applied, worldTime, 1.0);
+            }
+
+            // 2. 48 hours offline with default 24h cap: raw ~172800s, applied capped at 86400s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 48.0);
+            using (var net3 = new LoopbackNetwork())
+            using (var host3 = ServerWorldHost.Create(net3.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host3.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host3.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host3.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(172700.0, rawOffline);
+                Assert.AreEqual(86400.0, applied, 0.01);
+                Assert.AreEqual(86900.0, worldTime, 1.0);
+            }
+
+            // 3. Catch-up disabled (OfflineCatchupMaxSeconds = 0): raw still exposed, applied = 0, worldTime stays ~500s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 2.0);
+            var pausedSettings = baseSettings with { OfflineCatchupMaxSeconds = 0.0 };
+            using (var net4 = new LoopbackNetwork())
+            using (var host4 = ServerWorldHost.Create(net4.Server, pausedSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host4.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host4.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host4.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(7190.0, rawOffline);
+                Assert.AreEqual(0.0, applied, 1e-6);
+                Assert.AreEqual(500.0, worldTime, 1.0);
+            }
+
+            // 4. EngineSettings parses [simulation] offline_catchup_max_seconds including unlimited (-1).
+            var unlimited = EngineSettings.LoadFromToml("""
+                [simulation]
+                offline_catchup_max_seconds = -1
+                """);
+            Assert.AreEqual(-1.0, unlimited.OfflineCatchupMaxSeconds, 1e-6);
         }
         finally
         {

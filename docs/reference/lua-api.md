@@ -113,6 +113,8 @@ World.SetRenderDistance(radius)          -- 2..24
 World.IsChunkLoaded(x, y, z) -> bool
 World.GetWorldTime() -> number
 World.SetWorldTime(seconds)
+World.GetOfflineElapsedSeconds() -> number
+World.GetAppliedOfflineCatchupSeconds() -> number
 World.OnChunkLoaded(fn(cx, cy, cz)) -> unsubscribe
 World.OnChunkUnloaded(fn(cx, cy, cz)) -> unsubscribe
 World.Anchors.Set(id, x, y, z, radiusChunks?, opts?) -> table -- opts?: { owner?, persist? }

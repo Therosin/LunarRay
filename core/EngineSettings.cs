@@ -110,7 +110,8 @@ public sealed record EngineSettings(
     bool SimulationEnabled = true,
     float SimulationRadius = 64.0f,
     int SimulationMaxUpdatesPerTick = 64,
-    float SimulationBudgetMs = 2.0f)
+    float SimulationBudgetMs = 2.0f,
+    double OfflineCatchupMaxSeconds = 86400.0)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -495,6 +496,7 @@ public sealed record EngineSettings(
         float simulationRadius = ReadFloat(root, simulation, "radius", Default.SimulationRadius, 16f, 256f);
         int simulationMaxUpdatesPerTick = ReadInt(root, simulation, "max_updates_per_tick", Default.SimulationMaxUpdatesPerTick, 1, 512);
         float simulationBudgetMs = ReadFloat(root, simulation, "budget_ms", Default.SimulationBudgetMs, 0.25f, 16f);
+        double offlineCatchupMaxSeconds = ReadOfflineCatchupSeconds(root, simulation, "offline_catchup_max_seconds", Default.OfflineCatchupMaxSeconds);
 
         var keybindingsSection = GetSection(root, "keybindings");
         var keyBindings = new Dictionary<string, string>(DefaultKeyBindings, StringComparer.OrdinalIgnoreCase);
@@ -641,7 +643,8 @@ public sealed record EngineSettings(
             SimulationEnabled: simulationEnabled,
             SimulationRadius: simulationRadius,
             SimulationMaxUpdatesPerTick: simulationMaxUpdatesPerTick,
-            SimulationBudgetMs: simulationBudgetMs);
+            SimulationBudgetMs: simulationBudgetMs,
+            OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds);
     }
 
     private static TomlTable? GetSection(TomlTable root, string key)
@@ -670,6 +673,18 @@ public sealed record EngineSettings(
             ? v
             : (TryReadFloat(root, key, out var rootValue) ? rootValue : fallback);
         return Math.Clamp(raw, min, max);
+    }
+
+    private static double ReadOfflineCatchupSeconds(TomlTable root, TomlTable? section, string key, double fallback)
+    {
+        double raw = TryReadDouble(section, key, out var v)
+            ? v
+            : (TryReadDouble(root, key, out var rootValue) ? rootValue : fallback);
+        if (!double.IsFinite(raw))
+            return fallback;
+        if (raw < 0.0)
+            return -1.0;
+        return Math.Min(raw, 365.0 * 86400.0);
     }
 
     private static string ReadString(TomlTable root, TomlTable? section, string key, string fallback)
@@ -739,6 +754,26 @@ public sealed record EngineSettings(
             case int i: value = i; return true;
             case long l: value = l; return true;
             case string s when float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed):
+                value = parsed;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryReadDouble(TomlTable? table, string key, out double value)
+    {
+        value = 0.0;
+        if (table is null || !table.TryGetValue(key, out var raw) || raw is null)
+            return false;
+
+        switch (raw)
+        {
+            case double d when double.IsFinite(d): value = d; return true;
+            case float f when float.IsFinite(f): value = f; return true;
+            case int i: value = i; return true;
+            case long l: value = l; return true;
+            case string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed):
                 value = parsed;
                 return true;
             default:

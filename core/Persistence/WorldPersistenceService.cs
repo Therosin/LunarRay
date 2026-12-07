@@ -199,6 +199,7 @@ public sealed class WorldPersistenceService
 
     public string DataDirectory { get; }
     public string WorldId { get; private set; }
+    public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
     public event Action<string, bool>? OnWorldLoaded;
 
     private readonly List<(long Id, Closure Callback)> _luaWorldLoadedListeners = [];
@@ -782,7 +783,18 @@ public sealed class WorldPersistenceService
             }
             if (_streamer is not null)
             {
-                _streamer.WorldTimeSeconds = !isNewGame ? (meta?.WorldTimeSeconds ?? 0.0) : 0.0;
+                double rawOffline = !isNewGame && meta is not null && meta.SavedUtc != default
+                    ? Math.Max(0.0, (DateTime.UtcNow - meta.SavedUtc.ToUniversalTime()).TotalSeconds)
+                    : 0.0;
+                double cap = OfflineCatchupMaxSeconds;
+                double appliedCatchup = !isNewGame
+                    ? (cap < 0.0 ? rawOffline : (cap == 0.0 ? 0.0 : Math.Min(rawOffline, cap)))
+                    : 0.0;
+                _streamer.OfflineElapsedSeconds = rawOffline;
+                _streamer.AppliedOfflineCatchupSeconds = appliedCatchup;
+                _streamer.WorldTimeSeconds = !isNewGame
+                    ? (Math.Max(0.0, meta?.WorldTimeSeconds ?? 0.0) + appliedCatchup)
+                    : 0.0;
                 _streamer.ClearAnchors();
                 if (!isNewGame && meta?.Anchors is { Count: > 0 })
                 {

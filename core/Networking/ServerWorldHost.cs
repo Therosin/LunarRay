@@ -226,6 +226,7 @@ public sealed class ServerWorldHost : IDisposable
             dataDir,
             resolvedWorldId,
             settings.InitialDataPrefix);
+        persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
         persistence.EnsureInitialDataOnFirstBoot();
         persistence.LoadGameKeys(GameKeys.Default);
 

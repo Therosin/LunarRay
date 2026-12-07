@@ -176,6 +176,8 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
     [LuaBinding("World.IsChunkLoaded", "x:number;y:number;z:number", "boolean", "check whether the chunk containing the world position is active.")]
     [LuaBinding("World.GetWorldTime", "", "number", "get persistent world simulation time in seconds.")]
     [LuaBinding("World.SetWorldTime", "seconds:number", "void", "set persistent world simulation time in seconds.")]
+    [LuaBinding("World.GetOfflineElapsedSeconds", "", "number", "get raw wall-clock seconds elapsed between the last world save and load.")]
+    [LuaBinding("World.GetAppliedOfflineCatchupSeconds", "", "number", "get clamped offline catch-up seconds automatically added to world time on load.")]
     [LuaBinding("World.OnChunkLoaded", "fn:function", "function", "subscribe to chunk load callbacks (cx, cy, cz) -> unsubscribe.")]
     [LuaBinding("World.OnChunkUnloaded", "fn:function", "function", "subscribe to chunk unload callbacks (cx, cy, cz) -> unsubscribe.")]
     [LuaBinding("World.Anchors.Set", "id:string;x:number;y:number;z:number;radiusChunks?:integer;opts?:table", "table", "create or update a named streaming chunkloader anchor.")]
@@ -222,6 +224,8 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
             if (double.IsFinite(seconds) && seconds >= 0.0)
                 streamer.WorldTimeSeconds = seconds;
         }));
+        lua.RegisterFunction("World.GetOfflineElapsedSeconds", new Func<double>(() => streamer.OfflineElapsedSeconds));
+        lua.RegisterFunction("World.GetAppliedOfflineCatchupSeconds", new Func<double>(() => streamer.AppliedOfflineCatchupSeconds));
 
         lua.RegisterFunction("World.OnChunkLoaded", new Func<DynValue, DynValue>(fn =>
         {
