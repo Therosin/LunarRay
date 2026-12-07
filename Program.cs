@@ -52,10 +52,56 @@ internal static class Program
         if (Bindings.TryHandleCli(args))
             return;
 
+        string? logLevelArg = null;
+        string? logFileOverride = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--log-level", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                logLevelArg = args[++i];
+            else if (string.Equals(args[i], "--log-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                logFileOverride = args[++i];
+        }
+
         var engineSettings = EngineSettings.Load();
-        Logger.ConfigureGlobalDebug(engineSettings.Debug);
-        Logger.ConfigureGlobalLogLevel(engineSettings.LogLevel);
-        _logger.LogInfo($"Engine config: {(engineSettings.SourcePath ?? "<default>")} | debug={engineSettings.Debug}");
+        string? storageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir);
+        string resolvedDataDir = engineSettings.ResolveDataDirectory(storageBaseDir);
+        string userTomlPath = EngineSettings.ResolveUserSettingsPath(engineSettings, storageBaseDir);
+        var userSettings = new UserSettingsService(engineSettings, userTomlPath);
+        engineSettings = userSettings.Current;
+        string effectiveStorageBaseDir = ContentPathResolver.ResolveStorageBaseDir(engineSettings.DataDir) ?? AppContext.BaseDirectory;
+        resolvedDataDir = engineSettings.ResolveDataDirectory(effectiveStorageBaseDir);
+
+        LogLevel effectiveLogLevel = engineSettings.LogLevel;
+        bool invalidLogLevel = false;
+        if (!string.IsNullOrWhiteSpace(logLevelArg))
+        {
+            if (Logger.TryParseLogLevel(logLevelArg, out var cliLevel))
+                effectiveLogLevel = cliLevel;
+            else
+                invalidLogLevel = true;
+        }
+
+        bool debugEnabled = engineSettings.Debug || effectiveLogLevel == LogLevel.Debug;
+        Logger.ConfigureGlobalDebug(debugEnabled);
+        Logger.ConfigureGlobalLogLevel(effectiveLogLevel);
+        string? activeLogFile = Logger.ConfigureGlobalLogFile(
+            string.IsNullOrWhiteSpace(logFileOverride)
+                ? Path.Combine(resolvedDataDir, "logs", "client.log")
+                : logFileOverride);
+
+        var engineLogger = new Logger("Engine");
+        var configLogger = new Logger("Config");
+        var vfsLogger = new Logger("VFS");
+        string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "1.0.0";
+        engineLogger.LogInfo($"LunarRay starting (Client, version={version}, pid={Environment.ProcessId})");
+        if (engineSettings.SourcePath is not null)
+            configLogger.LogInfo($"Loaded engine config: {engineSettings.SourcePath}");
+        else
+            configLogger.LogWarning("engine.toml not found; using built-in defaults");
+        if (invalidLogLevel)
+            configLogger.LogWarning($"Unrecognized --log-level '{logLevelArg}'; keeping '{effectiveLogLevel}'.");
+        if (activeLogFile is not null)
+            engineLogger.LogInfo($"Log file: {activeLogFile} (level={effectiveLogLevel}, debug={debugEnabled})");
 
         if (TryHandleValidationCli(args, engineSettings))
             return;
@@ -70,10 +116,6 @@ internal static class Program
 
         LuaFSBinder.BindLua(lua);
         AssetLoader.BindLua(lua);
-        string resolvedDataDir = engineSettings.ResolveDataDirectory(AppContext.BaseDirectory);
-        string userTomlPath = EngineSettings.ResolveUserSettingsPath(engineSettings, AppContext.BaseDirectory);
-        var userSettings = new UserSettingsService(engineSettings, userTomlPath);
-        engineSettings = userSettings.Current;
         userSettings.BindLua(lua);
 
         LuaFSBinder.SetRoot(resolvedDataDir);
@@ -111,13 +153,7 @@ internal static class Program
         Container.Register(KeyBindingManager.Default);
         Container.Register(screenOverlay);
 
-        var scriptsPath = ResolveScriptsPath();
-        var assetsPath = ResolveAssetsPath();
-        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
-        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
-
-        var loadedVfs = string.Join(", ", LuaFSBinder.ListMountedVFS());
-        _logger.LogInfo("Mounted VFS: " + (string.IsNullOrWhiteSpace(loadedVfs) ? "<none>" : loadedVfs));
+        ContentPathResolver.MountDefaultContent(vfsLogger);
 
         // Execute scripts/init.lua (boot & pre-world setup in shared Lua environment)
         var bootConfig = GameBootConfig.LoadAndRun(lua, engineSettings);
@@ -1345,7 +1381,7 @@ internal static class Program
         if (args.Contains("--phase2-validate", StringComparer.OrdinalIgnoreCase)
             || string.Equals(Environment.GetEnvironmentVariable("LUNARRAY_PHASE2_VALIDATE"), "1", StringComparison.Ordinal))
         {
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+            ContentPathResolver.MountVfsRoot("assets", "Assets");
             var biomeCatalog = BiomeAssetCatalog.LoadFromAssetsVfs();
             var report = OctreePhase2Validation.RunDeterministicGenerationScenario(biomeCatalog, seed: 1337, depth: 4);
             Console.WriteLine($"Phase2Validation.Success={report.Success}");
@@ -1362,7 +1398,7 @@ internal static class Program
         if (args.Contains("--phase3-validate", StringComparer.OrdinalIgnoreCase)
             || string.Equals(Environment.GetEnvironmentVariable("LUNARRAY_PHASE3_VALIDATE"), "1", StringComparison.Ordinal))
         {
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+            ContentPathResolver.MountVfsRoot("assets", "Assets");
             var biomeCatalog = BiomeAssetCatalog.LoadFromAssetsVfs();
             if (biomeCatalog == null || biomeCatalog.Count == 0)
             {
@@ -1503,8 +1539,7 @@ internal static class Program
         using var bootLua = new LuaState();
         LuaFSBinder.BindLua(bootLua);
         AssetLoader.BindLua(bootLua);
-        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", ResolveScriptsPath()));
-        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", ResolveAssetsPath()));
+        ContentPathResolver.MountDefaultContent(new Logger("VFS"));
 
         var bootConfig = GameBootConfig.LoadAndRun(bootLua, engineSettings);
         int worldHeight = GameBootConfig.NormalizeWorldHeight(worldHeightArg ?? bootConfig.WorldHeight, bootConfig.ChunkResolution);
@@ -1539,41 +1574,6 @@ internal static class Program
         Console.WriteLine($"TerrainPreview.Slice={report.SlicePath}");
         Environment.ExitCode = 0;
         return true;
-    }
-
-    private static string ResolveAssetsPath() => ResolvePackageSubdir("Assets");
-    private static string ResolveScriptsPath() => ResolvePackageSubdir("Scripts");
-
-    private static string ResolvePackageSubdir(string subdir)
-    {
-        static string? FindUpward(string startDir, string target)
-        {
-            var current = new DirectoryInfo(startDir);
-            while (current is not null)
-            {
-                var packagePath = Path.Combine(current.FullName, "package", target);
-                if (Directory.Exists(packagePath))
-                    return packagePath;
-
-                var directPath = Path.Combine(current.FullName, target);
-                if (Directory.Exists(directPath))
-                    return directPath;
-
-                current = current.Parent;
-            }
-
-            return null;
-        }
-
-        var fromBase = FindUpward(AppContext.BaseDirectory, subdir);
-        if (!string.IsNullOrWhiteSpace(fromBase))
-            return fromBase;
-
-        var fromCwd = FindUpward(Environment.CurrentDirectory, subdir);
-        if (!string.IsNullOrWhiteSpace(fromCwd))
-            return fromCwd;
-
-        return Path.Combine(AppContext.BaseDirectory, subdir);
     }
 
     private static GameScenePreset ResolveScenePreset(string[] args, EngineSettings settings)

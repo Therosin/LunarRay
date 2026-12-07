@@ -5,10 +5,11 @@ description: Run the LunarRay dedicated server binary and join with graphical cl
 
 # Multiplayer & dedicated server
 
-LunarRay ships two binary targets built from the same solution (`LunarRay.sln`):
+LunarRay ships unified release archives per platform (`LunarRay-win-x64.zip` on Windows and `LunarRay-linux-x64.tar.gz` on Linux) containing both binaries alongside the shared `package/` content directory:
 
 - **`LunarRay`** — the graphical client (Raylib window, client-side terrain streaming, input capture, and UI).
 - **`LunarRay.Server`** — the headless dedicated server (authoritative world simulation, UDP transport, player physics, and disk persistence).
+- **`package/`** — shared `Assets/`, `Scripts/` (loose folders or `.zip` archives), and persistent `data/` storage (saves and logs).
 
 ---
 
@@ -31,7 +32,10 @@ Or run the compiled `LunarRay.Server` executable directly.
 | `--world <id>` | `"default"` | World directory name under the data directory |
 | `--seed <int>` | `init.lua` / `engine.toml` | Seed override when creating or configuring a world |
 | `--new-world` | `false` | Force creation of a fresh world save |
-| `--data-dir <path>` | `[storage].data_dir` | Override writable save/data directory |
+| `--empty-world` | `false` | Disable procedural biome terrain generation for intentionally empty or Lua-generated worlds |
+| `--data-dir <path>` | `[storage].data_dir` | Override writable save and log directory (defaults to `package/data` when `package/` exists beside the binaries) |
+| `--log-level <level>` | `[engine].log_level` | Minimum log level (`debug`, `info`, `warning`, `error`) |
+| `--log-file <path>` | `<data_dir>/logs/server.log` | Override base log file path (writes rolling daily logs `<name>_YYYY-MM-DD.log`) |
 | `--tickrate <hz>` | `30` | Authoritative simulation ticks per second when players are online (clamped `5..120`) |
 | `--idle-tickrate <hz>` | `2` | Reduced tick rate when `0` players are connected so offline AI/timers run without busy-spinning (`0` disables throttling, clamped `0..120`) |
 | `--offline-catchup-max-sec <sec>` | `86400` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on world load (`0` pauses while stopped, `-1` uncapped; also `[simulation] offline_catchup_max_seconds` in `engine.toml`) |
@@ -42,6 +46,13 @@ Or run the compiled `LunarRay.Server` executable directly.
 With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).
 
 Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and connected player transforms before exiting.
+
+### Logging & startup diagnostics
+
+Both `LunarRay` (client) and `LunarRay.Server` emit timestamped, categorized logs (`[LEVEL] [Category]`) to stdout and to daily rolling log files under `<data_dir>/logs/` (`client_YYYY-MM-DD.log` and `server_YYYY-MM-DD.log`, retaining the 5 most recent files; configurable via `--log-level <level>` and `--log-file <path>`).
+
+- **Content & VFS diagnostics:** Startup logs report the resolved `engine.toml`, mounted `assets` and `scripts` paths (folder, `.zip`, or `folder+zip`), loaded content counts, world seed/height/chunk size, streaming/collision mode, persistence summary, simulation tick rates, and listening UDP port.
+- **Fail-fast missing-biomes invariant:** When procedural terrain generation is enabled (the default), loading `0` biome definitions from `Assets/World/Biomes/` is treated as a fatal misconfiguration: `LunarRay.Server` logs an `[ERROR] [Content]` failure and terminates with exit code `1` instead of accepting connections into an empty world. Pass `--empty-world` if you intentionally want a blank or Lua-generated world without procedural biomes.
 
 ---
 

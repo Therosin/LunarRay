@@ -98,6 +98,8 @@ public sealed class ServerWorldHost : IDisposable
     private sealed record PendingAuthChallenge(byte[] Nonce, string PublicKeyBase64, DateTime IssuedUtc);
 
     private static readonly Logger _logger = new("ServerWorld");
+    private static readonly Logger _persistenceLogger = new("Persistence");
+    private static readonly Logger _networkLogger = new("Network");
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -308,11 +310,23 @@ public sealed class ServerWorldHost : IDisposable
         {
             if (!persistence.NewGame(resolvedWorldId, out var newErr))
                 throw new InvalidOperationException($"ServerWorldHost NewGame failed: {newErr}");
+            _persistenceLogger.LogInfo($"Created new world '{resolvedWorldId}' (data='{dataDir}')");
         }
         else if (File.Exists(persistence.GetWorldMetadataPath()))
         {
             if (!persistence.LoadWorld(resolvedWorldId, out var loadErr, reloadChunks: false))
                 throw new InvalidOperationException($"ServerWorldHost LoadWorld failed: {loadErr}");
+            _persistenceLogger.LogInfo(
+                $"Loaded world '{resolvedWorldId}' (data='{dataDir}', entities={entityManager.Count}, wires={ioNetwork.WireCount}, sandboxes={sandboxManager.Count})");
+            if (streamer is not null && streamer.AppliedOfflineCatchupSeconds > 0.0)
+            {
+                _persistenceLogger.LogInfo(
+                    $"Applied {streamer.AppliedOfflineCatchupSeconds:F1}s offline world time catch-up (elapsed={streamer.OfflineElapsedSeconds:F1}s)");
+            }
+        }
+        else
+        {
+            _persistenceLogger.LogInfo($"Initialized fresh world '{resolvedWorldId}' (data='{dataDir}')");
         }
 
         var host = new ServerWorldHost(
@@ -348,6 +362,7 @@ public sealed class ServerWorldHost : IDisposable
             {
                 lua.Global.DoString(scriptsVfs.ReadAllText(srvScript), $"Scripts/{srvScript}");
                 host.InvokeLuaGlobal("OnServerWorldReady", resolvedWorldId);
+                _logger.LogInfo($"Executed server script 'Scripts/{srvScript}'");
             }
             catch (Exception ex)
             {
@@ -596,6 +611,9 @@ public sealed class ServerWorldHost : IDisposable
         }
 
         InvokeLuaGlobal("OnPlayerJoined", msg.SenderPeerId, actorId, (int)netId);
+        _networkLogger.LogInfo(
+            $"Player '{safeName}' joined (peer={msg.SenderPeerId}, netId={netId}, actor={actorId}, " +
+            $"spawn=({playerNode.Position.X:F1}, {playerNode.Position.Y:F1}, {playerNode.Position.Z:F1}))");
         return JsonSerializer.Serialize(BuildJoinResponse(session), JsonOpts);
     }
 
@@ -618,6 +636,7 @@ public sealed class ServerWorldHost : IDisposable
             session.Node.Velocity = Vector3.Zero;
             session.TimeSinceLastInputSec = 0f;
             session.LastSyncedState = null;
+            _networkLogger.LogInfo($"Peer {msg.SenderPeerId} ('{session.DisplayName}', netId={session.NetId}) signaled client_ready.");
         }
     }
 
@@ -720,7 +739,7 @@ public sealed class ServerWorldHost : IDisposable
         {
             foreach (long peerId in timedOutPeers)
             {
-                _logger.LogWarning($"Disconnecting peer {peerId} after {ClientReadyTimeoutSec:F1}s client-readiness timeout.");
+                _networkLogger.LogWarning($"Disconnecting peer {peerId} after {ClientReadyTimeoutSec:F1}s client-readiness timeout.");
                 _transport.DisconnectPeer(peerId, "Timed out waiting for client readiness.");
                 HandlePeerDisconnected(peerId);
             }
@@ -739,6 +758,7 @@ public sealed class ServerWorldHost : IDisposable
         string leftJson = JsonSerializer.Serialize(new PlayerLeftNotice(peerId, session.NetId, session.ActorId), JsonOpts);
         _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_left", leftJson, NetDelivery.ReliableOrdered);
         InvokeLuaGlobal("OnPlayerLeft", peerId, session.ActorId, (int)session.NetId);
+        _networkLogger.LogInfo($"Player '{session.DisplayName}' left (peer={peerId}, netId={session.NetId}, actor={session.ActorId})");
     }
 
     private void BroadcastPlayerSync(float dt)

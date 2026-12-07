@@ -31,12 +31,15 @@ internal static class Program
         string worldId = "default";
         int? seedOverride = null;
         bool newWorld = false;
+        bool emptyWorld = false;
         string? dataDirOverride = null;
         int tickRate = 30;
         int idleTickRate = 2;
         double? offlineCatchupMaxSecOverride = null;
         int maxPlayers = 16;
         string key = "LunarRay:v1";
+        string? logLevelArg = null;
+        string? logFileOverride = null;
         bool smokeTest = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -56,6 +59,9 @@ internal static class Program
                     break;
                 case "--new-world":
                     newWorld = true;
+                    break;
+                case "--empty-world":
+                    emptyWorld = true;
                     break;
                 case "--data-dir" when i + 1 < args.Length:
                     dataDirOverride = args[++i];
@@ -79,46 +85,98 @@ internal static class Program
                 case "--key" when i + 1 < args.Length:
                     key = args[++i];
                     break;
+                case "--log-level" when i + 1 < args.Length:
+                    logLevelArg = args[++i];
+                    break;
+                case "--log-file" when i + 1 < args.Length:
+                    logFileOverride = args[++i];
+                    break;
                 case "--smoke-test":
                     smokeTest = true;
                     break;
             }
         }
 
-        var settings = EngineSettings.Load();
+        var settings = EngineSettings.Load(dataDirOverride);
         if (offlineCatchupMaxSecOverride.HasValue)
             settings = settings with { OfflineCatchupMaxSeconds = offlineCatchupMaxSecOverride.Value };
-        Logger.ConfigureGlobalDebug(settings.Debug);
-        Logger.ConfigureGlobalLogLevel(settings.LogLevel);
-        var logger = new Logger("DedicatedServer");
 
-        string scriptsPath = ResolveContentDir("Scripts");
-        string assetsPath = ResolveContentDir("Assets");
-        if (Directory.Exists(scriptsPath))
-            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
-        if (Directory.Exists(assetsPath))
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LogLevel effectiveLogLevel = settings.LogLevel;
+        bool invalidLogLevel = false;
+        if (!string.IsNullOrWhiteSpace(logLevelArg))
+        {
+            if (Logger.TryParseLogLevel(logLevelArg, out var cliLevel))
+                effectiveLogLevel = cliLevel;
+            else
+                invalidLogLevel = true;
+        }
 
         string dataDir = !string.IsNullOrWhiteSpace(dataDirOverride)
             ? Path.GetFullPath(dataDirOverride)
-            : settings.ResolveDataDirectory(ResolveStorageBaseDir(settings.DataDir));
+            : settings.ResolveDataDirectory(ContentPathResolver.ResolveStorageBaseDir(settings.DataDir));
 
-        using var transport = LiteNetTransport.StartServer(port, key, maxPlayers);
-        using var host = ServerWorldHost.Create(
-            transport,
-            settings,
-            dataDir,
-            worldId,
-            seedOverride,
-            newWorld,
-            isDedicated: true);
+        bool debugEnabled = settings.Debug || effectiveLogLevel == LogLevel.Debug;
+        Logger.ConfigureGlobalDebug(debugEnabled);
+        Logger.ConfigureGlobalLogLevel(effectiveLogLevel);
+        string? activeLogFile = Logger.ConfigureGlobalLogFile(
+            string.IsNullOrWhiteSpace(logFileOverride)
+                ? Path.Combine(dataDir, "logs", "server.log")
+                : logFileOverride);
 
-        transport.OnPeerConnected += peerId => logger.LogInfo($"Peer {peerId} connected (peers={transport.ConnectedPeers.Count}).");
-        transport.OnPeerDisconnected += peerId => logger.LogInfo($"Peer {peerId} disconnected (peers={transport.ConnectedPeers.Count}).");
+        var engineLogger = new Logger("Engine");
+        var configLogger = new Logger("Config");
+        var vfsLogger = new Logger("VFS");
+        var simLogger = new Logger("Simulation");
+        var networkLogger = new Logger("Network");
+        var logger = new Logger("DedicatedServer");
 
-        logger.LogInfo(
-            $"LunarRay Dedicated Server listening on UDP port {transport.LocalPort} " +
-            $"(world='{host.Persistence.WorldId}', seed={host.WorldOptions.BiomeSeed}, tickRate={tickRate}Hz, idleTickRate={idleTickRate}Hz, maxPlayers={maxPlayers}).");
+        string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "1.0.0";
+        engineLogger.LogInfo($"LunarRay starting (DedicatedServer, version={version}, pid={Environment.ProcessId})");
+        if (settings.SourcePath is not null)
+            configLogger.LogInfo($"Loaded engine config: {settings.SourcePath}");
+        else
+            configLogger.LogWarning("engine.toml not found; using built-in defaults");
+        if (invalidLogLevel)
+            configLogger.LogWarning($"Unrecognized --log-level '{logLevelArg}'; keeping '{effectiveLogLevel}'.");
+        if (activeLogFile is not null)
+            engineLogger.LogInfo($"Log file: {activeLogFile} (level={effectiveLogLevel}, debug={debugEnabled})");
+
+        ContentPathResolver.MountDefaultContent(vfsLogger);
+
+        LiteNetTransport? transport = null;
+        ServerWorldHost? host = null;
+        try
+        {
+            transport = LiteNetTransport.StartServer(port, key, maxPlayers);
+            host = ServerWorldHost.Create(
+                transport,
+                settings,
+                dataDir,
+                worldId,
+                seedOverride,
+                newWorld,
+                isDedicated: true,
+                enableScaffold: !emptyWorld);
+        }
+        catch (Exception ex)
+        {
+            engineLogger.LogError($"Dedicated server startup failed: {ex.Message}");
+            engineLogger.LogDebug($"Startup exception details: {ex}");
+            host?.Dispose();
+            transport?.Dispose();
+            return 1;
+        }
+
+        using var transportScope = transport;
+        using var hostScope = host;
+
+        transport.OnPeerConnected += peerId => networkLogger.LogInfo($"Peer {peerId} connected (peers={transport.ConnectedPeers.Count}).");
+        transport.OnPeerDisconnected += peerId => networkLogger.LogInfo($"Peer {peerId} disconnected (peers={transport.ConnectedPeers.Count}).");
+
+        simLogger.LogInfo($"Active: {tickRate}Hz, idle: {idleTickRate}Hz, offline catchup max: {settings.OfflineCatchupMaxSeconds:F0}s");
+        networkLogger.LogInfo(
+            $"Listening on UDP port {transport.LocalPort} " +
+            $"(world='{host.Persistence.WorldId}', seed={host.WorldOptions.BiomeSeed}, maxPlayers={maxPlayers})");
 
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -306,38 +364,5 @@ internal static class Program
                 logger.LogWarning($"Unknown command '{cmd}'. Type 'help' for available commands.");
                 break;
         }
-    }
-
-    private static string ResolveContentDir(string folderName)
-    {
-        string[] probeRoots =
-        [
-            AppContext.BaseDirectory,
-            Directory.GetCurrentDirectory(),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package")),
-            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package")),
-        ];
-
-        foreach (string root in probeRoots)
-        {
-            string candidate = Path.Combine(root, folderName);
-            if (Directory.Exists(candidate))
-                return candidate;
-        }
-        return Path.Combine(AppContext.BaseDirectory, folderName);
-    }
-
-    private static string? ResolveStorageBaseDir(string configuredDir)
-    {
-        string raw = string.IsNullOrWhiteSpace(configuredDir) ? "data" : configuredDir.Trim();
-        if (Path.IsPathRooted(raw) || raw.Contains('{'))
-            return null;
-
-        string baseCandidate = Path.Combine(AppContext.BaseDirectory, raw);
-        string pkgRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "package"));
-        string pkgCandidate = Path.Combine(pkgRoot, raw);
-        return Directory.Exists(pkgCandidate) && !Directory.Exists(baseCandidate)
-            ? pkgRoot
-            : null;
     }
 }

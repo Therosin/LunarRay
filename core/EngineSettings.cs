@@ -218,7 +218,9 @@ public sealed record EngineSettings(
         };
 
     public IReadOnlyDictionary<string, string> EffectiveKeyBindings => KeyBindings ?? DefaultKeyBindings;
-    public static EngineSettings Load()
+    public static EngineSettings Load() => Load(dataDirOverride: null);
+
+    public static EngineSettings Load(string? dataDirOverride)
     {
         EngineSettings baseSettings = Default;
         string? baseToml = null;
@@ -243,7 +245,9 @@ public sealed record EngineSettings(
             }
         }
 
-        string userPath = ResolveUserSettingsPath(baseSettings);
+        string userPath = !string.IsNullOrWhiteSpace(dataDirOverride)
+            ? Path.Combine(Path.GetFullPath(dataDirOverride), "user.toml")
+            : ResolveUserSettingsPath(baseSettings, ContentPathResolver.ResolveStorageBaseDir(baseSettings.DataDir));
         if (File.Exists(userPath))
         {
             try
@@ -364,11 +368,49 @@ public sealed record EngineSettings(
         ShowDevHud: false,
         SourcePath: null);
 
-    private static IEnumerable<string> EnumerateConfigCandidates()
+    internal static IEnumerable<string> EnumerateConfigCandidates()
+        => EnumerateConfigCandidates(AppContext.BaseDirectory, Environment.CurrentDirectory);
+
+    public static IReadOnlyList<string> EnumerateConfigCandidates(string baseDir, string currentDir)
     {
-        yield return Path.Combine(AppContext.BaseDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "package", "engine.toml");
+        var seen = new HashSet<string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+        var ordered = new List<string>();
+
+        static void AddImmediate(string? dir, HashSet<string> visited, List<string> results)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+                return;
+            string full = Path.GetFullPath(dir);
+            string direct = Path.Combine(full, "engine.toml");
+            if (visited.Add(direct))
+                results.Add(direct);
+            string pkg = Path.Combine(full, "package", "engine.toml");
+            if (visited.Add(pkg))
+                results.Add(pkg);
+        }
+
+        static void AddAncestors(string? startDir, HashSet<string> visited, List<string> results)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+                return;
+
+            var dir = new DirectoryInfo(Path.GetFullPath(startDir)).Parent;
+            while (dir is not null)
+            {
+                AddImmediate(dir.FullName, visited, results);
+                dir = dir.Parent;
+            }
+        }
+
+        // Check immediate executable and CWD directories before walking upward ancestors
+        // so an explicit CWD engine.toml is never shadowed by ancestor directories of the executable.
+        AddImmediate(baseDir, seen, ordered);
+        AddImmediate(currentDir, seen, ordered);
+        AddAncestors(baseDir, seen, ordered);
+        AddAncestors(currentDir, seen, ordered);
+        return ordered;
     }
 
     private static EngineSettings Parse(object? model, string? sourcePath)
@@ -798,19 +840,7 @@ public sealed record EngineSettings(
     }
 
     private static LogLevel ParseLogLevel(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return LogLevel.Info;
-
-        return value.Trim().ToLowerInvariant() switch
-        {
-            "debug" => LogLevel.Debug,
-            "warning" => LogLevel.Warning,
-            "warn" => LogLevel.Warning,
-            "error" => LogLevel.Error,
-            _ => LogLevel.Info,
-        };
-    }
+        => Logger.TryParseLogLevel(value, out var parsed) ? parsed : LogLevel.Info;
 
     private static TextureFilter ParseTextureFilter(string value)
     {
