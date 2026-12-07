@@ -63,7 +63,9 @@ public sealed class OctreeChunkStreamer : Node
     private readonly List<ChunkRenderBucket> _shadowBuckets = [];
     private readonly ConcurrentQueue<OctreeChunkCoord> _pendingGpuUnloads = new();
     private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
-    private readonly HashSet<OctreeChunkCoord> _remeshInFlight = new();
+    private readonly Dictionary<OctreeChunkCoord, long> _remeshInFlight = new();
+    private readonly ConcurrentQueue<(OctreeChunkCoord Coord, long JobId)> _failedRemeshes = new();
+    private long _nextRemeshJobId;
     private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkRevisions = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkContentRevisions = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, (byte OpenMask, byte SimMask)> _chunkBoundaryMasks = new();
@@ -150,6 +152,7 @@ public sealed class OctreeChunkStreamer : Node
     internal bool MultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
     public long GetChunkRevision(OctreeChunkCoord coord) => _chunkRevisions.TryGetValue(coord, out var rev) ? rev : 0;
     public int PendingRemeshInFlightCount => _remeshInFlight.Count;
+    public long ReserveRemeshJobForTest(OctreeChunkCoord coord) => _remeshInFlight[coord] = ++_nextRemeshJobId;
     public int DirtyChunkCount => _dirtyChunks.Count;
 
     // Lightweight per-frame CPU phase timings (milliseconds) for Dev HUD profiling
@@ -1051,6 +1054,7 @@ public sealed class OctreeChunkStreamer : Node
             return;
         }
         if (!_chunkWorlds.ContainsKey(coord)) return;
+        _remeshInFlight.Remove(coord);
         _chunkWorlds[coord] = world;
         MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
     }
@@ -2802,8 +2806,9 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (payload.IsDirtyRemesh)
         {
+            if (_remeshInFlight.TryGetValue(payload.Coord, out long activeJobId) && activeJobId == payload.RemeshJobId)
+                _remeshInFlight.Remove(payload.Coord);
             if (!_chunkWorlds.TryGetValue(payload.Coord, out var currentWorld) || !ReferenceEquals(currentWorld, payload.RemeshSource)) return false;
-            _remeshInFlight.Remove(payload.Coord);
             long currentRev = GetChunkRevision(payload.Coord);
             if (payload.Revision < currentRev)
             {
@@ -3328,6 +3333,12 @@ public sealed class OctreeChunkStreamer : Node
 
     private void PumpDirtyChunkRemeshes()
     {
+        while (_failedRemeshes.TryDequeue(out var failed))
+        {
+            if (_remeshInFlight.TryGetValue(failed.Coord, out long activeJobId) && activeJobId == failed.JobId)
+                _remeshInFlight.Remove(failed.Coord);
+        }
+
         if (_dirtyChunks.Count == 0 || !_multiChunkStreamingEnabled)
             return;
 
@@ -3346,7 +3357,7 @@ public sealed class OctreeChunkStreamer : Node
         var candidates = new List<(OctreeChunkCoord Coord, int Priority, float DistSq)>(_dirtyChunks.Count);
         foreach (var coord in _dirtyChunks)
         {
-            if (_remeshInFlight.Contains(coord))
+            if (_remeshInFlight.ContainsKey(coord))
                 continue;
 
             int visPriority = (_chunkRenderBuckets.TryGetValue(coord, out var bucket) && bucket.IsVisibleThisFrame) ? 0 : 1;
@@ -3395,7 +3406,8 @@ public sealed class OctreeChunkStreamer : Node
             // so the background worker can mesh safely without racing live edits.
             long expectedRev = GetChunkRevision(coord);
             var rootSnapshot = world.Root.CloneDeep();
-            _remeshInFlight.Add(coord);
+            long jobId = ++_nextRemeshJobId;
+            _remeshInFlight[coord] = jobId;
             dispatched++;
 
             TaskManager.EnqueueBackground(() =>
@@ -3403,7 +3415,10 @@ public sealed class OctreeChunkStreamer : Node
                 try
                 {
                     if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                    {
+                        _failedRemeshes.Enqueue((coord, jobId));
                         return;
+                    }
 
                     var worldOrigin = coord.ToWorldOrigin(chunkSize);
                     Func<Vector3, OctreeMesher.ExternalNeighborSample>? externalSampler =
@@ -3428,7 +3443,10 @@ public sealed class OctreeChunkStreamer : Node
                         biomeBlendSampler: biomeBlendSampler);
 
                     if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                    {
+                        _failedRemeshes.Enqueue((coord, jobId));
                         return;
+                    }
 
                     Dictionary<string, FoliageMeshData>? foliageData = null;
                     if (buildFoliage && registry is not null && meshResult.FoliageSurfaces.Count > 0)
@@ -3449,16 +3467,20 @@ public sealed class OctreeChunkStreamer : Node
                         FoliageData: foliageData,
                         Revision: expectedRev,
                         IsDirtyRemesh: true,
-                        RemeshSource: world);
+                        RemeshSource: world,
+                        RemeshJobId: jobId);
 
                     lock (_streamEpochLock)
                     {
                         if (Interlocked.Read(ref _streamEpoch) == jobEpoch)
                             _meshPayloads.Enqueue(remeshPayload);
+                        else
+                            _failedRemeshes.Enqueue((coord, jobId));
                     }
                 }
                 catch (Exception ex)
                 {
+                    _failedRemeshes.Enqueue((coord, jobId));
                     _logger.LogError($"Async remesh for chunk {coord} failed: {ex.Message}");
                 }
             });

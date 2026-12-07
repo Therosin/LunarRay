@@ -17,9 +17,9 @@ function M.Transfer(fromActor, toActor, item, amount)
 end
 
 function M.Damage(actorId, amount, source)
-    actorId = PlayerData.NormalizeActorId(actorId)
-    if not positive(amount) or applyingDamage[actorId] then return false end
-    applyingDamage[actorId] = true
+    local key = PlayerData.NormalizeActorId(actorId)
+    if not positive(amount) or applyingDamage[key] then return false end
+    applyingDamage[key] = true
     local ok, result = pcall(function()
         local event = { actorId=actorId, amount=amount, source=source }
         if not Server.Dispatch("game.before_damage", event, true) or not positive(event.amount) then return false end
@@ -32,7 +32,7 @@ function M.Damage(actorId, amount, source)
         if stats.health == 0 then Server.Dispatch("game.died", event) end
         return true
     end)
-    applyingDamage[actorId] = nil
+    applyingDamage[key] = nil
     if not ok then error(result) end
     return result
 end

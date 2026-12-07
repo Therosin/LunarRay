@@ -137,6 +137,7 @@ public sealed class BaseClassTests
             local ok2,value2=coroutine.resume(co2)
             assert(ok2 and value2=='paused')
             -- The suspended A method must not affect lookups from the main coroutine.
+            assert(Class.ActiveCallContextCount() == 2)
             assert(c.super==B)
             local function check(...)
                 assert(select('#',...)==4)
@@ -145,6 +146,7 @@ public sealed class BaseClassTests
             end
             check(coroutine.resume(co))
             check(coroutine.resume(co2))
+            assert(Class.ActiveCallContextCount() == 0)
             assert(c.super==B)
             -- Completed calls leave no owner context, while the already-tested suspended calls retain theirs.
             for i=1,100 do
@@ -152,7 +154,33 @@ public sealed class BaseClassTests
                 assert(coroutine.resume(transient))
                 assert(coroutine.resume(transient))
             end
+            assert(Class.ActiveCallContextCount() == 0)
             assert(c.super==B)
+            """);
+    }
+
+    [TestMethod]
+    public void BaseClass_RightHandOperator_ResolvesDeclaringClassSuperWithoutRecursion()
+    {
+        using var lua = CreateLua();
+        lua.Global.DoString("""
+            local PlainLeft = Class 'PlainLeft' {}
+            local VectorBase = Class 'VectorBase' {}
+            function VectorBase:__add(other)
+                local vx = type(self) == 'table' and self.x or self
+                local vy = type(other) == 'table' and other.x or other
+                return vx + vy + 10
+            end
+            local VectorDerived = Class 'VectorDerived' (VectorBase)
+            function VectorDerived:__add(other)
+                -- When called as PlainLeft() + VectorDerived(), other.super must resolve VectorBase, not VectorDerived.
+                return other.super.__add(self, other) + 1
+            end
+            local left = PlainLeft()
+            left.x = 2
+            local right = VectorDerived()
+            right.x = 5
+            assert((left + right) == 18)
             """);
     }
 }

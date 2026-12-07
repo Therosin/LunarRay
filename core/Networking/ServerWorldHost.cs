@@ -362,6 +362,7 @@ public sealed partial class ServerWorldHost : IDisposable
                 identityProvider);
             persistence.BeforeSave += host.BeforeServerSave;
             persistence.AfterSave += host.AfterServerSave;
+            var startupEntities = entityManager.GetAll().ToArray();
             entityManager.OnEntitySpawned += (entity, _) => host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(entity)));
             entityManager.OnEntityDestroying += entity => host.EmitServerEvent("entity.destroying", host.ServerEvent("entity", entityManager.GetHandle(entity)));
 
@@ -382,6 +383,12 @@ public sealed partial class ServerWorldHost : IDisposable
                 {
                     _logger.LogError($"Server script '{srvScript}' failed: {ex.Message}");
                 }
+            }
+
+            foreach (var restored in startupEntities)
+            {
+                if (entityManager.Get(restored.EntityId) is not null)
+                    host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(restored)));
             }
 
             host.EmitServerEvent("world.ready", host.ServerEvent("worldId", persistence.WorldId));

@@ -77,4 +77,5 @@ public sealed record ChunkMeshPayload(
     byte BoundaryOpenMask = 0,
     byte BoundarySimMask = 0,
     bool IsDirtyRemesh = false,
-    EditableOctreeWorld? RemeshSource = null);
+    EditableOctreeWorld? RemeshSource = null,
+    long RemeshJobId = 0);

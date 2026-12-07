@@ -38,9 +38,11 @@ public sealed class ServerGameplayExampleTests
                     assert(rules.Transfer('alice', 'bob', 'wood', 3))
                     assert(not rules.Transfer('alice', 'bob', 'wood', 30))
                     Server.On('game.before_damage', function(e) e.amount = e.amount / 2 end)
-                    Server.On('game.damaged', function(e) reentered = rules.Damage(' ALICE ', 1, 'reentry') end)
+                    local seenActorId = nil
+                    Server.On('game.damaged', function(e) seenActorId = e.actorId; reentered = rules.Damage(' ALICE ', 1, 'reentry') end)
                     Server.On('game.died', function(e) deaths = (deaths or 0) + 1 end)
                     assert(rules.Damage('alice', 20, 'fire'))
+                    assert(seenActorId == 'alice')
                     assert(reentered==false)
                     assert(PlayerData.Get('alice', 'stats').health == 90)
                     assert(rules.Damage('alice', 200, 'fire'))

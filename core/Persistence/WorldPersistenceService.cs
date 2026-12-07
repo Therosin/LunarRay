@@ -924,6 +924,15 @@ public sealed class WorldPersistenceService
             // Re-materialize Assets/InitialData/ cleanly into writable data/ without clobbering other worlds
             MaterializeInitialData(overwriteExisting: true, scopedWorldId: WorldId);
 
+            // If GameKeys are scoped per world, ensure authored Assets/InitialData/game_keys.json is seeded for the new world.
+            if (ScopeGameKeysToWorld && !File.Exists(keysPath) && !string.IsNullOrEmpty(_initialDataPrefix))
+            {
+                var vfs = _assetsVfsProvider();
+                string authoredKeysPath = $"{_initialDataPrefix.Trim('/')}/game_keys.json";
+                if (vfs is not null && vfs.Exists(authoredKeysPath))
+                    OctreeBinaryCodec.WriteBytesAtomic(keysPath, vfs.ReadAllBytes(authoredKeysPath));
+            }
+
             // Reload world state (chunks + any InitialData entities/IO/sandboxes/GameKeys)
             return LoadWorldCore(WorldId, out error, reloadChunks: true, isNewGame: true);
         }

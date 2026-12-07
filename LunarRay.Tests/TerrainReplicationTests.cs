@@ -14,6 +14,7 @@ using System.Numerics;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
 using LunarRay.Core.World;
+using LunarRay.Core.World.Streaming;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
 
@@ -84,5 +85,70 @@ public sealed class TerrainReplicationTests
             remote.UnloadAllGpuResources();
         }
         finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    [TestMethod]
+    public void StaleRemeshCompletion_ReleasesOwnReservation_WithoutClearingNewerJob()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestPaths.FindAssetsPath()));
+        using var lua = new LuaState();
+        var runtime = new DefaultWorldRuntimeFactory().Create(lua, new WorldStartupOptions
+        {
+            EnableBiomeGenerationScaffold = true,
+            EnableMultiChunkStreaming = true,
+            LoadRadius = 1,
+        });
+        var streamer = (OctreeChunkStreamer)runtime.RootNode;
+        var coord = new OctreeChunkCoord(0, 0, 0);
+        var oldWorld = new EditableOctreeWorld(OctreeCellState.Empty);
+        var replacementWorld = new EditableOctreeWorld(OctreeCellState.Solid);
+
+        streamer.RegisterChunkWorldForStreaming(coord, oldWorld);
+        long oldJobId = streamer.ReserveRemeshJobForTest(coord);
+        Assert.AreEqual(1, streamer.PendingRemeshInFlightCount);
+
+        // Replace chunk world while oldJobId is still pending: old completion must release its own reservation.
+        streamer.RegisterChunkWorldForStreaming(coord, replacementWorld);
+        bool appliedStale = streamer.TryApplyMeshPayload(new ChunkMeshPayload(
+            coord,
+            "stale",
+            0,
+            IsDirtyRemesh: true,
+            RemeshSource: oldWorld,
+            RemeshJobId: oldJobId), hasGpu: false);
+        Assert.IsFalse(appliedStale);
+        Assert.AreEqual(0, streamer.PendingRemeshInFlightCount, "Rejected stale remesh must still release its own in-flight reservation.");
+
+        // If ApplyReplicatedChunk clears & a newer job is scheduled for replacementWorld, late stale job must NOT clear newer job.
+        long olderJobId = streamer.ReserveRemeshJobForTest(coord);
+        streamer.ApplyReplicatedChunk(coord, replacementWorld);
+        Assert.AreEqual(0, streamer.PendingRemeshInFlightCount);
+        long newerJobId = streamer.ReserveRemeshJobForTest(coord);
+        Assert.AreEqual(1, streamer.PendingRemeshInFlightCount);
+
+        bool appliedLateStale = streamer.TryApplyMeshPayload(new ChunkMeshPayload(
+            coord,
+            "stale_late",
+            0,
+            IsDirtyRemesh: true,
+            RemeshSource: oldWorld,
+            RemeshJobId: olderJobId), hasGpu: false);
+        Assert.IsFalse(appliedLateStale);
+        Assert.AreEqual(1, streamer.PendingRemeshInFlightCount, "Late stale completion must not clear a newer job's reservation.");
+
+        bool appliedNewer = streamer.TryApplyMeshPayload(new ChunkMeshPayload(
+            coord,
+            "fresh",
+            0,
+            Revision: streamer.GetChunkRevision(coord),
+            IsDirtyRemesh: true,
+            RemeshSource: replacementWorld,
+            RemeshJobId: newerJobId), hasGpu: false);
+        Assert.IsTrue(appliedNewer);
+        Assert.AreEqual(0, streamer.PendingRemeshInFlightCount);
+
+        streamer.StopStreaming();
+        streamer.UnloadAllGpuResources();
     }
 }

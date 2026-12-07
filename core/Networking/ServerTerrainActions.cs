@@ -73,6 +73,9 @@ public sealed partial class ServerWorldHost
         string verb = request.Action == "place" ? "place" : "break";
         if (!EmitServerEvent("world.before_" + verb, context, decision: true))
             return new(false, context.Get("reason").CastToString() ?? "Terrain edit rejected.");
+        Vector3 postOrigin = player.Node.Position + Vector3.UnitY * player.Node.TargetEyeHeight;
+        if (Vector3.Distance(postOrigin, center) > _settings.EditReach + selection.CellSize)
+            return new(false, "Selection is out of reach.");
         bool ok = request.Action == "place"
             ? Streamer.TryPlaceBlockAtGrid(hit, request.Depth, request.BlockId!, request.ResourceId, request.CoverId)
             : Streamer.TryCarveAtGrid(hit, request.Depth);

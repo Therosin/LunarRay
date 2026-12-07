@@ -45,7 +45,7 @@ Or run the compiled `LunarRay.Server` executable directly.
 
 With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).
 
-Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and connected player transforms before exiting.
+Press `Ctrl+C` to trigger a graceful shutdown that runs `shutdown` hooks and saves world metadata and connected player transforms before exiting when `[storage].save_on_exit` is enabled (true by default).
 
 ### Logging & startup diagnostics
 

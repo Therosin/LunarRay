@@ -182,4 +182,100 @@ public sealed class ServerReviewRegressionTests
         Assert.AreEqual(15.9f,player.Position.X,0.001f);
         Assert.AreEqual(Vector3.Zero,player.Velocity);
     }
+
+    [TestMethod]
+    public void TerrainPolicyMovingPlayerOutOfReach_RejectsEdit_AndRestoredEntitiesFireEntitySpawned()
+    {
+        using var fixture = new Fixture();
+        using var peer = fixture.Network.ConnectClient();
+        using var client = new MultiplayerClientSession(peer);
+        var joining = client.JoinAsync("Reach"); fixture.Pump(client, joining);
+        var host = fixture.Host;
+        var streamer = host.Streamer!;
+        streamer.ConfigureStreamingWorld(new Dictionary<string, BiomeAssetDefinition> { { "plains", new() { Name = "Plains" } } }, new TemplateCatalog(), 1, chunkDepth: 4);
+        var player = host.Players[peer.LocalPeerId].Node;
+        var chunk = new EditableOctreeWorld(OctreeCellState.Solid);
+        chunk.Root.SetBlockId("stone");
+        streamer.RegisterChunkWorldForStreaming(new(0, 0, 0), chunk);
+        player.Position = new Vector3(8f, 17f, 8f);
+        player.Pitch = -1.5f;
+        client.SendClientReady(); fixture.Pump(client);
+
+        host.Lua.RegisterFunction("MovePlayerFar", new Action(() => player.Position = new Vector3(500f, 17f, 500f)));
+        host.Lua.Global.DoString("Server.On('world.before_break', function(e) MovePlayerFar() end, 'reach_test')");
+        var rejected = host.EditTerrain(peer.LocalPeerId, new("break", 4));
+        Assert.IsFalse(rejected.Ok);
+        StringAssert.Contains(rejected.Error!, "out of reach");
+
+        // Verify persisted entities restored during startup trigger entity.spawned after Server/main.lua subscribes
+        var spawned = host.EntityManager.SpawnBuildableGrid("stone", new Vector3(1, 2, 3), customId: "RestoredBox");
+        Assert.IsNotNull(spawned);
+        Assert.IsTrue(host.SaveWorld(out string? err), err);
+
+        string tempScripts = Path.Combine(Path.GetTempPath(), "lunarray_startup_evt_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempScripts, "Server"));
+        try
+        {
+            File.WriteAllText(Path.Combine(tempScripts, "Server", "main.lua"), """
+                startupSpawnedIds = {}
+                Server.On('entity.spawned', function(e)
+                    table.insert(startupSpawnedIds, e.entity:GetId())
+                end)
+                """);
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", tempScripts));
+            using var net2 = new LoopbackNetwork();
+            using var host2 = ServerWorldHost.Create(
+                net2.Server,
+                EngineSettings.Default with { SaveOnExit = false, AutosaveIntervalSeconds = 0 },
+                fixture.Data,
+                worldId: "A",
+                newWorld: false,
+                enableScaffold: false);
+            var matched = host2.Lua.Global.DoString("for _,id in ipairs(startupSpawnedIds) do if id=='RestoredBox' then return true end end return false").Boolean;
+            Assert.IsTrue(matched, "Expected startup-restored entity to trigger entity.spawned for Server/main.lua.");
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestPaths.FindScriptsPath()));
+            if (Directory.Exists(tempScripts)) Directory.Delete(tempScripts, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void NewGame_WithScopedGameKeys_PreservesAuthoredInitialGameKeys()
+    {
+        LuaMainThread.MarkMainThread();
+        string tempAssets = Path.Combine(Path.GetTempPath(), "lunarray_initkeys_assets_" + Guid.NewGuid().ToString("N"));
+        string tempData = Path.Combine(Path.GetTempPath(), "lunarray_initkeys_data_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempAssets, "InitialData"));
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var seedReg = new GameKeyRegistry();
+            seedReg.GetOrCreate("starter_quest", 42, "initial");
+            var seedPersistence = new WorldPersistenceService(tempAssets, "seed");
+            seedPersistence.SaveGameKeys(seedReg);
+            File.Move(Path.Combine(tempAssets, "game_keys.json"), Path.Combine(tempAssets, "InitialData", "game_keys.json"));
+
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", tempAssets));
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestPaths.FindScriptsPath()));
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(
+                net.Server,
+                EngineSettings.Default with { SaveOnExit = false, AutosaveIntervalSeconds = 0 },
+                tempData,
+                worldId: "fresh_scoped_world",
+                newWorld: true,
+                enableScaffold: false);
+
+            Assert.AreEqual(42d, host.Lua.Global.DoString("return GameKeys.Get('starter_quest'):GetValue()").Number);
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestPaths.FindAssetsPath()));
+            if (Directory.Exists(tempAssets)) Directory.Delete(tempAssets, recursive: true);
+            if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true);
+        }
+    }
 }

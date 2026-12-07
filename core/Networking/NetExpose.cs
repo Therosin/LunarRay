@@ -355,19 +355,17 @@ public sealed class NetExposeRuntime : IDisposable
                 entry.Properties[kv.Key] = decoded;
                 entry.Instance[kv.Key] = decoded;
 
-                var cb = LuaField(entry.Instance, "OnPropertyChanged");
-                if (cb.Type != DataType.Function)
-                    cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
-                if (cb.Type == DataType.Function)
+                try
                 {
-                    try
-                    {
+                    var cb = LuaField(entry.Instance, "OnPropertyChanged");
+                    if (cb.Type != DataType.Function)
+                        cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
+                    if (cb.Type == DataType.Function)
                         cb.Function.Call(DynValue.NewTable(entry.Instance), DynValue.NewString(kv.Key), decoded);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logError($"OnPropertyChanged error for '{entityId}.{kv.Key}': {ex.Message}");
-                    }
+                }
+                catch (Exception ex)
+                {
+                    _logError($"OnPropertyChanged error for '{entityId}.{kv.Key}': {ex.Message}");
                 }
             }
         }
@@ -514,6 +512,8 @@ public sealed class NetExposeRuntime : IDisposable
         }
 
         DynValue fn = ResolveLuaHandler(entry, spec);
+        if (!_boundEntities.TryGetValue(entry.EntityId, out var currentEntry) || !ReferenceEquals(currentEntry, entry))
+            return;
         if (fn.Type != DataType.Function)
         {
             _logError($"Registered RPC '{entry.Schema.ClassName}.{spec.Name}' has no callable Lua handler.");
@@ -545,9 +545,73 @@ public sealed class NetExposeRuntime : IDisposable
         return table.OwnerScript.Call(indexer, DynValue.NewTable(table), DynValue.NewString(key));
     }
 
+    private DynValue TryResolveOnSingleTable(Table tbl, string groupKey, string methodName)
+    {
+        DynValue TryMembers(Table container)
+        {
+            var grp = container.Get(groupKey);
+            if (grp.Type == DataType.Table)
+            {
+                var gfn = LuaField(grp.Table, methodName);
+                if (gfn.Type == DataType.Function) return gfn;
+            }
+            var direct = container.Get(methodName);
+            return direct.Type == DataType.Function ? direct : DynValue.Nil;
+        }
+
+        var own = TryMembers(tbl);
+        if (own.Type == DataType.Function) return own;
+
+        var members = tbl.MetaTable?.Get("__members");
+        return members is { Type: DataType.Table } ? TryMembers(members.Table) : DynValue.Nil;
+    }
+
+    private DynValue WalkPrototypeChain(Table start, string groupKey, string methodName)
+    {
+        var visited = new HashSet<Table>();
+        Table? current = start;
+        for (int depth = 0; current is not null && depth < 32 && visited.Add(current); depth++)
+        {
+            var found = TryResolveOnSingleTable(current, groupKey, methodName);
+            if (found.Type == DataType.Function) return found;
+
+            var meta = current.MetaTable;
+            if (meta is null) break;
+
+            if (string.Equals(meta.Get("__kind").String, "Instance", StringComparison.Ordinal)
+                && meta.Get("__class") is { Type: DataType.Table } instCls)
+            {
+                current = instCls.Table;
+                continue;
+            }
+
+            if (meta.Get("__super") is { Type: DataType.Table } superCls)
+            {
+                current = superCls.Table;
+                continue;
+            }
+
+            if (meta.Get("__index") is { Type: DataType.Table } idxTbl)
+            {
+                current = idxTbl.Table;
+                continue;
+            }
+
+            break;
+        }
+        return DynValue.Nil;
+    }
+
     private DynValue ResolveLuaHandler(BoundEntityEntry entry, ExposedMethodSpec spec)
     {
         string groupKey = spec.IsServerMethod ? "ServerMethods" : "ClientMethods";
+
+        var fromInstanceChain = WalkPrototypeChain(entry.Instance, groupKey, spec.Name);
+        if (fromInstanceChain.Type == DataType.Function) return fromInstanceChain;
+
+        var fromClassChain = WalkPrototypeChain(entry.Schema.ClassTable, groupKey, spec.Name);
+        if (fromClassChain.Type == DataType.Function) return fromClassChain;
+
         var instGroup = LuaField(entry.Instance, groupKey);
         if (instGroup.Type == DataType.Table)
         {
@@ -636,11 +700,18 @@ public sealed class NetExposeRuntime : IDisposable
         entry.Properties[key] = decoded;
         entry.Instance[key] = decoded;
 
-        var cb = LuaField(entry.Instance, "OnPropertyChanged");
-        if (cb.Type != DataType.Function)
-            cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
-        if (cb.Type == DataType.Function)
-            cb.Function.Call(DynValue.NewTable(entry.Instance), DynValue.NewString(key), decoded);
+        try
+        {
+            var cb = LuaField(entry.Instance, "OnPropertyChanged");
+            if (cb.Type != DataType.Function)
+                cb = LuaField(entry.Schema.ClassTable, "OnPropertyChanged");
+            if (cb.Type == DataType.Function)
+                cb.Function.Call(DynValue.NewTable(entry.Instance), DynValue.NewString(key), decoded);
+        }
+        catch (Exception ex)
+        {
+            _logError($"OnPropertyChanged error for '{entityId}.{key}': {ex.Message}");
+        }
     }
 
     private DynValue CreateLuaChannel(Script script, string name, string owner)
@@ -670,6 +741,25 @@ public sealed class NetExposeRuntime : IDisposable
         var explicitName = spec.Get("Name");
         if (explicitName.Type == DataType.String && !string.IsNullOrWhiteSpace(explicitName.String))
             return explicitName.String.Trim();
+
+        var ownMembers = clsTable.MetaTable?.Get("__members");
+        foreach (string candidate in new[] { "ClassName", "__name", "PrefabId", "id" })
+        {
+            var raw = clsTable.Get(candidate);
+            if (raw.Type == DataType.String && !string.IsNullOrWhiteSpace(raw.String))
+                return raw.String.Trim();
+            if (ownMembers is { Type: DataType.Table })
+            {
+                var member = ownMembers.Table.Get(candidate);
+                if (member.Type == DataType.String && !string.IsNullOrWhiteSpace(member.String))
+                    return member.String.Trim();
+            }
+        }
+
+        var baseClassType = clsTable.MetaTable?.Get("__type");
+        if (baseClassType is { Type: DataType.String } && !string.IsNullOrWhiteSpace(baseClassType.String))
+            return baseClassType.String.Trim();
+
         foreach (string candidate in new[] { "ClassName", "__name", "PrefabId", "id" })
         {
             var v = LuaField(clsTable, candidate);

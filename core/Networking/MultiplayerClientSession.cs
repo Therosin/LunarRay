@@ -115,8 +115,10 @@ public sealed partial class MultiplayerClientSession : IDisposable
         {
             var snapshot = JsonSerializer.Deserialize<ReplicatedEntity>(json);
             if (snapshot is null) return;
-            snapshot.Validate();
-            if (_entityManager is not null) snapshot.Apply(_entityManager, _entities.GetValueOrDefault(snapshot.Id));
+            var previous = _entities.GetValueOrDefault(snapshot.Id);
+            var prevalidatedGrid = snapshot.Validate(previous);
+            if (_entityManager is not null) snapshot.Apply(_entityManager, previous, prevalidatedGrid);
+            else prevalidatedGrid?.Dispose();
             _entities[snapshot.Id] = snapshot;
             ReconcileAttachments();
         }

@@ -52,4 +52,124 @@ public sealed class BaseClassRpcTests
         Assert.AreEqual(5d, serverLua.Global.DoString("return rpc.value").Number);
         Assert.IsTrue(errors.Any(e => e.Contains("Missing") && e.Contains("no callable")));
     }
+
+    [TestMethod]
+    public void Rpc_PrefersDirectOverrideOverInheritedGroup_PreservesDerivedSchemaName_AndHandlesLookupEdgeCases()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestPaths.FindScriptsPath()));
+        using var network = new LoopbackNetwork();
+        using var peer = network.ConnectClient();
+        using var serverLua = new LuaState();
+        using var clientLua = new LuaState();
+        var errors = new List<string>();
+        using var server = new NetExposeRuntime(network.Server, isDedicated: true, logError: errors.Add);
+        using var client = new NetExposeRuntime(peer, logError: errors.Add);
+        server.BindLua(serverLua); client.BindLua(clientLua);
+
+        const string setup = """
+            local Class = require 'lib.BaseClass'
+            BaseEntity = Class 'NetBaseEntity' { ClassName = 'NetBaseEntity' }
+            BaseEntity.ServerMethods = {
+                Ping = function(self, v) self.called = 'inherited_group:' .. v end
+            }
+            Net.Expose {
+                Class = BaseEntity,
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } },
+                ServerProperties = { Score = INT, Bonus = INT }
+            }
+
+            DerivedEntity = Class 'NetDerivedEntity' (BaseEntity)
+            DerivedEntity.PrefabId = 'DerivedCustomPrefab'
+            function DerivedEntity:Ping(v) self.called = 'derived_method:' .. v end
+            Net.Expose {
+                Class = DerivedEntity,
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } },
+                ServerProperties = { Score = INT, Bonus = INT }
+            }
+
+            baseInst = BaseEntity()
+            baseInst.Ping = function(self, v) self.called = 'instance_direct:' .. v end
+            Net.BindEntity('inst_override', baseInst, 'NetBaseEntity')
+
+            derivedInst = DerivedEntity()
+            Net.BindEntity('derived_custom', derivedInst, 'DerivedCustomPrefab')
+            """;
+        serverLua.Global.DoString(setup);
+        clientLua.Global.DoString(setup);
+
+        // Derived schema name must not have overwritten NetBaseEntity, so both work independently.
+        clientLua.Global.DoString("baseInst.server:Ping(3); derivedInst.server:Ping(7)");
+        network.PumpAll(); server.Pump(); client.Pump();
+        Assert.AreEqual("instance_direct:3", serverLua.Global.DoString("return baseInst.called").String);
+        Assert.AreEqual("derived_method:7", serverLua.Global.DoString("return derivedInst.called").String);
+
+        // Test 3: Throwing __index on OnPropertyChanged lookup must not abort pending properties or queued RPCs.
+        serverLua.Global.DoString("""
+            PropSchema = {}
+            Net.Expose {
+                Class = PropSchema,
+                Name = 'PropSchema',
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } },
+                ServerProperties = { A = INT, B = INT }
+            }
+            propSrv = {}
+            Net.BindEntity('prop_e', propSrv, 'PropSchema')
+            Net.SetProperty('prop_e', 'A', 11)
+            Net.SetProperty('prop_e', 'B', 22)
+            """);
+        clientLua.Global.DoString("""
+            PropSchema = {}
+            Net.Expose {
+                Class = PropSchema,
+                Name = 'PropSchema',
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } },
+                ServerProperties = { A = INT, B = INT }
+            }
+            function PropSchema.Ping() end
+            propCli = setmetatable({}, {
+                __index = function(_, k)
+                    if k == 'OnPropertyChanged' then error('boom in __index') end
+                end
+            })
+            propCli.onClient = nil
+            """);
+        network.PumpAll(); client.Pump();
+        clientLua.Global.DoString("Net.BindEntity('prop_e', propCli, 'PropSchema')");
+        Assert.AreEqual(11d, clientLua.Global.DoString("return propCli.A").Number);
+        Assert.AreEqual(22d, clientLua.Global.DoString("return propCli.B").Number);
+
+        // Test 4: Entity unbound inside ResolveLuaHandler __index must not have its handler invoked.
+        serverLua.Global.DoString("""
+            UnbindCls = {}
+            Net.Expose {
+                Class = UnbindCls,
+                Name = 'UnbindCls',
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } }
+            }
+            unbindRan = false
+            unbindInst = setmetatable({}, {
+                __index = function(_, k)
+                    if k == 'Ping' then
+                        Net.UnbindEntity('unbind_e')
+                        return function() unbindRan = true end
+                    end
+                end
+            })
+            Net.BindEntity('unbind_e', unbindInst, 'UnbindCls')
+            """);
+        clientLua.Global.DoString("""
+            UnbindCls = {}
+            Net.Expose {
+                Class = UnbindCls,
+                Name = 'UnbindCls',
+                ServerMethods = { Ping = { RELIABLE_ORDERED, POST_ATTACH, INT } }
+            }
+            clientUnbind = {}
+            Net.BindEntity('unbind_e', clientUnbind, 'UnbindCls')
+            clientUnbind.server:Ping(9)
+            """);
+        network.PumpAll(); server.Pump();
+        Assert.IsFalse(serverLua.Global.DoString("return unbindRan").Boolean);
+    }
 }

@@ -101,6 +101,16 @@ local function is_instance(x)
     return type(mt) == "table" and mt.__kind == "Instance"
 end
 
+local function is_instance_of_class(x, target_cls)
+    if not is_instance(x) then return false end
+    local c = mt_of(x).__class
+    while c do
+        if c == target_cls then return true end
+        c = super_of(c)
+    end
+    return false
+end
+
 local META_FORWARD = {
     __eq=true, __lt=true, __le=true,
     __add=true, __sub=true, __mul=true, __div=true, __mod=true, __pow=true, __unm=true,
@@ -118,15 +128,23 @@ end
 
 -- Track the declaring class for the duration of a method, including nested calls/yields.
 local function invoke(owner, fn, operator, ...)
-    local instance = select(1, ...)
-    if operator and not is_instance(instance) then instance = select(2, ...) end
-    if not is_instance(instance) then return fn(...) end
+    local lhs = select(1, ...)
+    local rhs = operator and select('#', ...) >= 2 and select(2, ...) or nil
+    local track_lhs = is_instance(lhs) and (not operator or is_instance_of_class(lhs, owner))
+    local track_rhs = operator and not rawequal(lhs, rhs) and is_instance_of_class(rhs, owner)
+    if not track_lhs and not track_rhs then
+        if is_instance(lhs) and not operator then track_lhs = true
+        else return fn(...) end
+    end
     local context, thread = current_context(true)
     context.depth = context.depth + 1
-    local previous = context[instance]
-    context[instance] = owner
+    local prev_lhs = track_lhs and context[lhs] or nil
+    local prev_rhs = track_rhs and context[rhs] or nil
+    if track_lhs then context[lhs] = owner end
+    if track_rhs then context[rhs] = owner end
     local result = pack(pcall(fn, ...))
-    context[instance] = previous
+    if track_lhs then context[lhs] = prev_lhs end
+    if track_rhs then context[rhs] = prev_rhs end
     context.depth = context.depth - 1
     if context.depth == 0 then CallContexts[thread] = nil end
     if not result[1] then error(result[2], 0) end
@@ -296,6 +314,11 @@ function BaseClass:Of(x) return self:ClassOf(x) end
 function BaseClass:NameOf(x)
     local mt = mt_of(x)
     if is_classlike(x) or is_instance(x) then return mt.__type end
+end
+function BaseClass.ActiveCallContextCount()
+    local count = 0
+    for _ in pairs(CallContexts) do count = count + 1 end
+    return count
 end
 return setmetatable(BaseClass, {
     __call=function(self, name)
