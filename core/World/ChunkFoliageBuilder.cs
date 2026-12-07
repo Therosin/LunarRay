@@ -113,17 +113,18 @@ public static class ChunkFoliageBuilder
                     : primaryCover!;
 
                 var entry = PickWeighted(chosenCover.Foliage, HashTo01(Mix(h ^ 0x85EBCA6Bu)));
-                if (entry is null || string.IsNullOrWhiteSpace(entry.Texture))
+                string? resolvedTex = entry?.ResolveTexture();
+                if (entry is null || string.IsNullOrWhiteSpace(resolvedTex))
                     continue;
 
                 float scaleT = HashTo01(Mix(h ^ 0xC2B2AE35u));
                 float scale = entry.MinScale + ((entry.MaxScale - entry.MinScale) * scaleT);
                 float yaw = HashTo01(Mix(h ^ 0x27D4EB2Fu)) * MathF.PI * 2f;
 
-                if (!result.TryGetValue(entry.Texture, out var buffer))
+                if (!result.TryGetValue(resolvedTex, out var buffer))
                 {
                     buffer = new FoliageMeshData();
-                    result[entry.Texture] = buffer;
+                    result[resolvedTex] = buffer;
                 }
 
                 EmitCrossedBillboard(buffer, pos, tri.Normal, scale, yaw);

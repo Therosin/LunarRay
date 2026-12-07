@@ -17,9 +17,13 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Globalization;
 using LunarRay.Assets;
 using LunarRay.Core.AI;
 using LunarRay.Lua;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
+using YamlDotNet.Serialization;
 
 namespace LunarRay.Core.World.Content;
 
@@ -137,12 +141,182 @@ public readonly record struct TextureAtlasRef(
     }
 }
 
+/// <summary>
+/// Unified texture source specification accepting either a standalone PNG/atlas path string
+/// (<c>Textures/Blocks/stone.png</c> or inline <c>Textures/sheet.png#5,11@16x16</c>) OR a structured YAML
+/// mapping (<c>texture</c>/<c>atlas</c>, <c>atlasCols</c>, <c>atlasRows</c>, <c>tile: [col, row]</c>).
+/// </summary>
+public sealed class TextureSourceSpec
+{
+    public string? Texture { get; init; }
+    public int AtlasCols { get; init; }
+    public int AtlasRows { get; init; }
+    public int[]? Tile { get; init; }
+
+    public bool HasValue => !string.IsNullOrWhiteSpace(Texture);
+
+    public static implicit operator TextureSourceSpec?(string? raw)
+        => string.IsNullOrWhiteSpace(raw) ? null : new TextureSourceSpec { Texture = raw.Trim() };
+
+    public string? Resolve(int fallbackCols = 0, int fallbackRows = 0, int[]? fallbackTile = null)
+    {
+        if (string.IsNullOrWhiteSpace(Texture))
+            return null;
+
+        string trimmed = Texture.Trim();
+        if (trimmed.IndexOf('#') >= 0)
+            return trimmed;
+
+        int[]? effectiveTile = Tile is { Length: >= 2 } ? Tile : fallbackTile;
+        if (effectiveTile is { Length: >= 2 })
+        {
+            int cols = AtlasCols > 0 ? AtlasCols : (fallbackCols > 0 ? fallbackCols : TextureAtlasRef.DefaultGridSize);
+            int rows = AtlasRows > 0 ? AtlasRows : (fallbackRows > 0 ? fallbackRows : cols);
+            return TextureAtlasRef.Format(trimmed, effectiveTile[0], effectiveTile[1], cols, rows);
+        }
+
+        return trimmed;
+    }
+
+    public override string ToString() => Resolve() ?? string.Empty;
+}
+
+public sealed class TextureSourceSpecYamlConverter : IYamlTypeConverter
+{
+    public bool Accepts(Type type) => type == typeof(TextureSourceSpec);
+
+    public object? ReadYaml(IParser parser, Type type)
+    {
+        if (parser.TryConsume<Scalar>(out var scalar))
+        {
+            if (string.IsNullOrWhiteSpace(scalar.Value)
+                || scalar.Value == "~"
+                || string.Equals(scalar.Value, "null", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return new TextureSourceSpec { Texture = scalar.Value.Trim() };
+        }
+
+        if (parser.TryConsume<MappingStart>(out _))
+        {
+            string? texture = null;
+            int atlasCols = 0;
+            int atlasRows = 0;
+            int[]? tile = null;
+
+            while (!parser.TryConsume<MappingEnd>(out _))
+            {
+                if (!parser.TryConsume<Scalar>(out var keyScalar))
+                {
+                    parser.SkipThisAndNestedEvents();
+                    continue;
+                }
+
+                string key = keyScalar.Value.Trim().Replace("_", string.Empty).Replace("-", string.Empty).ToLowerInvariant();
+                switch (key)
+                {
+                    case "texture":
+                    case "atlas":
+                    case "path":
+                    case "file":
+                        if (parser.TryConsume<Scalar>(out var texScalar))
+                            texture = string.IsNullOrWhiteSpace(texScalar.Value) ? null : texScalar.Value.Trim();
+                        else
+                            parser.SkipThisAndNestedEvents();
+                        break;
+
+                    case "atlascols":
+                    case "cols":
+                        if (parser.TryConsume<Scalar>(out var colsScalar))
+                        {
+                            if (int.TryParse(colsScalar.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int c))
+                                atlasCols = c;
+                        }
+                        else
+                        {
+                            parser.SkipThisAndNestedEvents();
+                        }
+                        break;
+
+                    case "atlasrows":
+                    case "rows":
+                        if (parser.TryConsume<Scalar>(out var rowsScalar))
+                        {
+                            if (int.TryParse(rowsScalar.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r))
+                                atlasRows = r;
+                        }
+                        else
+                        {
+                            parser.SkipThisAndNestedEvents();
+                        }
+                        break;
+
+                    case "tile":
+                    case "sprite":
+                    case "cell":
+                        if (parser.TryConsume<SequenceStart>(out _))
+                        {
+                            var coords = new List<int>(2);
+                            while (!parser.TryConsume<SequenceEnd>(out _))
+                            {
+                                if (parser.TryConsume<Scalar>(out var item))
+                                {
+                                    if (int.TryParse(item.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                                        coords.Add(v);
+                                }
+                                else
+                                {
+                                    parser.SkipThisAndNestedEvents();
+                                }
+                            }
+                            if (coords.Count >= 2)
+                                tile = [coords[0], coords[1]];
+                        }
+                        else if (parser.TryConsume<Scalar>(out var tileScalar))
+                        {
+                            var parts = tileScalar.Value.Split([',', ' ', 'x', 'X'], StringSplitOptions.RemoveEmptyEntries);
+                            if (parts.Length >= 2
+                                && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int tx)
+                                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ty))
+                            {
+                                tile = [tx, ty];
+                            }
+                        }
+                        else
+                        {
+                            parser.SkipThisAndNestedEvents();
+                        }
+                        break;
+
+                    default:
+                        parser.SkipThisAndNestedEvents();
+                        break;
+                }
+            }
+
+            return new TextureSourceSpec
+            {
+                Texture = texture,
+                AtlasCols = atlasCols,
+                AtlasRows = atlasRows,
+                Tile = tile,
+            };
+        }
+
+        parser.SkipThisAndNestedEvents();
+        return null;
+    }
+
+    public void WriteYaml(IEmitter emitter, object? value, Type type)
+        => throw new NotSupportedException();
+}
+
 public sealed class FaceTextureSet
 {
-    public string? All { get; init; }
-    public string? Top { get; init; }
-    public string? Sides { get; init; }
-    public string? Bottom { get; init; }
+    public TextureSourceSpec? All { get; init; }
+    public TextureSourceSpec? Top { get; init; }
+    public TextureSourceSpec? Sides { get; init; }
+    public TextureSourceSpec? Bottom { get; init; }
     public int SpriteFrame { get; init; } = -1;
     public int FrameHeight { get; init; } = 32;
     public int AtlasCols { get; init; }
@@ -154,51 +328,46 @@ public sealed class FaceTextureSet
 
     public string? ResolveForFace(OctreeFace face)
     {
-        string? raw = face switch
+        TextureSourceSpec? spec = face switch
         {
             OctreeFace.Top => FirstNonEmpty(Top, All),
             OctreeFace.Bottom => FirstNonEmpty(Bottom, All),
             _ => FirstNonEmpty(Sides, All),
         };
-        if (string.IsNullOrWhiteSpace(raw))
+        if (spec is null)
             return null;
 
-        // If raw already carries an inline #col,row fragment, honor it directly.
-        if (raw.IndexOf('#') >= 0)
-            return raw;
-
-        int[]? tile = face switch
+        int[]? fallbackTile = face switch
         {
             OctreeFace.Top => TopTile ?? Tile,
             OctreeFace.Bottom => BottomTile ?? Tile,
             _ => SidesTile ?? Tile,
         };
-        if (tile is { Length: >= 2 })
-        {
-            int cols = AtlasCols > 0 ? AtlasCols : TextureAtlasRef.DefaultGridSize;
-            int rows = AtlasRows > 0 ? AtlasRows : cols;
-            return TextureAtlasRef.Format(raw, tile[0], tile[1], cols, rows);
-        }
-
-        return raw;
+        return spec.Resolve(AtlasCols, AtlasRows, fallbackTile);
     }
 
-    private static string? FirstNonEmpty(string? primary, string? fallback)
+    private static TextureSourceSpec? FirstNonEmpty(TextureSourceSpec? primary, TextureSourceSpec? fallback)
     {
-        if (!string.IsNullOrWhiteSpace(primary))
-            return primary.Trim();
-        if (!string.IsNullOrWhiteSpace(fallback))
-            return fallback.Trim();
+        if (primary is { HasValue: true })
+            return primary;
+        if (fallback is { HasValue: true })
+            return fallback;
         return null;
     }
 }
 
 public sealed class FoliageScatterEntry
 {
-    public string Texture { get; init; } = string.Empty;
+    public TextureSourceSpec? Texture { get; init; }
+    public int AtlasCols { get; init; }
+    public int AtlasRows { get; init; }
+    public int[]? Tile { get; init; }
     public float Weight { get; init; } = 1f;
     public float MinScale { get; init; } = 0.65f;
     public float MaxScale { get; init; } = 1.05f;
+
+    public string? ResolveTexture()
+        => Texture?.Resolve(AtlasCols, AtlasRows, Tile);
 }
 
 public sealed class FluidProperties
@@ -208,7 +377,10 @@ public sealed class FluidProperties
     public int Viscosity { get; init; } = 1;
     public bool Renewable { get; init; } = true;
     public float DamagePerSec { get; init; }
-    public string? FlowingTexture { get; init; }
+    public TextureSourceSpec? FlowingTexture { get; init; }
+
+    public string? ResolveFlowingTexture()
+        => FlowingTexture?.Resolve();
 }
 
 /// <summary>
@@ -357,8 +529,8 @@ public sealed class PrefabVisualSpec
     public int[]? Color { get; init; }
     public bool Emissive { get; init; }
     public bool? WireframeBorder { get; init; }
-    public string? Texture { get; init; }
-    public string? ActiveTexture { get; init; }
+    public TextureSourceSpec? Texture { get; init; }
+    public TextureSourceSpec? ActiveTexture { get; init; }
     public int AtlasCols { get; init; }
     public int AtlasRows { get; init; }
     public int[]? Tile { get; init; }
@@ -371,26 +543,16 @@ public sealed class PrefabVisualSpec
     public Dictionary<string, int[]>? MaterialColors { get; init; }
 
     public string? ResolveTextureSpec()
-        => ResolveSpec(Texture, Tile);
+        => Texture?.Resolve(AtlasCols, AtlasRows, Tile);
 
     public string? ResolveActiveTextureSpec()
     {
-        string? baseTex = !string.IsNullOrWhiteSpace(ActiveTexture) ? ActiveTexture : Texture;
-        return ActiveTile is { Length: >= 2 }
-            ? ResolveSpec(baseTex, ActiveTile)
-            : (!string.IsNullOrWhiteSpace(ActiveTexture) ? ResolveSpec(ActiveTexture, null) : null);
-    }
+        if (ActiveTexture is { HasValue: true })
+            return ActiveTexture.Resolve(AtlasCols, AtlasRows, ActiveTile);
 
-    private string? ResolveSpec(string? raw, int[]? tile)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-        string trimmed = raw.Trim();
-        if (trimmed.IndexOf('#') >= 0 || tile is not { Length: >= 2 })
-            return trimmed;
-        int cols = AtlasCols > 0 ? AtlasCols : TextureAtlasRef.DefaultGridSize;
-        int rows = AtlasRows > 0 ? AtlasRows : cols;
-        return TextureAtlasRef.Format(trimmed, tile[0], tile[1], cols, rows);
+        return ActiveTile is { Length: >= 2 }
+            ? Texture?.Resolve(AtlasCols, AtlasRows, ActiveTile)
+            : null;
     }
 }
 

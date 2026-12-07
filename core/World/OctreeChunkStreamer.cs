@@ -4054,14 +4054,12 @@ public sealed class OctreeChunkStreamer : Node
         if (!TryResolveLegacyTextureAssetPath(materialRenderKey, out var texturePath))
             return false;
 
-        var bytes = AssetLoader.ReadAllBytes(texturePath);
-        if (bytes.Length == 0)
+        if (!_textureCompositor.TryGetSourceImageForTexture(texturePath, out var image))
             return false;
 
-        var ext = Path.GetExtension(texturePath);
-        var image = Raylib.LoadImageFromMemory(ext, bytes);
         texture = Raylib.LoadTextureFromImage(image);
-        Raylib.UnloadImage(image);
+        if (texture.Id == 0)
+            return false;
 
         if (GenerateMipmaps)
             Raylib.GenTextureMipmaps(ref texture);
@@ -4094,16 +4092,19 @@ public sealed class OctreeChunkStreamer : Node
         if (manifest is null)
             return false;
 
-        var candidates = requestedVariant switch
+        string?[] candidates = requestedVariant switch
         {
-            "top" => new[] { manifest.Top, manifest.Sides, manifest.Bottom },
-            "bottom" => new[] { manifest.Bottom, manifest.Sides, manifest.Top },
-            _ => new[] { manifest.Sides, manifest.Top, manifest.Bottom },
+            "top" => [manifest.Resolve(OctreeFace.Top), manifest.Resolve(OctreeFace.Front), manifest.Resolve(OctreeFace.Bottom)],
+            "bottom" => [manifest.Resolve(OctreeFace.Bottom), manifest.Resolve(OctreeFace.Front), manifest.Resolve(OctreeFace.Top)],
+            _ => [manifest.Resolve(OctreeFace.Front), manifest.Resolve(OctreeFace.Top), manifest.Resolve(OctreeFace.Bottom)],
         };
         for (int i = 0; i < candidates.Length; i++)
         {
             var c = candidates[i];
-            if (!string.IsNullOrWhiteSpace(c) && AssetLoader.Exists(c))
+            if (string.IsNullOrWhiteSpace(c))
+                continue;
+            var atlasRef = TextureAtlasRef.Parse(c);
+            if (!string.IsNullOrWhiteSpace(atlasRef.FilePath) && AssetLoader.Exists(atlasRef.FilePath))
             {
                 texturePath = c;
                 return true;
@@ -4612,8 +4613,29 @@ public sealed class OctreeChunkStreamer : Node
     private sealed class MaterialAssetManifest
     {
         public string? Type { get; set; }
-        public string? Top { get; set; }
-        public string? Sides { get; set; }
-        public string? Bottom { get; set; }
+        public TextureSourceSpec? All { get; set; }
+        public TextureSourceSpec? Top { get; set; }
+        public TextureSourceSpec? Sides { get; set; }
+        public TextureSourceSpec? Bottom { get; set; }
+        public int AtlasCols { get; set; }
+        public int AtlasRows { get; set; }
+        public int[]? Tile { get; set; }
+        public int[]? TopTile { get; set; }
+        public int[]? SidesTile { get; set; }
+        public int[]? BottomTile { get; set; }
+
+        public string? Resolve(OctreeFace face) => new FaceTextureSet
+        {
+            All = All,
+            Top = Top,
+            Sides = Sides,
+            Bottom = Bottom,
+            AtlasCols = AtlasCols,
+            AtlasRows = AtlasRows,
+            Tile = Tile,
+            TopTile = TopTile,
+            SidesTile = SidesTile,
+            BottomTile = BottomTile,
+        }.ResolveForFace(face);
     }
 }

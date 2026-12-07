@@ -300,6 +300,9 @@ public sealed class LayeredTextureCompositor : IDisposable
         return true;
     }
 
+    internal bool TryGetSourceImageForTexture(string assetPath, out Image image)
+        => TryGetSourceImage(assetPath, out image);
+
     private static void CompositeOverlay(
         ref Image canvas,
         Image overlay,

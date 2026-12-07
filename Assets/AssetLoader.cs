@@ -10,6 +10,7 @@ using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 using Tomlyn;
 using Tomlyn.Model;
+using LunarRay.Core.World.Content;
 
 namespace LunarRay.Assets;
 
@@ -70,6 +71,7 @@ public static class AssetLoader
     // --------- built-in YAML loader ---------
     private static readonly IDeserializer _yaml = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
+        .WithTypeConverter(new TextureSourceSpecYamlConverter())
         .IgnoreUnmatchedProperties()
         .Build();
 
