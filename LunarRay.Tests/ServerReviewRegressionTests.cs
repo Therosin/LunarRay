@@ -131,6 +131,19 @@ public sealed class ServerReviewRegressionTests
     }
 
     [TestMethod]
+    public void FailedLegacyKeyImportKeepsActiveWorldId()
+    {
+        using var fixture = new Fixture();
+        Assert.IsTrue(new WorldPersistenceService(fixture.Data, "B").SaveWorld(out var error), error);
+        string legacy = Path.Combine(fixture.Data, "game_keys.json");
+        File.WriteAllBytes(legacy, []);
+        using var locked = new FileStream(legacy, FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.IsFalse(fixture.Host.Persistence.LoadWorld("B", out error));
+        StringAssert.Contains(error!, "game_keys");
+        Assert.AreEqual("A", fixture.Host.Persistence.WorldId);
+    }
+
+    [TestMethod]
     public void ShutdownPrecedesOneSave_AndZeroDelayLuaTimersRun()
     {
         using var fixture=new Fixture(saveOnExit:true);

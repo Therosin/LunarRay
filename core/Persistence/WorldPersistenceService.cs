@@ -269,11 +269,13 @@ public sealed class WorldPersistenceService
         => Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(WorldId) : DataDirectory, "game_keys.json");
 
     /// <summary>Preserve legacy dedicated-server keys when opening an existing world for the first time.</summary>
-    public void ImportLegacyGameKeys()
+    public void ImportLegacyGameKeys(string? worldId = null)
     {
+        string targetWorldId = worldId ?? WorldId;
         string legacy = Path.Combine(DataDirectory, "game_keys.json");
-        if (ScopeGameKeysToWorld && File.Exists(GetWorldMetadataPath()) && !File.Exists(GetGameKeysPath()) && File.Exists(legacy))
-            OctreeBinaryCodec.WriteBytesAtomic(GetGameKeysPath(), File.ReadAllBytes(legacy));
+        string target = Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(targetWorldId) : DataDirectory, "game_keys.json");
+        if (ScopeGameKeysToWorld && File.Exists(GetWorldMetadataPath(targetWorldId)) && !File.Exists(target) && File.Exists(legacy))
+            OctreeBinaryCodec.WriteBytesAtomic(target, File.ReadAllBytes(legacy));
     }
 
     public string GetPlayersDirectory(string? worldId = null)
@@ -756,10 +758,12 @@ public sealed class WorldPersistenceService
                 return false;
             }
 
-            WorldId = targetWorldId;
-
+            // Stage the legacy key import for the target world before committing WorldId, so a
+            // failed import leaves the previous world (and WorldId) intact for autosave.
             if (!isNewGame)
-                ImportLegacyGameKeys();
+                ImportLegacyGameKeys(targetWorldId);
+
+            WorldId = targetWorldId;
 
             // Clear transient runtime state cleanly before restoring
             _wireOverlay?.Clear();
