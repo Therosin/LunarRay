@@ -58,6 +58,7 @@ public sealed class EntityNode : Node3D
     public string PrefabId { get; }
     public string DisplayName { get; set; }
     public bool IsAlive { get; internal set; } = true;
+    public bool IsReplica { get; internal set; }
     public bool IsSolid { get; set; } = true;
 
     public Color Color { get; set; } = new(165, 175, 190, 255);

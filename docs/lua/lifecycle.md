@@ -116,6 +116,7 @@ Anything omitted from `init.lua` inherits `engine.toml` and `<data_dir>/user.tom
 Game.GetState() -> "menu" | "loading" | "playing" | "paused"
 Game.GetLoadProgress() -> { stage, progress, detail, loadedChunks, targetChunks, playerChunkLoaded, isReady }
 Game.IsWorldLoaded() -> bool
+Game.IsRemoteClient() -> bool    -- active world belongs to a remote server; hide local save controls
 Game.ListWorlds() -> string[]
 Game.LoadWorld(opts?)             -- { world_id?, new_world?, seed? }
 Game.ConnectServer(opts?)         -- { host?, port?, player_name?, key? }

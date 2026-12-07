@@ -48,20 +48,24 @@ public static class TaskManager
     internal static void BindLua(LuaState lua)
     {
         if (lua == null) throw new ArgumentNullException(nameof(lua));
+        var lifetime = new LuaTaskLifetime();
+        lua.OwnResource(lifetime);
 
         // Tasks.set_timeout(function, ms) -> id
         lua.RegisterFunction("Tasks.set_timeout", new Func<DynValue, int, int>((fn, ms) =>
         {
             if (fn.Type != DataType.Function) return 0;
-            if (ms < 0) ms = 0;
-            return SetTimeout(() =>
+            if (ms < 1) ms = 1;
+            int id = 0;
+            id = SetTimeout(() =>
             {
                 var f = fn; // capture
                 LuaMainThread.Post(() =>
                 {
-                    try { f.Function?.OwnerScript?.Call(f); } catch { }
+                    if (lifetime.Take(id)) { try { f.Function?.OwnerScript?.Call(f); } catch { } }
                 });
             }, TimeSpan.FromMilliseconds(ms));
+            return lifetime.Add(id);
         }));
 
         // Tasks.set_interval(function, ms) -> id
@@ -69,32 +73,52 @@ public static class TaskManager
         {
             if (fn.Type != DataType.Function) return 0;
             if (ms < 1) ms = 1;
-            return SetInterval(() =>
+            int id = 0;
+            id = SetInterval(() =>
             {
                 var f = fn;
                 LuaMainThread.Post(() =>
                 {
-                    try { f.Function?.OwnerScript?.Call(f); } catch { }
+                    if (lifetime.Contains(id)) { try { f.Function?.OwnerScript?.Call(f); } catch { } }
                 });
             }, TimeSpan.FromMilliseconds(ms));
+            return lifetime.Add(id);
         }));
 
         // Tasks.on_frame(function(this, dt)) -> id
         lua.RegisterFunction("Tasks.on_frame", new Func<DynValue, int>((fn) =>
         {
             if (fn.Type != DataType.Function) return 0;
-            return AddPerFrameTask(dt =>
+            int id = 0;
+            id = AddPerFrameTask(dt =>
             {
                 var f = fn;
                 LuaMainThread.Post(() =>
                 {
-                    try { f.Function?.OwnerScript?.Call(f, DynValue.NewNumber(dt)); } catch { }
+                    if (lifetime.Contains(id)) { try { f.Function?.OwnerScript?.Call(f, DynValue.NewNumber(dt)); } catch { } }
                 });
             });
+            return lifetime.Add(id);
         }));
 
         // Tasks.cancel(id)
-        lua.RegisterFunction("Tasks.cancel", new Action<int>(id => Cancel(id)));
+        lua.RegisterFunction("Tasks.cancel", new Action<int>(lifetime.CancelOwned));
+    }
+
+    private sealed class LuaTaskLifetime : IDisposable
+    {
+        private readonly HashSet<int> _ids = new();
+        public bool IsDisposed { get; private set; }
+        public int Add(int id) { _ids.Add(id); return id; }
+        public bool Contains(int id) => !IsDisposed && _ids.Contains(id);
+        public bool Take(int id) => !IsDisposed && _ids.Remove(id);
+        public void CancelOwned(int id) { if (_ids.Remove(id)) Cancel(id); }
+        public void Dispose()
+        {
+            IsDisposed = true;
+            foreach (int id in _ids) Cancel(id);
+            _ids.Clear();
+        }
     }
 
     private class FrameTask

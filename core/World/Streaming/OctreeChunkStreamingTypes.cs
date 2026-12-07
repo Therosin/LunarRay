@@ -76,4 +76,6 @@ public sealed record ChunkMeshPayload(
     IReadOnlyList<VoxelCellCoord>? InitialSimCells = null,
     byte BoundaryOpenMask = 0,
     byte BoundarySimMask = 0,
-    bool IsDirtyRemesh = false);
+    bool IsDirtyRemesh = false,
+    EditableOctreeWorld? RemeshSource = null,
+    long RemeshJobId = 0);

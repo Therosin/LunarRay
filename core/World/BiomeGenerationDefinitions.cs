@@ -17,6 +17,8 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using YamlDotNet.Serialization;
+
 namespace LunarRay.Core.World;
 
 public sealed class BiomeAssetDefinition
@@ -181,10 +183,16 @@ public sealed class TemplateGeneratorConfig
 public sealed class TemplateGeneratorOverride
 {
     public string Type { get; init; } = string.Empty;
+    [YamlMember(Alias = "minDensity", ApplyNamingConventions = false)]
     public float? MinDensity { get; init; }
+    [YamlMember(Alias = "maxDensity", ApplyNamingConventions = false)]
     public float? MaxDensity { get; init; }
+    [YamlMember(Alias = "minHeight", ApplyNamingConventions = false)]
     public float? MinHeight { get; init; }
+    [YamlMember(Alias = "maxHeight", ApplyNamingConventions = false)]
     public float? MaxHeight { get; init; }
+    [YamlMember(Alias = "minRelief", ApplyNamingConventions = false)]
     public float? MinRelief { get; init; }
+    [YamlMember(Alias = "maxRelief", ApplyNamingConventions = false)]
     public float? MaxRelief { get; init; }
 }

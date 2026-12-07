@@ -45,7 +45,7 @@ Or run the compiled `LunarRay.Server` executable directly.
 
 With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).
 
-Press `Ctrl+C` to trigger a graceful shutdown that saves world metadata and connected player transforms before exiting.
+Press `Ctrl+C` to trigger a graceful shutdown that runs `shutdown` hooks and saves world metadata and connected player transforms before exiting when `[storage].save_on_exit` is enabled (true by default).
 
 ### Logging & startup diagnostics
 
@@ -109,7 +109,7 @@ The current multiplayer foundation includes:
 ## Current scope & limitations
 
 - **Avatar placeholder:** remote players currently use procedural blocky humanoid geometry rather than external rigged meshes.
-- **World edits & entity deltas:** world terrain edits (`OctreeChunkStreamer`), block updates, and general engine entity state replication across peers are planned next and are not yet broadcast automatically — custom multiplayer gameplay mechanics should use `Net.Expose` or `Net.Channel` for now.
+- **World edits & entities:** authoritative entity presentation/collision state, voxel grids, attachments, and nearby terrain snapshots replicate automatically, including late joins. Private entity Lua state is kept server-side; use `Net.Expose` for explicitly public game properties. Basic remote terrain placement/removal and device interaction send server requests. Other authoring tools remain local-world tools; game-specific multiplayer actions should use validated server RPCs.
 - **Client saving:** local autosave and `Game.SaveWorld()` are disabled while connected as a remote client so remote sessions never overwrite local single-player saves.
 
 Next: [Networking & RPCs Lua API](/lua/networking) · [Engine networking architecture](/engine/networking).

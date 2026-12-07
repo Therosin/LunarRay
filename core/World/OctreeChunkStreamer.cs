@@ -63,8 +63,11 @@ public sealed class OctreeChunkStreamer : Node
     private readonly List<ChunkRenderBucket> _shadowBuckets = [];
     private readonly ConcurrentQueue<OctreeChunkCoord> _pendingGpuUnloads = new();
     private readonly HashSet<OctreeChunkCoord> _dirtyChunks = new();
-    private readonly HashSet<OctreeChunkCoord> _remeshInFlight = new();
+    private readonly Dictionary<OctreeChunkCoord, long> _remeshInFlight = new();
+    private readonly ConcurrentQueue<(OctreeChunkCoord Coord, long JobId)> _failedRemeshes = new();
+    private long _nextRemeshJobId;
     private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkRevisions = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkContentRevisions = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, (byte OpenMask, byte SimMask)> _chunkBoundaryMasks = new();
     private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
     private readonly ConcurrentDictionary<OctreeChunkCoord, byte> _unsavedChunks = new();
@@ -149,6 +152,8 @@ public sealed class OctreeChunkStreamer : Node
     internal bool MultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
     public long GetChunkRevision(OctreeChunkCoord coord) => _chunkRevisions.TryGetValue(coord, out var rev) ? rev : 0;
     public int PendingRemeshInFlightCount => _remeshInFlight.Count;
+    public long ReserveRemeshJobForTest(OctreeChunkCoord coord) => _remeshInFlight[coord] = ++_nextRemeshJobId;
+    public void DispatchDirtyRemeshesForTest() => PumpDirtyChunkRemeshes(hasGpu: true);
     public int DirtyChunkCount => _dirtyChunks.Count;
 
     // Lightweight per-frame CPU phase timings (milliseconds) for Dev HUD profiling
@@ -453,8 +458,8 @@ public sealed class OctreeChunkStreamer : Node
         FoliageEnabled = settings.FoliageEnabled;
         FoliageDistanceChunks = settings.FoliageDistance;
         FoliageDensity = settings.FoliageDensity;
-        EnableFluidSimulation = settings.SimulationEnabled;
-        _voxelSim.Enabled = settings.SimulationEnabled;
+        EnableFluidSimulation = !_remoteAuthority && settings.SimulationEnabled;
+        _voxelSim.Enabled = EnableFluidSimulation;
         _voxelSim.SimulationRadius = settings.SimulationRadius;
         _voxelSim.MaxUpdatesPerTick = settings.SimulationMaxUpdatesPerTick;
         _voxelSim.BudgetMs = settings.SimulationBudgetMs;
@@ -1019,12 +1024,13 @@ public sealed class OctreeChunkStreamer : Node
         UploadMeshResultToSingleMap(_lastMesh, _meshRootNode, _materialMeshNodes, "OctreeMesh", vertexColorResolver);
     }
 
-    public void MarkMeshDirty() => _meshDirty = true;
+    private long _replicationRootRevision;
+    public void MarkMeshDirty() { _meshDirty = true; _replicationRootRevision++; }
 
     public void MarkAllLoadedChunksDirty()
     {
         foreach (var coord in _chunkRenderBuckets.Keys)
-            MarkChunkDirty(coord);
+            MarkChunkDirty(coord, contentChanged: false);
     }
 
     public void RegisterChunkWorldForStreaming(OctreeChunkCoord coord, EditableOctreeWorld world)
@@ -1033,11 +1039,33 @@ public sealed class OctreeChunkStreamer : Node
         _chunkWorlds[coord] = world;
     }
 
-    public void MarkChunkDirty(OctreeChunkCoord coord)
+    /// <summary>Main-thread view for authoritative snapshots; worlds must not be mutated by the caller.</summary>
+    public IReadOnlyList<(OctreeChunkCoord Coord, EditableOctreeWorld World, long Revision)> GetReplicationChunks()
+        => _multiChunkStreamingEnabled
+            ? _chunkWorlds.Select(p => (p.Key, p.Value, _chunkContentRevisions.GetValueOrDefault(p.Key))).ToArray()
+            : [(new OctreeChunkCoord(0, 0, 0), EditableWorld, _replicationRootRevision)];
+
+    /// <summary>Install authoritative data without content callbacks or local save mutations.</summary>
+    public void ApplyReplicatedChunk(OctreeChunkCoord coord, EditableOctreeWorld world)
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            EditableWorld.TryRestoreNode(new OctreeNodePath([]), world.Root, out _);
+            MarkMeshDirty();
+            return;
+        }
+        if (!_chunkWorlds.ContainsKey(coord)) return;
+        _remeshInFlight.Remove(coord);
+        _chunkWorlds[coord] = world;
+        MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
+    }
+
+    public void MarkChunkDirty(OctreeChunkCoord coord, bool contentChanged = true)
     {
         if (_chunkWorlds.ContainsKey(coord))
         {
             _chunkRevisions.AddOrUpdate(coord, 1, static (_, prev) => prev + 1);
+            if (contentChanged) _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, prev) => prev + 1);
             _dirtyChunks.Add(coord);
         }
     }
@@ -1975,6 +2003,7 @@ public sealed class OctreeChunkStreamer : Node
             _dirtyChunks.Clear();
             _remeshInFlight.Clear();
             _chunkRevisions.Clear();
+            _chunkContentRevisions.Clear();
             _chunkBoundaryMasks.Clear();
             _voxelSim.Clear();
             _fluidSim.Clear();
@@ -2086,18 +2115,20 @@ public sealed class OctreeChunkStreamer : Node
             return;
         }
 
+        _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
+        _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         _dirtyChunks.Add(coord);
 
         float chunkSize = ChunkWorldSize;
         var origin = coord.ToWorldOrigin(chunkSize);
         const float eps = 0.05f;
 
-        if (editMin.X <= origin.X + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X - 1, coord.Y, coord.Z));
-        if (editMin.X + editSize >= origin.X + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X + 1, coord.Y, coord.Z));
-        if (editMin.Y <= origin.Y + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y - 1, coord.Z));
-        if (editMin.Y + editSize >= origin.Y + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y + 1, coord.Z));
-        if (editMin.Z <= origin.Z + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z - 1));
-        if (editMin.Z + editSize >= origin.Z + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z + 1));
+        if (editMin.X <= origin.X + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X - 1, coord.Y, coord.Z), contentChanged: false);
+        if (editMin.X + editSize >= origin.X + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X + 1, coord.Y, coord.Z), contentChanged: false);
+        if (editMin.Y <= origin.Y + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y - 1, coord.Z), contentChanged: false);
+        if (editMin.Y + editSize >= origin.Y + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y + 1, coord.Z), contentChanged: false);
+        if (editMin.Z <= origin.Z + eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z - 1), contentChanged: false);
+        if (editMin.Z + editSize >= origin.Z + chunkSize - eps) MarkChunkDirty(new OctreeChunkCoord(coord.X, coord.Y, coord.Z + 1), contentChanged: false);
     }
 
     // ==================== Standalone Generation API (Phase 2 compatibility) ====================
@@ -2776,7 +2807,9 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (payload.IsDirtyRemesh)
         {
-            _remeshInFlight.Remove(payload.Coord);
+            if (_remeshInFlight.TryGetValue(payload.Coord, out long activeJobId) && activeJobId == payload.RemeshJobId)
+                _remeshInFlight.Remove(payload.Coord);
+            if (!_chunkWorlds.TryGetValue(payload.Coord, out var currentWorld) || !ReferenceEquals(currentWorld, payload.RemeshSource)) return false;
             long currentRev = GetChunkRevision(payload.Coord);
             if (payload.Revision < currentRev)
             {
@@ -3285,6 +3318,7 @@ public sealed class OctreeChunkStreamer : Node
             _voxelSim.OnChunkUnloaded(coord);
             _chunkBoundaryMasks.TryRemove(coord, out _);
             _chunkRevisions.TryRemove(coord, out _);
+            _chunkContentRevisions.TryRemove(coord, out _);
             _remeshInFlight.Remove(coord);
 
             if (_streamingState.TryGetChunk(coord, out var record))
@@ -3298,12 +3332,20 @@ public sealed class OctreeChunkStreamer : Node
         }
     }
 
-    private void PumpDirtyChunkRemeshes()
+    private void PumpDirtyChunkRemeshes() => PumpDirtyChunkRemeshes(Raylib.IsWindowReady());
+
+    private void PumpDirtyChunkRemeshes(bool hasGpu)
     {
+        while (_failedRemeshes.TryDequeue(out var failed))
+        {
+            if (_remeshInFlight.TryGetValue(failed.Coord, out long activeJobId) && activeJobId == failed.JobId)
+                _remeshInFlight.Remove(failed.Coord);
+        }
+
         if (_dirtyChunks.Count == 0 || !_multiChunkStreamingEnabled)
             return;
 
-        if (!Raylib.IsWindowReady())
+        if (!hasGpu)
         {
             _dirtyChunks.Clear();
             return;
@@ -3318,7 +3360,7 @@ public sealed class OctreeChunkStreamer : Node
         var candidates = new List<(OctreeChunkCoord Coord, int Priority, float DistSq)>(_dirtyChunks.Count);
         foreach (var coord in _dirtyChunks)
         {
-            if (_remeshInFlight.Contains(coord))
+            if (_remeshInFlight.ContainsKey(coord))
                 continue;
 
             int visPriority = (_chunkRenderBuckets.TryGetValue(coord, out var bucket) && bucket.IsVisibleThisFrame) ? 0 : 1;
@@ -3367,7 +3409,8 @@ public sealed class OctreeChunkStreamer : Node
             // so the background worker can mesh safely without racing live edits.
             long expectedRev = GetChunkRevision(coord);
             var rootSnapshot = world.Root.CloneDeep();
-            _remeshInFlight.Add(coord);
+            long jobId = ++_nextRemeshJobId;
+            _remeshInFlight[coord] = jobId;
             dispatched++;
 
             TaskManager.EnqueueBackground(() =>
@@ -3375,7 +3418,10 @@ public sealed class OctreeChunkStreamer : Node
                 try
                 {
                     if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                    {
+                        _failedRemeshes.Enqueue((coord, jobId));
                         return;
+                    }
 
                     var worldOrigin = coord.ToWorldOrigin(chunkSize);
                     Func<Vector3, OctreeMesher.ExternalNeighborSample>? externalSampler =
@@ -3400,7 +3446,10 @@ public sealed class OctreeChunkStreamer : Node
                         biomeBlendSampler: biomeBlendSampler);
 
                     if (Interlocked.Read(ref _streamEpoch) != jobEpoch)
+                    {
+                        _failedRemeshes.Enqueue((coord, jobId));
                         return;
+                    }
 
                     Dictionary<string, FoliageMeshData>? foliageData = null;
                     if (buildFoliage && registry is not null && meshResult.FoliageSurfaces.Count > 0)
@@ -3420,13 +3469,21 @@ public sealed class OctreeChunkStreamer : Node
                         WorldData: null,
                         FoliageData: foliageData,
                         Revision: expectedRev,
-                        IsDirtyRemesh: true);
+                        IsDirtyRemesh: true,
+                        RemeshSource: world,
+                        RemeshJobId: jobId);
 
-                    if (Interlocked.Read(ref _streamEpoch) == jobEpoch)
-                        _meshPayloads.Enqueue(remeshPayload);
+                    lock (_streamEpochLock)
+                    {
+                        if (Interlocked.Read(ref _streamEpoch) == jobEpoch)
+                            _meshPayloads.Enqueue(remeshPayload);
+                        else
+                            _failedRemeshes.Enqueue((coord, jobId));
+                    }
                 }
                 catch (Exception ex)
                 {
+                    _failedRemeshes.Enqueue((coord, jobId));
                     _logger.LogError($"Async remesh for chunk {coord} failed: {ex.Message}");
                 }
             });
@@ -3697,6 +3754,22 @@ public sealed class OctreeChunkStreamer : Node
         LastGenerationHash = finalHash;
         LastGenerationAppliedCommandCount = pending.AppliedCommandCount;
         MarkMeshDirty();
+    }
+
+    private bool _remoteAuthority;
+    /// <summary>Keep local simulation disabled while terrain is controlled by a remote server.</summary>
+    public void BindRemoteAuthority()
+    {
+        _remoteAuthority = true;
+        EnableFluidSimulation = false;
+        _voxelSim.Enabled = false;
+    }
+
+    /// <summary>Teardown only: invalidate queued generation/remesh jobs before releasing a world.</summary>
+    public void StopStreaming()
+    {
+        ReloadAllChunksFromPersistence();
+        _streamHasPendingWork = false;
     }
 
     public void UnloadAllGpuResources()

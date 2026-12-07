@@ -18,6 +18,8 @@
  */
 
 using LunarRay.Assets;
+using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.NamingConventions;
 
 namespace LunarRay.Core.World;
 
@@ -45,6 +47,12 @@ public sealed class ParsedTemplateAsset
 
 public static class TemplateAssetCatalog
 {
+    private static readonly Logger _logger = new("Content");
+    private static readonly IDeserializer _yaml = new DeserializerBuilder()
+        .WithNamingConvention(UnderscoredNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build();
+
     public static TemplateCatalog LoadFromAssetsVfs()
     {
         var files = AssetLoader.List("World/Templates")
@@ -56,7 +64,16 @@ public static class TemplateAssetCatalog
         var parsed = new List<ParsedTemplateAsset>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
-            var src = AssetLoader.LoadYaml<TemplateAssetDefinition>(files[i]);
+            TemplateAssetDefinition? src;
+            try
+            {
+                src = _yaml.Deserialize<TemplateAssetDefinition>(AssetLoader.ReadAllText(files[i]));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to parse terrain template '{files[i]}': {ex.Message}");
+                continue;
+            }
             if (src is null)
                 continue;
 
@@ -66,7 +83,10 @@ public static class TemplateAssetCatalog
 
             var symbols = ParseSymbolGrid(src.TemplateGrid, size);
             if (symbols.Length != (size * size))
+            {
+                _logger.LogWarning($"Terrain template '{files[i]}' has an invalid template_grid; expected {size} rows of {size} symbols.");
                 continue;
+            }
 
             parsed.Add(new ParsedTemplateAsset
             {

@@ -616,6 +616,10 @@ public sealed class ServerWorldHostTests
             _ = PumpAndCompleteJoin(joinBob, host, net, alice, bob);
 
             // Place Bob far outside Alice's load + unload radius (> 20 chunks away)
+            alice.SendClientReady();
+            bob.SendClientReady();
+            net.PumpAll();
+            host.Tick(0.016f);
             var bobSession = host.Players[bobPeer.LocalPeerId];
             float bobY = (host.Streamer?.SampleTerrainHeightAt(400f, 400f) ?? bobSession.Node.Position.Y) + 2f;
             bobSession.Node.Position = new Vector3(400f, bobY, 400f);

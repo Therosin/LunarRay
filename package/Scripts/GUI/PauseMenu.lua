@@ -18,7 +18,21 @@ local SettingsMenu = require("GUI.SettingsMenu")
 local PauseMenu = {
     _root = nil,
     _statusLabel = nil,
+    _saveButton = nil,
+    _menuButton = nil,
+    _quitButton = nil,
 }
+
+local function isRemote()
+    return Game and Game.IsRemoteClient and Game.IsRemoteClient() == true
+end
+
+local function refreshSessionActions()
+    local remote = isRemote()
+    if PauseMenu._saveButton then PauseMenu._saveButton:SetVisible(not remote) end
+    if PauseMenu._menuButton then PauseMenu._menuButton:SetText(remote and "Return to Main Menu" or "Save & Return to Main Menu") end
+    if PauseMenu._quitButton then PauseMenu._quitButton:SetText(remote and "Quit" or "Save & Quit") end
+end
 
 function PauseMenu.Init()
     if PauseMenu._root and not PauseMenu._root.destroyed then
@@ -70,6 +84,7 @@ function PauseMenu.Init()
         style = { width = "100%", height = 34 },
     })
     saveBtn:On("Click", function()
+        if isRemote() then return end
         local ok = Game and Game.SaveWorld and Game.SaveWorld()
         if PauseMenu._statusLabel then
             PauseMenu._statusLabel:SetText(ok and "World saved." or "Save failed.")
@@ -95,7 +110,7 @@ function PauseMenu.Init()
     })
     menuBtn:On("Click", function()
         SettingsMenu.Close()
-        if Game and Game.ReturnToMenu then Game.ReturnToMenu(true) end
+        if Game and Game.ReturnToMenu then Game.ReturnToMenu(not isRemote()) end
     end)
 
     local quitBtn = root:Button({
@@ -104,10 +119,14 @@ function PauseMenu.Init()
     })
     quitBtn:On("Click", function()
         SettingsMenu.Close()
-        if Game and Game.Quit then Game.Quit(true) end
+        if Game and Game.Quit then Game.Quit(not isRemote()) end
     end)
 
     PauseMenu._root = root
+    PauseMenu._saveButton = saveBtn
+    PauseMenu._menuButton = menuBtn
+    PauseMenu._quitButton = quitBtn
+    refreshSessionActions()
     if Screen and Screen.AddRoot then
         Screen.AddRoot(root)
     end
@@ -116,6 +135,7 @@ end
 
 function PauseMenu.SetVisible(visible)
     if not PauseMenu._root or PauseMenu._root.destroyed then return end
+    refreshSessionActions()
     if visible and PauseMenu._statusLabel then
         PauseMenu._statusLabel:SetText("Press Esc to resume")
     end
@@ -132,6 +152,9 @@ function PauseMenu.Destroy()
         PauseMenu._root = nil
     end
     PauseMenu._statusLabel = nil
+    PauseMenu._saveButton = nil
+    PauseMenu._menuButton = nil
+    PauseMenu._quitButton = nil
 end
 
 return PauseMenu

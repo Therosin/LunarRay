@@ -110,4 +110,4 @@ Guidelines:
 
 - Biome `rules` authoring coverage and template override consumption.
 - More render batching / atlas capacity beyond 256 tiles.
-- Multiplayer replication expansion: the transport, `LunarRay.Server` dedicated binary, `Net.Expose` RPCs, and player transform/avatar sync are in place; cross-peer terrain edits, general world-entity deltas, and custom rigged player models remain follow-ups.
+- Multiplayer: server Lua controls, authoritative action requests, terrain/entity snapshots, `Net.Expose`, and player transform/avatar sync are available. Custom rigged player models and broader multiplayer authoring-tool support remain follow-ups. See the networking reference for current bounds.

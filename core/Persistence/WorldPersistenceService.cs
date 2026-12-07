@@ -263,8 +263,20 @@ public sealed class WorldPersistenceService
     public string GetPropDeltasPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "prop_deltas.json");
 
+    public bool ScopeGameKeysToWorld { get; set; }
+
     public string GetGameKeysPath()
-        => Path.Combine(DataDirectory, "game_keys.json");
+        => Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(WorldId) : DataDirectory, "game_keys.json");
+
+    /// <summary>Preserve legacy dedicated-server keys when opening an existing world for the first time.</summary>
+    public void ImportLegacyGameKeys(string? worldId = null)
+    {
+        string targetWorldId = worldId ?? WorldId;
+        string legacy = Path.Combine(DataDirectory, "game_keys.json");
+        string target = Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(targetWorldId) : DataDirectory, "game_keys.json");
+        if (ScopeGameKeysToWorld && File.Exists(GetWorldMetadataPath(targetWorldId)) && !File.Exists(target) && File.Exists(legacy))
+            OctreeBinaryCodec.WriteBytesAtomic(target, File.ReadAllBytes(legacy));
+    }
 
     public string GetPlayersDirectory(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "players");
@@ -560,10 +572,18 @@ public sealed class WorldPersistenceService
 
     /// <summary>Raised right before capturing world metadata/player state and flushing chunks to disk.</summary>
     public event Action? BeforeSave;
+    public event Action<bool, string?>? AfterSave;
+    private bool _saving;
 
     public bool SaveWorld(out string? error)
     {
         error = null;
+        if (_saving)
+        {
+            error = "A world save is already in progress.";
+            return false;
+        }
+        _saving = true;
         try
         {
             BeforeSave?.Invoke();
@@ -626,20 +646,23 @@ public sealed class WorldPersistenceService
             int savedSandboxes = SaveSandboxesInternal();
 
             // 6. Save per-actor PlayerData (inventory, stats, hotbar, equipment, custom Lua sections)
-            int savedPlayers = SavePlayerDataInternal();
+            int savedProfiles = SavePlayerDataInternal();
 
             // 7. Save GameKeys
             SaveGameKeys();
 
-            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, actorProfiles={savedProfiles}).");
+            AfterSave?.Invoke(true, null);
             return true;
         }
         catch (Exception ex)
         {
             error = ex.Message;
             _logger.LogError($"SaveWorld('{WorldId}') failed: {ex.Message}");
+            AfterSave?.Invoke(false, error);
             return false;
         }
+        finally { _saving = false; }
     }
 
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)
@@ -722,6 +745,7 @@ public sealed class WorldPersistenceService
     private bool LoadWorldCore(string? worldId, out string? error, bool reloadChunks, bool isNewGame)
     {
         error = null;
+        if (_saving) { error = "Cannot switch worlds during a save."; return false; }
         try
         {
             string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
@@ -733,6 +757,11 @@ public sealed class WorldPersistenceService
                 error = deltaError;
                 return false;
             }
+
+            // Stage the legacy key import for the target world before committing WorldId, so a
+            // failed import leaves the previous world (and WorldId) intact for autosave.
+            if (!isNewGame)
+                ImportLegacyGameKeys(targetWorldId);
 
             WorldId = targetWorldId;
 
@@ -749,7 +778,7 @@ public sealed class WorldPersistenceService
             _props?.RestoreRemovedPropIds(propDeltas);
 
             // Restore GameKeys
-            if (_gameKeys is not null && File.Exists(GetGameKeysPath()))
+            if (_gameKeys is not null && (ScopeGameKeysToWorld || File.Exists(GetGameKeysPath())))
             {
                 _gameKeys.ClearAll();
                 LoadGameKeys(_gameKeys);
@@ -876,6 +905,7 @@ public sealed class WorldPersistenceService
     public bool NewGame(string? worldId, out string? error)
     {
         error = null;
+        if (_saving) { error = "Cannot create a world during a save."; return false; }
         try
         {
             if (!string.IsNullOrWhiteSpace(worldId))
@@ -900,6 +930,15 @@ public sealed class WorldPersistenceService
 
             // Re-materialize Assets/InitialData/ cleanly into writable data/ without clobbering other worlds
             MaterializeInitialData(overwriteExisting: true, scopedWorldId: WorldId);
+
+            // If GameKeys are scoped per world, ensure authored Assets/InitialData/game_keys.json is seeded for the new world.
+            if (ScopeGameKeysToWorld && !File.Exists(keysPath) && !string.IsNullOrEmpty(_initialDataPrefix))
+            {
+                var vfs = _assetsVfsProvider();
+                string authoredKeysPath = $"{_initialDataPrefix.Trim('/')}/game_keys.json";
+                if (vfs is not null && vfs.Exists(authoredKeysPath))
+                    OctreeBinaryCodec.WriteBytesAtomic(keysPath, vfs.ReadAllBytes(authoredKeysPath));
+            }
 
             // Reload world state (chunks + any InitialData entities/IO/sandboxes/GameKeys)
             return LoadWorldCore(WorldId, out error, reloadChunks: true, isNewGame: true);

@@ -13,6 +13,7 @@
 -- Runs BEFORE world creation in the shared global Lua environment.
 -- Globals defined here (e.g. AppState) remain available when Scripts/main.lua executes
 -- after a world is loaded via Game.LoadWorld(...).
+require "common"
 
 AppState = {
     booted = true,

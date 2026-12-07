@@ -5,7 +5,7 @@ description: Two-binary architecture, INetTransport/LiteNetLib UDP framing, NetC
 
 # Networking & dedicated server
 
-LunarRay uses a **shared-core, two-target** architecture so dedicated servers and graphical clients execute identical world generation, octree collision, entity logic, persistence, and Lua APIs:
+LunarRay uses a **shared-core, two-target** architecture. Dedicated servers own authoritative simulation and persistence; graphical clients apply replicated world/entity state. Both share world generation and collision implementations. Lua bindings are context-specific: server control is headless, while rendering, input and UI remain client-side.
 
 ```text
 LunarRay.sln

@@ -4,7 +4,7 @@ material: grass
 relativeToSeaLevel: true
 macroGridSize: 128
 biomeRegionWorldSize: 256
-macroSmoothPasses: 3
+macroSmoothPasses: 6
 macroWarpStrength: 8.5
 templateScatterCount: 6
 templateCategories:

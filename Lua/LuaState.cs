@@ -88,6 +88,27 @@ public class LuaState : IDisposable
     private readonly Dictionary<string, DynValue> _loadedScripts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<IDisposable> _disposables = new();
     private bool _disposed;
+    private readonly LuaExecutionSide _baseExecutionSide;
+    private readonly List<ExecutionSideLease> _executionSides = new();
+
+    public LuaExecutionSide ExecutionSide => _executionSides.Count > 0 ? _executionSides[^1].Side : _baseExecutionSide;
+
+    /// <summary>Scope a VM's execution side to a network runtime, restoring its prior context on teardown.</summary>
+    public IDisposable UseExecutionSide(LuaExecutionSide side)
+    {
+        EnsureNotDisposed();
+        EnsureLuaOnMainThread();
+        if (!Enum.IsDefined(side)) throw new ArgumentOutOfRangeException(nameof(side));
+        var lease = new ExecutionSideLease(this, side);
+        _executionSides.Add(lease);
+        return lease;
+    }
+
+    private sealed class ExecutionSideLease(LuaState state, LuaExecutionSide side) : IDisposable
+    {
+        public LuaExecutionSide Side { get; } = side;
+        public void Dispose() => state._executionSides.Remove(this);
+    }
 
     private const string DefaultNamespaceName = "global";
     public LuaNamespace Global => GetNamespace(DefaultNamespaceName);
@@ -107,8 +128,12 @@ public class LuaState : IDisposable
     [LuaBinding("LogDebug", "message:string", "void", "log debug.")]
     [LuaBinding("print", "...:any", "void", "Write to the engine log.")]
     [LuaBinding("require", "module:string", "any", "require.")]
-    public LuaState(IEnumerable<string>? modulePaths = null, string? filesystemRoot = null)
+    [LuaBinding("ServerOnly", "fn:function", "function", "Wrap a local function to run only on the server side; skipped calls return no values and log at debug level.")]
+    [LuaBinding("ClientOnly", "fn:function", "function", "Wrap a local function to run only on the client side; standalone worlds allow both sides.")]
+    public LuaState(IEnumerable<string>? modulePaths = null, string? filesystemRoot = null, LuaExecutionSide executionSide = LuaExecutionSide.Standalone)
     {
+        if (!Enum.IsDefined(executionSide)) throw new ArgumentOutOfRangeException(nameof(executionSide));
+        _baseExecutionSide = executionSide;
         ModulePaths = modulePaths?.ToList() ?? new List<string> { "?/init.lua", "?.lua", "scripts/?/init.lua", "scripts/?.lua" };
         FileSystemRoot = filesystemRoot ?? Path.Combine(AppContext.BaseDirectory, "Scripts");
 
@@ -127,6 +152,25 @@ public class LuaState : IDisposable
 
         // Initialize default global namespace
         var globalNs = GetNamespace(DefaultNamespaceName);
+        // Lua tail calls preserve varargs, nils, multiple results, errors and coroutine yields.
+        var sideWrapperFactory = _script.DoString("return function(fn, allowed) return function(...) if allowed() then return fn(...) end end end");
+        void BindSideWrapper(string name, LuaExecutionSide required)
+        {
+            _script.Globals.Set(name, DynValue.NewCallback((_, args) =>
+            {
+                if (args.Count != 1 || args[0].Type is not (DataType.Function or DataType.ClrFunction))
+                    throw new ScriptRuntimeException($"{name} expects one function.");
+                var allowed = DynValue.NewCallback((_, _) =>
+                {
+                    bool run = (ExecutionSide & required) != 0;
+                    if (!run) _logger.LogDebug($"{name}: skipped call in {ExecutionSide} context.");
+                    return DynValue.NewBoolean(run);
+                });
+                return _script.Call(sideWrapperFactory, args[0], allowed);
+            }));
+        }
+        BindSideWrapper("ServerOnly", LuaExecutionSide.Server);
+        BindSideWrapper("ClientOnly", LuaExecutionSide.Client);
 
         // VFS-aware require() executing modules inside Global.Env so required scripts see World/Tasks/FS/Assets
         _script.Globals["require"] = (Func<string, DynValue>)(moduleName =>
@@ -756,14 +800,28 @@ public class LuaState : IDisposable
         return S.Call(fn, args);
     }
 
+    /// <summary>Attach a runtime resource to this VM's lifetime.</summary>
+    public void OwnResource(IDisposable resource)
+    {
+        EnsureNotDisposed();
+        EnsureLuaOnMainThread();
+        ArgumentNullException.ThrowIfNull(resource);
+        _disposables.Add(resource);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
+        List<Exception> errors = [];
         lock (_syncRoot)
         {
             for (int i = _disposables.Count - 1; i >= 0; i--)
-                _disposables[i].Dispose();
+            {
+                try { _disposables[i].Dispose(); }
+                catch (Exception ex) { errors.Add(ex); }
+            }
             _disposables.Clear();
+            _executionSides.Clear();
             _loadedModules.Clear();
             _loadedScripts.Clear();
             _script = null;
@@ -771,6 +829,7 @@ public class LuaState : IDisposable
             _disposed = true;
             GC.SuppressFinalize(this);
         }
+        if (errors.Count > 0) throw new AggregateException("Lua resource cleanup failed.", errors);
     }
 }
 

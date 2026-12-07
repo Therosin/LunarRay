@@ -28,6 +28,38 @@ namespaces (`World`, `Player`, `Screen`, …) plus normal Lua with a soft sandbo
 
 Use `FS.*` for files and `Assets.*` for packaged data rather than Lua's own file APIs.
 
+## Side-specific functions
+
+Wrap a function with `ServerOnly(fn)` or `ClientOnly(fn)` to control where it executes:
+
+```lua
+local calculateReward = ServerOnly(function(points)
+    return points * 10
+end)
+
+local showMessage = ClientOnly(function(message)
+    print(message)
+end)
+
+local reward = calculateReward(5)
+showMessage("Welcome!")
+```
+
+| Runtime | `ServerOnly(fn)` | `ClientOnly(fn)` |
+|---|---|---|
+| Standalone singleplayer | Runs | Runs |
+| Dedicated server | Runs | Skips |
+| Remote client | Skips | Runs |
+
+The side is checked each time the wrapper is called, including for functions created before
+connecting. Disconnecting restores the local execution context. Allowed calls preserve
+arguments, multiple return values, nils, method `self`, errors and coroutine yields.
+Skipped calls return no values (assignment receives nil) and are silent unless debug logging
+is enabled, when the wrapper logs the skipped side. Both constructors require a function.
+
+These wrappers gate a local function call. To send work to another process, use
+[network RPCs or channels](/lua/networking).
+
 ## What is available
 
 | Namespace | Purpose | Reference |
@@ -40,6 +72,7 @@ Use `FS.*` for files and `Assets.*` for packaged data rather than Lua's own file
 | `Entities`, `Brushes`, `Access` | scripted entities, voxel grids, unlimited brushes, permissions | [Entities, Brushes & Access](/lua/entities) |
 | `IO`, `IO.WireOverlay` | typed ports, 2-phase logic ticks, 3D wires, channel pub/sub | [IO Network & Messaging](/lua/io) |
 | `Net` | dedicated/client queries, `Net.Expose` RPCs, properties, `Net.Channel` | [Networking & RPCs](/lua/networking) |
+| `Server` | dedicated-host events, player controls, admission, custom commands and game policies | [Server Lua](/lua/networking#server-event-subscriptions) |
 | `Sandbox` | isolated budgeted Lua VMs for programmable blocks | [Sandbox](/lua/sandbox) |
 | `Player` | the local player handle | [Player](/lua/player) |
 | `Input`, `KeyBindingManager` | actions, chords, gates | [Input](/lua/input) |
