@@ -396,7 +396,7 @@ public sealed class ServerWorldHost : IDisposable
         }
 
         SceneRoot.Update(worldDt);
-        StepPlayers(playerDt);
+        StepPlayers(playerDt, worldDt);
         EntityManager.Tick(worldDt);
         int maxIoTicks = Math.Max(IONetworkManager.MaxCatchUpTicksPerFrame, (int)MathF.Ceiling(worldDt * IoNetwork.LogicTickHz) + 1);
         IoNetwork.Advance(worldDt, maxIoTicks);
@@ -526,11 +526,18 @@ public sealed class ServerWorldHost : IDisposable
 
         if (TryLoadPlayerTransform(actorId, out var pos, out float yaw, out float pitch))
         {
-            float minValidY = (Streamer?.MinStreamChunkY ?? 0) * (Streamer?.ChunkWorldSize ?? 16f);
-            if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z) || pos.Y < minValidY)
+            const float MaxValidHorizontalCoord = 1_000_000f;
+            float chunkSize = Streamer?.ChunkWorldSize ?? 16f;
+            float minValidY = (Streamer?.MinStreamChunkY ?? 0) * chunkSize;
+            float maxValidY = ((Streamer?.MaxStreamChunkY ?? 15) + 1) * chunkSize + 64f;
+            bool finite = float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z);
+            bool inHorizontalBounds = finite
+                && MathF.Abs(pos.X) <= MaxValidHorizontalCoord
+                && MathF.Abs(pos.Z) <= MaxValidHorizontalCoord;
+            if (!finite || !inHorizontalBounds || pos.Y < minValidY || pos.Y > maxValidY)
             {
-                float safeX = float.IsFinite(pos.X) ? pos.X : _bootConfig.SpawnX;
-                float safeZ = float.IsFinite(pos.Z) ? pos.Z : _bootConfig.SpawnZ;
+                float safeX = inHorizontalBounds ? pos.X : _bootConfig.SpawnX;
+                float safeZ = inHorizontalBounds ? pos.Z : _bootConfig.SpawnZ;
                 pos = ResolveSafeSpawnPosition(safeX, safeZ);
                 _logger.LogWarning($"Recovered out-of-bounds saved position for '{actorId}' to surface {pos}.");
             }
@@ -643,7 +650,7 @@ public sealed class ServerWorldHost : IDisposable
         session.LastAckedSequence = cmd.Sequence;
     }
 
-    private void StepPlayers(float stepDt)
+    private void StepPlayers(float stepDt, float elapsedDt)
     {
         if (_players.Count == 0)
             return;
@@ -654,7 +661,7 @@ public sealed class ServerWorldHost : IDisposable
             if (!session.IsClientReady)
             {
                 session.Node.Velocity = Vector3.Zero;
-                session.PendingReadyElapsedSec += stepDt;
+                session.PendingReadyElapsedSec += elapsedDt;
                 if (ClientReadyTimeoutSec > 0f && session.PendingReadyElapsedSec >= ClientReadyTimeoutSec)
                 {
                     timedOutPeers ??= [];
@@ -668,6 +675,8 @@ public sealed class ServerWorldHost : IDisposable
             if (Streamer is not null
                 && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
             {
+                session.TimeSinceLastInputSec += elapsedDt;
+                session.PendingJump = false;
                 session.Node.Velocity = Vector3.Zero;
                 continue;
             }

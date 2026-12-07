@@ -208,8 +208,15 @@ public sealed class LoopbackPeer : INetTransport
 
     public void DisconnectPeer(long peerId, string? reason = null)
     {
-        if (!_disposed)
-            _hub.DisconnectPeer(peerId);
+        if (_disposed)
+            return;
+        if (!IsServer)
+        {
+            if (peerId == ServerPeerId)
+                _hub.DisconnectPeer(LocalPeerId);
+            return;
+        }
+        _hub.DisconnectPeer(peerId);
     }
 
     internal void EnqueueIncoming(long sender, byte[] frame)

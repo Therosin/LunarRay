@@ -167,7 +167,7 @@ internal static class Program
                 : tickRate;
             double tickIntervalMs = 1000.0 / activeRate;
 
-            while (commandQueue.TryDequeue(out string? rawCmd))
+            while (!cts.IsCancellationRequested && commandQueue.TryDequeue(out string? rawCmd))
                 ExecuteConsoleCommand(rawCmd, host, logger, activeRate, cts);
 
             if (cts.IsCancellationRequested)
@@ -275,11 +275,13 @@ internal static class Program
                 && float.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out float tz)
                 && float.IsFinite(tx) && float.IsFinite(ty) && float.IsFinite(tz):
                 string query = parts[1];
-                var match = host.Players.Values.FirstOrDefault(p =>
+                var match = uint.TryParse(query, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint qNetId)
+                    ? host.Players.Values.FirstOrDefault(p => p.NetId == qNetId)
+                    : null;
+                match ??= host.Players.Values.FirstOrDefault(p =>
                     string.Equals(p.DisplayName, query, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(p.ActorId, query, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(p.PlayerId, query, StringComparison.OrdinalIgnoreCase)
-                    || (uint.TryParse(query, out uint qNetId) && p.NetId == qNetId));
+                    || string.Equals(p.PlayerId, query, StringComparison.OrdinalIgnoreCase));
                 if (match is null)
                 {
                     logger.LogWarning($"tp: player '{query}' not found.");

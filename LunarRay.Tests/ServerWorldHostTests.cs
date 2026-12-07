@@ -1379,7 +1379,28 @@ public sealed class ServerWorldHostTests
             var aliceJoin = PumpAndCompleteJoin(alice.JoinAsync("Alice"), host, net, alice);
             var aliceSession = host.Players[alicePeer.LocalPeerId];
 
-            // 1. Before client_ready, input and gravity are gated so player stays at spawn.
+            // 1. Before client_ready, player stays at spawn while chunks load AND even after collision chunks are loaded.
+            for (int i = 0; i < 3; i++)
+            {
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+            }
+            Assert.IsFalse(aliceSession.IsClientReady);
+            Assert.AreEqual(aliceJoin.SpawnY, aliceSession.Node.Position.Y, 1e-4f);
+
+            // Wait for server chunks around spawn to finish loading while STILL not client_ready.
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 15000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                Thread.Sleep(10);
+            }
+            Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
+
+            // With collision chunks loaded, pre-ready input must still be ignored by IsClientReady gate.
             for (int i = 0; i < 6; i++)
             {
                 alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, dt: 0.05f);
@@ -1391,17 +1412,6 @@ public sealed class ServerWorldHostTests
             Assert.AreEqual(aliceJoin.SpawnX, aliceSession.Node.Position.X, 1e-4f);
             Assert.AreEqual(aliceJoin.SpawnY, aliceSession.Node.Position.Y, 1e-4f);
             Assert.AreEqual(Vector3.Zero, aliceSession.Node.Velocity);
-
-            // Wait for server chunks around spawn to finish loading.
-            var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < 15000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
-            {
-                net.PumpAll();
-                host.Tick(0.016f);
-                alice.Pump();
-                Thread.Sleep(10);
-            }
-            Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
 
             // 2. After client_ready and loaded collision chunks, normal movement works.
             alice.SendClientReady();
@@ -1478,12 +1488,33 @@ public sealed class ServerWorldHostTests
             using (var net2 = new LoopbackNetwork())
             using (var host2 = ServerWorldHost.Create(net2.Server, settings, tempData, worldId: "void_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
             {
+                float seaLevel = host2.WorldOptions.SeaLevel ?? 85f;
+                float sampledSurface = host2.Streamer?.SampleTerrainHeightAt(12f, 18f) ?? (seaLevel + 2f);
+                float expectedSurfaceY = MathF.Max(sampledSurface + 0.1f, seaLevel + 0.2f);
+
                 using var alicePeer2 = net2.ConnectClient();
                 using var alice2 = new MultiplayerClientSession(alicePeer2, identity: id);
                 var rejoin = PumpAndCompleteJoin(alice2.JoinAsync("Alice"), host2, net2, alice2);
-                Assert.IsGreaterThan(0f, rejoin.SpawnY, "Out-of-bounds underground saved position should recover above surface on join.");
+                Assert.AreEqual(expectedSurfaceY, rejoin.SpawnY, 0.25f, "Out-of-bounds underground saved position should recover to sampled surface height.");
                 Assert.AreEqual(12f, rejoin.SpawnX, 1e-4f);
                 Assert.AreEqual(18f, rejoin.SpawnZ, 1e-4f);
+
+                // Also verify above-streaming-bounds saved position (Y = 9000) recovers to surface.
+                host2.Players[alicePeer2.LocalPeerId].Node.Position = new Vector3(12f, 9000f, 18f);
+                Assert.IsTrue(host2.SaveWorld(out string? err2), err2);
+            }
+
+            using (var net3 = new LoopbackNetwork())
+            using (var host3 = ServerWorldHost.Create(net3.Server, settings, tempData, worldId: "void_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                float seaLevel = host3.WorldOptions.SeaLevel ?? 85f;
+                float sampledSurface = host3.Streamer?.SampleTerrainHeightAt(12f, 18f) ?? (seaLevel + 2f);
+                float expectedSurfaceY = MathF.Max(sampledSurface + 0.1f, seaLevel + 0.2f);
+
+                using var alicePeer3 = net3.ConnectClient();
+                using var alice3 = new MultiplayerClientSession(alicePeer3, identity: id);
+                var rejoinHigh = PumpAndCompleteJoin(alice3.JoinAsync("Alice"), host3, net3, alice3);
+                Assert.AreEqual(expectedSurfaceY, rejoinHigh.SpawnY, 0.25f, "Above-max streaming height saved position should recover to sampled surface height.");
             }
         }
         finally

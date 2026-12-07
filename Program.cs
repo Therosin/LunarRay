@@ -282,6 +282,7 @@ internal static class Program
             if (session is null)
                 return;
 
+            session.ClientSession?.SendClientReady();
             RestoreWarmupBudgets();
             EmitLoadProgress("ready", 1f, "World ready");
             InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId);
@@ -698,14 +699,12 @@ internal static class Program
                                     $"World load warmup timed out after {warmupElapsedSec:F1}s " +
                                     $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}).");
                             }
-                            session.ClientSession?.SendClientReady();
                             FinishWorldLoadingIntoPlaying();
                             continue;
                         }
                     }
                     else
                     {
-                        session.ClientSession?.SendClientReady();
                         FinishWorldLoadingIntoPlaying();
                         continue;
                     }
