@@ -1075,6 +1075,49 @@ public sealed class OctreeChunkStreamer : Node
             && record.State == ChunkLifecycleState.Active;
     }
 
+    /// <summary>
+    /// Verifies that every chunk intersecting the collider body box plus 1.5m beneath feet
+    /// is present in <see cref="_chunkWorlds"/> before player gravity or movement steps run.
+    /// </summary>
+    public bool AreCollisionChunksLoadedAt(Vector3 feetPosition, float radius, float height)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return true;
+
+        if (!float.IsFinite(feetPosition.X) || !float.IsFinite(feetPosition.Y) || !float.IsFinite(feetPosition.Z))
+            return false;
+
+        float chunkSize = ChunkWorldSize;
+        if (chunkSize <= 0f)
+            return false;
+
+        float padXZ = MathF.Max(0.25f, radius) + 0.5f;
+        float safeHeight = MathF.Max(0.5f, height);
+
+        var minCorner = new Vector3(feetPosition.X - padXZ, feetPosition.Y - 1.5f, feetPosition.Z - padXZ);
+        var maxCorner = new Vector3(feetPosition.X + padXZ, feetPosition.Y + safeHeight + 0.25f, feetPosition.Z + padXZ);
+
+        var minCoord = OctreeChunkCoord.FromWorldPosition(minCorner, chunkSize);
+        var maxCoord = OctreeChunkCoord.FromWorldPosition(maxCorner, chunkSize);
+
+        int minY = ClampVerticalStreaming ? Math.Clamp(minCoord.Y, MinStreamChunkY, MaxStreamChunkY) : minCoord.Y;
+        int maxY = ClampVerticalStreaming ? Math.Clamp(maxCoord.Y, MinStreamChunkY, MaxStreamChunkY) : maxCoord.Y;
+
+        for (int cx = minCoord.X; cx <= maxCoord.X; cx++)
+        {
+            for (int cz = minCoord.Z; cz <= maxCoord.Z; cz++)
+            {
+                for (int cy = minY; cy <= maxY; cy++)
+                {
+                    if (!_chunkWorlds.ContainsKey(new OctreeChunkCoord(cx, cy, cz)))
+                        return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     private void CollectVoxelSimulationInterests(List<SimulationInterestRegion> target)
     {
         target.Clear();

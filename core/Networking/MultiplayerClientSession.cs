@@ -229,6 +229,12 @@ public sealed class MultiplayerClientSession : IDisposable
         _sessionScope.Emit(_transport.ServerPeerId, ServerWorldHost.SessionChannelName, "input", json, NetDelivery.Sequenced);
     }
 
+    public void SendClientReady()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _sessionScope.Emit(_transport.ServerPeerId, ServerWorldHost.SessionChannelName, "client_ready", "{}", NetDelivery.ReliableOrdered);
+    }
+
     public void Pump()
     {
         if (!_disposed)

@@ -86,7 +86,7 @@ public sealed class LoopbackNetwork : IDisposable
         {
             if (isServer)
                 return _peers.Keys.Where(id => id != ServerId).ToArray();
-            return _peers.ContainsKey(ServerId) ? [ServerId] : [];
+            return _peers.ContainsKey(localPeerId) && _peers.ContainsKey(ServerId) ? [ServerId] : [];
         }
     }
 
@@ -99,7 +99,10 @@ public sealed class LoopbackNetwork : IDisposable
                 return;
         }
         if (peerId != ServerId)
+        {
             Server.NotifyPeerDisconnected(peerId);
+            removed.NotifyPeerDisconnected(ServerId);
+        }
         else
         {
             LoopbackPeer[] clients;
@@ -201,6 +204,19 @@ public sealed class LoopbackPeer : INetTransport
             var env = NetEnvelopeCodec.Decode(pkt.Frame);
             _core.DispatchEnvelope(pkt.Sender, env, replyFrame => _hub.RouteFrame(LocalPeerId, pkt.Sender, replyFrame));
         }
+    }
+
+    public void DisconnectPeer(long peerId, string? reason = null)
+    {
+        if (_disposed)
+            return;
+        if (!IsServer)
+        {
+            if (peerId == ServerPeerId)
+                _hub.DisconnectPeer(LocalPeerId);
+            return;
+        }
+        _hub.DisconnectPeer(peerId);
     }
 
     internal void EnqueueIncoming(long sender, byte[] frame)

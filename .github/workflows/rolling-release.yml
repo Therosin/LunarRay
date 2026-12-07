@@ -147,5 +147,5 @@ jobs:
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
           else
-            gh release create "$TAG" release-assets/* --target "$TAG" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
+            gh release create "$TAG" release-assets/* --target "$TARGET_SHA" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
           fi

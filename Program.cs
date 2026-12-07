@@ -282,6 +282,7 @@ internal static class Program
             if (session is null)
                 return;
 
+            session.ClientSession?.SendClientReady();
             RestoreWarmupBudgets();
             EmitLoadProgress("ready", 1f, "World ready");
             InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId);
@@ -655,6 +656,20 @@ internal static class Program
                 else if (gameState == GameLifecycleState.Loading && session is not null && pendingLoad is null)
                 {
                     session.ClientSession?.Pump();
+                    if (session.IsRemoteClient && session.ClientTransport is { ConnectedPeers.Count: 0 })
+                    {
+                        FailLoadingToMenu("Disconnected from server while streaming spawn terrain.");
+                        continue;
+                    }
+                    if (session.ClientSession is { } loadingClient
+                        && loadingClient.LocalJoinInfo is { } loadingJoin
+                        && loadingClient.PlayerStates.TryGetValue(loadingJoin.NetId, out var initAuthState)
+                        && initAuthState.X is { } iax && float.IsFinite(iax)
+                        && initAuthState.Y is { } iay && float.IsFinite(iay)
+                        && initAuthState.Z is { } iaz && float.IsFinite(iaz))
+                    {
+                        session.Player.Position = new Vector3(iax, iay, iaz);
+                    }
                     if (session.Streamer is { } warmupStreamer)
                     {
                         warmupElapsedSec += dt;
@@ -671,6 +686,11 @@ internal static class Program
 
                         bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
                             && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
+                        if (timedOut && !wp.PlayerChunkLoaded && session.IsRemoteClient)
+                        {
+                            FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");
+                            continue;
+                        }
                         if (wp.IsReady || timedOut)
                         {
                             if (timedOut && !wp.IsReady)
