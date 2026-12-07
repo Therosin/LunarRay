@@ -1,0 +1,79 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+using System.Diagnostics;
+using System.Numerics;
+using LunarRay.Core;
+using LunarRay.Core.Networking;
+using LunarRay.Core.World;
+using LunarRay.FileSystem;
+using LunarRay.Lua;
+
+namespace LunarRay.Tests;
+
+[TestClass]
+public sealed class TerrainReplicationTests
+{
+    [TestMethod]
+    public void StreamedTerrain_AppliesAuthoritativeSnapshot_AfterLocalGenerationAndReload()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestPaths.FindAssetsPath()));
+        string data = Path.Combine(Path.GetTempPath(), "lunarray_stream_replica_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var network = new LoopbackNetwork();
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 1, AutosaveIntervalSeconds = 0, SaveOnExit = false,
+                ChunkLoadsPerTick = 64, ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
+            };
+            using var host = ServerWorldHost.Create(network.Server, settings, data, newWorld: true);
+            using var peer = network.ConnectClient();
+            using var client = new MultiplayerClientSession(peer);
+            var join = client.JoinAsync("Streaming");
+            void Until(Func<bool> condition, Action? extra = null)
+            {
+                var clock = Stopwatch.StartNew();
+                while (!condition() && clock.ElapsedMilliseconds < 15000)
+                { network.PumpAll(); host.Tick(0.02f); client.Pump(); extra?.Invoke(); Thread.Sleep(1); }
+                Assert.IsTrue(condition(), "Streaming condition did not complete.");
+            }
+            Until(() => join.IsCompleted);
+            var joined = join.GetAwaiter().GetResult();
+            Until(() => client.ChunkStates.Count > 0);
+            var coord = client.ChunkStates.Keys.First();
+            var authored = new EditableOctreeWorld(OctreeCellState.Solid);
+            authored.Root.SetBlockId("stone");
+            host.Streamer!.RegisterChunkWorldForStreaming(coord, authored);
+            host.Streamer.MarkChunkDirty(coord);
+            string hash = authored.ComputeDeterministicStateHash();
+            Until(() => client.ChunkStates.TryGetValue(coord, out var bytes)
+                && LunarRay.Core.Persistence.OctreeBinaryCodec.Deserialize(bytes).ComputeDeterministicStateHash() == hash);
+            using var localLua = new LuaState();
+            var runtime = new DefaultWorldRuntimeFactory().Create(localLua, host.WorldOptions);
+            var remote = (OctreeChunkStreamer)runtime.RootNode;
+            remote.ApplyEngineSettings(settings);
+            var scene = GameSceneTree.Create(runtime, GameScenePreset.HeadlessServer);
+            scene.WorldManager.FallbackFocusPosition = new Vector3(joined.SpawnX, joined.SpawnY, joined.SpawnZ);
+            client.BindTerrain(remote);
+            bool Matches() => remote.GetReplicationChunks().Any(c => c.Coord == coord
+                && c.World.ComputeDeterministicStateHash() == hash);
+            Until(Matches, () => scene.Root.Update(0.02f));
+            remote.ReloadAllChunksFromPersistence();
+            Assert.IsFalse(Matches());
+            Until(Matches, () => scene.Root.Update(0.02f));
+            remote.UnloadAllGpuResources();
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+}

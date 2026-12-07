@@ -36,6 +36,7 @@ internal static class Program
     [LuaBinding("Game.GetState", "", "string", "get state.")]
     [LuaBinding("Game.GetLoadProgress", "", "table", "get load progress.")]
     [LuaBinding("Game.IsWorldLoaded", "", "boolean", "is world loaded.")]
+    [LuaBinding("Game.IsRemoteClient", "", "boolean", "Whether the active world is hosted on a remote server.")]
     [LuaBinding("Game.IsPaused", "", "boolean", "is paused.")]
     [LuaBinding("Game.IsEditMode", "", "boolean", "is edit mode.")]
     [LuaBinding("World.IsEditMode", "", "boolean", "is edit mode.")]
@@ -439,6 +440,7 @@ internal static class Program
             return DynValue.NewTable(tbl);
         }));
         lua.RegisterFunction("Game.IsWorldLoaded", new Func<bool>(() => session is not null));
+        lua.RegisterFunction("Game.IsRemoteClient", new Func<bool>(() => session?.IsRemoteClient == true));
         lua.RegisterFunction("Game.IsPaused", new Func<bool>(() => gameState == GameLifecycleState.Paused));
         lua.RegisterFunction("Game.IsEditMode", new Func<bool>(() => editMode));
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
@@ -979,9 +981,9 @@ internal static class Program
                             currentGridSel = sel;
                     }
 
-                    if (KeyBindingManager.WasPressed("edit_undo"))
+                    if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_undo"))
                         streamerNode.UndoEdit();
-                    else if (KeyBindingManager.WasPressed("edit_redo"))
+                    else if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_redo"))
                         streamerNode.RedoEdit();
 
                     float wheel = Raylib.GetMouseWheelMove();
@@ -1000,7 +1002,12 @@ internal static class Program
                             var activeHit = currentTargetHit.Value;
                             var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
 
-                            if (fDown)
+                            if (session.ClientSession is { } terrainClient)
+                            {
+                                if (!fDown && !rDown)
+                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId));
+                            }
+                            else if (fDown)
                             {
                                 float faceDelta = scrollDir > 0 ? -SculptStep : SculptStep;
                                 streamerNode.TryPushPullFaceAtGrid(activeHit, editGridDepth, faceDelta, activeItem.BlockId);
@@ -1026,7 +1033,7 @@ internal static class Program
                         }
                     }
 
-                    if (cameraCaptured && currentTargetHit.HasValue)
+                    if (!session.IsRemoteClient && cameraCaptured && currentTargetHit.HasValue)
                     {
                         var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
                         if (Raylib.IsMouseButtonPressed(MouseButton.Left))
@@ -1684,6 +1691,16 @@ internal static class Program
     }
 
     private sealed record WorldLoadRequest(string WorldId, int Seed, bool NewWorld);
+    private static async Task ReportTerrainEditAsync(Task<ServerWorldHost.ActionResponse> request)
+    {
+        try
+        {
+            var result = await request.ConfigureAwait(false);
+            if (!result.Ok) new Logger("Editor").LogWarning(result.Error ?? "Server rejected terrain edit.");
+        }
+        catch (Exception ex) { new Logger("Editor").LogWarning($"Terrain request failed: {ex.Message}"); }
+    }
+
     private sealed record RemoteConnectRequest(string Host, int Port, string PlayerName, string Key);
 
     private sealed class WorldSession : IDisposable
@@ -1861,6 +1878,8 @@ internal static class Program
             brushRegistry.BindLua(lua);
             var accessManager = new AccessManager();
             var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+            remoteClient?.BindEntities(entityManager);
+            if (streamerNode is not null) remoteClient?.BindTerrain(streamerNode);
             var atmosphere = new AtmosphereManager(engineSettings);
             var pointLights = new PointLightManager();
             var skyDome = new SkyDomeRenderer();

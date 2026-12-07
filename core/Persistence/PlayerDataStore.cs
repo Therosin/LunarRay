@@ -126,6 +126,45 @@ public sealed class PlayerDataStore
         return true;
     }
 
+    /// <summary>Atomically transfer a finite positive resource balance. Both writes precede notifications.</summary>
+    public bool Transfer(string fromActor, string toActor, string section, string resource, double amount)
+    {
+        if (string.IsNullOrWhiteSpace(fromActor) || string.IsNullOrWhiteSpace(toActor)
+            || string.IsNullOrWhiteSpace(section) || string.IsNullOrWhiteSpace(resource)
+            || !double.IsFinite(amount) || amount <= 0) return false;
+        string source = fromActor.Trim(), target = toActor.Trim(), name = section.Trim();
+        if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase)) return false;
+        IOValue oldSource, oldTarget, newSource, newTarget;
+        var key = IOTableKey.FromString(resource);
+        lock (_sync)
+        {
+            oldSource = GetSection(source, name); oldTarget = GetSection(target, name);
+            if (oldSource.Kind != IOValueKind.Table || oldTarget.Kind is not (IOValueKind.Table or IOValueKind.Nil)) return false;
+            var debit = new Dictionary<IOTableKey, IOValue>(oldSource.TableEntries!);
+            var credit = oldTarget.Kind == IOValueKind.Table
+                ? new Dictionary<IOTableKey, IOValue>(oldTarget.TableEntries!) : new();
+            if (!debit.TryGetValue(key, out var balance) || balance.Kind != IOValueKind.Number
+                || !double.IsFinite(balance.NumberValue) || balance.NumberValue < amount) return false;
+            double targetBalance = 0;
+            if (credit.TryGetValue(key, out var existing))
+            {
+                if (existing.Kind != IOValueKind.Number || !double.IsFinite(existing.NumberValue) || existing.NumberValue < 0) return false;
+                targetBalance = existing.NumberValue;
+            }
+            if (!double.IsFinite(targetBalance + amount) || balance.NumberValue - amount >= balance.NumberValue
+                || targetBalance + amount <= targetBalance) return false;
+            debit[key] = IOValue.FromNumber(balance.NumberValue - amount);
+            credit[key] = IOValue.FromNumber(targetBalance + amount);
+            newSource = IOValue.FromTable(debit); newTarget = IOValue.FromTable(credit);
+            _actors[source][name] = newSource;
+            if (!_actors.TryGetValue(target, out var targetSections)) _actors[target] = targetSections = new(StringComparer.OrdinalIgnoreCase);
+            targetSections[name] = newTarget;
+        }
+        NotifyChanged(source, name, newSource, oldSource);
+        NotifyChanged(target, name, newTarget, oldTarget);
+        return true;
+    }
+
     /// <summary>
     /// Shallow-merges table entries from <paramref name="patch"/> into the existing section table
     /// (creating a new table if the section did not exist or was not a table).
@@ -306,10 +345,12 @@ public sealed class PlayerDataStore
     [LuaBinding("PlayerData.ListActors", "", "string[]", "list actors.")]
     [LuaBinding("PlayerData.ListSections", "actorId:string", "string[]", "list sections.")]
     [LuaBinding("PlayerData.OnChanged", "fn:function", "function", "on changed.")]
+    [LuaBinding("PlayerData.Transfer", "fromActor:string;toActor:string;section:string;resource:string;amount:number", "boolean", "Atomically transfer a positive resource balance; notify after both writes.")]
     public void BindLua(LuaState lua)
     {
         ArgumentNullException.ThrowIfNull(lua);
         var script = lua.Global.Script;
+        lua.RegisterFunction("PlayerData.Transfer", new Func<string, string, string, string, double, bool>(Transfer));
 
         lua.RegisterFunction("PlayerData.Get", new Func<string, string?, DynValue>((actorId, section) =>
         {

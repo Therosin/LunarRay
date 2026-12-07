@@ -378,6 +378,8 @@ public sealed class EntityManager
         return entity;
     }
 
+    private readonly HashSet<string> _destroyingEntities = new(StringComparer.OrdinalIgnoreCase);
+
     public bool Destroy(string entityId)
     {
         if (string.IsNullOrWhiteSpace(entityId))
@@ -385,40 +387,44 @@ public sealed class EntityManager
 
         if (!_entities.TryGetValue(entityId.Trim(), out var entity))
             return false;
-
-        // Destroy any entities built directly onto this grid first so downstream systems (IO, Sandbox) clean up cleanly
-        if (entity.AttachedChildren.Count > 0)
+        if (!_destroyingEntities.Add(entity.EntityId)) return false;
+        try
         {
-            var childrenSnapshot = entity.AttachedChildren.ToArray();
-            entity.AttachedChildren.Clear();
-            for (int i = 0; i < childrenSnapshot.Length; i++)
+            // Destroy any entities built directly onto this grid first so downstream systems (IO, Sandbox) clean up cleanly
+            if (entity.AttachedChildren.Count > 0)
             {
-                childrenSnapshot[i].ParentGrid = null;
-                Destroy(childrenSnapshot[i].EntityId);
+                var childrenSnapshot = entity.AttachedChildren.ToArray();
+                entity.AttachedChildren.Clear();
+                for (int i = 0; i < childrenSnapshot.Length; i++)
+                {
+                    childrenSnapshot[i].ParentGrid = null;
+                    Destroy(childrenSnapshot[i].EntityId);
+                }
             }
+
+            if (entity.ParentGrid is not null)
+            {
+                entity.ParentGrid.AttachedChildren.Remove(entity);
+                entity.ParentGrid = null;
+                entity.AttachedSupportCell = null;
+            }
+
+            OnEntityDestroying?.Invoke(entity);
+            DispatchEntityEvent(entity, "on_destroy");
+
+            entity.IsAlive = false;
+            entity.OnBoundsChanged = null;
+
+            _entities.Remove(entity.EntityId);
+            _handles.Remove(entity.EntityId);
+            _updatingEntities.Remove(entity);
+            _dirtyConnectivityGrids.Remove(entity);
+            RemoveFromSpatialHash(entity);
+            _objectsRoot?.RemoveChild(entity);
+            entity.Unload();
+            return true;
         }
-
-        if (entity.ParentGrid is not null)
-        {
-            entity.ParentGrid.AttachedChildren.Remove(entity);
-            entity.ParentGrid = null;
-            entity.AttachedSupportCell = null;
-        }
-
-        OnEntityDestroying?.Invoke(entity);
-        DispatchEntityEvent(entity, "on_destroy");
-
-        entity.IsAlive = false;
-        entity.OnBoundsChanged = null;
-
-        _entities.Remove(entity.EntityId);
-        _handles.Remove(entity.EntityId);
-        _updatingEntities.Remove(entity);
-        _dirtyConnectivityGrids.Remove(entity);
-        RemoveFromSpatialHash(entity);
-        _objectsRoot?.RemoveChild(entity);
-        entity.Unload();
-        return true;
+        finally { _destroyingEntities.Remove(entity.EntityId); }
     }
 
     public void ClearAll()
@@ -455,7 +461,8 @@ public sealed class EntityManager
         ActorPermission? defaultPermissions,
         IReadOnlyDictionary<string, ActorPermission>? grants,
         IReadOnlyDictionary<string, ActorPermission>? revokes,
-        VoxelGridComponent? voxelGrid = null)
+        VoxelGridComponent? voxelGrid = null,
+        bool replica = false)
     {
         if (string.IsNullOrWhiteSpace(entityId))
             throw new ArgumentException("Restored entity ID cannot be empty.", nameof(entityId));
@@ -480,6 +487,7 @@ public sealed class EntityManager
         var entity = new EntityNode(id, string.IsNullOrWhiteSpace(prefabId) ? "__entity" : prefabId.Trim(), displayName)
         {
             IsSolid = isSolid,
+            IsReplica = replica,
             Color = color,
             IsEmissive = isEmissive,
             DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(prefab?.Visual?.Model ?? (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model : null)),
@@ -493,7 +501,7 @@ public sealed class EntityManager
             VisualScale = visualScale,
             VisualOffset = visualOffset,
             VoxelVisuals = prefab is not null && prefab.Voxels.Count > 0 ? prefab.Voxels : null,
-            PrefabScript = prefab?.CompiledScript,
+            PrefabScript = replica ? null : prefab?.CompiledScript,
             StateTable = _lua?.CreateTable(),
             VoxelGrid = voxelGrid,
             RenderStreamer = _renderStreamer,
@@ -539,7 +547,7 @@ public sealed class EntityManager
         UpdateSpatialHash(entity);
         _objectsRoot?.AddChild(entity);
 
-        if (prefab?.Ai?.Enabled == true)
+        if (!replica && prefab?.Ai?.Enabled == true)
             entity.Ai = new NpcAgentComponent(id, prefab.Ai, now: Ai.ElapsedSec);
 
         if (entity.PrefabScript is not null && entity.PrefabScript.HasEvent("on_update"))

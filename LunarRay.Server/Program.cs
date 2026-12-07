@@ -361,7 +361,8 @@ internal static class Program
                 break;
 
             default:
-                logger.LogWarning($"Unknown command '{cmd}'. Type 'help' for available commands.");
+                if (!host.TryExecuteLuaCommand(trimmed, out _))
+                    logger.LogWarning($"Unknown command '{cmd}'. Type 'help' for available commands.");
                 break;
         }
     }

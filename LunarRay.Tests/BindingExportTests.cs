@@ -27,6 +27,8 @@ public sealed class BindingExportTests
             var groups = json.RootElement.GetProperty("groups").EnumerateArray().ToArray();
             var functions = groups.SelectMany(g => g.GetProperty("functions").EnumerateArray()).ToArray();
             Assert.IsTrue(functions.Any(f => f.GetProperty("name").GetString() == "Entities.Spawn"));
+            foreach (string name in new[] { "Server.On", "Server.GetPlayerByPeer", "Server.RegisterCommand", "Net.EditTerrain", "PlayerData.Transfer", "Game.IsRemoteClient" })
+                Assert.IsTrue(functions.Any(f => f.GetProperty("name").GetString() == name), $"Missing exported binding {name}");
             Assert.IsFalse(functions.Any(f => f.GetProperty("name").GetString() == "io.read"));
             Assert.IsTrue(groups.SelectMany(g => g.GetProperty("types").EnumerateArray())
                 .Any(t => t.GetProperty("name").GetString() == "EntityLuaHandle"

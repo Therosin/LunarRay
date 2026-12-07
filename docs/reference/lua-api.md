@@ -5,7 +5,19 @@ description: Every bound namespace and call on one page, with links to the detai
 
 # Lua API index
 
-A lookup sheet generated against the engine's CLI binding catalog (`LunarRay --lua-bindings json --binding-scope all`, or `luals` for EmmyLua stubs — **31** groups, **13** registered Lua types).
+Dedicated server control: `Server.On(name, handler, owner?)`, `Server.Off(id)`,
+`Server.ClearOwner(owner)`, `Server.GetPlayers()`, and `Server.GetPlayer(actorId)`.
+`Server.Dispatch(name, context, decision?)` dispatches game-defined `game.*` events.
+`Server.GetPlayerByPeer(peerId)` resolves authenticated senders and
+`Server.RegisterCommand(name, handler, owner?)` extends the trusted server console.
+Remote clients also have `Net.Interact(entityId, callback)` and
+`Net.EditTerrain(action, depth, blockId, callback)` for authoritative action requests.
+`PlayerData.Transfer(fromActor, toActor, section, resource, amount)` transfers resource
+balances atomically before notifying observers.
+See [server events and player handles](/lua/networking#server-event-subscriptions)
+for callback contexts, rejection rules, player controls, and lifecycle timing.
+
+A lookup sheet maintained against the engine's CLI binding catalog (`LunarRay --lua-bindings json --binding-scope all`, or `luals` for EmmyLua stubs). The catalog describes the combined engine binding surface; runtime availability depends on client/server context.
 Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
 [IO Network & Messaging](/lua/io), [Networking & RPCs](/lua/networking), [Sandbox](/lua/sandbox), [Player](/lua/player),
 [Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),

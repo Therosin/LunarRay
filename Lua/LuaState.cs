@@ -756,6 +756,15 @@ public class LuaState : IDisposable
         return S.Call(fn, args);
     }
 
+    /// <summary>Attach a runtime resource to this VM's lifetime.</summary>
+    public void OwnResource(IDisposable resource)
+    {
+        EnsureNotDisposed();
+        EnsureLuaOnMainThread();
+        ArgumentNullException.ThrowIfNull(resource);
+        _disposables.Add(resource);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

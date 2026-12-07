@@ -8,7 +8,7 @@ description: Server-authoritative Lua RPCs with Net.Expose, scoped Net.Channel m
 LunarRay provides a server-authoritative networking API under `Net` inspired by CryEngine's `Net.Expose`, layered alongside scoped JSON channels (`Net.Channel`) and multiplayer lifecycle helpers on `Game`.
 
 - **Authority lives on the server.** Clients send input and invoke `ServerMethods`; the server validates actions, mutates state, replicates `ServerProperties`, and triggers `ClientMethods`.
-- **Singleplayer compatibility.** On a standalone local world (`Net.IsServer() == true`, `Net.IsClient() == false`), bound entities still expose `.server` / `.allClients` / `.otherClients` / `.onClient` cleanly without a dedicated server.
+- **Host compatibility.** `NetExposeRuntime` supports standalone/loopback server transports as well as UDP. `Server.*` belongs to `ServerWorldHost`; the graphical singleplayer path currently retains its local-world bindings and does not run the dedicated server entry package.
 
 ---
 
@@ -186,10 +186,161 @@ function OnPlayerJoined(peerId, actorId, netId)
     print(string.format("Joined peer=%d actor=%s netId=%d", peerId, actorId, netId))
 end
 
--- Called before a disconnecting client's session is removed
+-- Called after a disconnecting client's transform is captured and session is removed
 function OnPlayerLeft(peerId, actorId, netId)
     print(string.format("Left peer=%d actor=%s netId=%d", peerId, actorId, netId))
 end
 ```
 
 Next: [Multiplayer & dedicated server guide](/guide/multiplayer) · [Networking architecture](/engine/networking).
+
+## Server event subscriptions
+
+Server scripts can register multiple independent handlers in registration order:
+
+```lua
+Server.ClearOwner("my_rules") -- remove old handlers when reloading this module
+Server.On("player.connecting", function(event)
+    -- Authentication has succeeded; the player has not been allocated or announced.
+    if MyRules and not MyRules.Allows(event.playerId) then
+        event.cancel = true
+        event.reason = "This server is invite-only."
+    end
+end, "my_rules")
+
+Server.On("player.spawned", function(event)
+    event.player:ConfigureMovement(6, 2, 1.5, 24)
+end, "my_rules")
+```
+
+`Server.On(name, fn, owner?)` returns an integer subscription ID. Remove one using
+`Server.Off(id)` or all belonging to a module with `Server.ClearOwner(owner)`.
+`Server.GetPlayerByPeer(Net.GetSender())` resolves an authenticated RPC sender to a player
+handle (or nil outside a joined session). Channel handlers can pass their sender argument.
+`Server.RegisterCommand(name, handler, owner?)` registers a trusted dedicated-server console
+command. The handler receives `{command,raw,args}`; `args` is a whitespace-split array.
+Built-in console commands retain precedence. These commands are not remotely invokable.
+Owner cleanup removes both subscriptions and commands.
+Handlers run from a registration snapshot. Notification errors are logged and remaining
+handlers run; decision errors reject the operation. Decision handlers set `cancel = true`
+and optionally `reason`. Existing global callbacks continue to work.
+
+Events currently wired:
+
+| Event | Context | Timing |
+|---|---|---|
+| `world.ready` | `worldId` | Server entry script has executed; initial chunks may still be cold |
+| `tick` | `dt` | After network polling and queued Lua callbacks, before simulation; idle rate affects cadence |
+| `world.saving` | `worldId` | Before state capture; update persistent Lua state here |
+| `world.saved` | `worldId`, `error=nil` | After the save completes |
+| `world.save_failed` | `worldId`, `error` | Save failed; multi-file saves are not transactional |
+| `player.connecting` | `playerId`, `actorId`, `peerId`, `name` | Cancellable, after identity verification, before allocation |
+| `player.spawned` | `player`, `actorId`, `peerId` | Player allocated, before initial transform broadcast and join response |
+| `player.joined` | same | After initial roster/transform broadcasts |
+| `player.ready` | same | Client signals readiness; collision chunks may still be loading |
+| `player.before_step` | player context plus `dt` | Cancellable after collision readiness checks; set `overrideVelocity=true` and finite `vx,vy,vz` for a custom controller |
+| `player.stepped` | same | After movement and collision resolution |
+| `player.disconnecting` | same | Before transform capture and removal |
+| `player.left` | same | After removal; handle is invalid |
+| `shutdown` | `worldId` | Before teardown |
+| `player.before_interact` | player context plus `entityId` | Cancellable, after readiness and reach checks |
+| `player.interacted` | same | Successful `Entities.Interact`, including access checks |
+| `world.before_place` / `world.before_break` | player context plus `x,y,z,size,depth,blockId` | Cancellable authoritative terrain request |
+| `world.placed` / `world.broken` | same | Edit committed through existing edit commands and content callbacks |
+| `entity.replicating` | player context plus `entityId` | Cancellable per recipient; deny to hide/remove an entity from that player's replicas |
+| `entity.spawned` | `entity` handle | After entity registration, before its prefab `on_spawn`; restored entities also trigger this notification |
+| `entity.destroying` | `entity` handle | Before entity teardown; recursive destruction of the same entity is ignored |
+
+`Server.GetPlayers()` returns connected player handles; `Server.GetPlayer(actorId)` returns
+a handle or nil. Handles expose `IsValid`, `GetActorId`, `GetPlayerId`, `GetName`,
+`GetPeerId`, `IsReady`, `GetPosition` (a table with x/y/z), `Teleport(x,y,z)` and
+`ConfigureMovement(walkSpeed,sprintMultiplier,jumpHeight,gravity)` and `Disconnect(reason)`.
+Disconnect queues removal until main-thread work drains. Teleport coordinates
+must be finite. Movement values must be finite and nonnegative, with positive gravity.
+Handles reject state access after departure. Teleports reset velocity and force a fresh
+transform sync; existing collision-readiness checks prevent movement through unloaded terrain.
+Handles also expose `GetNetId()`, `IsGrounded()`, `GetVelocity()`, `GetLookDirection()`,
+and `GetInput()` (`forward`, `right`, `jump`, `sprint`, `crouch`). Input axes are clamped
+and stale input becomes neutral, including when a custom velocity controller is active.
+
+The dedicated server also binds `FS`, persistent `GameKeys`, and `Tasks` before `init.lua`.
+Scheduler timers use wall time; callbacks run during the main-thread queue drain.
+They are cancelled with their VM, including callbacks already queued. `Tasks.cancel` only
+cancels tasks belonging to the calling VM. Use `tick` for simulation-clock work.
+Use GameKeys for persistent game-wide state, PlayerData for player sections, and prefab
+state/on_save/on_load for entities. Initial persistence restore precedes Server/main.lua;
+`world.ready` observes restored state. Shutdown scripts run before save-on-exit.
+Each server host owns its own GameKeys registry and saves it under its world directory.
+Opening an existing server world imports an older data-root `game_keys.json` when the
+world has no scoped key file yet; creating a new world does not import legacy progression.
+
+To freeze a player during a round countdown, cancel `player.before_step`. To implement a
+custom movement mode, set `overrideVelocity=true` and provide all three velocity components.
+The engine still performs `MoveAndSlide` and replicates the resulting transform; malformed
+velocities freeze the step and log an error. `ConfigureMovement` changes the standard
+controller's parameters when no override is supplied.
+The server sends public entity presentation/collision snapshots, including voxel grids,
+with reliable ordered updates and removals. New players receive existing entities. Entity
+private Lua state, inventory, and access grants are not copied to clients; explicitly expose
+public game properties with `Net.Expose`. Replicas do not run authoritative prefab scripts
+or AI. Entities are visible to all joined players by default; use `entity.replicating` to
+implement game-specific visibility rules.
+
+Terrain snapshots use the versioned octree codec. Loaded chunks near each player are sent
+initially and when edited; clients replace their generated data and rebuild affected meshes.
+Snapshots received before a local chunk loads are applied when it becomes active. Client
+fluid simulation is disabled on a bound remote terrain runtime. Reliable transfers split
+large snapshots into bounded parts (24 MiB maximum per snapshot).
+Oversized or failed sends log an error and retain the previous client state; later valid
+updates can recover. Malformed incoming snapshots are rejected without stopping polling.
+Chunk snapshot caches are released when chunks leave server interest.
+
+The C# client session binds these consumers through `BindEntities` and `BindTerrain`; the
+graphical remote-world startup does both automatically. Additional server services and
+expanded acceptance coverage remain in progress; consult the implementation plan.
+
+## Requesting authoritative actions from client Lua
+
+```lua
+Net.Interact("door_01", function(ok, err)
+    if not ok then print(err) end
+end)
+Net.EditTerrain("place", 4, "stone", function(ok, err)
+    if not ok then print(err) end
+end)
+Net.EditTerrain("break", 4, nil, function(ok, err)
+    if not ok then print(err) end
+end)
+```
+
+Requests use the authenticated sender and require client readiness. Terrain selection uses
+the server player's eye position and look direction, the configured edit reach, and depth
+0..8. Placement requires a registered block. The server's existing content pre-events can
+still reject an edit. The engine sends committed changes through terrain replication.
+Callbacks run on the Lua main thread and receive `false,error` on rejection or timeout.
+
+## Game-defined rules and persistent mechanics
+
+`Server.Dispatch("game.name", context, decision?)` lets server modules share the same
+ordered event system. Names must start with `game.`. Decision dispatch returns false on
+cancellation or a handler error; notification dispatch logs errors and continues.
+
+The optional `Server.Examples.Gameplay` module demonstrates damage/death, inventory transfers,
+and quest progression. It is not loaded automatically and does not expose network handlers:
+
+```lua
+local gameplay = require("Server.Examples.Gameplay")
+Server.On("game.before_damage", function(event)
+    if event.source == "fire" then event.amount = event.amount * 0.5 end
+end, "resistance_rules")
+-- Use authenticated player IDs resolved by your server action/RPC handlers.
+-- gameplay.Damage(actorId, 10, "fire")
+-- gameplay.Transfer(fromActor, toActor, "wood", 2)
+-- gameplay.SetQuestPhase(actorId, "first_house", "completed")
+```
+
+`PlayerData.Transfer(fromActor,toActor,section,resource,amount)` atomically moves a positive
+finite numeric balance between table sections. It rejects insufficient funds, malformed
+balances, same-actor transfers, and unrepresentable arithmetic. Both writes happen before
+change notifications, and failed validation leaves both unchanged. Persistence still occurs
+at world save boundaries; this is an in-memory transaction, not a multi-file durable commit.

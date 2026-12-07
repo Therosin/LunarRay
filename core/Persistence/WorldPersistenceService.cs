@@ -263,8 +263,18 @@ public sealed class WorldPersistenceService
     public string GetPropDeltasPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "prop_deltas.json");
 
+    public bool ScopeGameKeysToWorld { get; set; }
+
     public string GetGameKeysPath()
-        => Path.Combine(DataDirectory, "game_keys.json");
+        => Path.Combine(ScopeGameKeysToWorld ? GetWorldDirectory(WorldId) : DataDirectory, "game_keys.json");
+
+    /// <summary>Preserve legacy dedicated-server keys when opening an existing world for the first time.</summary>
+    public void ImportLegacyGameKeys()
+    {
+        string legacy = Path.Combine(DataDirectory, "game_keys.json");
+        if (ScopeGameKeysToWorld && File.Exists(GetWorldMetadataPath()) && !File.Exists(GetGameKeysPath()) && File.Exists(legacy))
+            OctreeBinaryCodec.WriteBytesAtomic(GetGameKeysPath(), File.ReadAllBytes(legacy));
+    }
 
     public string GetPlayersDirectory(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "players");
@@ -560,10 +570,18 @@ public sealed class WorldPersistenceService
 
     /// <summary>Raised right before capturing world metadata/player state and flushing chunks to disk.</summary>
     public event Action? BeforeSave;
+    public event Action<bool, string?>? AfterSave;
+    private bool _saving;
 
     public bool SaveWorld(out string? error)
     {
         error = null;
+        if (_saving)
+        {
+            error = "A world save is already in progress.";
+            return false;
+        }
+        _saving = true;
         try
         {
             BeforeSave?.Invoke();
@@ -632,14 +650,17 @@ public sealed class WorldPersistenceService
             SaveGameKeys();
 
             _logger.LogInfo($"Saved world '{WorldId}' (chunks={savedChunks}, entities={savedEntities}, props={savedProps}, wires={savedWires}, sandboxes={savedSandboxes}, players={savedPlayers}).");
+            AfterSave?.Invoke(true, null);
             return true;
         }
         catch (Exception ex)
         {
             error = ex.Message;
             _logger.LogError($"SaveWorld('{WorldId}') failed: {ex.Message}");
+            AfterSave?.Invoke(false, error);
             return false;
         }
+        finally { _saving = false; }
     }
 
     public bool LoadWorld(string? worldId, out string? error, bool reloadChunks = true)

@@ -86,7 +86,7 @@ public sealed class ServerPlayerSession
 /// Shared headless authoritative world host powering both LunarRay.Server and singleplayer/listen hosts.
 /// Owns chunk streaming, physics collisions, entity/IO/sandbox ticks, player sessions, and binary sync.
 /// </summary>
-public sealed class ServerWorldHost : IDisposable
+public sealed partial class ServerWorldHost : IDisposable
 {
     public const string SessionChannelName = "LunarRay:Session";
     public const string PlayerSyncStreamName = "players";
@@ -188,9 +188,12 @@ public sealed class ServerWorldHost : IDisposable
         sessionCh.HandleJson("join", HandleJoinRequest);
         sessionCh.OnJson("client_ready", HandleClientReady);
         sessionCh.OnJson("input", HandleInputNotification);
+        sessionCh.HandleJson("interact", HandleInteractRequest);
+        sessionCh.HandleJson("terrain_edit", HandleTerrainEdit);
 
         _transport.IncomingPeerFilter = IsIncomingMessageAllowed;
         _transport.OnPeerDisconnected += HandlePeerDisconnected;
+        BindServerLua();
     }
 
     private bool IsIncomingMessageAllowed(long senderPeerId, string channel, string eventName)
@@ -223,6 +226,10 @@ public sealed class ServerWorldHost : IDisposable
         LuaMainThread.MarkMainThread();
         TaskManager.Start(targetFps: settings.TaskTargetFps, backgroundWorkers: settings.TaskBackgroundWorkers);
         var lua = new LuaState();
+        LuaFSBinder.BindLua(lua);
+        var gameKeys = new GameKeyRegistry();
+        gameKeys.BindLua(lua);
+        TaskManager.BindLua(lua);
         var bootConfig = GameBootConfig.LoadAndRun(lua, settings);
 
         string resolvedWorldId = string.IsNullOrWhiteSpace(worldId) ? bootConfig.WorldId : worldId.Trim();
@@ -233,8 +240,10 @@ public sealed class ServerWorldHost : IDisposable
             resolvedWorldId,
             settings.InitialDataPrefix);
         persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
+        persistence.ScopeGameKeysToWorld = true;
         persistence.EnsureInitialDataOnFirstBoot();
-        persistence.LoadGameKeys(GameKeys.Default);
+        if (!newWorld) persistence.ImportLegacyGameKeys();
+        persistence.LoadGameKeys(gameKeys);
 
         var baseOpts = bootConfig.ToWorldStartupOptions(settings, enableScaffold);
         baseOpts = new WorldStartupOptions
@@ -296,7 +305,7 @@ public sealed class ServerWorldHost : IDisposable
             ioNetwork,
             sandboxManager,
             player: null,
-            gameKeys: GameKeys.Default,
+            gameKeys: gameKeys,
             lua: lua,
             wireOverlay: null,
             worldOptions: worldOptions,
@@ -349,7 +358,10 @@ public sealed class ServerWorldHost : IDisposable
             conditionHost,
             worldOptions,
             identityProvider);
-        persistence.BeforeSave += host.CaptureConnectedPlayerTransforms;
+        persistence.BeforeSave += host.BeforeServerSave;
+        persistence.AfterSave += host.AfterServerSave;
+        entityManager.OnEntitySpawned += (entity, _) => host.EmitServerEvent("entity.spawned", host.ServerEvent("entity", entityManager.GetHandle(entity)));
+        entityManager.OnEntityDestroying += entity => host.EmitServerEvent("entity.destroying", host.ServerEvent("entity", entityManager.GetHandle(entity)));
 
         // Execute optional dedicated server entry script if present in scripts VFS
         string? srvScript = !string.IsNullOrWhiteSpace(serverScriptOverride)
@@ -370,6 +382,7 @@ public sealed class ServerWorldHost : IDisposable
             }
         }
 
+        host.EmitServerEvent("world.ready", host.ServerEvent("worldId", resolvedWorldId));
         return host;
     }
 
@@ -388,6 +401,7 @@ public sealed class ServerWorldHost : IDisposable
         float playerDt = Math.Clamp(dt, 0.0001f, 0.1f);
         NetRuntime.Pump();
         LuaMainThread.RunQueued();
+        EmitServerEvent("tick", ServerEvent("dt", worldDt));
 
         if (_players.Count > 0)
         {
@@ -420,6 +434,8 @@ public sealed class ServerWorldHost : IDisposable
         ConditionHost.Advance(worldDt * 1000.0);
 
         BroadcastPlayerSync(worldDt);
+        ReplicateEntities();
+        ReplicateTerrain();
 
         if (_settings.AutosaveIntervalSeconds > 0)
         {
@@ -436,6 +452,19 @@ public sealed class ServerWorldHost : IDisposable
     {
         foreach (var p in _players.Values)
             SavePlayerTransform(p);
+    }
+
+    private void BeforeServerSave()
+    {
+        EmitServerEvent("world.saving", ServerEvent("worldId", Persistence.WorldId));
+        CaptureConnectedPlayerTransforms();
+    }
+
+    private void AfterServerSave(bool success, string? error)
+    {
+        var context = ServerEvent("worldId", Persistence.WorldId);
+        context.Set("error", error is null ? DynValue.Nil : DynValue.NewString(error));
+        EmitServerEvent(success ? "world.saved" : "world.save_failed", context);
     }
 
     public bool SaveWorld(out string? error)
@@ -523,6 +552,12 @@ public sealed class ServerWorldHost : IDisposable
         string safeName = SanitizePlayerName(req?.PlayerName, msg.SenderPeerId);
         string safeIdentityId = SanitizeIdentityId(verifiedPlayerId, msg.SenderPeerId);
         string actorId = $"player:{safeIdentityId}";
+        var admission = ServerEvent("playerId", verifiedPlayerId);
+        admission.Set("peerId", DynValue.NewNumber(msg.SenderPeerId));
+        admission.Set("actorId", DynValue.NewString(actorId));
+        admission.Set("name", DynValue.NewString(safeName));
+        if (!EmitServerEvent("player.connecting", admission, decision: true))
+            throw new InvalidOperationException(admission.Get("reason").CastToString() ?? "Admission rejected by server rules.");
         uint netId = ++_nextNetId;
 
         var playerNode = new PlayerNode(safeName)
@@ -583,6 +618,7 @@ public sealed class ServerWorldHost : IDisposable
             Node = playerNode,
         };
         _players[msg.SenderPeerId] = session;
+        EmitServerEvent("player.spawned", PlayerEvent(session));
 
         // Broadcast display name roster and initial binary transform state
         string joinedJson = JsonSerializer.Serialize(
@@ -611,6 +647,7 @@ public sealed class ServerWorldHost : IDisposable
         }
 
         InvokeLuaGlobal("OnPlayerJoined", msg.SenderPeerId, actorId, (int)netId);
+        EmitServerEvent("player.joined", PlayerEvent(session));
         _networkLogger.LogInfo(
             $"Player '{safeName}' joined (peer={msg.SenderPeerId}, netId={netId}, actor={actorId}, " +
             $"spawn=({playerNode.Position.X:F1}, {playerNode.Position.Y:F1}, {playerNode.Position.Z:F1}))");
@@ -636,6 +673,7 @@ public sealed class ServerWorldHost : IDisposable
             session.Node.Velocity = Vector3.Zero;
             session.TimeSinceLastInputSec = 0f;
             session.LastSyncedState = null;
+            EmitServerEvent("player.ready", PlayerEvent(session));
             _networkLogger.LogInfo($"Peer {msg.SenderPeerId} ('{session.DisplayName}', netId={session.NetId}) signaled client_ready.");
         }
     }
@@ -656,6 +694,8 @@ public sealed class ServerWorldHost : IDisposable
         }
         if (cmd is null || cmd.Sequence <= session.LastAckedSequence)
             return;
+        if (!float.IsFinite(cmd.MoveForward) || !float.IsFinite(cmd.MoveRight)
+            || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)) return;
 
         if (float.IsFinite(cmd.Yaw))
             session.Node.Yaw = cmd.Yaw;
@@ -701,6 +741,31 @@ public sealed class ServerWorldHost : IDisposable
             }
 
             session.TimeSinceLastInputSec += stepDt;
+            var stepEvent = PlayerEvent(session);
+            stepEvent.Set("dt", DynValue.NewNumber(stepDt));
+            if (!EmitServerEvent("player.before_step", stepEvent, decision: true))
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingJump = false;
+                continue;
+            }
+            if (stepEvent.Get("overrideVelocity").CastToBool())
+            {
+                var x = stepEvent.Get("vx"); var y = stepEvent.Get("vy"); var z = stepEvent.Get("vz");
+                if (x.Type != DataType.Number || y.Type != DataType.Number || z.Type != DataType.Number
+                    || !float.IsFinite((float)x.Number) || !float.IsFinite((float)y.Number) || !float.IsFinite((float)z.Number))
+                {
+                    _logger.LogError("player.before_step overrideVelocity requires finite vx, vy, vz.");
+                    session.Node.Velocity = Vector3.Zero;
+                    continue;
+                }
+                session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
+                session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+                session.PendingJump = false;
+                EmitServerEvent("player.stepped", PlayerEvent(session));
+                continue;
+            }
+
             bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
             var cmd = session.LatestInput;
 
@@ -733,6 +798,7 @@ public sealed class ServerWorldHost : IDisposable
 
             session.Node.Velocity = vel;
             session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+            EmitServerEvent("player.stepped", PlayerEvent(session));
         }
 
         if (timedOutPeers is not null)
@@ -749,15 +815,20 @@ public sealed class ServerWorldHost : IDisposable
     private void HandlePeerDisconnected(long peerId)
     {
         _pendingChallenges.Remove(peerId);
-        if (!_players.Remove(peerId, out var session))
+        if (!_players.TryGetValue(peerId, out var session))
             return;
 
+        EmitServerEvent("player.disconnecting", PlayerEvent(session));
+        _players.Remove(peerId);
+        _sentEntities.Remove(peerId);
+        _sentChunks.Remove(peerId);
         SavePlayerTransform(session);
         PlayersRoot.RemoveChild(session.Node);
 
         string leftJson = JsonSerializer.Serialize(new PlayerLeftNotice(peerId, session.NetId, session.ActorId), JsonOpts);
         _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_left", leftJson, NetDelivery.ReliableOrdered);
         InvokeLuaGlobal("OnPlayerLeft", peerId, session.ActorId, (int)session.NetId);
+        EmitServerEvent("player.left", PlayerEvent(session));
         _networkLogger.LogInfo($"Player '{session.DisplayName}' left (peer={peerId}, netId={session.NetId}, actor={session.ActorId})");
     }
 
@@ -915,13 +986,23 @@ public sealed class ServerWorldHost : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        Persistence.BeforeSave -= CaptureConnectedPlayerTransforms;
+        if (_disposed || _disposing) return;
+        _disposing = true;
+        EmitServerEvent("shutdown", ServerEvent("worldId", Persistence.WorldId));
         _transport.OnPeerDisconnected -= HandlePeerDisconnected;
         _transport.IncomingPeerFilter = null;
         if (_settings.SaveOnExit)
             SaveWorld(out _);
+        _disposed = true;
+        Persistence.BeforeSave -= BeforeServerSave;
+        Persistence.AfterSave -= AfterServerSave;
+        _serverHandlers.Clear();
+        _commands.Clear();
+        _sentEntities.Clear();
+        _sentChunks.Clear();
+        _chunkSnapshots.Clear();
+        _snapshotWarnings.Clear();
+        _snapshotTransfer?.Clear();
 
         _pendingChallenges.Clear();
         _syncScope.Dispose();
@@ -934,5 +1015,6 @@ public sealed class ServerWorldHost : IDisposable
         AccessManager.ClearPolicy();
         Streamer?.UnloadAllGpuResources();
         Lua.Dispose();
+        _players.Clear();
     }
 }

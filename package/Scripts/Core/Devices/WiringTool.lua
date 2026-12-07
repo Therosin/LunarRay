@@ -37,6 +37,12 @@ function WiringTool.InteractAtCrosshair(actorId, reach)
     if not hit or hit.kind ~= "entity" or not hit.entity then
         return false, nil
     end
+    if Game and Game.IsRemoteClient and Game.IsRemoteClient() and Net and Net.Interact then
+        Net.Interact(hit.entity:GetId(), function(ok, err)
+            if not ok and err then print("[Devices] " .. tostring(err)) end
+        end)
+        return true, "Interaction requested."
+    end
     local ok, err = Entities.Interact(hit.entity, resolveActor(actorId))
     if not ok and err then
         print("[Devices] " .. tostring(err))

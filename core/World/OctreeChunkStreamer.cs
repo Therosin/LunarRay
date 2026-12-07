@@ -1019,7 +1019,8 @@ public sealed class OctreeChunkStreamer : Node
         UploadMeshResultToSingleMap(_lastMesh, _meshRootNode, _materialMeshNodes, "OctreeMesh", vertexColorResolver);
     }
 
-    public void MarkMeshDirty() => _meshDirty = true;
+    private long _replicationRootRevision;
+    public void MarkMeshDirty() { _meshDirty = true; _replicationRootRevision++; }
 
     public void MarkAllLoadedChunksDirty()
     {
@@ -1031,6 +1032,26 @@ public sealed class OctreeChunkStreamer : Node
     {
         if (world is null) return;
         _chunkWorlds[coord] = world;
+    }
+
+    /// <summary>Main-thread view for authoritative snapshots; worlds must not be mutated by the caller.</summary>
+    public IReadOnlyList<(OctreeChunkCoord Coord, EditableOctreeWorld World, long Revision)> GetReplicationChunks()
+        => _multiChunkStreamingEnabled
+            ? _chunkWorlds.Select(p => (p.Key, p.Value, GetChunkRevision(p.Key))).ToArray()
+            : [(new OctreeChunkCoord(0, 0, 0), EditableWorld, _replicationRootRevision)];
+
+    /// <summary>Install authoritative data without content callbacks or local save mutations.</summary>
+    public void ApplyReplicatedChunk(OctreeChunkCoord coord, EditableOctreeWorld world)
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            EditableWorld.TryRestoreNode(new OctreeNodePath([]), world.Root.CloneDeep(), out _);
+            MarkMeshDirty();
+            return;
+        }
+        if (!_chunkWorlds.ContainsKey(coord)) return;
+        _chunkWorlds[coord] = world;
+        MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
     }
 
     public void MarkChunkDirty(OctreeChunkCoord coord)
@@ -2086,6 +2107,7 @@ public sealed class OctreeChunkStreamer : Node
             return;
         }
 
+        _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         _dirtyChunks.Add(coord);
 
         float chunkSize = ChunkWorldSize;

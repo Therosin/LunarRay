@@ -12,6 +12,10 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using LunarRay.Lua;
+using LunarRay.Core.Entities;
+using LunarRay.Core.World;
+using LunarRay.Core.World.Streaming;
+using LunarRay.Core.Persistence;
 
 namespace LunarRay.Core.Networking;
 
@@ -19,7 +23,7 @@ namespace LunarRay.Core.Networking;
 /// Client-side multiplayer session wrapper managing join handshake, input emission,
 /// and incoming replicated player/entity binary sync states.
 /// </summary>
-public sealed class MultiplayerClientSession : IDisposable
+public sealed partial class MultiplayerClientSession : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -32,12 +36,100 @@ public sealed class MultiplayerClientSession : IDisposable
     private readonly BinarySyncScope _syncScope;
     private readonly PlayerIdentity _identity;
     private readonly bool _ownsIdentity;
+    private readonly bool _ownsLua;
     private readonly ConcurrentDictionary<uint, SyncEntityState> _playerStates = new();
     private readonly ConcurrentDictionary<uint, string> _playerNames = new();
     private readonly ConcurrentDictionary<CancellationTokenSource, byte> _pendingJoinCancels = new();
     private uint _inputSeq;
     private int _joinInFlight;
     private bool _disposed;
+    private readonly SnapshotTransfer _snapshots;
+    private readonly Dictionary<string, ReplicatedEntity> _entities = new(StringComparer.Ordinal);
+    private EntityManager? _entityManager;
+    private OctreeChunkStreamer? _terrain;
+    private readonly Dictionary<OctreeChunkCoord, byte[]> _chunks = new();
+    public IReadOnlyDictionary<OctreeChunkCoord, byte[]> ChunkStates => _chunks;
+
+    public void BindTerrain(OctreeChunkStreamer terrain)
+    {
+        if (_terrain is not null) _terrain.OnChunkLoaded -= ApplyChunkWhenLoaded;
+        _terrain = terrain;
+        terrain.EnableFluidSimulation = false;
+        terrain.OnChunkLoaded += ApplyChunkWhenLoaded;
+        foreach (var coord in _chunks.Keys) ApplyChunkWhenLoaded(coord);
+    }
+
+    private void ApplyChunkWhenLoaded(OctreeChunkCoord coord)
+    {
+        if (_chunks.TryGetValue(coord, out var bytes))
+            _terrain?.ApplyReplicatedChunk(coord, OctreeBinaryCodec.Deserialize(bytes));
+    }
+    public IReadOnlyDictionary<string, ReplicatedEntity> EntityStates => _entities;
+
+    public void BindEntities(EntityManager manager)
+    {
+        _entityManager = manager;
+        foreach (var snapshot in _entities.Values) snapshot.Apply(manager);
+        ReconcileAttachments();
+    }
+
+    private static void DetachReplica(EntityNode entity)
+    {
+        entity.ParentGrid?.AttachedChildren.Remove(entity);
+        entity.ParentGrid = null;
+        entity.AttachedSupportCell = null;
+    }
+
+    private void ReconcileAttachments()
+    {
+        if (_entityManager is null) return;
+        foreach (var state in _entities.Values)
+        {
+            var child = _entityManager.Get(state.Id);
+            if (child is null) continue;
+            var parent = _entityManager.Get(state.ParentId);
+            DetachReplica(child);
+            if (parent is not null && state.SupportCell is { Length: 3 } cell && state.AttachedOffset is { Length: 3 } offset)
+                _entityManager.AttachToGrid(child, parent, new(cell[0], cell[1], cell[2]),
+                    ReplicatedEntity.Vector(offset), state.AttachedYaw);
+        }
+    }
+
+    private void ReceiveSnapshot(string kind, string json)
+    {
+        if (kind == "chunk_forget")
+        {
+            var coord = JsonSerializer.Deserialize<int[]>(json);
+            if (coord is { Length: 3 }) _chunks.Remove(new(coord[0], coord[1], coord[2]));
+        }
+        else if (kind == "chunk")
+        {
+            var chunk = JsonSerializer.Deserialize<ServerWorldHost.ReplicatedChunk>(json);
+            if (chunk is null) return;
+            var decoded = OctreeBinaryCodec.Deserialize(chunk.Octree);
+            var coord = new OctreeChunkCoord(chunk.X, chunk.Y, chunk.Z);
+            _terrain?.ApplyReplicatedChunk(coord, decoded);
+            _chunks[coord] = chunk.Octree;
+        }
+        else if (kind == "entity")
+        {
+            var snapshot = JsonSerializer.Deserialize<ReplicatedEntity>(json);
+            if (snapshot is null) return;
+            if (_entityManager is not null) snapshot.Apply(_entityManager, _entities.GetValueOrDefault(snapshot.Id));
+            _entities[snapshot.Id] = snapshot;
+            ReconcileAttachments();
+        }
+        else if (kind == "entity_removed")
+        {
+            string? id = JsonSerializer.Deserialize<string>(json);
+            if (id is null) return;
+            _entities.Remove(id);
+            if (_entityManager?.Get(id) is { } removed)
+                foreach (var child in removed.AttachedChildren.ToArray()) DetachReplica(child);
+            _entityManager?.Destroy(id);
+            ReconcileAttachments();
+        }
+    }
 
     public LuaState Lua { get; }
     public NetExposeRuntime NetRuntime { get; }
@@ -61,12 +153,15 @@ public sealed class MultiplayerClientSession : IDisposable
             _identity = identity;
             _ownsIdentity = false;
         }
+        _ownsLua = existingLua is null;
         Lua = existingLua ?? new LuaState();
         NetRuntime = new NetExposeRuntime(_transport, isDedicated: false);
         NetRuntime.BindLua(Lua);
 
         _sessionScope = NetRuntime.ChannelBus.OpenScope();
         _syncScope = NetRuntime.SyncStream.OpenScope();
+        _snapshots = new SnapshotTransfer(_sessionScope, _transport.ServerPeerId, ReceiveSnapshot);
+        BindActionLua();
 
         var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
         sessionCh.OnJson("player_joined", (msg, json) =>
@@ -121,6 +216,18 @@ public sealed class MultiplayerClientSession : IDisposable
             }
         });
     }
+
+    public Task<ServerWorldHost.ActionResponse> InteractAsync(string entityId, int timeoutMs = 5000, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return RequestSessionJsonAsync<ServerWorldHost.InteractRequest, ServerWorldHost.ActionResponse>(
+            "interact", new ServerWorldHost.InteractRequest(entityId), timeoutMs, "interact", ct);
+    }
+
+    public Task<ServerWorldHost.ActionResponse> EditTerrainAsync(string action, int depth, string? blockId = null,
+        int timeoutMs = 5000, CancellationToken ct = default)
+        => RequestSessionJsonAsync<ServerWorldHost.TerrainEditRequest, ServerWorldHost.ActionResponse>(
+            "terrain_edit", new(action, depth, blockId), timeoutMs, "terrain_edit", ct);
 
     public async Task<WorldJoinResponse> JoinAsync(
         string? playerName = null,
@@ -245,6 +352,12 @@ public sealed class MultiplayerClientSession : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_terrain is not null) _terrain.OnChunkLoaded -= ApplyChunkWhenLoaded;
+        _terrain = null;
+        _entityManager = null;
+        _chunks.Clear();
+        _entities.Clear();
+        _snapshots.Clear();
         foreach (var cts in _pendingJoinCancels.Keys)
         {
             try { cts.Cancel(); }
@@ -256,5 +369,6 @@ public sealed class MultiplayerClientSession : IDisposable
         NetRuntime.Dispose();
         if (_ownsIdentity)
             _identity.Dispose();
+        if (_ownsLua) Lua.Dispose();
     }
 }

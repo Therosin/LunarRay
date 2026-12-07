@@ -109,7 +109,7 @@ The current multiplayer foundation includes:
 ## Current scope & limitations
 
 - **Avatar placeholder:** remote players currently use procedural blocky humanoid geometry rather than external rigged meshes.
-- **World edits & entity deltas:** world terrain edits (`OctreeChunkStreamer`), block updates, and general engine entity state replication across peers are planned next and are not yet broadcast automatically — custom multiplayer gameplay mechanics should use `Net.Expose` or `Net.Channel` for now.
+- **World edits & entities:** authoritative entity presentation/collision state, voxel grids, attachments, and nearby terrain snapshots replicate automatically, including late joins. Private entity Lua state is kept server-side; use `Net.Expose` for explicitly public game properties. Basic remote terrain placement/removal and device interaction send server requests. Other authoring tools remain local-world tools; game-specific multiplayer actions should use validated server RPCs.
 - **Client saving:** local autosave and `Game.SaveWorld()` are disabled while connected as a remote client so remote sessions never overwrite local single-player saves.
 
 Next: [Networking & RPCs Lua API](/lua/networking) · [Engine networking architecture](/engine/networking).

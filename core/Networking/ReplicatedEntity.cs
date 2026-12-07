@@ -1,0 +1,133 @@
+/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+using System.Numerics;
+using LunarRay.Core.Entities;
+using LunarRay.Core.Persistence;
+using Raylib_cs;
+
+namespace LunarRay.Core.Networking;
+
+/// <summary>Public presentation/collision state. Private Lua state and access grants never leave the server.</summary>
+public sealed record ReplicatedEntity
+{
+    public required string Id { get; init; }
+    public required string Prefab { get; init; }
+    public required string Name { get; init; }
+    public float[] Position { get; init; } = [0, 0, 0];
+    public float Yaw { get; init; }
+    public float[] Scale { get; init; } = [1, 1, 1];
+    public float[] Size { get; init; } = [1, 1, 1];
+    public float[] Offset { get; init; } = [0, 0, 0];
+    public bool Solid { get; init; }
+    public bool Visible { get; init; }
+    public byte[] Color { get; init; } = [255, 255, 255, 255];
+    public bool Emissive { get; init; }
+    public string Shape { get; init; } = "box";
+    public string? Texture { get; init; }
+    public string? ActiveTexture { get; init; }
+    public string? EmissiveTexture { get; init; }
+    public string? Label { get; init; }
+    public string? Model { get; init; }
+    public string? Mtl { get; init; }
+    public float[] VisualScale { get; init; } = [1, 1, 1];
+    public float[] VisualOffset { get; init; } = [0, 0, 0];
+    public string[] Tags { get; init; } = [];
+    public Dictionary<string, SurfaceTextureOverride>? Surfaces { get; init; }
+    public ReplicatedGrid? Grid { get; init; }
+    public string? ParentId { get; init; }
+    public int[]? SupportCell { get; init; }
+    public float[]? AttachedOffset { get; init; }
+    public float AttachedYaw { get; init; }
+
+    internal static float[] Array(Vector3 v) => [v.X, v.Y, v.Z];
+    internal static Vector3 Vector(float[] v) => v.Length == 3 && v.All(float.IsFinite)
+        ? new(v[0], v[1], v[2]) : throw new InvalidDataException("Invalid replicated vector.");
+
+    public static ReplicatedEntity Capture(EntityNode entity) => new()
+    {
+        Id = entity.EntityId, Prefab = entity.PrefabId, Name = entity.DisplayName,
+        Position = Array(entity.Position), Yaw = entity.GetYaw(), Scale = Array(entity.Scale),
+        Size = Array(entity.LocalSize), Offset = Array(entity.LocalOffset), Solid = entity.IsSolid,
+        Visible = entity.Visible, Color = [entity.Color.R, entity.Color.G, entity.Color.B, entity.Color.A],
+        Emissive = entity.IsEmissive, Shape = entity.VisualShape, Texture = entity.VisualTexture,
+        ActiveTexture = entity.VisualActiveTexture, EmissiveTexture = entity.VisualEmissiveTexture,
+        Label = entity.VisualLabel, Model = entity.VisualModel, Mtl = entity.VisualMtlOverride,
+        VisualScale = Array(entity.VisualScale), VisualOffset = Array(entity.VisualOffset),
+        Tags = entity.Tags.Order(StringComparer.Ordinal).ToArray(),
+        Surfaces = entity.SurfaceOverrides is null ? null : new(entity.SurfaceOverrides),
+        Grid = entity.VoxelGrid is null ? null : ReplicatedGrid.Capture(entity.VoxelGrid),
+        ParentId = entity.ParentGrid?.EntityId,
+        SupportCell = entity.AttachedSupportCell is { } cell ? [cell.X, cell.Y, cell.Z] : null,
+        AttachedOffset = entity.ParentGrid is null ? null : Array(entity.AttachedLocalOffset),
+        AttachedYaw = entity.AttachedLocalYawDeg,
+    };
+
+    public EntityNode Apply(EntityManager manager, ReplicatedEntity? previous = null)
+    {
+        if (Color.Length != 4 || !float.IsFinite(Yaw)) throw new InvalidDataException("Invalid replicated entity.");
+        // Decode before replacing the previous instance: a malformed payload leaves it intact.
+        var position = Vector(Position); var scale = Vector(Scale); var size = Vector(Size);
+        var offset = Vector(Offset); var visualScale = Vector(VisualScale); var visualOffset = Vector(VisualOffset);
+        var entity = manager.Get(Id);
+        bool sameGrid = previous?.Grid is { } oldGrid && Grid is { } newGrid
+            && oldGrid.Octree.AsSpan().SequenceEqual(newGrid.Octree)
+            && oldGrid.RootSize == newGrid.RootSize && oldGrid.BaseDepth == newGrid.BaseDepth
+            && oldGrid.VoxelScale == newGrid.VoxelScale && oldGrid.Connectivity == newGrid.Connectivity
+            && oldGrid.Origin.SequenceEqual(newGrid.Origin) && oldGrid.Anchor.SequenceEqual(newGrid.Anchor)
+            && oldGrid.Min.SequenceEqual(newGrid.Min) && oldGrid.Max.SequenceEqual(newGrid.Max);
+        var grid = sameGrid && entity is not null ? entity.VoxelGrid : Grid?.Restore();
+        if (entity is null || entity.PrefabId != Prefab || !entity.IsReplica)
+            entity = manager.RestoreEntity(Id, Prefab, Name, position, Yaw, scale, size, offset,
+                Solid, Visible, new Color(Color[0], Color[1], Color[2], Color[3]), Emissive, Shape,
+                visualScale, visualOffset, Tags, null, null, null, null, null, grid, replica: true);
+        else
+        {
+            entity.DisplayName = Name;
+            entity.IsSolid = Solid;
+            if (Visible) entity.Show(); else entity.Hide();
+            entity.Color = new Color(Color[0], Color[1], Color[2], Color[3]);
+            entity.IsEmissive = Emissive; entity.VisualShape = Shape;
+            entity.Scale = scale; entity.SetLocalBounds(size, offset);
+            if (!ReferenceEquals(entity.VoxelGrid, grid)) entity.VoxelGrid?.Dispose();
+            entity.VoxelGrid = grid;
+            entity.VisualScale = visualScale; entity.VisualOffset = visualOffset;
+            foreach (string tag in entity.Tags.ToArray()) entity.RemoveTag(tag);
+            foreach (string tag in Tags) entity.AddTag(tag);
+            entity.SetTransform(position, Yaw);
+        }
+        entity.VisualTexture = Texture; entity.VisualActiveTexture = ActiveTexture;
+        entity.VisualEmissiveTexture = EmissiveTexture; entity.VisualLabel = Label;
+        entity.VisualModel = Model; entity.VisualMtlOverride = Mtl;
+        entity.ClearSurfaceOverride();
+        if (Surfaces is not null)
+            foreach (var pair in Surfaces) entity.SetSurfaceOverride(pair.Key, pair.Value);
+        return entity;
+    }
+}
+
+public sealed record ReplicatedGrid(byte[] Octree, int RootSize, int BaseDepth, float VoxelScale,
+    float[] Origin, int[] Anchor, bool Connectivity, float[] Min, float[] Max)
+{
+    public static ReplicatedGrid Capture(VoxelGridComponent grid) => new(
+        OctreeBinaryCodec.Serialize(grid.World), grid.RootSize, grid.BaseDepth, grid.VoxelScale,
+        ReplicatedEntity.Array(grid.ModelOriginOffset), [grid.AnchorCell.X, grid.AnchorCell.Y, grid.AnchorCell.Z],
+        grid.EnforceConnectivity, ReplicatedEntity.Array(grid.ContentMinVoxel), ReplicatedEntity.Array(grid.ContentMaxVoxel));
+
+    public VoxelGridComponent Restore()
+    {
+        if (Anchor.Length != 3 || RootSize < 1 || BaseDepth < 0 || !float.IsFinite(VoxelScale) || VoxelScale <= 0)
+            throw new InvalidDataException("Invalid replicated grid.");
+        return new(OctreeBinaryCodec.Deserialize(Octree), RootSize, BaseDepth, VoxelScale,
+            ReplicatedEntity.Vector(Origin), new(Anchor[0], Anchor[1], Anchor[2]), Connectivity,
+            ReplicatedEntity.Vector(Min), ReplicatedEntity.Vector(Max));
+    }
+}
