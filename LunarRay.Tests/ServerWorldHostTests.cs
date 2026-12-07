@@ -111,6 +111,10 @@ public sealed class ServerWorldHostTests
             float startX = aliceJoin.SpawnX;
             float startZ = aliceJoin.SpawnZ;
 
+            alice.SendClientReady();
+            net.PumpAll();
+            host.Tick(0.016f);
+
             // Send forward movement inputs along Yaw = 0 (+X direction) from Alice
             for (int step = 0; step < 10; step++)
             {
@@ -319,6 +323,11 @@ public sealed class ServerWorldHostTests
             Assert.AreEqual("Alice", avatar!.DisplayName);
             float initialX = avatar.Position.X;
 
+            alice.SendClientReady();
+            bob.SendClientReady();
+            net.PumpAll();
+            host.Tick(0.016f);
+
             // Small movement steps should smoothly interpolate and advance WalkPhase
             for (int step = 0; step < 6; step++)
             {
@@ -481,6 +490,10 @@ public sealed class ServerWorldHostTests
             Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
 
             float startX = host.Players[alicePeer.LocalPeerId].Node.Position.X;
+
+            alice.SendClientReady();
+            net.PumpAll();
+            host.Tick(0.016f);
 
             // Flood 30 input packets claiming dt=0.1f before a single 0.05f server tick
             for (int i = 0; i < 30; i++)
@@ -1327,6 +1340,151 @@ public sealed class ServerWorldHostTests
                 offline_catchup_max_seconds = -1
                 """);
             Assert.AreEqual(-1.0, unlimited.OfflineCatchupMaxSeconds, 1e-6);
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_FreezesPlayerUntilClientReadyAndCollisionChunksLoaded_AndDisconnectsOnTimeout()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        string scriptsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_ready_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 2,
+                ChunkLoadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
+                AutosaveIntervalSeconds = 0,
+            };
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "ready_test", seedOverride: 5151, newWorld: true, isDedicated: true);
+            host.ClientReadyTimeoutSec = 10f;
+
+            using var alicePeer = net.ConnectClient();
+            using var alice = new MultiplayerClientSession(alicePeer);
+            var aliceJoin = PumpAndCompleteJoin(alice.JoinAsync("Alice"), host, net, alice);
+            var aliceSession = host.Players[alicePeer.LocalPeerId];
+
+            // 1. Before client_ready, input and gravity are gated so player stays at spawn.
+            for (int i = 0; i < 6; i++)
+            {
+                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, dt: 0.05f);
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+            }
+            Assert.IsFalse(aliceSession.IsClientReady);
+            Assert.AreEqual(aliceJoin.SpawnX, aliceSession.Node.Position.X, 1e-4f);
+            Assert.AreEqual(aliceJoin.SpawnY, aliceSession.Node.Position.Y, 1e-4f);
+            Assert.AreEqual(Vector3.Zero, aliceSession.Node.Velocity);
+
+            // Wait for server chunks around spawn to finish loading.
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 15000 && !host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
+            {
+                net.PumpAll();
+                host.Tick(0.016f);
+                alice.Pump();
+                Thread.Sleep(10);
+            }
+            Assert.IsTrue(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
+
+            // 2. After client_ready and loaded collision chunks, normal movement works.
+            alice.SendClientReady();
+            net.PumpAll();
+            host.Tick(0.016f);
+            Assert.IsTrue(aliceSession.IsClientReady);
+
+            for (int i = 0; i < 6; i++)
+            {
+                alice.SendInput(moveForward: 1f, moveRight: 0f, yaw: 0f, pitch: 0f, dt: 0.05f);
+                net.PumpAll();
+                host.Tick(0.05f);
+                alice.Pump();
+            }
+            Assert.IsGreaterThan(aliceJoin.SpawnX + 0.3f, aliceSession.Node.Position.X);
+
+            // 3. Runtime teleportation into an unloaded chunk freezes gravity/motion until collision chunks load.
+            aliceSession.Node.Position = new Vector3(4000f, 120f, 4000f);
+            Assert.IsFalse(host.IsPlayerChunkLoaded(alicePeer.LocalPeerId));
+            host.Tick(0.05f);
+            if (!host.IsPlayerChunkLoaded(alicePeer.LocalPeerId))
+            {
+                Assert.AreEqual(120f, aliceSession.Node.Position.Y, 1e-4f, "Teleported player must not fall through unloaded chunks.");
+                Assert.AreEqual(Vector3.Zero, aliceSession.Node.Velocity);
+            }
+
+            // 4. An unready peer exceeding ClientReadyTimeoutSec is disconnected rather than unfrozen.
+            host.ClientReadyTimeoutSec = 0.25f;
+            using var bobPeer = net.ConnectClient();
+            using var bob = new MultiplayerClientSession(bobPeer);
+            _ = PumpAndCompleteJoin(bob.JoinAsync("Bob"), host, net, alice, bob);
+            Assert.IsTrue(host.Players.ContainsKey(bobPeer.LocalPeerId));
+
+            for (int i = 0; i < 4; i++)
+            {
+                net.PumpAll();
+                host.Tick(0.1f);
+            }
+
+            Assert.IsFalse(host.Players.ContainsKey(bobPeer.LocalPeerId), "Unready peer should disconnect after ClientReadyTimeoutSec.");
+            Assert.IsEmpty(bobPeer.ConnectedPeers, "Client transport should reflect server-initiated timeout disconnect.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_RecoversSavedVoidPlayerPositionToSurface()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_void_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var id = PlayerIdentity.LoadOrCreate(tempData);
+
+            using (var net1 = new LoopbackNetwork())
+            using (var host1 = ServerWorldHost.Create(net1.Server, settings, tempData, worldId: "void_world", seedOverride: 6262, newWorld: true, isDedicated: true, enableScaffold: false))
+            {
+                using var alicePeer1 = net1.ConnectClient();
+                using var alice1 = new MultiplayerClientSession(alicePeer1, identity: id);
+                _ = PumpAndCompleteJoin(alice1.JoinAsync("Alice"), host1, net1, alice1);
+                host1.Players[alicePeer1.LocalPeerId].Node.Position = new Vector3(12f, -50f, 18f);
+                Assert.IsTrue(host1.SaveWorld(out string? err), err);
+            }
+
+            using (var net2 = new LoopbackNetwork())
+            using (var host2 = ServerWorldHost.Create(net2.Server, settings, tempData, worldId: "void_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                using var alicePeer2 = net2.ConnectClient();
+                using var alice2 = new MultiplayerClientSession(alicePeer2, identity: id);
+                var rejoin = PumpAndCompleteJoin(alice2.JoinAsync("Alice"), host2, net2, alice2);
+                Assert.IsGreaterThan(0f, rejoin.SpawnY, "Out-of-bounds underground saved position should recover above surface on join.");
+                Assert.AreEqual(12f, rejoin.SpawnX, 1e-4f);
+                Assert.AreEqual(18f, rejoin.SpawnZ, 1e-4f);
+            }
         }
         finally
         {

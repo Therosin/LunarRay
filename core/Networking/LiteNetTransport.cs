@@ -195,6 +195,31 @@ public sealed class LiteNetTransport : INetTransport
             _manager.PollEvents();
     }
 
+    public void DisconnectPeer(long peerId, string? reason = null)
+    {
+        if (_disposed || !_manager.IsRunning)
+            return;
+
+        if (IsServer)
+        {
+            if (_peersByWireId.TryRemove(peerId, out var clientPeer))
+            {
+                if (!string.IsNullOrEmpty(reason))
+                    clientPeer.Disconnect(System.Text.Encoding.UTF8.GetBytes(reason));
+                else
+                    _manager.DisconnectPeer(clientPeer);
+            }
+        }
+        else if (peerId == HostServerPeerId && _serverPeer is { } serverPeer)
+        {
+            _serverPeer = null;
+            if (!string.IsNullOrEmpty(reason))
+                serverPeer.Disconnect(System.Text.Encoding.UTF8.GetBytes(reason));
+            else
+                _manager.DisconnectPeer(serverPeer);
+        }
+    }
+
     private void SendRawFrame(long targetPeerId, byte[] frame, DeliveryMethod method, byte channelNumber = 0)
     {
         if (targetPeerId == BroadcastPeerId)

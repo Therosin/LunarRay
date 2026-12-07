@@ -81,4 +81,6 @@ public interface INetTransport : IDisposable
         CancellationToken cancellationToken = default);
 
     void PollEvents();
+
+    void DisconnectPeer(long peerId, string? reason = null) { }
 }

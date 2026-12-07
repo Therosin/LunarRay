@@ -78,6 +78,8 @@ public sealed class ServerPlayerSession
     public bool PendingJump { get; set; }
     public float TimeSinceLastInputSec { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
+    public bool IsClientReady { get; set; }
+    public float PendingReadyElapsedSec { get; set; }
 }
 
 /// <summary>
@@ -91,6 +93,7 @@ public sealed class ServerWorldHost : IDisposable
     public const float FullSyncIntervalSec = 1.0f;
     private const float StaleInputTimeoutSec = 0.35f;
     private const double AuthChallengeTtlSeconds = 30.0;
+    public float ClientReadyTimeoutSec { get; set; } = 45.0f;
 
     private sealed record PendingAuthChallenge(byte[] Nonce, string PublicKeyBase64, DateTime IssuedUtc);
 
@@ -181,6 +184,7 @@ public sealed class ServerWorldHost : IDisposable
         var sessionCh = _sessionScope.Channel(SessionChannelName, "server_session");
         sessionCh.HandleJson("auth_challenge", HandleAuthChallenge);
         sessionCh.HandleJson("join", HandleJoinRequest);
+        sessionCh.OnJson("client_ready", HandleClientReady);
         sessionCh.OnJson("input", HandleInputNotification);
 
         _transport.IncomingPeerFilter = IsIncomingMessageAllowed;
@@ -358,7 +362,7 @@ public sealed class ServerWorldHost : IDisposable
     {
         if (!_players.TryGetValue(peerId, out var session))
             return false;
-        return Streamer is null || Streamer.IsChunkLoadedAt(new Vector3(session.Node.Position.X, MathF.Max(0.5f, session.Node.Position.Y), session.Node.Position.Z));
+        return Streamer is null || Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height);
     }
 
     public void Tick(float dt)
@@ -522,17 +526,21 @@ public sealed class ServerWorldHost : IDisposable
 
         if (TryLoadPlayerTransform(actorId, out var pos, out float yaw, out float pitch))
         {
+            float minValidY = (Streamer?.MinStreamChunkY ?? 0) * (Streamer?.ChunkWorldSize ?? 16f);
+            if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z) || pos.Y < minValidY)
+            {
+                float safeX = float.IsFinite(pos.X) ? pos.X : _bootConfig.SpawnX;
+                float safeZ = float.IsFinite(pos.Z) ? pos.Z : _bootConfig.SpawnZ;
+                pos = ResolveSafeSpawnPosition(safeX, safeZ);
+                _logger.LogWarning($"Recovered out-of-bounds saved position for '{actorId}' to surface {pos}.");
+            }
             playerNode.Position = pos;
-            playerNode.Yaw = yaw;
-            playerNode.Pitch = pitch;
+            playerNode.Yaw = float.IsFinite(yaw) ? yaw : -0.65f;
+            playerNode.Pitch = float.IsFinite(pitch) ? Math.Clamp(pitch, -1.52f, 1.52f) : -0.14f;
         }
         else
         {
-            float sx = _bootConfig.SpawnX;
-            float sz = _bootConfig.SpawnZ;
-            float seaLevel = WorldOptions.SeaLevel ?? _bootConfig.SeaLevel;
-            float sy = Streamer?.SampleTerrainHeightAt(sx, sz) ?? (seaLevel + 2f);
-            playerNode.Position = new Vector3(sx, MathF.Max(sy + 0.1f, seaLevel + 0.2f), sz);
+            playerNode.Position = ResolveSafeSpawnPosition(_bootConfig.SpawnX, _bootConfig.SpawnZ);
             playerNode.Yaw = -0.65f;
             playerNode.Pitch = -0.14f;
         }
@@ -584,9 +592,31 @@ public sealed class ServerWorldHost : IDisposable
         return JsonSerializer.Serialize(BuildJoinResponse(session), JsonOpts);
     }
 
-    private void HandleInputNotification(NetMessage msg, string json)
+    private Vector3 ResolveSafeSpawnPosition(float x, float z)
+    {
+        float seaLevel = WorldOptions.SeaLevel ?? _bootConfig.SeaLevel;
+        float sy = Streamer?.SampleTerrainHeightAt(x, z) ?? (seaLevel + 2f);
+        return new Vector3(x, MathF.Max(sy + 0.1f, seaLevel + 0.2f), z);
+    }
+
+    private void HandleClientReady(NetMessage msg, string json)
     {
         if (!_players.TryGetValue(msg.SenderPeerId, out var session))
+            return;
+
+        if (!session.IsClientReady)
+        {
+            session.IsClientReady = true;
+            session.PendingReadyElapsedSec = 0f;
+            session.Node.Velocity = Vector3.Zero;
+            session.TimeSinceLastInputSec = 0f;
+            session.LastSyncedState = null;
+        }
+    }
+
+    private void HandleInputNotification(NetMessage msg, string json)
+    {
+        if (!_players.TryGetValue(msg.SenderPeerId, out var session) || !session.IsClientReady)
             return;
 
         PlayerInputCommand? cmd;
@@ -618,8 +648,30 @@ public sealed class ServerWorldHost : IDisposable
         if (_players.Count == 0)
             return;
 
+        List<long>? timedOutPeers = null;
         foreach (var session in _players.Values)
         {
+            if (!session.IsClientReady)
+            {
+                session.Node.Velocity = Vector3.Zero;
+                session.PendingReadyElapsedSec += stepDt;
+                if (ClientReadyTimeoutSec > 0f && session.PendingReadyElapsedSec >= ClientReadyTimeoutSec)
+                {
+                    timedOutPeers ??= [];
+                    timedOutPeers.Add(session.PeerId);
+                }
+                continue;
+            }
+
+            // General simulation invariant: never apply gravity or movement unless collision chunks around
+            // and beneath the player are loaded (protects spawn, teleportation, and fast movement).
+            if (Streamer is not null
+                && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+            {
+                session.Node.Velocity = Vector3.Zero;
+                continue;
+            }
+
             session.TimeSinceLastInputSec += stepDt;
             bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
             var cmd = session.LatestInput;
@@ -653,6 +705,16 @@ public sealed class ServerWorldHost : IDisposable
 
             session.Node.Velocity = vel;
             session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+        }
+
+        if (timedOutPeers is not null)
+        {
+            foreach (long peerId in timedOutPeers)
+            {
+                _logger.LogWarning($"Disconnecting peer {peerId} after {ClientReadyTimeoutSec:F1}s client-readiness timeout.");
+                _transport.DisconnectPeer(peerId, "Timed out waiting for client readiness.");
+                HandlePeerDisconnected(peerId);
+            }
         }
     }
 
