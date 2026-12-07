@@ -18,6 +18,7 @@ RPG, competitive, social, automation, and custom movement games.
 - [x] Trusted Lua console commands and bundled remote terrain/device action routing.
 - [x] Remote pause menu hides save controls and skips local save requests when exiting.
 - [x] API metadata and documentation reconciled with current bindings; runnable server entry package.
+- [x] ServerOnly/ClientOnly function wrappers: both execute in standalone, wrong-side calls no-op with debug logging, and network teardown restores context.
 
 ## Observable evidence
 
@@ -27,7 +28,8 @@ RPG, competitive, social, automation, and custom movement games.
 - `ServerGameplayExampleTests`: the actual optional Lua package drives damage/death, inventory and quest state and restores its results after restart.
 - `PauseMenuSessionTests`: switching remote/local sessions refreshes save visibility and exit semantics.
 - `BindingExportTests`: exported metadata includes the new server, action, data and session APIs.
-- Full suite: 273 passed, 1 skipped (274 total).
+- `LuaSideWrapperTests`: role transitions, standalone parity, arguments/results, method self, errors, coroutine yields and debug-only skip logs.
+- Full suite: 276 passed, 1 skipped (277 total).
 - Documentation: `bun run build` passed.
 - Dedicated server `--smoke-test --port 0` booted the server Lua package, saved and exited successfully.
 - Phase 2 deterministic generation and phase 5 edit/undo/redo CLI validation passed.

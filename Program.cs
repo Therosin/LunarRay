@@ -1996,6 +1996,7 @@ internal static class Program
             EntityManager.ClearAll();
             PlayerDataStore.ClearAll();
             AccessManager.ClearPolicy();
+            Streamer?.StopStreaming();
             Streamer?.UnloadAllGpuResources();
         }
     }

@@ -3721,6 +3721,13 @@ public sealed class OctreeChunkStreamer : Node
         MarkMeshDirty();
     }
 
+    /// <summary>Teardown only: invalidate queued generation/remesh jobs before releasing a world.</summary>
+    public void StopStreaming()
+    {
+        ReloadAllChunksFromPersistence();
+        _streamHasPendingWork = false;
+    }
+
     public void UnloadAllGpuResources()
     {
         if (!Raylib.IsWindowReady())

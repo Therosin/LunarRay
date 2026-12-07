@@ -5,6 +5,9 @@ description: Every bound namespace and call on one page, with links to the detai
 
 # Lua API index
 
+`ServerOnly(fn)` and `ClientOnly(fn)` return side-aware local function wrappers. Both run
+in standalone singleplayer; see [side-specific functions](/lua/#side-specific-functions).
+
 Dedicated server control: `Server.On(name, handler, owner?)`, `Server.Off(id)`,
 `Server.ClearOwner(owner)`, `Server.GetPlayers()`, and `Server.GetPlayer(actorId)`.
 `Server.Dispatch(name, context, decision?)` dispatches game-defined `game.*` events.

@@ -330,6 +330,8 @@ public sealed class ServerLuaControlTests
                 data, newWorld: true, enableScaffold: false);
             host.Lua.Global.DoString("""
                 assert(type(FS) == 'table' and type(GameKeys.Create) == 'function')
+                assert(ServerOnly(function() return 'server' end)() == 'server')
+                assert(select('#', ClientOnly(function() error('client callback on server') end)()) == 0)
                 trace = ''
                 Server.On('tick', function(e) trace = trace .. 'a'; assert(e.dt > 0) end, 'keep')
                 local id = Server.On('tick', function(e) trace = trace .. 'x' end)

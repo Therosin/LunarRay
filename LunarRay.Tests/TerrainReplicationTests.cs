@@ -72,6 +72,7 @@ public sealed class TerrainReplicationTests
             remote.ReloadAllChunksFromPersistence();
             Assert.IsFalse(Matches());
             Until(Matches, () => scene.Root.Update(0.02f));
+            remote.StopStreaming();
             remote.UnloadAllGpuResources();
         }
         finally { if (Directory.Exists(data)) Directory.Delete(data, true); }

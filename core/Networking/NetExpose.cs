@@ -89,6 +89,7 @@ public sealed class NetExposeRuntime : IDisposable
     private readonly BinarySyncStream _syncStream;
     private readonly BinarySyncScope _syncScope;
     private readonly List<IDisposable> _transportSubs = [];
+    private readonly List<IDisposable> _luaSideLeases = [];
     private readonly Dictionary<string, ExposedClassSchema> _schemasByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Table, ExposedClassSchema> _schemasByTable = new();
     private readonly Dictionary<string, BoundEntityEntry> _boundEntities = new(StringComparer.Ordinal);
@@ -150,6 +151,8 @@ public sealed class NetExposeRuntime : IDisposable
     public bool BindLua(LuaState lua)
     {
         if (lua is null) return false;
+        _luaSideLeases.Add(lua.UseExecutionSide(_transport.IsClient ? LuaExecutionSide.Client
+            : _isDedicated ? LuaExecutionSide.Server : lua.ExecutionSide));
         var net = new Table(lua.Global.Globals.OwnerScript)
         {
             // Delivery constants
@@ -1002,5 +1005,7 @@ public sealed class NetExposeRuntime : IDisposable
         _syncStream.Dispose();
         _channelScope.Dispose();
         _channelBus.Dispose();
+        foreach (var lease in _luaSideLeases) lease.Dispose();
+        _luaSideLeases.Clear();
     }
 }

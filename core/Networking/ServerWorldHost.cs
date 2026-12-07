@@ -225,7 +225,7 @@ public sealed partial class ServerWorldHost : IDisposable
 
         LuaMainThread.MarkMainThread();
         TaskManager.Start(targetFps: settings.TaskTargetFps, backgroundWorkers: settings.TaskBackgroundWorkers);
-        var lua = new LuaState();
+        var lua = new LuaState(executionSide: LuaExecutionSide.Server);
         LuaFSBinder.BindLua(lua);
         var gameKeys = new GameKeyRegistry();
         gameKeys.BindLua(lua);
@@ -1013,6 +1013,7 @@ public sealed partial class ServerWorldHost : IDisposable
         EntityManager.ClearAll();
         PlayerDataStore.ClearAll();
         AccessManager.ClearPolicy();
+        Streamer?.StopStreaming();
         Streamer?.UnloadAllGpuResources();
         Lua.Dispose();
         _players.Clear();
