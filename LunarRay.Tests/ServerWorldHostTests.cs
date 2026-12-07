@@ -1499,8 +1499,8 @@ public sealed class ServerWorldHostTests
                 Assert.AreEqual(12f, rejoin.SpawnX, 1e-4f);
                 Assert.AreEqual(18f, rejoin.SpawnZ, 1e-4f);
 
-                // Also verify above-streaming-bounds saved position (Y = 9000) recovers to surface.
-                host2.Players[alicePeer2.LocalPeerId].Node.Position = new Vector3(12f, 9000f, 18f);
+                // Also verify saved position just above the streamed ceiling (Y = 270 >= 256) recovers to surface.
+                host2.Players[alicePeer2.LocalPeerId].Node.Position = new Vector3(12f, 270f, 18f);
                 Assert.IsTrue(host2.SaveWorld(out string? err2), err2);
             }
 

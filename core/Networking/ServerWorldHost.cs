@@ -529,12 +529,12 @@ public sealed class ServerWorldHost : IDisposable
             const float MaxValidHorizontalCoord = 1_000_000f;
             float chunkSize = Streamer?.ChunkWorldSize ?? 16f;
             float minValidY = (Streamer?.MinStreamChunkY ?? 0) * chunkSize;
-            float maxValidY = ((Streamer?.MaxStreamChunkY ?? 15) + 1) * chunkSize + 64f;
+            float maxValidY = ((Streamer?.MaxStreamChunkY ?? 15) + 1) * chunkSize;
             bool finite = float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z);
             bool inHorizontalBounds = finite
                 && MathF.Abs(pos.X) <= MaxValidHorizontalCoord
                 && MathF.Abs(pos.Z) <= MaxValidHorizontalCoord;
-            if (!finite || !inHorizontalBounds || pos.Y < minValidY || pos.Y > maxValidY)
+            if (!finite || !inHorizontalBounds || pos.Y < minValidY || pos.Y >= maxValidY)
             {
                 float safeX = inHorizontalBounds ? pos.X : _bootConfig.SpawnX;
                 float safeZ = inHorizontalBounds ? pos.Z : _bootConfig.SpawnZ;
