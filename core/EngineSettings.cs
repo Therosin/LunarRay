@@ -366,9 +366,34 @@ public sealed record EngineSettings(
 
     private static IEnumerable<string> EnumerateConfigCandidates()
     {
-        yield return Path.Combine(AppContext.BaseDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "engine.toml");
-        yield return Path.Combine(Environment.CurrentDirectory, "package", "engine.toml");
+        var seen = new HashSet<string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+
+        static void AddChain(string? startDir, HashSet<string> visited, List<string> results)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+                return;
+
+            var dir = new DirectoryInfo(Path.GetFullPath(startDir));
+            while (dir is not null)
+            {
+                string direct = Path.Combine(dir.FullName, "engine.toml");
+                if (visited.Add(direct))
+                    results.Add(direct);
+
+                string pkg = Path.Combine(dir.FullName, "package", "engine.toml");
+                if (visited.Add(pkg))
+                    results.Add(pkg);
+
+                dir = dir.Parent;
+            }
+        }
+
+        var ordered = new List<string>();
+        AddChain(AppContext.BaseDirectory, seen, ordered);
+        AddChain(Environment.CurrentDirectory, seen, ordered);
+        return ordered;
     }
 
     private static EngineSettings Parse(object? model, string? sourcePath)
@@ -798,19 +823,7 @@ public sealed record EngineSettings(
     }
 
     private static LogLevel ParseLogLevel(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return LogLevel.Info;
-
-        return value.Trim().ToLowerInvariant() switch
-        {
-            "debug" => LogLevel.Debug,
-            "warning" => LogLevel.Warning,
-            "warn" => LogLevel.Warning,
-            "error" => LogLevel.Error,
-            _ => LogLevel.Info,
-        };
-    }
+        => Logger.TryParseLogLevel(value, out var parsed) ? parsed : LogLevel.Info;
 
     private static TextureFilter ParseTextureFilter(string value)
     {

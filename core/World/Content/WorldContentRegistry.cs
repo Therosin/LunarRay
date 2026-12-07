@@ -440,6 +440,7 @@ public sealed class PrefabDefinition
 /// </summary>
 public sealed class WorldContentRegistry
 {
+    private static readonly Logger _logger = new("Content");
     private readonly Dictionary<string, BlockDefinition> _blocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ResourceDefinition> _resources = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CoverDefinition> _covers = new(StringComparer.OrdinalIgnoreCase);
@@ -785,8 +786,9 @@ public sealed class WorldContentRegistry
                 if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
                     RegisterSituation(single);
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogWarning($"Failed to load AI situation file '{file}': {ex.Message}");
                 continue;
             }
         }
@@ -807,8 +809,9 @@ public sealed class WorldContentRegistry
                 if (single is not null && !string.IsNullOrWhiteSpace(single.Id))
                     RegisterDialoguePool(single);
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogWarning($"Failed to load AI dialogue pool file '{file}': {ex.Message}");
                 continue;
             }
         }
@@ -848,8 +851,9 @@ public sealed class WorldContentRegistry
             {
                 loaded = AssetLoader.LoadYaml<T>(file);
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogWarning($"Failed to load {scriptPrefix} definition '{file}': {ex.Message}");
                 continue;
             }
 

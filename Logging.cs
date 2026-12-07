@@ -33,6 +33,9 @@ internal class FileLogger
             lock (_lock)
             {
                 var datedFilePath = GetDatedFilePath(baseFilePath);
+                var directory = System.IO.Path.GetDirectoryName(datedFilePath);
+                if (!string.IsNullOrEmpty(directory) && !System.IO.Directory.Exists(directory))
+                    System.IO.Directory.CreateDirectory(directory);
 
                 // Check if we need to cleanup old files (only when switching to a new day)
                 if (!_currentLogFiles.TryGetValue(baseFilePath, out var currentFile) || currentFile != datedFilePath)
@@ -53,7 +56,7 @@ internal class FileLogger
         }
     }
 
-    private static string GetDatedFilePath(string baseFilePath)
+    internal static string GetDatedFilePath(string baseFilePath)
     {
         var directory = System.IO.Path.GetDirectoryName(baseFilePath);
         var fileNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(baseFilePath);
@@ -77,7 +80,7 @@ internal class FileLogger
             var fileNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(baseFilePath);
             var extension = System.IO.Path.GetExtension(baseFilePath);
 
-            if (!System.IO.Directory.Exists(directory))
+            if (string.IsNullOrEmpty(directory) || !System.IO.Directory.Exists(directory))
                 return;
 
             // Find all log files matching the pattern
@@ -124,6 +127,7 @@ public class Logger
     private readonly string _filePath;
     private static int _globalDebugEnabled;
     private static int _globalLogLevel = (int)LogLevel.Info;
+    private static string? _globalLogFilePath;
     private static readonly object _listenerSync = new();
     private static readonly List<Action<LogLevel, string, string>> _listeners = new();
     [ThreadStatic]
@@ -199,6 +203,7 @@ public class Logger
 
     public static bool GlobalDebugEnabled => Volatile.Read(ref _globalDebugEnabled) != 0;
     public static LogLevel GlobalLogLevel => (LogLevel)Volatile.Read(ref _globalLogLevel);
+    public static string? GlobalLogFilePath => Volatile.Read(ref _globalLogFilePath);
 
     public static void ConfigureGlobalDebug(bool enabled)
     {
@@ -210,6 +215,56 @@ public class Logger
         Volatile.Write(ref _globalLogLevel, (int)level);
     }
 
+    /// <summary>
+    /// Configures the process-wide rolling log file base path (writes to <c>&lt;name&gt;_YYYY-MM-DD&lt;ext&gt;</c>).
+    /// Pass <c>null</c> or empty to disable global file logging.
+    /// </summary>
+    public static string? ConfigureGlobalLogFile(string? baseFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(baseFilePath))
+        {
+            Volatile.Write(ref _globalLogFilePath, null);
+            return null;
+        }
+
+        string fullPath = Path.GetFullPath(baseFilePath.Trim());
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            Directory.CreateDirectory(directory);
+
+        Volatile.Write(ref _globalLogFilePath, fullPath);
+        return FileLogger.GetDatedFilePath(fullPath);
+    }
+
+    /// <summary>
+    /// Parses a string log level (<c>debug</c>, <c>info</c>, <c>warn</c>, <c>warning</c>, <c>error</c>).
+    /// </summary>
+    public static bool TryParseLogLevel(string? value, out LogLevel level)
+    {
+        level = LogLevel.Info;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        switch (value.Trim().ToLowerInvariant())
+        {
+            case "debug":
+                level = LogLevel.Debug;
+                return true;
+            case "info":
+                level = LogLevel.Info;
+                return true;
+            case "warn":
+            case "warning":
+                level = LogLevel.Warning;
+                return true;
+            case "error":
+                level = LogLevel.Error;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public Logger(string name, string filePath = "")
     {
         _name = name;
@@ -218,91 +273,56 @@ public class Logger
         if (!string.IsNullOrEmpty(_filePath))
         {
             var directory = System.IO.Path.GetDirectoryName(_filePath);
-            if (directory != null && !System.IO.Directory.Exists(directory))
+            if (!string.IsNullOrEmpty(directory) && !System.IO.Directory.Exists(directory))
                 System.IO.Directory.CreateDirectory(directory);
         }
     }
 
-    private void WriteLog(string message, string level)
+    public void LogInfo(string message) => Emit(LogLevel.Info, _name, message);
+
+    public void LogInfo(string source, string message) => Emit(LogLevel.Info, source, message);
+
+    public void LogWarning(string message) => Emit(LogLevel.Warning, _name, message);
+
+    public void LogWarning(string source, string message) => Emit(LogLevel.Warning, source, message);
+
+    public void LogError(string message) => Emit(LogLevel.Error, _name, message);
+
+    public void LogError(string source, string message) => Emit(LogLevel.Error, source, message);
+
+    public void LogDebug(string message) => Emit(LogLevel.Debug, _name, message);
+
+    public void LogDebug(string source, string message) => Emit(LogLevel.Debug, source, message);
+
+    private void Emit(LogLevel level, string category, string message)
     {
-        if (!string.IsNullOrEmpty(_filePath))
+        if (!ShouldLog(level) || string.IsNullOrEmpty(message))
+            return;
+
+        string cat = string.IsNullOrWhiteSpace(category) ? "Engine" : category.Trim();
+        string levelTag = FormatLevelTag(level);
+        DateTime now = DateTime.Now;
+
+        Console.WriteLine($"[{now:HH:mm:ss}] [{levelTag}] [{cat}] {message}");
+
+        string? targetFile = !string.IsNullOrEmpty(_filePath) ? _filePath : GlobalLogFilePath;
+        if (!string.IsNullOrEmpty(targetFile))
         {
-            var formatted = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{level.ToUpper()}] {_name}: {message}";
-            FileLogger.WriteLog(_filePath, formatted);
+            string fileLine = $"{now:yyyy-MM-dd HH:mm:ss.fff} [{levelTag}] [{cat}] {message}";
+            FileLogger.WriteLog(targetFile, fileLine);
         }
+
+        NotifyListeners(level, cat, message);
     }
 
-    public void LogInfo(string message)
+    private static string FormatLevelTag(LogLevel level) => level switch
     {
-        if (!ShouldLog(LogLevel.Info)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine(message);
-        WriteLog(message, "info");
-        NotifyListeners(LogLevel.Info, _name, message);
-    }
-
-    public void LogInfo(string source, string message)
-    {
-        if (!ShouldLog(LogLevel.Info)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine($"{source}: {message}");
-        WriteLog($"{source}: {message}", "info");
-        NotifyListeners(LogLevel.Info, source, message);
-    }
-
-    public void LogWarning(string message)
-    {
-        if (!ShouldLog(LogLevel.Warning)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine(message);
-        WriteLog(message, "warning");
-        NotifyListeners(LogLevel.Warning, _name, message);
-    }
-
-    public void LogWarning(string source, string message)
-    {
-        if (!ShouldLog(LogLevel.Warning)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine($"{source}: {message}");
-        WriteLog($"{source}: {message}", "warning");
-        NotifyListeners(LogLevel.Warning, source, message);
-    }
-
-    public void LogError(string message)
-    {
-        if (!ShouldLog(LogLevel.Error)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine(message);
-        WriteLog(message, "error");
-        NotifyListeners(LogLevel.Error, _name, message);
-    }
-
-    public void LogError(string source, string message)
-    {
-        if (!ShouldLog(LogLevel.Error)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine($"{source}: {message}");
-        WriteLog($"{source}: {message}", "error");
-        NotifyListeners(LogLevel.Error, source, message);
-    }
-
-    public void LogDebug(string message)
-    {
-        if (!ShouldLog(LogLevel.Debug)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine(message);
-        WriteLog(message, "debug");
-        NotifyListeners(LogLevel.Debug, _name, message);
-    }
-
-    public void LogDebug(string source, string message)
-    {
-        if (!ShouldLog(LogLevel.Debug)) return;
-        if (string.IsNullOrEmpty(message)) return;
-        Console.WriteLine($"{source}: {message}");
-        WriteLog($"{source}: {message}", "debug");
-        NotifyListeners(LogLevel.Debug, source, message);
-    }
+        LogLevel.Info => "INFO",
+        LogLevel.Warning => "WARN",
+        LogLevel.Error => "ERROR",
+        LogLevel.Debug => "DEBUG",
+        _ => "INFO",
+    };
 
     private bool ShouldLog(LogLevel messageLevel)
     {

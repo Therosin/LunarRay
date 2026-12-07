@@ -81,12 +81,31 @@ public interface IWorldRuntimeFactory
 /// </summary>
 public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
 {
+    private static readonly Logger _contentLogger = new("Content");
+    private static readonly Logger _worldLogger = new("World");
+    private static readonly Logger _streamingLogger = new("Streaming");
+    private static readonly Logger _physicsLogger = new("Physics");
+
     public IWorldRuntime Create(LuaState lua, WorldStartupOptions? options = null)
     {
         if (lua == null) throw new ArgumentNullException(nameof(lua));
 
         var opt = options ?? new WorldStartupOptions();
         var catalog = BiomeAssetCatalog.LoadFromAssetsVfs();
+
+        if (opt.EnableBiomeGenerationScaffold && catalog.Count == 0)
+        {
+            const string errorMsg =
+                "Loaded 0 biome definitions from Assets/World/Biomes/ while procedural terrain generation is enabled. " +
+                "Verify the Assets VFS mount or disable procedural terrain generation for an intentionally empty/Lua-managed world.";
+            _contentLogger.LogError(errorMsg);
+            throw new InvalidOperationException(errorMsg);
+        }
+
+        if (catalog.Count > 0)
+            _contentLogger.LogInfo($"Loaded {catalog.Count} biome definitions");
+        else
+            _contentLogger.LogInfo("Loaded 0 biome definitions (procedural terrain generation disabled)");
 
         // Auto-discover all biomes in Assets/World/Biomes/ when none were explicitly pinned in init.lua
         string[] activeBiomes = (opt.Biomes is { Length: > 0 })
@@ -118,6 +137,11 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
         _ = BiomeLuaBinder.BindLua(lua);
 
         var contentRegistry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        _contentLogger.LogInfo(
+            $"Loaded content registry (blocks={contentRegistry.Blocks.Count}, resources={contentRegistry.Resources.Count}, " +
+            $"covers={contentRegistry.Covers.Count}, effects={contentRegistry.Effects.Count}, prefabs={contentRegistry.Prefabs.Count}, " +
+            $"situations={contentRegistry.Situations.Count}, dialoguePools={contentRegistry.DialoguePools.Count})");
+
         int maxChunkY = opt.EnableMultiChunkStreaming
             ? Math.Max(opt.MaxStreamChunkY, (OctreeBiomeTerrainGenerator.WorldHeight / chunkRes) - 1)
             : opt.MaxStreamChunkY;
@@ -133,28 +157,43 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
             ContentRegistry = contentRegistry,
         };
 
-        if (catalog.Count > 0)
+        if (opt.EnableMultiChunkStreaming && opt.EnableBiomeGenerationScaffold && catalog.Count > 0)
         {
-            if (opt.EnableMultiChunkStreaming && opt.EnableBiomeGenerationScaffold)
-            {
-                var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
-                var stamps = StampAssetCatalog.LoadFromAssetsVfs();
-                BiomeMacroWorld.ActiveStampCatalog = stamps;
-                streamer.ConfigureStreamingWorld(catalog, templates, opt.BiomeSeed, chunkDepth, stamps);
-            }
-            else if (opt.EnableBiomeGenerationScaffold)
-            {
-                _ = streamer.RequestGenerateBiomeTerrainAsync(
-                    catalog,
-                    new OctreeBiomeGenerationSettings
-                    {
-                        Seed = opt.BiomeSeed,
-                        TargetDepth = opt.GenerationDepth,
-                        OriginX = opt.GenerationOriginX,
-                        OriginY = opt.GenerationOriginY,
-                        OriginZ = opt.GenerationOriginZ,
-                    });
-            }
+            var templates = TemplateAssetCatalog.LoadFromAssetsVfs();
+            var stamps = StampAssetCatalog.LoadFromAssetsVfs();
+            _contentLogger.LogInfo($"Loaded {templates.Templates.Count} terrain templates");
+            _contentLogger.LogInfo($"Loaded {stamps.Stamps.Count} stamps");
+            BiomeMacroWorld.ActiveStampCatalog = stamps;
+            streamer.ConfigureStreamingWorld(catalog, templates, opt.BiomeSeed, chunkDepth, stamps);
+            _worldLogger.LogInfo(
+                $"Seed: {opt.BiomeSeed}, height: {OctreeBiomeTerrainGenerator.WorldHeight}, " +
+                $"sea level: {OctreeBiomeTerrainGenerator.SeaLevel:F1}, chunk size: {chunkRes}");
+            _streamingLogger.LogInfo($"Multi-chunk streaming enabled (loadRadius={opt.LoadRadius}, chunkDepth={chunkDepth})");
+            _physicsLogger.LogInfo("Octree collision enabled");
+        }
+        else if (opt.EnableBiomeGenerationScaffold && catalog.Count > 0)
+        {
+            _worldLogger.LogInfo($"Seed: {opt.BiomeSeed}, height: {opt.WorldHeight}, chunk size: {chunkRes}");
+            _streamingLogger.LogInfo($"Single-chunk biome scaffold enabled (depth={opt.GenerationDepth})");
+            _physicsLogger.LogInfo("Octree collision enabled");
+            _ = streamer.RequestGenerateBiomeTerrainAsync(
+                catalog,
+                new OctreeBiomeGenerationSettings
+                {
+                    Seed = opt.BiomeSeed,
+                    TargetDepth = opt.GenerationDepth,
+                    OriginX = opt.GenerationOriginX,
+                    OriginY = opt.GenerationOriginY,
+                    OriginZ = opt.GenerationOriginZ,
+                });
+        }
+        else
+        {
+            _worldLogger.LogInfo(
+                $"Seed: {opt.BiomeSeed}, height: {OctreeBiomeTerrainGenerator.WorldHeight}, " +
+                $"chunk size: {chunkRes}");
+            _streamingLogger.LogInfo("Procedural terrain generation disabled (empty/Lua-managed world)");
+            _physicsLogger.LogInfo("Octree collision enabled");
         }
 
         BindWorldLuaHelpers(lua, streamer);

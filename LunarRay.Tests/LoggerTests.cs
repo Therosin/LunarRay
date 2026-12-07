@@ -10,6 +10,7 @@ public sealed class LoggerTests
     {
         Logger.ConfigureGlobalDebug(false);
         Logger.ConfigureGlobalLogLevel(LogLevel.Info);
+        Logger.ConfigureGlobalLogFile(null);
     }
 
     [TestMethod]
@@ -27,8 +28,8 @@ public sealed class LoggerTests
         });
 
         Assert.IsFalse(output.Contains("info message", StringComparison.Ordinal));
-        StringAssert.Contains(output, "warning message");
-        StringAssert.Contains(output, "error message");
+        StringAssert.Contains(output, "[WARN] [test] warning message");
+        StringAssert.Contains(output, "[ERROR] [test] error message");
     }
 
     [TestMethod]
@@ -47,7 +48,7 @@ public sealed class LoggerTests
 
         Assert.IsFalse(output.Contains("info message", StringComparison.Ordinal));
         Assert.IsFalse(output.Contains("warning message", StringComparison.Ordinal));
-        StringAssert.Contains(output, "error message");
+        StringAssert.Contains(output, "[ERROR] [test] error message");
     }
 
     [TestMethod]
@@ -62,7 +63,49 @@ public sealed class LoggerTests
 
         Logger.ConfigureGlobalDebug(true);
         var withDebug = CaptureConsole(() => logger.LogDebug("debug message"));
-        StringAssert.Contains(withDebug, "debug message");
+        StringAssert.Contains(withDebug, "[DEBUG] [test] debug message");
+    }
+
+    [TestMethod]
+    public void GlobalLogFile_CreatesParentDirectoryAndWritesFormattedEntries()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lunarray_log_test_{Guid.NewGuid():N}");
+        string baseLogPath = Path.Combine(tempDir, "nested", "server.log");
+        try
+        {
+            string? activePath = Logger.ConfigureGlobalLogFile(baseLogPath);
+            Assert.IsNotNull(activePath);
+
+            var vfsLogger = new Logger("VFS");
+            _ = CaptureConsole(() =>
+            {
+                vfsLogger.LogInfo("Mounted assets: /tmp/Assets");
+                vfsLogger.LogWarning("LuaState", "Test script warning");
+            });
+
+            Assert.IsTrue(File.Exists(activePath), $"Expected log file '{activePath}' to exist.");
+            string contents = File.ReadAllText(activePath);
+            StringAssert.Contains(contents, "[INFO] [VFS] Mounted assets: /tmp/Assets");
+            StringAssert.Contains(contents, "[WARN] [LuaState] Test script warning");
+        }
+        finally
+        {
+            Logger.ConfigureGlobalLogFile(null);
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void TryParseLogLevel_RecognizesSupportedAliases()
+    {
+        Assert.IsTrue(Logger.TryParseLogLevel("debug", out var lvl) && lvl == LogLevel.Debug);
+        Assert.IsTrue(Logger.TryParseLogLevel("INFO", out lvl) && lvl == LogLevel.Info);
+        Assert.IsTrue(Logger.TryParseLogLevel("warn", out lvl) && lvl == LogLevel.Warning);
+        Assert.IsTrue(Logger.TryParseLogLevel("Warning", out lvl) && lvl == LogLevel.Warning);
+        Assert.IsTrue(Logger.TryParseLogLevel("error", out lvl) && lvl == LogLevel.Error);
+        Assert.IsFalse(Logger.TryParseLogLevel("verbose", out _));
+        Assert.IsFalse(Logger.TryParseLogLevel(null, out _));
     }
 
     private static string CaptureConsole(Action action)
