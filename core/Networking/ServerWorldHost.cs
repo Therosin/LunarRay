@@ -226,6 +226,7 @@ public sealed class ServerWorldHost : IDisposable
             dataDir,
             resolvedWorldId,
             settings.InitialDataPrefix);
+        persistence.OfflineCatchupMaxSeconds = settings.OfflineCatchupMaxSeconds;
         persistence.EnsureInitialDataOnFirstBoot();
         persistence.LoadGameKeys(GameKeys.Default);
 
@@ -254,7 +255,11 @@ public sealed class ServerWorldHost : IDisposable
         var worldRuntime = factory.Create(lua, worldOptions);
         var sceneTree = GameSceneTree.Create(worldRuntime, GameScenePreset.HeadlessServer);
         var streamer = sceneTree.Root.GetNode($"{GameScenePaths.Terrain}/WorldRuntime") as OctreeChunkStreamer;
-        streamer?.ApplyEngineSettings(settings);
+        if (streamer is not null)
+        {
+            streamer.ApplyEngineSettings(settings);
+            streamer.AllowEmptyFocusIdle = isDedicated;
+        }
 
         var contentRegistry = streamer?.ContentRegistry ?? new WorldContentRegistry();
         var brushRegistry = BrushRegistry.FromSettings(settings, contentRegistry);
@@ -360,7 +365,8 @@ public sealed class ServerWorldHost : IDisposable
     {
         if (_disposed) return;
 
-        float safeDt = Math.Clamp(dt, 0.0001f, 0.1f);
+        float worldDt = Math.Clamp(dt, 0.0001f, 2.0f);
+        float playerDt = Math.Clamp(dt, 0.0001f, 0.1f);
         NetRuntime.Pump();
         LuaMainThread.RunQueued();
 
@@ -380,20 +386,25 @@ public sealed class ServerWorldHost : IDisposable
                 _worldManager.FallbackFocusPosition = firstPos;
             Streamer?.SetFocusPositions(_players.Values.Select(static p => p.Node.Position));
         }
+        else
+        {
+            Streamer?.SetFocusPositions(null);
+        }
 
-        SceneRoot.Update(safeDt);
-        StepPlayers(safeDt);
-        EntityManager.Tick(safeDt);
-        IoNetwork.Advance(safeDt);
+        SceneRoot.Update(worldDt);
+        StepPlayers(playerDt);
+        EntityManager.Tick(worldDt);
+        int maxIoTicks = Math.Max(IONetworkManager.MaxCatchUpTicksPerFrame, (int)MathF.Ceiling(worldDt * IoNetwork.LogicTickHz) + 1);
+        IoNetwork.Advance(worldDt, maxIoTicks);
         SandboxManager.TickAll();
-        Atmosphere.Update(safeDt);
-        ConditionHost.Advance(safeDt * 1000.0);
+        Atmosphere.Update(worldDt);
+        ConditionHost.Advance(worldDt * 1000.0);
 
-        BroadcastPlayerSync(safeDt);
+        BroadcastPlayerSync(worldDt);
 
         if (_settings.AutosaveIntervalSeconds > 0)
         {
-            _autosaveTimer += safeDt;
+            _autosaveTimer += worldDt;
             if (_autosaveTimer >= _settings.AutosaveIntervalSeconds)
             {
                 _autosaveTimer = 0f;

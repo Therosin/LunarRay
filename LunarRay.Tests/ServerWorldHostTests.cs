@@ -11,6 +11,7 @@
 
 using System.Diagnostics;
 using System.Numerics;
+using System.Text.Json;
 using LunarRay.Core;
 using LunarRay.Core.Networking;
 using LunarRay.Core.Persistence;
@@ -1078,5 +1079,259 @@ public sealed class ServerWorldHostTests
         }
         catch (PlatformNotSupportedException) { }
         catch (System.Security.Cryptography.CryptographicException) { }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_ChunkAnchors_KeepAnchoredChunksLoadedWithZeroPlayers_AndFireCallbacks()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        string scriptsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package", "Scripts"));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_anchors_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with
+            {
+                RenderDistance = 1,
+                ChunkLoadsPerTick = 64,
+                ChunkUnloadsPerTick = 64,
+                ChunkBackgroundSchedulesPerTick = 64,
+                ChunkGpuUploadsPerTick = 64,
+                ChunkGpuUnloadsPerTick = 64,
+                AutosaveIntervalSeconds = 0,
+            };
+
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "anchor_test", seedOverride: 1111, newWorld: true, isDedicated: true);
+
+            // With 0 players and 0 anchors on a dedicated server, no chunks should be streamed.
+            for (int i = 0; i < 8; i++)
+                host.Tick(0.1f);
+            Assert.AreEqual(0, host.Streamer!.LoadedChunkWorldCount, "Empty dedicated server without anchors should keep zero chunks loaded.");
+
+            host.Lua.Global.DoString("""
+                LoadedEvents = 0
+                UnloadedEvents = 0
+                World.OnChunkLoaded(function(cx, cy, cz) LoadedEvents = LoadedEvents + 1 end)
+                World.OnChunkUnloaded(function(cx, cy, cz) UnloadedEvents = UnloadedEvents + 1 end)
+                local a = World.Anchors.Set("village_loader", 24, 90, 24, 0, { owner = "villagers", persist = true })
+                assert(a.id == "village_loader" and a.radius == 0 and a.owner == "villagers" and a.persist == true)
+                assert(World.Anchors.Has("village_loader") == true)
+                assert(#World.Anchors.List() == 1)
+                """);
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 20000
+                && (!host.Streamer.IsChunkActiveAt(new Vector3(24f, 90f, 24f))
+                    || (int)host.Lua.Global.Globals.Get("LoadedEvents").Number == 0))
+            {
+                host.Tick(0.1f);
+                Thread.Sleep(10);
+            }
+
+            var snap = host.Streamer.GetStreamingSnapshot();
+            Assert.IsTrue(
+                host.Lua.Global.DoString("return World.IsChunkLoaded(24, 90, 24)").Boolean,
+                $"Expected anchored chunk to load with zero connected players (active={host.Streamer.ActiveChunkCount}, loaded={host.Streamer.LoadedChunkWorldCount}, snap={snap.Count}, pendingLoads={host.Streamer.PendingLoadCount}, pendingUploads={host.Streamer.PendingUploadCount}, states={string.Join(",", snap.Take(8).Select(s => $"{s.Coord}:{s.State}"))}).");
+            Assert.IsGreaterThan(0.0, host.Lua.Global.DoString("return World.GetWorldTime()").Number, "Expected persistent world clock to advance on empty dedicated server.");
+            Assert.IsGreaterThan(0, (int)host.Lua.Global.Globals.Get("LoadedEvents").Number, "Expected World.OnChunkLoaded callback to fire.");
+
+            // Removing the anchor allows the empty dedicated server to unload chunks again and fire OnChunkUnloaded.
+            host.Lua.Global.DoString("""
+                assert(World.Anchors.Remove("village_loader") == true)
+                assert(World.Anchors.Has("village_loader") == false)
+                """);
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 20000
+                && (host.Streamer.LoadedChunkWorldCount > 0
+                    || (int)host.Lua.Global.Globals.Get("UnloadedEvents").Number == 0))
+            {
+                host.Tick(0.1f);
+                Thread.Sleep(10);
+            }
+
+            Assert.AreEqual(0, host.Streamer.LoadedChunkWorldCount, "Removing last anchor with 0 players should unload all chunks.");
+            Assert.IsGreaterThan(0, (int)host.Lua.Global.Globals.Get("UnloadedEvents").Number, "Expected World.OnChunkUnloaded callback to fire.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void WorldPersistence_SavesAndRestoresWorldTimeAndPersistentAnchors()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_wtime_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using (var net1 = new LoopbackNetwork())
+            using (var host1 = ServerWorldHost.Create(net1.Server, settings, tempData, worldId: "time_anchor_world", seedOverride: 1212, newWorld: true, isDedicated: true))
+            {
+                host1.Lua.Global.DoString("""
+                    World.SetWorldTime(1234.5)
+                    World.Anchors.Set("perm", 120, 90, -48, 1, { owner = "villagers", persist = true })
+                    World.Anchors.Set("temp", 200, 90, 200, 0, { owner = "temp_sys", persist = false })
+                    """);
+                Assert.IsTrue(host1.SaveWorld(out string? err), err);
+            }
+
+            using (var net2 = new LoopbackNetwork())
+            using (var host2 = ServerWorldHost.Create(net2.Server, settings, tempData, worldId: "time_anchor_world", seedOverride: null, newWorld: false, isDedicated: true))
+            {
+                double restoredTime = host2.Lua.Global.DoString("return World.GetWorldTime()").Number;
+                Assert.IsGreaterThanOrEqualTo(1234.5, restoredTime);
+                Assert.IsTrue(host2.Lua.Global.DoString("return World.Anchors.Has('perm')").Boolean, "Persistent anchor should restore on world load.");
+                Assert.IsFalse(host2.Lua.Global.DoString("return World.Anchors.Has('temp')").Boolean, "Transient anchor should not be persisted.");
+                var res = host2.Lua.Global.DoString("""
+                    local a = World.Anchors.Get("perm")
+                    assert(a ~= nil and a.x == 120 and a.y == 90 and a.z == -48 and a.radius == 1 and a.owner == "villagers" and a.persist == true)
+                    return true
+                    """);
+                Assert.IsTrue(res.Boolean);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ServerWorldHost_IdleTickInterval_PreservesFullIoLogicTicks()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_idleio_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var settings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using var net = new LoopbackNetwork();
+            using var host = ServerWorldHost.Create(net.Server, settings, tempData, worldId: "idle_io_world", seedOverride: 3434, newWorld: true, isDedicated: true, enableScaffold: false);
+
+            long ticksBefore = host.IoNetwork.TickCount;
+            // Simulate two 2 Hz idle server ticks (1.0s total) at default 20 Hz IO logic rate.
+            // Without catch-up expansion (cap 4/frame), at most 8 ticks would execute; with preservation 19-20 run.
+            host.Tick(0.5f);
+            host.Tick(0.5f);
+            long elapsedTicks = host.IoNetwork.TickCount - ticksBefore;
+
+            Assert.IsGreaterThanOrEqualTo(19L, elapsedTicks, "Idle world ticks (2 x 0.5s) at 20Hz IO logic rate should preserve accumulator without discarding ticks.");
+            Assert.IsLessThanOrEqualTo(20L, elapsedTicks, "Elapsed IO ticks across 1.0s at 20Hz should not exceed 20.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void WorldPersistence_AppliesOfflineCatchupAndExposesRawOfflineSeconds()
+    {
+        LuaMainThread.MarkMainThread();
+        string assetsPath = TestPaths.FindAssetsPath();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", assetsPath));
+
+        string tempData = Path.Combine(Path.GetTempPath(), $"lunarray_offline_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempData);
+        try
+        {
+            var jsonOpts = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                PropertyNameCaseInsensitive = true,
+            };
+
+            string metaPath;
+            var baseSettings = EngineSettings.Default with { RenderDistance = 1, AutosaveIntervalSeconds = 0 };
+            using (var net1 = new LoopbackNetwork())
+            using (var host1 = ServerWorldHost.Create(net1.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: 4545, newWorld: true, isDedicated: true, enableScaffold: false))
+            {
+                metaPath = host1.Persistence.GetWorldMetadataPath();
+                Assert.IsTrue(host1.SaveWorld(out string? err), err);
+            }
+
+            void SetSavedMeta(double worldTimeSeconds, double ageHours)
+            {
+                var meta = JsonSerializer.Deserialize<SavedWorldMetadata>(File.ReadAllText(metaPath), jsonOpts)!;
+                meta.WorldTimeSeconds = worldTimeSeconds;
+                meta.SavedUtc = DateTime.UtcNow.AddHours(-ageHours);
+                File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, jsonOpts));
+            }
+
+            // 1. 1 hour offline with default 24h cap: both raw and applied catch-up ~3600s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 1.0);
+            using (var net2 = new LoopbackNetwork())
+            using (var host2 = ServerWorldHost.Create(net2.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host2.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host2.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host2.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(3590.0, rawOffline);
+                Assert.IsLessThan(3620.0, rawOffline);
+                Assert.AreEqual(rawOffline, applied, 1.0);
+                Assert.AreEqual(500.0 + applied, worldTime, 1.0);
+            }
+
+            // 2. 48 hours offline with default 24h cap: raw ~172800s, applied capped at 86400s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 48.0);
+            using (var net3 = new LoopbackNetwork())
+            using (var host3 = ServerWorldHost.Create(net3.Server, baseSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host3.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host3.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host3.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(172700.0, rawOffline);
+                Assert.AreEqual(86400.0, applied, 0.01);
+                Assert.AreEqual(86900.0, worldTime, 1.0);
+            }
+
+            // 3. Catch-up disabled (OfflineCatchupMaxSeconds = 0): raw still exposed, applied = 0, worldTime stays ~500s.
+            SetSavedMeta(worldTimeSeconds: 500.0, ageHours: 2.0);
+            var pausedSettings = baseSettings with { OfflineCatchupMaxSeconds = 0.0 };
+            using (var net4 = new LoopbackNetwork())
+            using (var host4 = ServerWorldHost.Create(net4.Server, pausedSettings, tempData, worldId: "offline_world", seedOverride: null, newWorld: false, isDedicated: true, enableScaffold: false))
+            {
+                double rawOffline = host4.Lua.Global.DoString("return World.GetOfflineElapsedSeconds()").Number;
+                double applied = host4.Lua.Global.DoString("return World.GetAppliedOfflineCatchupSeconds()").Number;
+                double worldTime = host4.Lua.Global.DoString("return World.GetWorldTime()").Number;
+
+                Assert.IsGreaterThan(7190.0, rawOffline);
+                Assert.AreEqual(0.0, applied, 1e-6);
+                Assert.AreEqual(500.0, worldTime, 1.0);
+            }
+
+            // 4. EngineSettings parses [simulation] offline_catchup_max_seconds including unlimited (-1).
+            var unlimited = EngineSettings.LoadFromToml("""
+                [simulation]
+                offline_catchup_max_seconds = -1
+                """);
+            Assert.AreEqual(-1.0, unlimited.OfflineCatchupMaxSeconds, 1e-6);
+        }
+        finally
+        {
+            if (Directory.Exists(tempData))
+                Directory.Delete(tempData, recursive: true);
+        }
     }
 }

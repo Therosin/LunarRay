@@ -35,6 +35,16 @@ using Raylib_cs;
 
 namespace LunarRay.Core.Persistence;
 
+public sealed class SavedStreamingAnchor
+{
+    public string Id { get; set; } = string.Empty;
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+    public int RadiusChunks { get; set; } = 1;
+    public string Owner { get; set; } = "script";
+}
+
 public sealed class SavedWorldMetadata
 {
     public int FormatVersion { get; set; } = 1;
@@ -46,8 +56,10 @@ public sealed class SavedWorldMetadata
     public int BiomeRegionSize { get; set; } = 256;
     public bool OrganicBiomeBlending { get; set; } = true;
     public DateTime SavedUtc { get; set; } = DateTime.UtcNow;
+    public double WorldTimeSeconds { get; set; }
     public SavedPlayerState? Player { get; set; }
     public SavedAtmosphereState? Atmosphere { get; set; }
+    public List<SavedStreamingAnchor>? Anchors { get; set; }
 }
 
 /// <summary>
@@ -187,6 +199,7 @@ public sealed class WorldPersistenceService
 
     public string DataDirectory { get; }
     public string WorldId { get; private set; }
+    public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
     public event Action<string, bool>? OnWorldLoaded;
 
     private readonly List<(long Id, Closure Callback)> _luaWorldLoadedListeners = [];
@@ -584,7 +597,19 @@ public sealed class WorldPersistenceService
                         IsFlying = _player.ScriptContext?.is_flying ?? false,
                     }
                     : existingMeta?.Player,
+                WorldTimeSeconds = _streamer?.WorldTimeSeconds ?? existingMeta?.WorldTimeSeconds ?? 0.0,
                 Atmosphere = _atmosphere?.ExportState() ?? existingMeta?.Atmosphere,
+                Anchors = _streamer?.GetPersistentAnchors()
+                    .Select(static a => new SavedStreamingAnchor
+                    {
+                        Id = a.Id,
+                        X = a.Position.X,
+                        Y = a.Position.Y,
+                        Z = a.Position.Z,
+                        RadiusChunks = a.RadiusChunks,
+                        Owner = a.Owner,
+                    })
+                    .ToList(),
             };
             OctreeBinaryCodec.WriteTextAtomic(GetWorldMetadataPath(), JsonSerializer.Serialize(meta, JsonOpts));
 
@@ -755,6 +780,38 @@ public sealed class WorldPersistenceService
             if (_atmosphere is not null)
             {
                 _atmosphere.RestoreState(meta?.Atmosphere);
+            }
+            if (_streamer is not null)
+            {
+                double rawOffline = !isNewGame && meta is not null && meta.SavedUtc != default
+                    ? Math.Max(0.0, (DateTime.UtcNow - meta.SavedUtc.ToUniversalTime()).TotalSeconds)
+                    : 0.0;
+                double cap = OfflineCatchupMaxSeconds;
+                double appliedCatchup = !isNewGame
+                    ? (cap < 0.0 ? rawOffline : (cap == 0.0 ? 0.0 : Math.Min(rawOffline, cap)))
+                    : 0.0;
+                _streamer.OfflineElapsedSeconds = rawOffline;
+                _streamer.AppliedOfflineCatchupSeconds = appliedCatchup;
+                _streamer.WorldTimeSeconds = !isNewGame
+                    ? (Math.Max(0.0, meta?.WorldTimeSeconds ?? 0.0) + appliedCatchup)
+                    : 0.0;
+                _streamer.ClearAnchors();
+                if (!isNewGame && meta?.Anchors is { Count: > 0 })
+                {
+                    foreach (var anchor in meta.Anchors)
+                    {
+                        if (string.IsNullOrWhiteSpace(anchor.Id))
+                            continue;
+                        if (!float.IsFinite(anchor.X) || !float.IsFinite(anchor.Y) || !float.IsFinite(anchor.Z))
+                            continue;
+                        _streamer.SetAnchor(
+                            anchor.Id,
+                            new Vector3(anchor.X, anchor.Y, anchor.Z),
+                            anchor.RadiusChunks,
+                            anchor.Owner,
+                            persist: true);
+                    }
+                }
             }
 
             // Restore entities + voxel grids + parent-grid attachments (without firing on_spawn)

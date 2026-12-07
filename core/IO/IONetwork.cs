@@ -84,7 +84,7 @@ public sealed record IOMessage(
 /// </summary>
 public sealed class IONetworkManager : IDisposable
 {
-    private const int MaxCatchUpTicksPerFrame = 4;
+    public const int MaxCatchUpTicksPerFrame = 4;
     private const int MaxStagedMessagesPerTick = 512;
 
     private readonly EntityManager _entityManager;
@@ -688,16 +688,22 @@ public sealed class IONetworkManager : IDisposable
     /// <summary>
     /// Fixed-rate accumulator stepping deterministic logic ticks at LogicTickHz.
     /// </summary>
-    public int Advance(float dt)
+    public int Advance(float dt) => Advance(dt, MaxCatchUpTicksPerFrame);
+
+    /// <summary>
+    /// Fixed-rate accumulator stepping deterministic logic ticks at LogicTickHz up to <paramref name="maxCatchUpTicks"/> steps.
+    /// </summary>
+    public int Advance(float dt, int maxCatchUpTicks)
     {
         if (dt <= 0f)
             return 0;
 
+        int cap = Math.Max(1, maxCatchUpTicks);
         float stepInterval = 1f / _logicTickHz;
         _tickAccumulator += dt;
 
         int steps = 0;
-        while (_tickAccumulator >= stepInterval && steps < MaxCatchUpTicksPerFrame)
+        while (_tickAccumulator >= stepInterval && steps < cap)
         {
             _tickAccumulator -= stepInterval;
             StepTick();
@@ -705,7 +711,7 @@ public sealed class IONetworkManager : IDisposable
         }
 
         // Prevent unbounded catch-up lag after pause/debugger break
-        if (_tickAccumulator > stepInterval * MaxCatchUpTicksPerFrame)
+        if (_tickAccumulator > stepInterval * cap)
             _tickAccumulator = 0f;
 
         return steps;

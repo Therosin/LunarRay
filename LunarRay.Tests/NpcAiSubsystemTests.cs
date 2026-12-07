@@ -500,4 +500,52 @@ public sealed class NpcAiSubsystemTests
         Assert.AreEqual("InteractEntity", npc.StateTable["lastTask"]?.ToString());
         Assert.AreEqual(1.0, lever.StateTable!["pulls"]);
     }
+
+    [TestMethod]
+    public void NpcLocomotion_LargeIdleDt_SubstepsGravityAndDoesNotOvershootTarget()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "npc_fast",
+            Solid = false,
+            Ai = new PrefabAiSpec { Enabled = true, MoveSpeed = 30f },
+            Bounds = new PrefabBoundsSpec { Size = [1f, 1f, 1f], Offset = [0f, -0.5f, 0f] },
+        });
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "floor",
+            Solid = true,
+            Bounds = new PrefabBoundsSpec { Size = [20f, 1f, 20f], Offset = [0f, 0.5f, 0f] },
+        });
+
+        var entities = new EntityManager(registry, new AccessManager(), new ObjectsNode());
+        entities.Spawn("floor", new Vector3(0f, 9f, 0f));
+
+        // 1. Free-fall over dt=0.5s (2 Hz idle) substeps gravity instead of single-step 6.0m overshoot.
+        var falling = entities.Spawn("npc_fast", new Vector3(0f, 20f, 0f))!;
+        falling.Ai!.IsGrounded = false;
+        falling.Ai.Velocity = Vector3.Zero;
+        NpcLocomotion.Step(falling.Ai, falling, null, entities, 0.5f);
+
+        float fallen = 20f - falling.Position.Y;
+        Assert.AreEqual(-12f, falling.Ai.Velocity.Y, 0.05f);
+        Assert.IsGreaterThan(3.0f, fallen);
+        Assert.IsLessThan(4.5f, fallen, $"Substepped free fall should stay close to 3.2-3.6m instead of single-step 6.0m (actual={fallen}).");
+
+        // 2. Fast approach over dt=0.5s stops at/before target instead of overshooting past it.
+        var walker = entities.Spawn("npc_fast", new Vector3(0f, 10f, 0f))!;
+        walker.Ai!.IsGrounded = true;
+        walker.Ai.CurrentAction = new UtilityActionCandidate
+        {
+            Task = NpcTaskKind.Wander,
+            Label = "WalkToTarget",
+            TargetCoord = new Vector3(2.5f, 10f, 0f),
+            DurationSec = 3f,
+        };
+        NpcLocomotion.Step(walker.Ai, walker, null, entities, 0.5f);
+
+        Assert.IsGreaterThan(0.5f, walker.Position.X);
+        Assert.IsLessThanOrEqualTo(2.51f, walker.Position.X, $"Fast NPC should not overshoot target X=2.5 (actual={walker.Position.X}).");
+    }
 }

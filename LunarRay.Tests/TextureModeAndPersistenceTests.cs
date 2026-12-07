@@ -330,26 +330,43 @@ public sealed class TextureModeAndPersistenceTests
     {
         LuaMainThread.MarkMainThread();
         string packageRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "package"));
-        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", Path.Combine(packageRoot, "Assets")));
+        string tempAssets = Path.Combine(Path.GetTempPath(), $"lunarray_assets_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempAssets, "Textures", "Blocks"));
+        Directory.CreateDirectory(Path.Combine(tempAssets, "Textures", "Wood"));
+        File.WriteAllBytes(Path.Combine(tempAssets, "Textures", "Blocks", "stone.png"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(tempAssets, "Textures", "Wood", "planks.png"), Array.Empty<byte>());
+
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", tempAssets));
         LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", Path.Combine(packageRoot, "Scripts")));
 
-        using var lua = new LuaState();
-        Assert.IsTrue(AssetLoader.BindLua(lua));
+        try
+        {
+            using var lua = new LuaState();
+            Assert.IsTrue(AssetLoader.BindLua(lua));
 
-        var res = lua.Global.DoString("""
-            local list = Assets.List("Textures")
-            assert(type(list) == "table", "Expected Assets.List to return a Lua table, got " .. type(list))
-            local n = 0
-            for _, _ in ipairs(list) do n = n + 1 end
-            assert(n > 0, "Expected Assets.List('Textures') to enumerate files")
+            var res = lua.Global.DoString("""
+                local list = Assets.List("Textures")
+                assert(type(list) == "table", "Expected Assets.List to return a Lua table, got " .. type(list))
+                local n = 0
+                for _, _ in ipairs(list) do n = n + 1 end
+                assert(n > 0, "Expected Assets.List('Textures') to enumerate files")
 
-            Screen = { AddRoot = function(r) return r end, RemoveRoot = function() end }
-            local TextureMode = require("Core.Build.TextureMode")
-            TextureMode.Init("player:Player01")
-            assert(#TextureMode._folders > 0 and TextureMode.GetCurrentTexture() ~= "", "Expected TextureMode to discover real Assets textures")
-            return n
-            """, "test_assets_list_table.lua");
+                Screen = { AddRoot = function(r) return r end, RemoveRoot = function() end }
+                local TextureMode = require("Core.Build.TextureMode")
+                TextureMode.Init("player:Player01")
+                assert(#TextureMode._folders > 0 and TextureMode.GetCurrentTexture() ~= "", "Expected TextureMode to discover real Assets textures")
+                return n
+                """, "test_assets_list_table.lua");
 
-        Assert.IsGreaterThan(0, (int)res.Number);
+            Assert.IsGreaterThan(0, (int)res.Number);
+        }
+        finally
+        {
+            string realAssets = Path.Combine(packageRoot, "Assets");
+            if (Directory.Exists(realAssets))
+                LuaFSBinder.MountVFS(new VirtualFileSystem("assets", realAssets));
+            if (Directory.Exists(tempAssets))
+                Directory.Delete(tempAssets, recursive: true);
+        }
     }
 }

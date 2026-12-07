@@ -32,6 +32,7 @@ public static class NpcLocomotion
     private const float Gravity = -24f;
     private const float StepHeight = 1.05f;
     private const float StopDistanceSq = 1.6f * 1.6f;
+    private const float MaxSubstepDt = 0.1f;
 
     public static void Step(
         NpcAgentComponent agent,
@@ -43,6 +44,22 @@ public static class NpcLocomotion
         if (dt <= 0f)
             return;
 
+        float remaining = dt;
+        while (remaining > 1e-5f)
+        {
+            float stepDt = MathF.Min(remaining, MaxSubstepDt);
+            StepSingle(agent, self, streamer, entities, stepDt);
+            remaining -= stepDt;
+        }
+    }
+
+    private static void StepSingle(
+        NpcAgentComponent agent,
+        EntityNode self,
+        OctreeChunkStreamer? streamer,
+        EntityManager? entities,
+        float dt)
+    {
         Vector3 feetPos = self.Position;
         Vector3 velocity = agent.Velocity;
 
@@ -68,8 +85,9 @@ public static class NpcLocomotion
             }
             else
             {
-                Vector3 dir = toTarget / MathF.Sqrt(distSq);
-                float speed = MathF.Max(0.5f, agent.Spec.MoveSpeed);
+                float dist = MathF.Sqrt(distSq);
+                Vector3 dir = toTarget / dist;
+                float speed = MathF.Min(MathF.Max(0.5f, agent.Spec.MoveSpeed), dist / dt);
                 velocity.X = dir.X * speed;
                 velocity.Z = dir.Z * speed;
                 yawDeg = MathF.Atan2(dir.X, dir.Z) * (180f / MathF.PI);

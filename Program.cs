@@ -1760,6 +1760,7 @@ internal static class Program
                 resolvedDataDir,
                 request.WorldId,
                 engineSettings.InitialDataPrefix);
+            persistence.OfflineCatchupMaxSeconds = engineSettings.OfflineCatchupMaxSeconds;
             persistence.EnsureInitialDataOnFirstBoot();
             persistence.LoadGameKeys(GameKeys.Default);
             Container.Register(persistence);

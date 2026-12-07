@@ -21,6 +21,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using LunarRay.Assets;
 using LunarRay.Core;
@@ -30,6 +31,17 @@ using LunarRay;
 using Raylib_cs;
 
 namespace LunarRay.Core.World;
+
+/// <summary>
+/// Named streaming interest anchor keeping chunks loaded around non-player regions
+/// (machinery, NPC villages, Lua-controlled simulation zones), optionally persisted with the world.
+/// </summary>
+public sealed record StreamingAnchor(
+    string Id,
+    Vector3 Position,
+    int RadiusChunks,
+    string Owner = "script",
+    bool Persist = false);
 
 /// <summary>
 /// Asynchronous octree chunk streamer, multi-pass renderer (Opaque / Cutout+Foliage / Translucent Fluids),
@@ -90,7 +102,10 @@ public sealed class OctreeChunkStreamer : Node
     private readonly Dictionary<(int ChunkX, int ChunkZ), int> _columnSurfaceChunkYCache = new();
     private OctreeBiomeTerrainGenerator.TerrainColumnCache _terrainColumns = new();
     private readonly List<Vector3> _multiFocusPositions = [];
-    private readonly HashSet<OctreeChunkCoord> _lastStreamFocusCoords = [];
+    private readonly Dictionary<string, StreamingAnchor> _anchors = new(StringComparer.Ordinal);
+    private readonly List<SimulationInterestRegion> _voxelSimInterests = [];
+    private readonly HashSet<(OctreeChunkCoord Coord, int Radius, int AnchorRadius)> _lastStreamInterest = [];
+    private bool _anchorsDirty;
     private int _lastStreamLoadRadius = -1;
     private bool _streamHasPendingWork = true;
     private float _streamRescanCooldown;
@@ -150,7 +165,14 @@ public sealed class OctreeChunkStreamer : Node
     public int MinStreamChunkY { get; set; } = 0;
     public int MaxStreamChunkY { get; set; } = 3;
     public bool ClampVerticalStreaming { get; set; } = true;
+    public bool AllowEmptyFocusIdle { get; set; }
+    public double WorldTimeSeconds { get; set; }
+    public double OfflineElapsedSeconds { get; internal set; }
+    public double AppliedOfflineCatchupSeconds { get; internal set; }
     public Vector3 FocusPosition { get; set; } = Vector3.Zero;
+
+    public event Action<OctreeChunkCoord>? OnChunkLoaded;
+    public event Action<OctreeChunkCoord>? OnChunkUnloaded;
 
     public void SetFocusPositions(IEnumerable<Vector3>? positions)
     {
@@ -166,6 +188,79 @@ public sealed class OctreeChunkStreamer : Node
         if (_multiFocusPositions.Count > 0)
             FocusPosition = _multiFocusPositions[0];
     }
+
+    public StreamingAnchor SetAnchor(string id, Vector3 position, int radiusChunks = 1, string owner = "script", bool persist = false)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            throw new ArgumentException("Anchor ID cannot be empty.", nameof(id));
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            throw new ArgumentException("Anchor position must be finite.", nameof(position));
+
+        string cleanId = id.Trim();
+        string cleanOwner = string.IsNullOrWhiteSpace(owner) ? "script" : owner.Trim();
+        var anchor = new StreamingAnchor(cleanId, position, Math.Clamp(radiusChunks, 0, 24), cleanOwner, persist);
+        _anchors[cleanId] = anchor;
+        _anchorsDirty = true;
+        _streamHasPendingWork = true;
+        return anchor;
+    }
+
+    public bool RemoveAnchor(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+        if (!_anchors.Remove(id.Trim()))
+            return false;
+        _anchorsDirty = true;
+        _streamHasPendingWork = true;
+        return true;
+    }
+
+    public int ClearAnchors(string? owner = null)
+    {
+        if (_anchors.Count == 0)
+            return 0;
+
+        int removed = 0;
+        if (string.IsNullOrWhiteSpace(owner))
+        {
+            removed = _anchors.Count;
+            _anchors.Clear();
+        }
+        else
+        {
+            string targetOwner = owner.Trim();
+            foreach (string key in _anchors.Where(kv => string.Equals(kv.Value.Owner, targetOwner, StringComparison.Ordinal)).Select(kv => kv.Key).ToArray())
+            {
+                if (_anchors.Remove(key))
+                    removed++;
+            }
+        }
+
+        if (removed > 0)
+        {
+            _anchorsDirty = true;
+            _streamHasPendingWork = true;
+        }
+        return removed;
+    }
+
+    public bool TryGetAnchor(string id, out StreamingAnchor anchor)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _anchors.TryGetValue(id.Trim(), out var found))
+        {
+            anchor = found;
+            return true;
+        }
+        anchor = default!;
+        return false;
+    }
+
+    public IReadOnlyList<StreamingAnchor> GetAnchors()
+        => _anchors.Values.OrderBy(static a => a.Id, StringComparer.Ordinal).ToArray();
+
+    public IReadOnlyList<StreamingAnchor> GetPersistentAnchors()
+        => _anchors.Values.Where(static a => a.Persist).OrderBy(static a => a.Id, StringComparer.Ordinal).ToArray();
 
     public int MaxChunkLoadsPerTick { get; set; } = 12;
     public int MaxChunkUnloadsPerTick { get; set; } = 8;
@@ -391,7 +486,7 @@ public sealed class OctreeChunkStreamer : Node
         ChunkResolution = 1 << _streamChunkDepth;
         _columnSurfaceChunkYCache.Clear();
         _terrainColumns = new();
-        _lastStreamFocusCoords.Clear();
+        _lastStreamInterest.Clear();
         _streamHasPendingWork = true;
         _multiChunkStreamingEnabled = true;
         _meshDirty = false;
@@ -637,7 +732,9 @@ public sealed class OctreeChunkStreamer : Node
 
     public override void Update(float dt)
     {
-        _elapsedTime += dt;
+        float safeWorldDt = Math.Clamp(dt, 0f, 5f);
+        _elapsedTime += safeWorldDt;
+        WorldTimeSeconds += safeWorldDt;
         PumpGenerationApply();
         CurrentBiome = BiomeProvider.GetBiomeAt(FocusPosition.X, FocusPosition.Z);
 
@@ -649,7 +746,8 @@ public sealed class OctreeChunkStreamer : Node
         long tSim = System.Diagnostics.Stopwatch.GetTimestamp();
         if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)
         {
-            _voxelSim.Tick(dt, FocusPosition, this, ContentRegistry);
+            CollectVoxelSimulationInterests(_voxelSimInterests);
+            _voxelSim.Tick(dt, CollectionsMarshal.AsSpan(_voxelSimInterests), this, ContentRegistry);
         }
         long tRemesh = System.Diagnostics.Stopwatch.GetTimestamp();
         LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tRemesh).TotalMilliseconds;
@@ -965,6 +1063,43 @@ public sealed class OctreeChunkStreamer : Node
 
         var coord = OctreeChunkCoord.FromWorldPosition(worldPoint, ChunkWorldSize);
         return _chunkWorlds.ContainsKey(coord);
+    }
+
+    public bool IsChunkActiveAt(Vector3 worldPoint)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return true;
+
+        var coord = OctreeChunkCoord.FromWorldPosition(worldPoint, ChunkWorldSize);
+        return _streamingState.TryGetChunk(coord, out var record)
+            && record.State == ChunkLifecycleState.Active;
+    }
+
+    private void CollectVoxelSimulationInterests(List<SimulationInterestRegion> target)
+    {
+        target.Clear();
+        float simRadius = _voxelSim.SimulationRadius;
+        if (_multiFocusPositions.Count > 0)
+        {
+            for (int i = 0; i < _multiFocusPositions.Count; i++)
+                target.Add(new SimulationInterestRegion(_multiFocusPositions[i], simRadius));
+        }
+        else if (!AllowEmptyFocusIdle)
+        {
+            target.Add(new SimulationInterestRegion(FocusPosition, simRadius));
+        }
+
+        float chunkSize = ChunkWorldSize;
+        foreach (var anchor in _anchors.Values)
+        {
+            var anchorCoord = OctreeChunkCoord.FromWorldPosition(anchor.Position, chunkSize);
+            target.Add(new SimulationInterestRegion(
+                anchor.Position,
+                0f,
+                IsAnchorColumn: true,
+                AnchorCoord: anchorCoord,
+                AnchorRadiusChunks: Math.Clamp(anchor.RadiusChunks, 0, 24)));
+        }
     }
 
     public bool TryGetLeafAtWorldPoint(Vector3 worldPoint, out EditableOctreeNode? leaf, out Vector3 leafMin, out float leafSize)
@@ -1809,7 +1944,7 @@ public sealed class OctreeChunkStreamer : Node
             _columnSurfaceChunkYCache.Clear();
             _terrainColumns = new();
             _multiFocusPositions.Clear();
-            _lastStreamFocusCoords.Clear();
+            _lastStreamInterest.Clear();
             _streamHasPendingWork = true;
         }
     }
@@ -2000,32 +2135,40 @@ public sealed class OctreeChunkStreamer : Node
     private void EnqueueStreamingRequests(float dt)
     {
         float chunkSize = ChunkWorldSize;
-        var focusCoordSet = new HashSet<OctreeChunkCoord>();
-        var focusCoords = new List<OctreeChunkCoord>();
+        var interestByCoord = new Dictionary<OctreeChunkCoord, (int Radius, int AnchorRadius)>();
+
+        void AddInterest(Vector3 pos, int radius, bool isAnchor)
+        {
+            var coord = OctreeChunkCoord.FromWorldPosition(pos, chunkSize);
+            int clamped = Math.Clamp(radius, 0, 24);
+            int anchorRad = isAnchor ? clamped : -1;
+            if (!interestByCoord.TryGetValue(coord, out var existing))
+                interestByCoord[coord] = (clamped, anchorRad);
+            else
+                interestByCoord[coord] = (Math.Max(existing.Radius, clamped), Math.Max(existing.AnchorRadius, anchorRad));
+        }
+
         if (_multiFocusPositions.Count > 0)
         {
             for (int i = 0; i < _multiFocusPositions.Count; i++)
-            {
-                var c = OctreeChunkCoord.FromWorldPosition(_multiFocusPositions[i], chunkSize);
-                if (focusCoordSet.Add(c))
-                    focusCoords.Add(c);
-            }
+                AddInterest(_multiFocusPositions[i], LoadRadius, isAnchor: false);
         }
-        else
+        else if (!AllowEmptyFocusIdle)
         {
-            var single = OctreeChunkCoord.FromWorldPosition(FocusPosition, chunkSize);
-            focusCoordSet.Add(single);
-            focusCoords.Add(single);
+            AddInterest(FocusPosition, LoadRadius, isAnchor: false);
         }
 
-        bool focusMoved = focusCoords.Count != _lastStreamFocusCoords.Count;
-        if (!focusMoved)
+        foreach (var anchor in _anchors.Values)
+            AddInterest(anchor.Position, anchor.RadiusChunks, isAnchor: true);
+
+        bool interestChanged = _anchorsDirty || interestByCoord.Count != _lastStreamInterest.Count;
+        if (!interestChanged)
         {
-            for (int i = 0; i < focusCoords.Count; i++)
+            foreach (var kv in interestByCoord)
             {
-                if (!_lastStreamFocusCoords.Contains(focusCoords[i]))
+                if (!_lastStreamInterest.Contains((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius)))
                 {
-                    focusMoved = true;
+                    interestChanged = true;
                     break;
                 }
             }
@@ -2033,9 +2176,9 @@ public sealed class OctreeChunkStreamer : Node
         bool radiusChanged = LoadRadius != _lastStreamLoadRadius;
         _streamRescanCooldown = MathF.Max(0f, _streamRescanCooldown - dt);
 
-        // Skip redundant O(R^2) ring scans & terrain queries when focus set hasn't changed chunks
+        // Skip redundant O(R^2) ring scans & terrain queries when interest set hasn't changed
         // and all desired chunks inside the ring(s) are already loaded!
-        if (!focusMoved && !radiusChanged)
+        if (!interestChanged && !radiusChanged)
         {
             if (!_streamHasPendingWork)
                 return;
@@ -2048,31 +2191,36 @@ public sealed class OctreeChunkStreamer : Node
             }
         }
 
-        _lastStreamFocusCoords.Clear();
-        for (int i = 0; i < focusCoords.Count; i++)
-            _lastStreamFocusCoords.Add(focusCoords[i]);
+        _anchorsDirty = false;
+        _lastStreamInterest.Clear();
+        var interestEntries = new List<(OctreeChunkCoord Coord, int Radius, int AnchorRadius)>(interestByCoord.Count);
+        foreach (var kv in interestByCoord)
+        {
+            _lastStreamInterest.Add((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius));
+            interestEntries.Add((kv.Key, kv.Value.Radius, kv.Value.AnchorRadius));
+        }
         _lastStreamLoadRadius = LoadRadius;
         _streamRescanCooldown = 0.08f;
 
         var desired = new HashSet<OctreeChunkCoord>();
         var minDistByCoord = new Dictionary<OctreeChunkCoord, int>();
 
-        for (int fi = 0; fi < focusCoords.Count; fi++)
+        for (int fi = 0; fi < interestEntries.Count; fi++)
         {
-            var focusCoord = focusCoords[fi];
-            int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - LoadRadius;
-            int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + LoadRadius;
+            var (focusCoord, focusRadius, anchorRadius) = interestEntries[fi];
+            int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - focusRadius;
+            int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + focusRadius;
             bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
 
             int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
             int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
             int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
 
-            for (int x = -LoadRadius; x <= LoadRadius; x++)
+            for (int x = -focusRadius; x <= focusRadius; x++)
             {
-                for (int z = -LoadRadius; z <= LoadRadius; z++)
+                for (int z = -focusRadius; z <= focusRadius; z++)
                 {
-                    if (_multiChunkStreamingEnabled && (x * x) + (z * z) > (LoadRadius * LoadRadius) + 1)
+                    if (_multiChunkStreamingEnabled && (x * x) + (z * z) > (focusRadius * focusRadius) + 1)
                         continue;
 
                     int colMinY = minY;
@@ -2085,11 +2233,16 @@ public sealed class OctreeChunkStreamer : Node
                         int waterOrSurfMin = Math.Min(surfaceChunkY, seaChunkY) - 1;
                         int waterOrSurfMax = Math.Max(surfaceChunkY, seaChunkY) + 1;
 
-                        // Near the player (within 3 chunks horizontally), include both surface & player vertical band (for digging/flying).
-                        // Further out, stream only the visible terrain/water surface band so tall 256-512 worlds stream blazing fast!
-                        bool nearPlayer = (x * x) + (z * z) <= 9;
-                        colMinY = Math.Clamp(nearPlayer ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
-                        colMaxY = Math.Clamp(nearPlayer ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
+                        // Near player focuses, include both surface & player vertical band (for digging/flying).
+                        // For streaming anchors, preserve the anchor vertical band across the full anchor radius so
+                        // underground or skyward bases inside wider anchors (radius > 3) remain loaded after restarts.
+                        bool withinAnchorRadius = anchorRadius >= 0
+                            && Math.Abs(x) <= anchorRadius
+                            && Math.Abs(z) <= anchorRadius
+                            && ((x * x) + (z * z)) <= (anchorRadius * anchorRadius) + 1;
+                        bool nearFocus = withinAnchorRadius || ((x * x) + (z * z)) <= Math.Min(9, (focusRadius * focusRadius) + 1);
+                        colMinY = Math.Clamp(nearFocus ? Math.Min(waterOrSurfMin, focusBandMin) : waterOrSurfMin, minY, maxY);
+                        colMaxY = Math.Clamp(nearFocus ? Math.Max(waterOrSurfMax, focusBandMax) : waterOrSurfMax, minY, maxY);
                     }
 
                     for (int y = colMinY; y <= colMaxY; y++)
@@ -2139,7 +2292,6 @@ public sealed class OctreeChunkStreamer : Node
             }
         }
 
-        int unloadRadius = LoadRadius + Math.Max(0, UnloadHysteresisChunks);
         int unloadsQueued = 0;
         bool remainingOutOfRange = false;
         _streamingUnloadCandidates.RemoveWhere(static record => record.State is ChunkLifecycleState.Unloaded or ChunkLifecycleState.Failed);
@@ -2150,22 +2302,23 @@ public sealed class OctreeChunkStreamer : Node
 
             if (_multiChunkStreamingEnabled)
             {
-                bool keepForAnyFocus = false;
-                for (int fi = 0; fi < focusCoords.Count; fi++)
+                bool keepForAnyInterest = false;
+                for (int fi = 0; fi < interestEntries.Count; fi++)
                 {
-                    var fc = focusCoords[fi];
-                    int minY = ClampVerticalStreaming ? MinStreamChunkY : fc.Y - LoadRadius;
-                    int maxY = ClampVerticalStreaming ? MaxStreamChunkY : fc.Y + LoadRadius;
+                    var (fc, fr, _) = interestEntries[fi];
+                    int ur = fr + Math.Max(0, UnloadHysteresisChunks);
+                    int minY = ClampVerticalStreaming ? MinStreamChunkY : fc.Y - fr;
+                    int maxY = ClampVerticalStreaming ? MaxStreamChunkY : fc.Y + fr;
                     int dx = record.Coord.X - fc.X;
                     int dz = record.Coord.Z - fc.Z;
-                    if ((dx * dx) + (dz * dz) <= (unloadRadius * unloadRadius) + 1
+                    if ((dx * dx) + (dz * dz) <= (ur * ur) + 1
                         && record.Coord.Y >= minY && record.Coord.Y <= maxY)
                     {
-                        keepForAnyFocus = true;
+                        keepForAnyInterest = true;
                         break;
                     }
                 }
-                if (keepForAnyFocus)
+                if (keepForAnyInterest)
                     continue;
             }
 
@@ -2178,12 +2331,23 @@ public sealed class OctreeChunkStreamer : Node
                         _pendingUnloads.Enqueue(new OctreeStreamRequest(record.Coord, 0, transition.Reason));
                         unloadsQueued++;
                     }
+                    else
+                    {
+                        remainingOutOfRange = true;
+                    }
                 }
                 else
                 {
                     remainingOutOfRange = true;
                     break;
                 }
+            }
+            else if (record.State is ChunkLifecycleState.QueuedForLoad
+                or ChunkLifecycleState.Generating
+                or ChunkLifecycleState.Meshing)
+            {
+                // Keep streaming work active until in-flight background loads settle and can be unloaded.
+                remainingOutOfRange = true;
             }
         }
 
@@ -2606,7 +2770,8 @@ public sealed class OctreeChunkStreamer : Node
             emptyTransitions++;
         }
 
-        record.TryTransition(ChunkLifecycleState.Active, "gpu upload complete", out _);
+        if (record.TryTransition(ChunkLifecycleState.Active, "gpu upload complete", out _))
+            OnChunkLoaded?.Invoke(payload.Coord);
 
         _chunkBoundaryMasks[payload.Coord] = (payload.BoundaryOpenMask, payload.BoundarySimMask);
         if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)
@@ -3081,8 +3246,10 @@ public sealed class OctreeChunkStreamer : Node
 
             if (_streamingState.TryGetChunk(coord, out var record))
             {
-                record.TryTransition(ChunkLifecycleState.Unloaded, "unload complete", out _);
+                bool didUnload = record.TryTransition(ChunkLifecycleState.Unloaded, "unload complete", out _);
                 _streamingUnloadCandidates.Remove(record);
+                if (didUnload)
+                    OnChunkUnloaded?.Invoke(coord);
             }
             unloads++;
         }
