@@ -1,0 +1,34 @@
+name: Discord Issue Notifications
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify Discord
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          jq -c '{
+            embeds: [{
+              title: ("New issue #" + (.issue.number | tostring) + ": " + .issue.title),
+              url: .issue.html_url,
+              color: 5763719,
+              author: {
+                name: .issue.user.login,
+                icon_url: .issue.user.avatar_url
+              },
+              footer: {
+                text: .repository.full_name
+              }
+            }],
+            allowed_mentions: {parse: []}
+          }' "$GITHUB_EVENT_PATH" | \
+          curl --fail-with-body -sS \
+            -H "Content-Type: application/json" \
+            -d @- "$DISCORD_WEBHOOK"
