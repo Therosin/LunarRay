@@ -172,12 +172,7 @@ public sealed partial class OctreeChunkStreamer : Node
             _undoStack.Clear();
             _redoStack.Clear();
             _streamingState.Clear();
-            _columnSurfaceChunkYCache.Clear();
-        _columnSurfaceRequests.Clear();
-        Interlocked.Increment(ref _columnScanVersion);
-            _columnSurfaceRequests.Clear();
-            Interlocked.Increment(ref _columnScanVersion);
-            _terrainColumns = new();
+            ResetColumnSurfaceCache();
             _multiFocusPositions.Clear();
             _demandRefreshForced = true;
             }

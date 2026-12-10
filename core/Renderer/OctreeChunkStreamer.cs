@@ -488,12 +488,7 @@ public sealed partial class OctreeChunkStreamer : Node
         {
             if (_biomeProvider == value) return;
             _biomeProvider = value;
-            _terrainColumns = new();
-            _columnSurfaceChunkYCache.Clear();
-        _columnSurfaceRequests.Clear();
-        Interlocked.Increment(ref _columnScanVersion);
-            _columnSurfaceRequests.Clear();
-            Interlocked.Increment(ref _columnScanVersion);
+            ResetColumnSurfaceCache();
         }
     }
     public string CurrentBiome { get; private set; } = "Plains";
@@ -585,10 +580,7 @@ public sealed partial class OctreeChunkStreamer : Node
         _streamWorldSeed = worldSeed;
         _streamChunkDepth = Math.Clamp(chunkDepth, 2, 6);
         ChunkResolution = 1 << _streamChunkDepth;
-        _columnSurfaceChunkYCache.Clear();
-        _columnSurfaceRequests.Clear();
-        Interlocked.Increment(ref _columnScanVersion);
-        _terrainColumns = new();
+        ResetColumnSurfaceCache();
         _multiChunkStreamingEnabled = true;
         ForceDemandRefresh();
     }

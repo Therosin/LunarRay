@@ -99,6 +99,7 @@ public sealed partial class OctreeChunkStreamer : Node
     private ViewFrustum _demandFrustum;
     private bool _hasDemandFrustum;
     private readonly ConcurrentDictionary<(int X, int Z), byte> _columnSurfaceRequests = new();
+    private readonly object _columnScanSync = new();
     private int _columnScanRunning;
     private int _columnScanVersion;
     public bool DemandDiscoveryPending => Volatile.Read(ref _columnScanRunning) != 0 || !_columnSurfaceRequests.IsEmpty;
@@ -408,28 +409,39 @@ public sealed partial class OctreeChunkStreamer : Node
     {
         int version = Volatile.Read(ref _columnScanVersion);
         float chunkSize = ChunkWorldSize;
+        int size = ChunkResolution;
+        var terrainColumns = _terrainColumns;
+        var biomeCatalog = _streamBiomeCatalog;
+        var templateCatalog = _streamTemplateCatalog;
+        var stampCatalog = _streamStampCatalog;
+        var seed = _streamWorldSeed;
+        var quantization = _streamTerrainQuantization;
+        var provider = BiomeProvider;
         int degree = Math.Clamp(Environment.ProcessorCount - 1, 2, 8);
         var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree };
         System.Threading.Tasks.Parallel.ForEach(batch, options, key =>
         {
-            if (version != Volatile.Read(ref _columnScanVersion))
-                return;
-            if (_columnSurfaceChunkYCache.ContainsKey(key))
+            lock (_columnScanSync)
             {
-                _columnSurfaceRequests.TryRemove(key, out _);
-                return;
+                if (version != Volatile.Read(ref _columnScanVersion))
+                    return;
+                if (_columnSurfaceChunkYCache.ContainsKey(key))
+                {
+                    _columnSurfaceRequests.TryRemove(key, out _);
+                    return;
+                }
             }
+
             int originX = (int)MathF.Round(key.X * chunkSize);
             int originZ = (int)MathF.Round(key.Z * chunkSize);
-            int size = ChunkResolution;
             float minH, maxH;
-            if (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
+            if (biomeCatalog is not null && templateCatalog is not null)
             {
-                var cache = _terrainColumns.GetOrAdd(originX, originZ, size, () =>
+                var cache = terrainColumns.GetOrAdd(originX, originZ, size, () =>
                     new OctreeBiomeTerrainGenerator.ColumnSampleCache(
-                        originX, originZ, size, _streamWorldSeed, BiomeProvider,
-                        _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog,
-                        null, _streamTerrainQuantization));
+                        originX, originZ, size, seed, provider,
+                        biomeCatalog, templateCatalog, stampCatalog,
+                        null, quantization));
                 (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
             }
             else
@@ -443,9 +455,30 @@ public sealed partial class OctreeChunkStreamer : Node
             bool flooded = minH < OctreeBiomeTerrainGenerator.SeaLevel;
             if (flooded)
                 maxChunkY = Math.Max(maxChunkY, seaChunkY);
-            _columnSurfaceChunkYCache[key] = new ColumnExtent(minChunkY, maxChunkY, flooded);
-            _columnSurfaceRequests.TryRemove(key, out _);
+
+            lock (_columnScanSync)
+            {
+                if (version != Volatile.Read(ref _columnScanVersion))
+                    return;
+                _columnSurfaceChunkYCache[key] = new ColumnExtent(minChunkY, maxChunkY, flooded);
+                _columnSurfaceRequests.TryRemove(key, out _);
+            }
         });
+    }
+
+    /// <summary>
+    /// Drops cached column extents and invalidates any in-flight scan before a world/config change,
+    /// so a stale background sample cannot repopulate the cache with the previous world's heights.
+    /// </summary>
+    private void ResetColumnSurfaceCache()
+    {
+        lock (_columnScanSync)
+        {
+            _terrainColumns = new();
+            _columnSurfaceChunkYCache.Clear();
+            _columnSurfaceRequests.Clear();
+            Interlocked.Increment(ref _columnScanVersion);
+        }
     }
 
     private ChunkDemandEntry GetOrCreateDemand(OctreeChunkCoord coord)

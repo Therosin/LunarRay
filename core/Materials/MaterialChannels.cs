@@ -90,19 +90,23 @@ public sealed class MaterialChannelCache : IDisposable
     private Texture2D LoadCompanion(string basePath, MaterialTextureChannel channel, bool generateMipmaps, TextureFilter filter, bool cropAtlasTile)
     {
         string? companion = MaterialChannelPaths.CompanionPath(basePath, channel);
-        if (string.IsNullOrWhiteSpace(companion) || !LunarRay.Assets.AssetLoader.Exists(companion))
-            return default;
-        string cacheKey = $"{companion}|crop={cropAtlasTile}";
-        if (_companions.TryGetValue(cacheKey, out var cached))
-            return cached;
-
-        var bytes = LunarRay.Assets.AssetLoader.ReadAllBytes(companion);
-        if (bytes.Length == 0)
+        if (string.IsNullOrWhiteSpace(companion))
             return default;
 
         var atlasRef = TextureAtlasRef.Parse(companion);
         if (!cropAtlasTile)
             atlasRef = atlasRef with { IsAtlasTile = false };
+        if (string.IsNullOrWhiteSpace(atlasRef.FilePath) || !LunarRay.Assets.AssetLoader.Exists(atlasRef.FilePath))
+            return default;
+
+        string cacheKey = $"{companion}|crop={cropAtlasTile}";
+        if (_companions.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        var bytes = LunarRay.Assets.AssetLoader.ReadAllBytes(atlasRef.FilePath);
+        if (bytes.Length == 0)
+            return default;
+
         var image = Raylib.LoadImageFromMemory(Path.GetExtension(atlasRef.FilePath), bytes);
         if (image.Width <= 0 || image.Height <= 0)
             return default;
