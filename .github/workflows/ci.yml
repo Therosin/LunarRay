@@ -108,7 +108,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: >
-          ./.github/scripts/assemble-distribution.sh
+          bash ./.github/scripts/assemble-distribution.sh
           artifacts/client
           artifacts/server
           "dist/LunarRay-${{ matrix.platform }}"
