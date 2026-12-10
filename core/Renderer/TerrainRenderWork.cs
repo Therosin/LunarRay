@@ -30,6 +30,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private const int SettleTicks = 2;
     private const int RebuildCooldownTicks = 4;
     private const int BoundaryRetentionTicks = 12;
+    // Foliage eligibility uses a widened exit threshold so a chunk that is already foliaged does
+    // not rebuild every time the camera jitters across the range boundary.
+    private const float FoliageHysteresisFraction = 0.15f;
+    private const float FoliageHysteresisMin = 8f;
 
     private static readonly Comparison<(TerrainReadChunk Chunk, float Score)> WantedComparison = static (a, b) =>
     {
@@ -110,14 +114,21 @@ private long _publishSequence;
     }
 
     /// <summary>
-    /// Whether a chunk's published graphics should contain foliage. Captured per build and compared
-    /// on publication validity so a chunk meshed before it entered foliage range is rebuilt when the
-    /// player walks close enough (and drops foliage when the setting or range changes).
+    /// Whether a chunk's published graphics should contain foliage. A chunk that already has foliage
+    /// keeps it until it is clearly out of range (hysteresis), so boundary jitter does not rebuild it
+    /// every frame; one that has none starts only once it is within range.
     /// </summary>
-    private bool FoliageEligible(MeshRegion region)
-        => _foliageBuilder is not null && _foliageEnabled && _foliageDensity > 0.01f
-            && (_foliageRange <= 0f
-                || LodManager.DistanceToBounds(_foliageCamera, region.Origin, region.Size) <= _foliageRange);
+    private bool FoliageEligible(MeshRegion region, bool currentlyEligible)
+    {
+        if (_foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
+            return false;
+        if (_foliageRange <= 0f)
+            return true;
+        float distance = LodManager.DistanceToBounds(_foliageCamera, region.Origin, region.Size);
+        float threshold = _foliageRange
+            + (currentlyEligible ? MathF.Max(FoliageHysteresisMin, _foliageRange * FoliageHysteresisFraction) : 0f);
+        return distance <= threshold;
+    }
     internal bool IsNeighborhoodPublished(OctreeChunkCoord center)
     {
         if (!_published.ContainsKey(center))
@@ -351,7 +362,8 @@ private long _publishSequence;
                     || !NeighborQualitiesCurrent(previous.Stamp);
                 // Foliage eligibility changes when the camera enters range or the policy toggles.
                 // Treat it like a requested-representation change so bare chunks fill in promptly.
-                bool foliageChanged = previous.Stamp.FoliageEligible != FoliageEligible(chunk.Region);
+                bool foliageChanged = previous.Stamp.FoliageEligible
+                    != FoliageEligible(chunk.Region, previous.Stamp.FoliageEligible);
                 // Losing a participating neighbour is not symmetric with gaining one: the published
                 // mesh culled its shared wall, so retaining it leaves a real hole. Rebuild now.
                 bool lostNeighbour = false;
@@ -488,7 +500,10 @@ private long _publishSequence;
             }
         }
 
-        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, FoliageEligible(target.Region));
+        bool foliageWasEligible = _published.TryGetValue(target.Coord, out var previousPublication)
+            && previousPublication.Stamp.FoliageEligible;
+        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities,
+            FoliageEligible(target.Region, foliageWasEligible));
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var coordTarget = target.Coord;
@@ -605,7 +620,7 @@ private long _publishSequence;
         // chunk is awaiting an LOD replacement even though its source is unchanged.
         if (!SameQuality(Quality(target.Coord, target.Region), stamp.Quality))
             return false;
-        if (stamp.FoliageEligible != FoliageEligible(target.Region))
+        if (stamp.FoliageEligible != FoliageEligible(target.Region, stamp.FoliageEligible))
             return false;
         for (int i = 0; i < stamp.Neighbors.Length; i++)
         {
