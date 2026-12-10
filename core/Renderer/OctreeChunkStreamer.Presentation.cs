@@ -434,8 +434,35 @@ public sealed partial class OctreeChunkStreamer
         return true;
     }
 
-    public void SetMaterialVertexColorOverride(string materialId, Color color) => _materials.SetVertexColorOverride(materialId, color);
-    public void ClearMaterialVertexColorOverride(string materialId) => _materials.RemoveVertexColorOverride(materialId);
+    public void SetMaterialVertexColorOverride(string materialId, Color color)
+    {
+        long revision = _materials.VertexColorRevision;
+        _materials.SetVertexColorOverride(materialId, color);
+        if (_materials.VertexColorRevision != revision)
+            InvalidateTerrainForMaterialTint();
+    }
+
+    public void ClearMaterialVertexColorOverride(string materialId)
+    {
+        if (_materials.RemoveVertexColorOverride(materialId))
+            InvalidateTerrainForMaterialTint();
+    }
+
+    /// <summary>
+    /// Atlas-backed terrain bakes the vertex tint at upload, so an override change must make
+    /// resident chunks republish instead of waiting for an unrelated edit to invalidate them.
+    /// </summary>
+    private void InvalidateTerrainForMaterialTint()
+    {
+        if (!_multiChunkStreamingEnabled)
+        {
+            _replicationRootRevision++;
+            return;
+        }
+
+        foreach (var coord in _chunkWorlds.Keys)
+            _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
+    }
 
     /// <summary>
     /// Changes whenever a material vertex-colour override changes. Standalone entity/prop meshes

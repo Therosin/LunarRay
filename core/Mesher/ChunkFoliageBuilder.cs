@@ -30,6 +30,8 @@ public sealed class FoliageMeshData
 /// </summary>
 public static class ChunkFoliageBuilder
 {
+    private const float MaxScatterPerPiece = 6f;
+
     public static Dictionary<string, FoliageMeshData> BuildFromRegions(
         IReadOnlyList<FoliageRegion> regions,
         IFoliageContent content,
@@ -50,56 +52,67 @@ public static class ChunkFoliageBuilder
                 || !content.TryGetScatter(region.CoverId, out var entries) || entries.Count == 0)
                 continue;
 
-            foreach (var (a, b, c) in Triangulate(region.WorldContours))
+            float perArea = MathF.Max(0.001f, region.Density * 2f * clampedMultiplier);
+            // Split large merged triangles so the per-piece ceiling cannot cap area-based density.
+            float maxPieceArea = MathF.Max(0.05f, MaxScatterPerPiece / perArea);
+            foreach (var (pa, pb, pc) in Triangulate(region.WorldContours))
             {
-                var cross = Vector3.Cross(b - a, c - a);
+                var cross = Vector3.Cross(pb - pa, pc - pa);
                 if (cross.LengthSquared() < 1e-8f)
                     continue;
                 float area = cross.Length() * 0.5f;
                 if (area < 0.06f)
                     continue;
 
-                var normal = Vector3.Normalize(cross);
-                if (normal.Y <= 0f)
-                    continue;
-
-                var centroid = (a + b + c) * (1f / 3f);
-                uint baseHash = HashPos(centroid, worldSeed);
-                float expected = area * region.Density * 2f * clampedMultiplier;
-                int count = (int)MathF.Floor(expected);
-                if (HashTo01(baseHash ^ 0x9E3779B9u) < expected - count)
-                    count++;
-                count = Math.Min(count, 6);
-
-                for (int t = 0; t < count; t++)
+                foreach (var (a, b, c) in Subdivide(pa, pb, pc, maxPieceArea))
                 {
-                    uint h = Mix(baseHash ^ (uint)(t * 0x45D9F3B + 17));
-                    float r1 = HashTo01(h);
-                    float r2 = HashTo01(Mix(h ^ 0x1B873593u));
-                    if (r1 + r2 > 1f)
-                    {
-                        r1 = 1f - r1;
-                        r2 = 1f - r2;
-                    }
-                    float r0 = 1f - r1 - r2;
-                    var worldPosition = (a * r0) + (b * r1) + (c * r2);
-                    worldPosition.Y -= 0.03f;
-
-                    var entry = PickWeighted(entries, HashTo01(Mix(h ^ 0x85EBCA6Bu)));
-                    if (entry.Texture is not { Length: > 0 } texture)
+                    var pieceCross = Vector3.Cross(b - a, c - a);
+                    float pieceArea = pieceCross.Length() * 0.5f;
+                    if (pieceArea < 1e-4f)
                         continue;
 
-                    float scaleT = HashTo01(Mix(h ^ 0xC2B2AE35u));
-                    float scale = entry.MinScale + ((entry.MaxScale - entry.MinScale) * scaleT);
-                    float yaw = HashTo01(Mix(h ^ 0x27D4EB2Fu)) * MathF.PI * 2f;
+                    var normal = Vector3.Normalize(pieceCross);
+                    if (normal.Y <= 0f)
+                        continue;
 
-                    if (!result.TryGetValue(texture, out var buffer))
+                    var centroid = (a + b + c) * (1f / 3f);
+                    uint baseHash = HashPos(centroid, worldSeed);
+                    float expected = pieceArea * perArea;
+                    int count = (int)MathF.Floor(expected);
+                    if (HashTo01(baseHash ^ 0x9E3779B9u) < expected - count)
+                        count++;
+                    count = Math.Min(count, (int)MaxScatterPerPiece);
+
+                    for (int t = 0; t < count; t++)
                     {
-                        buffer = new FoliageMeshData();
-                        result[texture] = buffer;
-                    }
+                        uint h = Mix(baseHash ^ (uint)(t * 0x45D9F3B + 17));
+                        float r1 = HashTo01(h);
+                        float r2 = HashTo01(Mix(h ^ 0x1B873593u));
+                        if (r1 + r2 > 1f)
+                        {
+                            r1 = 1f - r1;
+                            r2 = 1f - r2;
+                        }
+                        float r0 = 1f - r1 - r2;
+                        var worldPosition = (a * r0) + (b * r1) + (c * r2);
+                        worldPosition.Y -= 0.03f;
 
-                    EmitCrossedBillboard(buffer, worldPosition - chunkOrigin, normal, scale, yaw);
+                        var entry = PickWeighted(entries, HashTo01(Mix(h ^ 0x85EBCA6Bu)));
+                        if (entry.Texture is not { Length: > 0 } texture)
+                            continue;
+
+                        float scaleT = HashTo01(Mix(h ^ 0xC2B2AE35u));
+                        float scale = entry.MinScale + ((entry.MaxScale - entry.MinScale) * scaleT);
+                        float yaw = HashTo01(Mix(h ^ 0x27D4EB2Fu)) * MathF.PI * 2f;
+
+                        if (!result.TryGetValue(texture, out var buffer))
+                        {
+                            buffer = new FoliageMeshData();
+                            result[texture] = buffer;
+                        }
+
+                        EmitCrossedBillboard(buffer, worldPosition - chunkOrigin, normal, scale, yaw);
+                    }
                 }
             }
         }
@@ -136,6 +149,45 @@ public static class ChunkFoliageBuilder
             if (Vector3.Cross(b - a, c - a).LengthSquared() < 1e-8f)
                 continue;
             yield return (a, b, c);
+        }
+    }
+
+    private static IEnumerable<(Vector3 A, Vector3 B, Vector3 C)> Subdivide(
+        Vector3 a, Vector3 b, Vector3 c, float maxArea)
+    {
+        float area = Vector3.Cross(b - a, c - a).Length() * 0.5f;
+        if (area <= maxArea)
+        {
+            yield return (a, b, c);
+            yield break;
+        }
+
+        float ab = Vector3.DistanceSquared(a, b);
+        float bc = Vector3.DistanceSquared(b, c);
+        float ca = Vector3.DistanceSquared(c, a);
+        if (ab >= bc && ab >= ca)
+        {
+            var m = (a + b) * 0.5f;
+            foreach (var piece in Subdivide(a, m, c, maxArea))
+                yield return piece;
+            foreach (var piece in Subdivide(m, b, c, maxArea))
+                yield return piece;
+        }
+        else if (bc >= ca)
+        {
+            var m = (b + c) * 0.5f;
+            foreach (var piece in Subdivide(a, b, m, maxArea))
+                yield return piece;
+            foreach (var piece in Subdivide(a, m, c, maxArea))
+                yield return piece;
+        }
+        else
+        {
+            var m = (c + a) * 0.5f;
+            foreach (var piece in Subdivide(a, b, m, maxArea))
+                yield return piece;
+            foreach (var piece in Subdivide(m, b, c, maxArea))
+                yield return piece;
         }
     }
 
