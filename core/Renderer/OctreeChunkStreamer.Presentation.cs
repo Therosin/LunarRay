@@ -454,6 +454,9 @@ public sealed partial class OctreeChunkStreamer
             {
                 var opacity = (VoxelOpacity)original.Material.Opacity;
                 string key = original.MaterialKey ?? LayeredMaterialKey.Compose(original.Material);
+                // Create the material first: it registers textured keys, which the tint resolver
+                // consults. Resolving before creation would treat a textured block as untextured.
+                var material = _materials.GetOrCreateMaterial(key);
                 // Standalone callers draw the cached material directly and never apply the terrain
                 // renderer's per-draw tint, so bake the resolved colour/alpha into vertex colours.
                 var tint = _materials.IsTexturedMaterial(key)
@@ -462,7 +465,6 @@ public sealed partial class OctreeChunkStreamer
                 var colors = new Color[original.Vertices.Length];
                 Array.Fill(colors, tint);
                 var batch = original with { VertexColors = colors };
-                var material = _materials.GetOrCreateMaterial(key);
                 var owner = RaylibSurfaceBatch.Upload(batch, graphicsThread);
                 result.Add(new VoxelDrawMesh(owner.Mesh, material, false, opacity, owner));
             }
