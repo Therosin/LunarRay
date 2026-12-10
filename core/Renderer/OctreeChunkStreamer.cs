@@ -537,6 +537,7 @@ public sealed partial class OctreeChunkStreamer : Node
         TerrainLodMaxLevel = settings.TerrainLodMaxLevel;
         TerrainLodHysteresisChunks = settings.TerrainLodHysteresisChunks;
         SmoothTerrainNormals = settings.SmoothTerrainNormals;
+        _surfaceRenderer?.SetSmoothNormals(SmoothTerrainNormals);
         TextureFilterMode = settings.TextureFilter;
         GenerateMipmaps = settings.GenerateMipmaps;
         EnableLightingShader = settings.EnableLightingShader;

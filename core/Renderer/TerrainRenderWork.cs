@@ -12,7 +12,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         RenderQuality Quality, long Sequence);
     private sealed record Snapshot(TerrainReadChunk Source, SurfaceOctree Octree);
     private sealed record Stamp(long Epoch, TerrainReadChunk Target, TerrainReadChunk?[] Neighbors,
-        RenderQuality Quality, RenderQuality[] NeighborQualities, bool FoliageEligible);
+        RenderQuality Quality, RenderQuality[] NeighborQualities, bool FoliageEligible, bool SmoothNormals);
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
         SurfaceOctree? Source, RenderQuality Quality);
     private sealed record Ready(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches,
@@ -62,6 +62,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private float _foliageDensity;
     private Vector3 _foliageCamera;
     private float _foliageRange;
+    private bool _smoothNormals = true;
     private readonly Dictionary<OctreeChunkCoord, int> _rank = [];
     private readonly List<(TerrainReadChunk Chunk, float Score)> _wanted = [];
     private readonly List<OctreeChunkCoord> _publishedCoords = [];
@@ -112,6 +113,8 @@ private long _publishSequence;
         _foliageCamera = camera;
         _foliageRange = MathF.Max(0f, maxDistance);
     }
+
+    internal void SetSmoothNormals(bool smoothNormals) => _smoothNormals = smoothNormals;
 
     /// <summary>
     /// Whether a chunk's published graphics should contain foliage. A chunk that already has foliage
@@ -364,6 +367,7 @@ private long _publishSequence;
                 // Treat it like a requested-representation change so bare chunks fill in promptly.
                 bool foliageChanged = previous.Stamp.FoliageEligible
                     != FoliageEligible(chunk.Region, previous.Stamp.FoliageEligible);
+                bool smoothNormalsChanged = previous.Stamp.SmoothNormals != _smoothNormals;
                 // Losing a participating neighbour is not symmetric with gaining one: the published
                 // mesh culled its shared wall, so retaining it leaves a real hole. Rebuild now.
                 bool lostNeighbour = false;
@@ -377,7 +381,7 @@ private long _publishSequence;
                         break;
                     }
                 }
-                bool selfChanged = targetChanged || qualityChanged || foliageChanged;
+                bool selfChanged = targetChanged || qualityChanged || foliageChanged || smoothNormalsChanged;
                 if (selfChanged)
                 {
                     rebuildReason = 1;
@@ -502,8 +506,9 @@ private long _publishSequence;
 
         bool foliageWasEligible = _published.TryGetValue(target.Coord, out var previousPublication)
             && previousPublication.Stamp.FoliageEligible;
+        bool smoothNormals = _smoothNormals;
         var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities,
-            FoliageEligible(target.Region, foliageWasEligible));
+            FoliageEligible(target.Region, foliageWasEligible), smoothNormals);
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var coordTarget = target.Coord;
@@ -527,7 +532,7 @@ private long _publishSequence;
             }
             long meshStart = Stopwatch.GetTimestamp();
             var surface = AdaptiveSurfaceMesher.Build(targetSurface, _content, quality, neighbors,
-                cancellation: token);
+                cancellation: token, smoothNormals: smoothNormals);
             long meshTicks = Stopwatch.GetTimestamp() - meshStart;
             IReadOnlyDictionary<string, FoliageMeshData>? foliage = null;
             if (buildFoliage)
@@ -621,6 +626,8 @@ private long _publishSequence;
         if (!SameQuality(Quality(target.Coord, target.Region), stamp.Quality))
             return false;
         if (stamp.FoliageEligible != FoliageEligible(target.Region, stamp.FoliageEligible))
+            return false;
+        if (stamp.SmoothNormals != _smoothNormals)
             return false;
         for (int i = 0; i < stamp.Neighbors.Length; i++)
         {

@@ -320,6 +320,7 @@ public sealed partial class OctreeChunkStreamer
             _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry);
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
+            _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var chunks = ReadTerrainChunks();

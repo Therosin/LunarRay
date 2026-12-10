@@ -11,8 +11,8 @@ public static class AdaptiveSurfaceMesher
 {
     public static SurfaceMesh Build(SurfaceOctree target, ISurfaceContent content,
         IReadOnlyList<MeshNeighbor>? neighbors = null, SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-        CancellationToken cancellation = default)
-        => Build(target, content, RenderQuality.Default, neighbors, textureSpace, cancellation);
+        CancellationToken cancellation = default, bool smoothNormals = true)
+        => Build(target, content, RenderQuality.Default, neighbors, textureSpace, cancellation, smoothNormals);
 
     /// <summary>
     /// Builds a surface snapshot using an explicit, immutable per-operation quality. The
@@ -20,12 +20,12 @@ public static class AdaptiveSurfaceMesher
     /// </summary>
     public static SurfaceMesh Build(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
         IReadOnlyList<MeshNeighbor>? neighbors = null, SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, bool smoothNormals = true)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(content);
         long start = GC.GetAllocatedBytesForCurrentThread();
-        var mesh = new BuildContext(target, content, quality, neighbors ?? [], textureSpace, cancellation).Run();
+        var mesh = new BuildContext(target, content, quality, neighbors ?? [], textureSpace, cancellation, smoothNormals).Run();
         return mesh with { Stats = mesh.Stats with { AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - start } };
     }
 
@@ -42,6 +42,7 @@ public static class AdaptiveSurfaceMesher
         private readonly IReadOnlyList<MeshNeighbor> _neighbors;
         private readonly CancellationToken _cancellation;
         private readonly SurfaceTextureSpace _textureSpace;
+        private readonly bool _smoothNormals;
         private readonly List<(OctreeNode Root, Vector3 Shift, float Tessellation)> _roots = [];
         private readonly List<Fragment> _fragments = [];
         private readonly Dictionary<(OctreeNode OctreeNode, Vector3 Shift, string Id), OctreeCellGeometry.SurfacePatch[]> _fluidPatches = [];
@@ -56,13 +57,14 @@ public static class AdaptiveSurfaceMesher
 
         public BuildContext(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
             IReadOnlyList<MeshNeighbor> neighbors, SurfaceTextureSpace textureSpace,
-            CancellationToken cancellation)
+            CancellationToken cancellation, bool smoothNormals)
         {
             _target = target;
             _content = content;
             _quality = quality;
             _neighbors = neighbors;
             _textureSpace = textureSpace;
+            _smoothNormals = smoothNormals;
             _cancellation = cancellation;
             _roots.Add((target.Root, Vector3.Zero, quality.EffectiveTessellationScale));
             foreach (var neighbor in neighbors.OrderBy(n => n.Region.Origin.X).ThenBy(n => n.Region.Origin.Y)
@@ -82,7 +84,7 @@ public static class AdaptiveSurfaceMesher
             return SurfaceAssembly.Build(_fragments, _target.Region.Origin, _content,
                 _neighbors.Where(n => n.Snapshot is null && !n.IsOutsideWorld).Select(n => n.Region).Distinct().ToArray(),
                 CollectSeamPoints(), _target.Region.Size, _quality.EffectiveTessellationScale,
-                _textureSpace, _branches, _clips, _cancellation);
+                _textureSpace, _branches, _clips, _smoothNormals, _cancellation);
         }
 
         private Vector3[] CollectSeamPoints()

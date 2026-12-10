@@ -66,6 +66,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     private bool _foliageEnabled;
     private float _foliageDensity = 1f;
     private float _foliageDistance;
+    private bool _smoothNormals = true;
     private readonly List<(FoliageDrawMesh Mesh, Vector3 Origin)> _foliageDraw = [];
     private readonly Dictionary<int, int> _publishedByLevel = [];
     private readonly Dictionary<int, int> _requestedByLevel = [];
@@ -116,6 +117,8 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _foliageDensity = MathF.Max(0f, density);
         _foliageDistance = MathF.Max(0f, maxDistance);
     }
+
+    internal void SetSmoothNormals(bool smoothNormals) => _smoothNormals = smoothNormals;
 
     /// <summary>Updates the baseline quality for future jobs; in-flight jobs keep their capture.</summary>
     internal void SetBaseRenderQuality(RenderQuality quality) => _baseQuality = quality;
@@ -213,6 +216,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _drawnThisFrame.Clear();
         _work.SetFoliagePolicy(_foliageEnabled && _foliageDistance > 0f, _foliageDensity,
             cameraPosition, _foliageDistance);
+        _work.SetSmoothNormals(_smoothNormals);
         _work.Tick(epoch, chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain);
         FlushAtlas();
         if (epoch != _cachedStatsEpoch || _work.PublicationRevision != _cachedStatsRevision)

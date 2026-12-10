@@ -40,7 +40,7 @@ internal static class SurfaceAssembly
 
     internal static SurfaceMesh Build(List<Fragment> fragments, Vector3 origin, ISurfaceContent content,
         MeshRegion[] unresolved, IReadOnlyList<Vector3> seamPoints, float size, float tessellationScale,
-        SurfaceTextureSpace textureSpace, int visited, int clips, CancellationToken cancellation)
+        SurfaceTextureSpace textureSpace, int visited, int clips, bool smoothNormals, CancellationToken cancellation)
     {
         var sections = new Dictionary<(SurfaceMaterial Front, SurfaceMaterial? Back), SectionBuilder>();
         var foliage = new List<FoliageRegion>();
@@ -79,7 +79,7 @@ internal static class SurfaceAssembly
                         RecordBoundary(contour, group.Key.Material);
                     RecordFoliage(contours, group.Key.Material);
                     RecordBiomeField(contours, normal, group.Key.Material);
-                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams);
+                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams, smoothNormals);
                 }
             }
             foreach (var fragment in group.Where(f => f.SmoothPatch is not null))
@@ -88,7 +88,7 @@ internal static class SurfaceAssembly
                 RecordBoundary(fragment.Points, fragment.Material);
                 RecordFoliage([fragment.Points], fragment.Material);
                 RecordBiomeField([fragment.Points], fragment.Normal, fragment.Material);
-                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams);
+                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams, smoothNormals);
             }
 
             void RecordBiomeField(Vector3[][] contours, Vector3 normal, SurfaceMaterial material)
@@ -202,7 +202,8 @@ internal static class SurfaceAssembly
     }
 
     private static void Triangulate(Vector3[][] contours, Vector3 normal, OctreeFace face,
-        OctreeCellGeometry.SurfacePatch? smooth, SectionBuilder section, Vector3 origin, SeamIndex seams)
+        OctreeCellGeometry.SurfacePatch? smooth, SectionBuilder section, Vector3 origin, SeamIndex seams,
+        bool smoothNormals)
     {
         if (contours.Length == 0)
             return;
@@ -284,7 +285,8 @@ internal static class SurfaceAssembly
                 OctreeFace.Left or OctreeFace.Right => new Vector2(world.Z, world.Y),
                 _ => new Vector2(world.X, world.Y),
             };
-            section.Add(new SurfaceVertex(point, smooth is { } patch ? SmoothNormal(patch, point, normal) : normal, uv));
+            section.Add(new SurfaceVertex(point,
+                smooth is { } patch && smoothNormals ? SmoothNormal(patch, point, normal) : normal, uv));
         }
     }
 
