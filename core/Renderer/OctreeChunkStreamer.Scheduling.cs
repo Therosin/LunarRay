@@ -909,8 +909,12 @@ public sealed partial class OctreeChunkStreamer : Node
                 WakeCrossChunkBoundarySimCells(completion.Coord, completion.OpenMask, completion.SimMask);
         }
 
-        record.TryTransition(ChunkLifecycleState.Generated, "world published", out _);
+        if (record.TryTransition(ChunkLifecycleState.Generated, "world published", out _))
+            NotifyChunkLoaded(completion.Coord);
     }
+
+    /// <summary>Raises the owner-thread chunk-loaded notification used by replication and Lua.</summary>
+    private void NotifyChunkLoaded(OctreeChunkCoord coord) => OnChunkLoaded?.Invoke(coord);
 
     private void SettleDiscardedGenerationState(OctreeChunkCoord coord)
     {

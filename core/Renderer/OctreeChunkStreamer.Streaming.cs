@@ -47,6 +47,7 @@ public sealed partial class OctreeChunkStreamer : Node
         _rayBoundsCaches.TryRemove(coord, out _);
         _chunkRevisions.TryAdd(coord, 0);
         _demandRefreshForced = true;
+        NotifyChunkLoaded(coord);
     }
 
     /// <summary>Main-thread view for authoritative snapshots; worlds must not be mutated by the caller.</summary>

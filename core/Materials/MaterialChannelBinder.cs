@@ -68,11 +68,11 @@ public static class MaterialChannelBinder
         Texture2D emissive = material.Maps[(int)MaterialMapIndex.Emission].Texture;
 
         if (locs.NormalMap >= 0)
-            BindTexture(shader, locs.NormalMap, 1, normal);
+            BindTexture(shader, locs.NormalMap, (int)MaterialMapIndex.Normal, normal);
         if (locs.SpecularMap >= 0)
-            BindTexture(shader, locs.SpecularMap, 2, specular);
+            BindTexture(shader, locs.SpecularMap, (int)MaterialMapIndex.Specular, specular);
         if (locs.EmissiveMap >= 0)
-            BindTexture(shader, locs.EmissiveMap, 3, emissive);
+            BindTexture(shader, locs.EmissiveMap, (int)MaterialMapIndex.Emission, emissive);
 
         int normalMode = normal.Id > 0 ? 2 : 0;
         int specularMode = specular.Id > 0 ? 2 : 0;
