@@ -23,7 +23,7 @@ LunarRay is a .NET 10 application that:
 - and exposes all of it through Lua bindings.
 
 It is not a general-purpose renderer. It is a focused, editable world engine with an
-in-process editor and optional authoritative multiplayer/dedicated-server support.
+optional in-process Lua editor and authoritative multiplayer/dedicated-server support.
 
 ## Dependencies
 
@@ -33,7 +33,7 @@ in-process editor and optional authoritative multiplayer/dedicated-server suppor
 | MoonSharp | 2.0.0 | Lua 5.2 VM |
 | YamlDotNet | 15.1.2 | Content and biome YAML |
 | Tomlyn | 0.15.0 | `engine.toml` |
-| MSTest | 4.5.3 | `LunarRay.Settings.Tests`, `LunarRay.Meshing.Tests` |
+| MSTest | 4.5.3 | `LunarRay.Settings.Tests`, `LunarRay.Meshing.Tests`, `LunarRay.Editor.Tests` |
 
 Target: `net10.0`, nullable enabled, unsafe allowed (Raylib interop).
 
@@ -55,7 +55,7 @@ core/
   Token.cs            lease tokens and gates
   GameKeys.cs         persistent key/value lifecycle
   ConditionObserver   sampled boolean edges
-  World/              octree, generation, streaming, collision, editor
+  World/              octree, generation, streaming, collision, edit capability + bindings
   Mesher/              SurfaceOctree, adaptive mesher, clipping, seam assembly, RenderQuality
   Renderer/            terrain renderer, LOD policy/cache, atlas, shaders, shadows
   Settings/            typed settings sections/profile/LOD bands

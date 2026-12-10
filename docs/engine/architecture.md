@@ -37,13 +37,12 @@ while not close:
   if gameplay input allowed: KeyBindingManager.Update()
   player input snapshot → Lua on_update(player, input, dt)
   if remote client: ClientSession.Pump(), SendInput, position reconcile, RemotePlayers.SyncFromSession
-  LuaMainThread.RunQueued()          # timer/background callbacks
+  LuaMainThread.RunQueued()          # timer/background callbacks + optional Lua editor task
   scene root.Update(dt)
   entityManager.Update(dt)           # entity scripts & next-tick grid pruning
   ioNetwork.Update(dt)               # fixed-rate 2-phase logic & pub/sub ticks
   sandboxManager.TickAll()           # cooperative sandbox slices
   conditionHost.Advance(dt * 1000)
-  editor input / world edits
   streamer.UpdateFrustumVisibility(camera, aspect)
       # owner-thread snapshots + LodManager + TerrainRenderWork scheduling/upload
   world lighting + atmosphere uniforms

@@ -35,7 +35,7 @@ features:
     link: /guide/devices
   - icon: 🌱
     title: Lua-first & built-in tools
-    details: Movement, HUDs, LunarUI windows, commands, brushes and wiring UX are all Lua — paired with an in-game editor and standalone AssetStudio.
+    details: Movement, HUDs, LunarUI windows, commands, brushes and wiring UX are all Lua — paired with an optional Lua terrain editor and standalone AssetStudio.
     link: /lua/
 ---
 
@@ -44,7 +44,7 @@ features:
 LunarRay is an **engine you make games with** — not a finished game. **The engine provides
 the capabilities. You define the game.** It gives you adaptive octree worlds, a first-person
 player, streaming terrain, YAML content & voxel prefabs, scripted entities, typed IO
-networks, isolated Lua sandboxes, LunarUI, an in-game editor, and AssetStudio. You supply
+networks, isolated Lua sandboxes, LunarUI, an optional Lua terrain editor, and AssetStudio. You supply
 the rules, the look, the interface, and the Lua that ties them together.
 
 ::: tip The short version

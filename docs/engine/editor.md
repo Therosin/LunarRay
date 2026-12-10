@@ -1,6 +1,6 @@
 ---
 title: Editor internals
-description: How the in-game editor builds, applies and undoes octree edits.
+description: How terrain edit commands are built, applied and undone, and how the optional Lua editor uses them.
 ---
 
 # Editor internals
@@ -23,6 +23,9 @@ input handling, selection rendering or editor HUD content.
 | `Selection.lua` | Selection formatting/validation on top of `World.Edit.Select` |
 | `Tools.lua` | Tool precedence (`selectedTool` + held modifiers → `effectiveTool`) and operation dispatch |
 | `GUI/WorldEditor.lua` | Compact bottom-center LunarUI panel |
+
+Full module API, tool-state model and custom-editor examples:
+[World editor module](/lua/world-editor).
 
 Games opt in from `Scripts/main.lua`:
 
@@ -73,17 +76,17 @@ cell along the face normal).
 
 ## Operations
 
-| Editor action | Streamer entry point | Commands |
-|---|---|---|
-| Carve | `TryCarveAtGrid` | ensure depth → `SetLeafStateCommand(Empty)` |
-| Place | `TryPlaceBlockAtGrid` | ensure depth → `SetLeafStateCommand(Solid)` → `SetBlockLayersCommand` |
-| Paint face | `TryPaintAtGrid(singleFaceOnly: true)` | `SetFaceMaterialCommand` |
-| Paint block | `TryPaintAtGrid(singleFaceOnly: false)` | `SetBlockLayersCommand` |
-| Push/pull face | `TryPushPullFaceAtGrid` | ensure leaf → `PushPullFaceCommand` |
-| Push/pull corner | `TryPushPullCornerAtGrid` | ensure leaf → `CornerDisplacementCommand` |
-| Cycle cover | `TryCycleCoverAtGrid` | `SetCoverCommand` |
-| Cycle effect | `TryCycleEffectAtGrid` | `SetEffectCommand` |
-| Undo / redo | `UndoEdit` / `RedoEdit` | inverse batches |
+| Editor action | `World.Edit` | Streamer entry point | Commands |
+|---|---|---|---|
+| Carve | `Carve` | `TryCarveAtGrid` | ensure depth → `SetLeafStateCommand(Empty)` |
+| Place | `Place` | `TryPlaceBlockAtGrid` | ensure depth → `SetLeafStateCommand(Solid)` → `SetBlockLayersCommand` |
+| Paint face | `Paint(..., true)` | `TryPaintAtGrid(singleFaceOnly: true)` | `SetFaceMaterialCommand` |
+| Paint block | `Paint(..., false)` | `TryPaintAtGrid(singleFaceOnly: false)` | `SetBlockLayersCommand` |
+| Push/pull face | `PushFace` | `TryPushPullFaceAtGrid` | ensure leaf → `PushPullFaceCommand` |
+| Push/pull corner | `PushCorner` | `TryPushPullCornerAtGrid` | ensure leaf → `CornerDisplacementCommand` |
+| Cycle cover | `CycleCover` | `TryCycleCoverAtGrid` | `SetCoverCommand` |
+| Cycle effect | `CycleEffect` | `TryCycleEffectAtGrid` | `SetEffectCommand` |
+| Undo / redo | `Undo` / `Redo` | `UndoEdit` / `RedoEdit` | inverse batches |
 
 Face offsets are clamped to `[-0.875, 0.875]` of the cell; a delta under `1e-4` is a
 no-op. Corner displacement is applied to the nearest corner under the cursor.
@@ -105,7 +108,9 @@ exactly.
 
 ## `OctreeEditorService`
 
-A higher-level, headlessable editor model used by tests (and available for tooling):
+A higher-level, headlessable editor model used by tests (and available for tooling).
+It is **not** used by the bundled Lua editor; it exists alongside the direct streamer
+helpers for deterministic replay and future tools.
 
 - holds an `OctreeEditorSelection(Path, TargetDepth)`
 - applies selection operations (`ApplySelectionLeafState`, `ApplySelectionFacePushPull`,

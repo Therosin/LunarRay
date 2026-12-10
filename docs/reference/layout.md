@@ -14,6 +14,7 @@ LunarRay/
 ├─ LunarRay.sln
 ├─ core/                      engine gameplay/engine classes
 │  ├─ World/                  octree, streaming, generation, meshing, brushes, voxel models
+│  ├─ World/Editor/           edit capability (`IWorldEditHost`) + `World.Edit` bindings
 │  ├─ Entities/               entity manager, voxel grids, flyweight prefab scripts
 │  ├─ Access/                 permissions & Lua access policies
 │  ├─ IO/                     typed ports, 2-phase logic ticks, pub/sub, 3D wire overlay
@@ -37,7 +38,8 @@ LunarRay/
 ├─ .github/workflows/          CI, docs deploy and rolling releases
 ├─ .github/scripts/            cross-platform release assembly
 ├─ LunarRay.Settings.Tests/     settings/profile/LOD tests
-└─ LunarRay.Meshing.Tests/      mesher/quantization/render-quality tests
+├─ LunarRay.Meshing.Tests/      mesher/quantization/render-quality tests
+└─ LunarRay.Editor.Tests/       terrain edit bindings, server actions, Lua module/UI tests
 ```
 
 ## `package/Scripts`

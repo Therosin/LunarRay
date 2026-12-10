@@ -33,8 +33,8 @@ Grid 1m (d4)          Brush Stone          Step 0.125m
 The cyan box is the current grid cell. A yellow outline marks the face you are aiming
 at. Holding <kbd>F</kbd> or <kbd>R</kbd> highlights the corresponding tool and switches
 the operation; releasing the key restores the tool you last clicked. Your reach is
-`edit_reach` (default **64 units**), so you can work on a cliff from the air. Hints in the
-panel always show your configured bindings.
+`edit_reach` (default **64 units**), so you can work on a cliff from the air. Key hints
+in the panel follow your configured bindings.
 
 ## The palette & unlimited brushes
 
@@ -81,7 +81,7 @@ With the default `chunk_depth = 4`, a chunk is 16 world units wide:
 | 7 | 0.125 | Micro detail |
 
 **Hold <kbd>Ctrl</kbd> and scroll** to move between depths. The selection box shrinks
-with the grid, and the HUD shows the current size.
+with the grid, and the panel's Grid readout shows the current size.
 
 ::: warning Small cells add geometry
 Very fine edits near a surface subdivide the octree around them. That is exactly what
@@ -126,9 +126,10 @@ Every edit is a command with a deterministic inverse. The streamer keeps an undo
 - <kbd>Ctrl</kbd>+<kbd>Z</kbd> — undo
 - <kbd>Ctrl</kbd>+<kbd>Y</kbd> — redo
 
-A batch operation (like painting a whole block) is one history entry. The HUD shows
-`Undo/Redo` counts. The same command model is what validation uses to replay edits and
-verify the resulting world hash — see [Editor commands](/engine/editor).
+A batch operation (like painting a whole block) is one history entry. The panel's
+Undo/Redo buttons enable whenever the local history has an entry. The same command model
+is what validation uses to replay edits and verify the resulting world hash — see
+[Editor commands](/engine/editor).
 
 ::: warning Multiplayer
 Remote clients can use the editor UI, but every mutation is sent to the server as an
@@ -137,11 +138,15 @@ local to a host, so those buttons are disabled on remote clients. Enabling the e
 never grants noclip or server-side flight by itself.
 :::
 
+The Lua module API, tool-state model and custom-editor examples are on the
+[World editor module](/lua/world-editor) page.
+
 ## Keyboard summary
 
 | Input | Action |
 |---|---|
 | <kbd>B</kbd> | Toggle edit mode |
+| Click a tool card | Select Carve/Place, Face, Corner or Paint persistently |
 | <kbd>Ctrl</kbd>+scroll | Grid detail |
 | Scroll | Carve / place |
 | <kbd>F</kbd>+scroll | Push/pull face |

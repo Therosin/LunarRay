@@ -101,7 +101,8 @@ clear its own preview instead of clearing every frame while inactive. `SetBox` a
 The optional `Core.WorldEditor` module (bundled with the sample game) builds a complete
 tool UI on top of these primitives. Games can omit it and write their own editor. On a
 remote client, mutations must use `Net.EditTerrainOp`; see
-[Networking](/lua/networking#terrain-editor-operations).
+[Networking](/lua/networking#terrain-editor-operations) and the
+[World editor module](/lua/world-editor).
 
 ## Material tinting
 

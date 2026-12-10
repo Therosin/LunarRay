@@ -143,8 +143,8 @@ Roots also support viewport alignment (`alignX = "center"|"right"`, `alignY = "c
 and receive `ViewportResize` (`{ width, height }`) whenever the OS window resizes. Bundled
 reference screens under `Scripts/GUI/` include `MainMenu.lua`, `LoadingScreen.lua`,
 `PauseMenu.lua`, `SettingsMenu.lua` (Graphics, Audio, click-to-rebind Controls, Simulation),
-`Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `DeviceEditor/CodeTerminal.lua`, and
-`DeviceEditor/PortPicker.lua`.
+`Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `WorldEditor.lua`,
+`DeviceEditor/CodeTerminal.lua`, and `DeviceEditor/PortPicker.lua`.
 
 ### Layout
 

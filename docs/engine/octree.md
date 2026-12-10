@@ -126,13 +126,15 @@ Two layers exist:
 
 1. **Direct streamer helpers** — `TryCarveAtGrid`, `TryPlaceBlockAtGrid`,
    `TryPaintAtGrid`, `TryPushPullFaceAtGrid`, `TryPushPullCornerAtGrid`,
-   `TryCycleCoverAtGrid`, `TryCycleEffectAtGrid`, plus undo/redo. These are what the
-   in-game editor calls.
+   `TryCycleCoverAtGrid`, `TryCycleEffectAtGrid`, plus undo/redo. They are implemented by
+   `OctreeChunkStreamer` through `IWorldEditHost` and exposed to Lua as `World.Edit.*`.
+   The optional `Core.WorldEditor` module is a client of these primitives.
 2. **`OctreeEditorService`** — a selection + command history abstraction used by tests
    and available for future tools. It exposes `ApplySelectionLeafState`,
    `ApplyBrushFill`, `ApplySelectionSubdivide`, `Undo`, `Redo`, depth normalisation, etc.
 
-See [Editor commands](/engine/editor).
+See [Editor internals](/engine/editor) and the
+[World editor module](/lua/world-editor).
 
 ## Important invariants
 

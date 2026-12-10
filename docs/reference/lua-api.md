@@ -448,7 +448,8 @@ ctx:StepFluid(maxSpreadDist?, minFalloff?)
 Net.IsServer() / Net.IsClient() / Net.IsDedicated() -> bool
 Net.Interact(entityId, callback)
 Net.EditTerrain(action, depth, blockId?, callback)
-Net.EditTerrainOp(opts, callback)         -- full editor op; server-validatedNet.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
+Net.EditTerrainOp(opts, callback)         -- full editor op; server-validated
+Net.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
 Net.GetConnectedPeers() -> integer[]
 Net.Expose(spec) -> classTable             -- ServerMethods, ClientMethods, ServerProperties
 Net.BindEntity(entityId, instance, classOrName) -> instance
@@ -475,11 +476,13 @@ require("Core.Hotbar")              -- Persisted 9-slot hotbar
 require("Core.Stats")               -- Persisted actor stats + equipment modifiers
 require("Core.Build")               -- Opt-in Build pack (Catalog, GridBuilder, TextureMode)
 require("Core.Build.TextureMode")   -- Cube 2-style live per-face texturing mode
+require("Core.WorldEditor")         -- Opt-in terrain editor (lifecycle, tools, selection)
 require("Core.Devices")             -- Opt-in devices & StarMade wiring UX
 require("GUI.Console")
 require("GUI.Hotbar")
 require("GUI.BuildCatalog")
 require("GUI.TextureModeHud")
+require("GUI.WorldEditor")          -- Terrain editor panel (used by Core.WorldEditor)
 require("GUI.MainMenu") / LoadingScreen / PauseMenu / SettingsMenu
 require("GUI.DeviceEditor.PortPicker")
 require("GUI.DeviceEditor.CodeTerminal")

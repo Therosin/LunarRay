@@ -142,10 +142,11 @@ Every frame, in order:
 
 1. Cursor/input leases resolved; gameplay keys may be suppressed by UI.
 2. Player input snapshot built; Lua `on_update(player, input, dt)` runs.
-3. `LuaMainThread.RunQueued()` — timer and background callbacks.
+3. `LuaMainThread.RunQueued()` — timer/background callbacks, including the optional
+   `Core.WorldEditor` frame task (raycast, selection, edits, preview).
 4. Scene tree update; condition observers sample.
-5. Editor input and world edits.
-6. 3D render.
+5. Frustum visibility and render preparation.
+6. 3D render, including the shared preview channel (editor selection or build ghost).
 7. HUD and `Screen.OnDraw` callbacks.
 8. LunarUI roots render; input is routed to them.
 
