@@ -17,6 +17,8 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using LunarRay.Core.Renderer;
+
 namespace LunarRay.Core.World.Editor;
 
 public static class OctreeEditorServiceBindings

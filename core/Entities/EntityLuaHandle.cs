@@ -20,6 +20,7 @@
 using System.Numerics;
 using LunarRay.Core.AI;
 using LunarRay.Core.IO;
+using LunarRay.Core.Materials;
 using MoonSharp.Interpreter;
 using Raylib_cs;
 
@@ -128,9 +129,28 @@ public sealed class EntityLuaHandle
     public void SetVisualTexture(string? texture, string? activeTexture = null)
     {
         EnsureValid();
+        _entity.VisualMaterial = null;
+        _entity.VisualActiveMaterial = null;
         _entity.VisualTexture = string.IsNullOrWhiteSpace(texture) ? null : texture.Trim();
         if (activeTexture is not null)
             _entity.VisualActiveTexture = string.IsNullOrWhiteSpace(activeTexture) ? null : activeTexture.Trim();
+    }
+
+    [LuaMember("Sets a runtime appearance on a box entity. Pass nil to return to the prefab texture.")]
+    public void SetVisualMaterial(LuaCompositeMaterial? material = null, LuaCompositeMaterial? activeMaterial = null)
+    {
+        EnsureValid();
+        if ((material is not null || activeMaterial is not null) && !_entity.AcceptsVisualMaterial)
+            throw new ScriptRuntimeException("Visual composite materials currently apply to box entities.");
+        _entity.VisualMaterial = material;
+        _entity.VisualActiveMaterial = activeMaterial;
+    }
+
+    [LuaMember("Returns the current scripted material, or its active variant if requested.", Returns = "LuaCompositeMaterial|nil")]
+    public LuaCompositeMaterial? GetVisualMaterial(bool active = false)
+    {
+        EnsureValid();
+        return active ? _entity.VisualActiveMaterial : _entity.VisualMaterial;
     }
 
     public void SetSurfaceOverride(

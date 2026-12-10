@@ -1,4 +1,6 @@
-using System.Globalization;
+﻿using System.Globalization;
+using System.Linq;
+using LunarRay.Core.World;
 using Raylib_cs;
 using Tomlyn;
 using Tomlyn.Model;
@@ -111,7 +113,30 @@ public sealed record EngineSettings(
     float SimulationRadius = 64.0f,
     int SimulationMaxUpdatesPerTick = 64,
     float SimulationBudgetMs = 2.0f,
-    double OfflineCatchupMaxSeconds = 86400.0)
+    double OfflineCatchupMaxSeconds = 86400.0,
+    // [world] intentional pre-collapse terrain height quantization (0 = full-resolution opt-in)
+    float TerrainQuantizationLevel = 0.5f,
+    // [graphics] distance-based render LOD bands; authoritative data is unaffected
+    bool TerrainLodEnabled = false,
+    int TerrainLodStartChunks = 6,
+    int TerrainLodStepChunks = 5,
+    int TerrainLodMaxLevel = 3,
+    float TerrainLodHysteresisChunks = 1.0f,
+    // [graphics] multiplier on warped-terrain tessellation resolution (0.1 = coarse .. 2.0 = fine; 1.0 = safe baseline)
+    float TerrainTessellationScale = 1.0f,
+    // Player-local residency: the camera-Y band is demanded across this XZ radius (in chunks)
+    // for collision / caves / overhangs / chasms, independent of surface-based demand.
+    int PlayerResidencyRadius = 6,
+    // [performance] quality profile. Medium is the baseline (1.0).
+    PerformancePreset PerformancePreset = PerformancePreset.Medium,
+    // Raw configured multiplier (only used when preset = custom); effective multiplier is derived.
+    float ConfiguredQualityMultiplier = 1.0f,
+    bool AdaptiveQualityEnabled = false,
+    // [rendering.terrain] floor for LOD-selected render quantization (pending LODManager).
+    int MinimumRenderQuantizationLevel = 0,
+    // [rendering.lod] configurable quality bands (pending LODManager; not consumed yet).
+    IReadOnlyList<LodBand>? LodBands = null,
+    float LodHysteresisWorldUnits = 16.0f)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -196,8 +221,9 @@ public sealed record EngineSettings(
             ["toggle_fly"] = "V",
             ["toggle_edit"] = "B",
             ["toggle_hud"] = "F1",
-            ["toggle_wireframe"] = "F2",
-            ["toggle_depth_view"] = "F3",
+            ["toggle_debug_renderer"] = "F10",
+            ["lod_override"] = "F7",
+            ["lod_toggle"] = "F8",
             ["view_dist_down"] = "[",
             ["view_dist_up"] = "]",
             ["edit_undo"] = "Ctrl+Z",
@@ -218,6 +244,88 @@ public sealed record EngineSettings(
         };
 
     public IReadOnlyDictionary<string, string> EffectiveKeyBindings => KeyBindings ?? DefaultKeyBindings;
+
+    /// <summary>Default LOD bands used when [rendering.lod] defines none.</summary>
+    public static IReadOnlyList<LodBand> DefaultLodBands { get; } = Array.AsReadOnly(new LodBand[]
+    {
+        new(0f, 0, 1.0f),
+        new(64f, 2, 0.75f),
+        new(128f, 4, 0.5f),
+        new(224f, 6, 0.25f),
+    });
+
+    public IReadOnlyList<LodBand> EffectiveLodBands =>
+        LodBands is { Count: > 0 } ? LodBands : DefaultLodBands;
+
+    /// <summary>
+    /// Resolves the configured preset into a typed quality bias. This is an input for the future
+    /// LODManager; it is deliberately not applied to live render settings in this phase.
+    /// </summary>
+    public PerformanceProfile ResolveQualityProfile()
+    {
+        float multiplier = PerformancePreset switch
+        {
+            PerformancePreset.Low => 0.5f,
+            PerformancePreset.High => 2.0f,
+            PerformancePreset.Custom => Math.Clamp(ConfiguredQualityMultiplier, 0.25f, 4.0f),
+            _ => 1.0f,
+        };
+
+        // Deterministic inverse mapping: quantization level is logarithmic in cell size, so a
+        // quality multiplier m maps to round(-log2(m)) levels (lower quality -> coarser snapshot).
+        // Medium (1.0) is neutral; the offset is bounded to keep the policy conservative.
+        int quantizationOffset = Math.Clamp(
+            (int)MathF.Round(-MathF.Log2(multiplier), MidpointRounding.AwayFromZero), -2, 2);
+
+        return new PerformanceProfile(
+            PerformancePreset,
+            multiplier,
+            Math.Clamp(multiplier, 0.25f, 4.0f),
+            quantizationOffset,
+            Math.Clamp(multiplier, 0.25f, 4.0f),
+            Math.Clamp(multiplier, 0.25f, 2.5f),
+            Math.Clamp(multiplier, 0.25f, 2.0f));
+    }
+
+    /// <summary>Effective quality multiplier after the preset is applied. Configured value stays separate.</summary>
+    public float EffectiveQualityMultiplier => ResolveQualityProfile().Multiplier;
+
+    /// <summary>Compatibility alias for the effective multiplier.</summary>
+    public float QualityMultiplier => EffectiveQualityMultiplier;
+
+    public PerformanceSettings Performance => new(
+        PerformancePreset, ConfiguredQualityMultiplier, EffectiveQualityMultiplier,
+        AdaptiveQualityEnabled, ResolveQualityProfile(),
+        ChunkLoadsPerTick, ChunkUnloadsPerTick, ChunkGpuUploadsPerTick, ChunkGpuUnloadsPerTick,
+        ChunkBackgroundSchedulesPerTick, MaxDirtyRemeshesPerFrame);
+
+    public WorldSettings World => new(WorldSeed, WorldHeight, PlayerResidencyRadius, UnloadHysteresisChunks);
+
+    public GenerationSettings Generation => new(BiomeRegionSize, OrganicBiomeBlending, TerrainQuantizationLevel);
+
+    public RenderingSettings Rendering => new(
+        RenderDistance, FieldOfView, FrustumCulling, TextureFilter, GenerateMipmaps, ShowWater);
+
+    public TerrainRenderSettings TerrainRendering => new(
+        MinimumRenderQuantizationLevel, TerrainTessellationScale, SmoothTerrainNormals, TerrainMacroVariation);
+
+    public FoliageSettings Foliage => new(FoliageEnabled, FoliageDistance, FoliageDensity);
+
+    public PropsSettings Props => new(PropsEnabled, PropDistance);
+
+    public ShadowSettings Shadows => new(ShadowsEnabled, ShadowMapSize, ShadowDistance, ShadowStrength, TerrainShadowTaps);
+
+    public LightingSettings Lighting => new(EnableLightingShader, MaxPointLights, PointLightDistance);
+
+    public FogSettings RenderFog => new(FogEnabled, FogStartRatio, FogEndRatio);
+
+    public AtmosphereSettings Atmosphere => new(
+        TimeOfDay, TimeScale, FogDensity, FogHeightFalloff, FogBaseHeight);
+
+    public LodSettings Lod => new(
+        TerrainLodEnabled, LodHysteresisWorldUnits, EffectiveLodBands,
+        TerrainLodStartChunks, TerrainLodStepChunks, TerrainLodMaxLevel, TerrainLodHysteresisChunks);
+
     public static EngineSettings Load() => Load(dataDirOverride: null);
 
     public static EngineSettings Load(string? dataDirOverride)
@@ -287,11 +395,107 @@ public sealed record EngineSettings(
         if (!string.IsNullOrWhiteSpace(userTomlText))
         {
             var overlayModel = Toml.Parse(userTomlText).ToModel();
+            NormalizeLegacyOverlay(overlayModel);
             MergeTomlTables(baseModel, overlayModel);
         }
 
         return Parse(baseModel, sourcePath);
     }
+
+    /// <summary>
+    /// Maps legacy section/key overrides in a user overlay onto their canonical new paths before
+    /// merging. This makes a legacy <c>user.toml</c> override still win over a new-format base file.
+    /// If the overlay already contains the new key, the new key wins within that overlay.
+    /// </summary>
+    private static void NormalizeLegacyOverlay(TomlTable overlay)
+    {
+        foreach (var map in LegacyOverlayMap)
+        {
+            if (!overlay.TryGetValue(map.LegacySection, out var rawLegacy) || rawLegacy is not TomlTable legacy)
+                continue;
+            if (!legacy.TryGetValue(map.LegacyKey, out var value))
+                continue;
+
+            TomlTable target = EnsureSection(overlay, map.NewSection);
+            if (!target.ContainsKey(map.NewKey))
+                target[map.NewKey] = value;
+        }
+    }
+
+    private static TomlTable EnsureSection(TomlTable root, string dottedPath)
+    {
+        TomlTable current = root;
+        foreach (string part in dottedPath.Split('.'))
+        {
+            if (!current.TryGetValue(part, out var raw) || raw is not TomlTable next)
+            {
+                next = new TomlTable();
+                current[part] = next;
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    internal static bool TryMapLegacySetting(string section, string key, out string newSection, out string newKey)
+    {
+        string sec = section.Trim().ToLowerInvariant();
+        string k = key.Trim().ToLowerInvariant();
+        foreach (var map in LegacyOverlayMap)
+        {
+            if (string.Equals(map.LegacySection, sec, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(map.LegacyKey, k, StringComparison.OrdinalIgnoreCase))
+            {
+                newSection = map.NewSection;
+                newKey = map.NewKey;
+                return true;
+            }
+        }
+
+        newSection = sec;
+        newKey = k;
+        return false;
+    }
+
+    private readonly record struct LegacyOverlayEntry(
+        string LegacySection, string LegacyKey, string NewSection, string NewKey);
+
+    private static readonly LegacyOverlayEntry[] LegacyOverlayMap =
+    [
+        new("graphics", "render_distance", "rendering", "render_distance"),
+        new("world", "render_distance", "rendering", "render_distance"),
+        new("graphics", "fov", "rendering", "fov"),
+        new("graphics", "fog_enabled", "rendering.fog", "enabled"),
+        new("graphics", "fog_start_ratio", "rendering.fog", "start_ratio"),
+        new("graphics", "fog_end_ratio", "rendering.fog", "end_ratio"),
+        new("graphics", "smooth_terrain_normals", "rendering.terrain", "smooth_terrain_normals"),
+        new("graphics", "terrain_macro_variation", "rendering.terrain", "terrain_macro_variation"),
+        new("graphics", "texture_filter", "rendering", "texture_filter"),
+        new("graphics", "mipmaps", "rendering", "mipmaps"),
+        new("graphics", "show_water", "rendering", "show_water"),
+        new("graphics", "lighting_shader", "rendering.lighting", "lighting_shader"),
+        new("graphics", "foliage_enabled", "rendering.foliage", "enabled"),
+        new("graphics", "foliage_distance", "rendering.foliage", "distance"),
+        new("graphics", "foliage_density", "rendering.foliage", "density"),
+        new("graphics", "props_enabled", "rendering.props", "enabled"),
+        new("graphics", "prop_distance", "rendering.props", "distance"),
+        new("graphics", "terrain_lod_enabled", "rendering.lod", "enabled"),
+        new("graphics", "terrain_tessellation_scale", "rendering.terrain", "base_tessellation_scale"),
+        new("graphics", "player_residency_radius", "world", "player_residency_radius"),
+        new("performance", "frustum_culling", "rendering", "frustum_culling"),
+        new("performance", "unload_hysteresis_chunks", "world", "unload_hysteresis_chunks"),
+        new("performance", "fluid_simulation", "simulation", "enabled"),
+        new("atmosphere", "shadows_enabled", "rendering.shadows", "enabled"),
+        new("atmosphere", "shadow_map_size", "rendering.shadows", "map_size"),
+        new("atmosphere", "shadow_distance", "rendering.shadows", "distance"),
+        new("atmosphere", "shadow_strength", "rendering.shadows", "strength"),
+        new("atmosphere", "terrain_shadow_taps", "rendering.shadows", "terrain_taps"),
+        new("atmosphere", "max_point_lights", "rendering.lighting", "max_point_lights"),
+        new("atmosphere", "point_light_distance", "rendering.lighting", "point_light_distance"),
+        new("world", "biome_region_size", "generation", "biome_region_size"),
+        new("world", "organic_biome_blending", "generation", "organic_biome_blending"),
+        new("world", "terrain_quantization_level", "generation", "terrain_quantization_level"),
+    ];
 
     internal static void MergeTomlTables(TomlTable target, TomlTable overlay)
     {
@@ -430,6 +634,15 @@ public sealed record EngineSettings(
         var audio = GetSection(root, "audio");
         var simulation = GetSection(root, "simulation");
         var diagnostics = GetSection(root, "diagnostics");
+        var rendering = GetSection(root, "rendering");
+        var renderingTerrain = GetSection(rendering, "terrain");
+        var renderingFoliage = GetSection(rendering, "foliage");
+        var renderingProps = GetSection(rendering, "props");
+        var renderingShadows = GetSection(rendering, "shadows");
+        var renderingLighting = GetSection(rendering, "lighting");
+        var renderingLod = GetSection(rendering, "lod");
+        var renderingFog = GetSection(rendering, "fog");
+        var generation = GetSection(root, "generation");
 
         bool debug = ReadBool(root, engine, "debug", Default.Debug);
         string rawLogLevel = ReadString(root, engine, "log_level", "info");
@@ -451,36 +664,74 @@ public sealed record EngineSettings(
         bool windowHighDpi = ReadBool(root, window, "high_dpi", Default.WindowHighDpi);
         bool windowMsaa4x = ReadBool(root, window, "msaa4x", Default.WindowMsaa4x);
 
-        // Allow render_distance in [graphics] or [world] for ergonomics
-        int renderDistance = TryReadInt(graphics, "render_distance", out int gd)
-            ? Math.Clamp(gd, 2, 24)
-            : ReadInt(root, world, "render_distance", Default.RenderDistance, 2, 24);
-
-        float fov = ReadFloat(root, graphics, "fov", Default.FieldOfView, 40f, 110f);
-        bool fogEnabled = ReadBool(root, graphics, "fog_enabled", Default.FogEnabled);
-        float fogStartRatio = ReadFloat(root, graphics, "fog_start_ratio", Default.FogStartRatio, 0.1f, 0.95f);
-        float fogEndRatio = ReadFloat(root, graphics, "fog_end_ratio", Default.FogEndRatio, 0.2f, 1.5f);
+        // New [rendering]/[rendering.*] sections take precedence; legacy [graphics]/[world]/
+        // [performance]/[atmosphere] keys remain accepted for migration.
+        int renderDistance = ReadIntPrecedence(root, "render_distance", Default.RenderDistance, 2, 24,
+            rendering, graphics, world);
+        float fov = ReadFloatPrecedence(root, "fov", Default.FieldOfView, 40f, 110f, rendering, graphics);
+        bool fogEnabled = ReadBoolAlias(renderingFog, "enabled", graphics, "fog_enabled", Default.FogEnabled);
+        float fogStartRatio = ReadFloatAlias(renderingFog, "start_ratio", graphics, "fog_start_ratio",
+            Default.FogStartRatio, 0.1f, 0.95f);
+        float fogEndRatio = ReadFloatAlias(renderingFog, "end_ratio", graphics, "fog_end_ratio",
+            Default.FogEndRatio, 0.2f, 1.5f);
         if (fogEndRatio <= fogStartRatio + 0.05f)
             fogEndRatio = Math.Clamp(fogStartRatio + 0.1f, 0.2f, 1.5f);
-        bool smoothTerrainNormals = ReadBool(root, graphics, "smooth_terrain_normals", Default.SmoothTerrainNormals);
-        TextureFilter textureFilter = ParseTextureFilter(ReadString(root, graphics, "texture_filter", "anisotropic_4x"));
-        bool generateMipmaps = ReadBool(root, graphics, "mipmaps", Default.GenerateMipmaps);
-        bool enableLightingShader = ReadBool(root, graphics, "lighting_shader", Default.EnableLightingShader);
-        bool showWater = ReadBool(root, graphics, "show_water", Default.ShowWater);
-        bool foliageEnabled = ReadBool(root, graphics, "foliage_enabled", Default.FoliageEnabled);
-        int foliageDistance = ReadInt(root, graphics, "foliage_distance", Default.FoliageDistance, 1, 12);
-        float foliageDensity = ReadFloat(root, graphics, "foliage_density", Default.FoliageDensity, 0.1f, 2.5f);
-        bool propsEnabled = ReadBool(root, graphics, "props_enabled", Default.PropsEnabled);
-        float propDistance = ReadFloat(root, graphics, "prop_distance", Default.PropDistance, 24f, 320f);
+        bool smoothTerrainNormals = ReadBoolPrecedence(root, "smooth_terrain_normals",
+            Default.SmoothTerrainNormals, renderingTerrain, graphics);
+        bool terrainMacroVariation = ReadBoolPrecedence(root, "terrain_macro_variation",
+            Default.TerrainMacroVariation, renderingTerrain, graphics);
+        TextureFilter textureFilter = ParseTextureFilter(
+            ReadStringPrecedence(root, "texture_filter", "anisotropic_4x", rendering, graphics));
+        bool generateMipmaps = ReadBoolPrecedence(root, "mipmaps", Default.GenerateMipmaps, rendering, graphics);
+        bool enableLightingShader = ReadBoolAlias(renderingLighting, "lighting_shader",
+            graphics, "lighting_shader", Default.EnableLightingShader);
+        bool showWater = ReadBoolPrecedence(root, "show_water", Default.ShowWater, rendering, graphics);
+        bool foliageEnabled = ReadBoolAlias(renderingFoliage, "enabled", graphics, "foliage_enabled",
+            Default.FoliageEnabled);
+        int foliageDistance = ReadIntAlias(renderingFoliage, "distance", graphics, "foliage_distance",
+            Default.FoliageDistance, 1, 12);
+        float foliageDensity = ReadFloatAlias(renderingFoliage, "density", graphics, "foliage_density",
+            Default.FoliageDensity, 0.1f, 2.5f);
+        bool propsEnabled = ReadBoolAlias(renderingProps, "enabled", graphics, "props_enabled",
+            Default.PropsEnabled);
+        float propDistance = ReadFloatAlias(renderingProps, "distance", graphics, "prop_distance",
+            Default.PropDistance, 24f, 320f);
+        bool terrainLodEnabled = ReadBoolAlias(renderingLod, "enabled", graphics, "terrain_lod_enabled",
+            Default.TerrainLodEnabled);
+        int terrainLodStart = ReadInt(root, graphics, "terrain_lod_start", Default.TerrainLodStartChunks, 1, 24);
+        int terrainLodStep = ReadInt(root, graphics, "terrain_lod_step", Default.TerrainLodStepChunks, 1, 12);
+        int terrainLodMax = ReadInt(root, graphics, "terrain_lod_max_level", Default.TerrainLodMaxLevel, 0, 5);
+        float terrainLodHysteresis = ReadFloat(root, graphics, "terrain_lod_hysteresis",
+            Default.TerrainLodHysteresisChunks, 0f, 3f);
+        float terrainTessellationScale =
+            TryReadFloat(renderingTerrain, "base_tessellation_scale", out var baseTess)
+                ? Math.Clamp(baseTess, 0.1f, 2.0f)
+                : TryReadFloat(renderingTerrain, "tessellation_scale", out var terrainTess)
+                    ? Math.Clamp(terrainTess, 0.1f, 2.0f)
+                    : ReadFloatPrecedence(root, "terrain_tessellation_scale", Default.TerrainTessellationScale,
+                        0.1f, 2.0f, graphics);
+        int minimumRenderQuantization = ReadInt(root, renderingTerrain, "minimum_quantization_level",
+            Default.MinimumRenderQuantizationLevel, OctreeQuantizer.MinSupportedLevel, OctreeQuantizer.MaxSupportedLevel);
+        int playerResidencyRadius = ReadIntPrecedence(root, "player_residency_radius",
+            Default.PlayerResidencyRadius, 2, 24, world, graphics);
+        float lodHysteresisWorldUnits = ReadFloat(root, renderingLod, "hysteresis",
+            Default.LodHysteresisWorldUnits, 0f, 256f);
+        IReadOnlyList<LodBand> lodBands = ParseLodBands(renderingLod, DefaultLodBands);
+        PerformancePreset performancePreset = ParsePerformancePreset(
+            ReadString(root, performance, "preset", "medium"));
+        float configuredQualityMultiplier = ReadFloat(root, performance, "quality_multiplier", 1.0f, 0.25f, 4.0f);
+        bool adaptiveQuality = ReadBool(root, performance, "adaptive", false);
+        bool frustumCulling = ReadBoolPrecedence(root, "frustum_culling", Default.FrustumCulling,
+            rendering, performance);
 
-        bool frustumCulling = ReadBool(root, performance, "frustum_culling", Default.FrustumCulling);
         bool fluidSimulation = ReadBool(root, performance, "fluid_simulation", Default.FluidSimulation);
         int chunkLoadsPerTick = ReadInt(root, performance, "chunk_loads_per_tick", Default.ChunkLoadsPerTick, 1, 32);
         int chunkUnloadsPerTick = ReadInt(root, performance, "chunk_unloads_per_tick", Default.ChunkUnloadsPerTick, 1, 32);
         int chunkGpuUploadsPerTick = ReadInt(root, performance, "chunk_gpu_uploads_per_tick", Default.ChunkGpuUploadsPerTick, 1, 32);
         int chunkGpuUnloadsPerTick = ReadInt(root, performance, "chunk_gpu_unloads_per_tick", Default.ChunkGpuUnloadsPerTick, 1, 64);
         int chunkBgSchedulesPerTick = ReadInt(root, performance, "chunk_background_schedules_per_tick", Default.ChunkBackgroundSchedulesPerTick, 1, 64);
-        int unloadHysteresis = ReadInt(root, performance, "unload_hysteresis_chunks", Default.UnloadHysteresisChunks, 0, 6);
+        int unloadHysteresis = ReadIntPrecedence(root, "unload_hysteresis_chunks",
+            Default.UnloadHysteresisChunks, 0, 6, world, performance);
         int maxDirtyRemeshes = ReadInt(root, performance, "max_dirty_remeshes_per_frame", Default.MaxDirtyRemeshesPerFrame, 1, 16);
 
         float mouseSensitivity = ReadFloat(root, controls, "mouse_sensitivity", Default.MouseSensitivity, 0.0004f, 0.02f);
@@ -498,8 +749,12 @@ public sealed record EngineSettings(
         int worldSeed = ReadInt(root, world, "seed", Default.WorldSeed, int.MinValue, int.MaxValue);
         int rawWorldHeight = ReadInt(root, world, "world_height", Default.WorldHeight, 128, 512);
         int worldHeight = ((rawWorldHeight + 15) / 16) * 16; // Snap cleanly to 16-block chunk multiples (min 128)
-        int biomeRegionSize = ReadInt(root, world, "biome_region_size", Default.BiomeRegionSize, 64, 1024);
-        bool organicBiomeBlending = ReadBool(root, world, "organic_biome_blending", Default.OrganicBiomeBlending);
+        int biomeRegionSize = ReadIntPrecedence(root, "biome_region_size", Default.BiomeRegionSize,
+            64, 1024, generation, world);
+        bool organicBiomeBlending = ReadBoolPrecedence(root, "organic_biome_blending",
+            Default.OrganicBiomeBlending, generation, world);
+        float terrainQuantizationLevel = ReadFloatPrecedence(root, "terrain_quantization_level",
+            Default.TerrainQuantizationLevel, 0f, 16f, generation, world);
         string bootScript = ReadString(root, engine, "boot_script", Default.BootScript);
 
         bool captureCursorOnStart = ReadBool(root, diagnostics, "capture_cursor_on_start", Default.CaptureCursorOnStart);
@@ -516,14 +771,20 @@ public sealed record EngineSettings(
         float fogDensity = ReadFloat(root, atmosphere, "fog_density", Default.FogDensity, 0f, 0.08f);
         float fogHeightFalloff = ReadFloat(root, atmosphere, "fog_height_falloff", Default.FogHeightFalloff, 0f, 0.25f);
         float fogBaseHeight = ReadFloat(root, atmosphere, "fog_base_height", Default.FogBaseHeight, -256f, 512f);
-        bool shadowsEnabled = ReadBool(root, atmosphere, "shadows_enabled", Default.ShadowsEnabled);
-        int shadowMapSize = ReadInt(root, atmosphere, "shadow_map_size", Default.ShadowMapSize, 512, 4096);
-        float shadowDistance = ReadFloat(root, atmosphere, "shadow_distance", Default.ShadowDistance, 24f, 320f);
-        float shadowStrength = ReadFloat(root, atmosphere, "shadow_strength", Default.ShadowStrength, 0f, 1f);
-        int terrainShadowTaps = ReadInt(root, atmosphere, "terrain_shadow_taps", Default.TerrainShadowTaps, 4, 9);
-        bool terrainMacroVariation = ReadBool(root, graphics, "terrain_macro_variation", Default.TerrainMacroVariation);
-        int maxPointLights = ReadInt(root, atmosphere, "max_point_lights", Default.MaxPointLights, 0, 16);
-        float pointLightDistance = ReadFloat(root, atmosphere, "point_light_distance", Default.PointLightDistance, 8f, 320f);
+        bool shadowsEnabled = ReadBoolAlias(renderingShadows, "enabled", atmosphere, "shadows_enabled",
+            Default.ShadowsEnabled);
+        int shadowMapSize = ReadIntAlias(renderingShadows, "map_size", atmosphere, "shadow_map_size",
+            Default.ShadowMapSize, 512, 4096);
+        float shadowDistance = ReadFloatAlias(renderingShadows, "distance", atmosphere, "shadow_distance",
+            Default.ShadowDistance, 24f, 320f);
+        float shadowStrength = ReadFloatAlias(renderingShadows, "strength", atmosphere, "shadow_strength",
+            Default.ShadowStrength, 0f, 1f);
+        int terrainShadowTaps = ReadIntAlias(renderingShadows, "terrain_taps", atmosphere, "terrain_shadow_taps",
+            Default.TerrainShadowTaps, 4, 9);
+        int maxPointLights = ReadIntPrecedence(root, "max_point_lights", Default.MaxPointLights, 0, 16,
+            renderingLighting, atmosphere);
+        float pointLightDistance = ReadFloatPrecedence(root, "point_light_distance", Default.PointLightDistance,
+            8f, 320f, renderingLighting, atmosphere);
 
         bool audioEnabled = ReadBool(root, audio, "enabled", Default.AudioEnabled);
         float masterVolume = ReadFloat(root, audio, "master_volume", Default.MasterVolume, 0f, 1f);
@@ -626,6 +887,13 @@ public sealed record EngineSettings(
             FoliageDensity: foliageDensity,
             PropsEnabled: propsEnabled,
             PropDistance: propDistance,
+            TerrainLodEnabled: terrainLodEnabled,
+            TerrainLodStartChunks: terrainLodStart,
+            TerrainLodStepChunks: terrainLodStep,
+            TerrainLodMaxLevel: terrainLodMax,
+            TerrainLodHysteresisChunks: terrainLodHysteresis,
+            TerrainTessellationScale: terrainTessellationScale,
+            PlayerResidencyRadius: playerResidencyRadius,
             FrustumCulling: frustumCulling,
             FluidSimulation: fluidSimulation,
             ChunkLoadsPerTick: chunkLoadsPerTick,
@@ -686,12 +954,19 @@ public sealed record EngineSettings(
             SimulationRadius: simulationRadius,
             SimulationMaxUpdatesPerTick: simulationMaxUpdatesPerTick,
             SimulationBudgetMs: simulationBudgetMs,
-            OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds);
+            OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds,
+            TerrainQuantizationLevel: terrainQuantizationLevel,
+            PerformancePreset: performancePreset,
+            ConfiguredQualityMultiplier: configuredQualityMultiplier,
+            AdaptiveQualityEnabled: adaptiveQuality,
+            MinimumRenderQuantizationLevel: minimumRenderQuantization,
+            LodBands: lodBands,
+            LodHysteresisWorldUnits: lodHysteresisWorldUnits);
     }
 
-    private static TomlTable? GetSection(TomlTable root, string key)
+    private static TomlTable? GetSection(TomlTable? root, string key)
     {
-        if (root.TryGetValue(key, out var raw) && raw is TomlTable table)
+        if (root is not null && root.TryGetValue(key, out var raw) && raw is TomlTable table)
             return table;
         return null;
     }
@@ -733,6 +1008,127 @@ public sealed record EngineSettings(
         => TryReadString(section, key, out var v)
             ? v
             : (TryReadString(root, key, out var rootValue) ? rootValue : fallback);
+
+    private static bool ReadBoolPrecedence(TomlTable root, string key, bool fallback, params TomlTable?[] sections)
+    {
+        foreach (var section in sections)
+        {
+            if (TryReadBool(section, key, out var value))
+                return value;
+        }
+        return TryReadBool(root, key, out var rootValue) ? rootValue : fallback;
+    }
+
+    private static int ReadIntPrecedence(TomlTable root, string key, int fallback, int min, int max,
+        params TomlTable?[] sections)
+    {
+        foreach (var section in sections)
+        {
+            if (TryReadInt(section, key, out var value))
+                return Math.Clamp(value, min, max);
+        }
+        return TryReadInt(root, key, out var rootValue) ? Math.Clamp(rootValue, min, max) : fallback;
+    }
+
+    private static float ReadFloatPrecedence(TomlTable root, string key, float fallback, float min, float max,
+        params TomlTable?[] sections)
+    {
+        foreach (var section in sections)
+        {
+            if (TryReadFloat(section, key, out var value))
+                return Math.Clamp(value, min, max);
+        }
+        return TryReadFloat(root, key, out var rootValue) ? Math.Clamp(rootValue, min, max) : fallback;
+    }
+
+    private static string ReadStringPrecedence(TomlTable root, string key, string fallback,
+        params TomlTable?[] sections)
+    {
+        foreach (var section in sections)
+        {
+            if (TryReadString(section, key, out var value))
+                return value;
+        }
+        return TryReadString(root, key, out var rootValue) ? rootValue : fallback;
+    }
+
+    private static bool ReadBoolAlias(TomlTable? primary, string primaryKey, TomlTable? legacy, string legacyKey,
+        bool fallback)
+    {
+        if (TryReadBool(primary, primaryKey, out var value))
+            return value;
+        return TryReadBool(legacy, legacyKey, out var legacyValue) ? legacyValue : fallback;
+    }
+
+    private static int ReadIntAlias(TomlTable? primary, string primaryKey, TomlTable? legacy, string legacyKey,
+        int fallback, int min, int max)
+    {
+        if (TryReadInt(primary, primaryKey, out var value))
+            return Math.Clamp(value, min, max);
+        return TryReadInt(legacy, legacyKey, out var legacyValue) ? Math.Clamp(legacyValue, min, max) : fallback;
+    }
+
+    private static float ReadFloatAlias(TomlTable? primary, string primaryKey, TomlTable? legacy, string legacyKey,
+        float fallback, float min, float max)
+    {
+        if (TryReadFloat(primary, primaryKey, out var value))
+            return Math.Clamp(value, min, max);
+        return TryReadFloat(legacy, legacyKey, out var legacyValue) ? Math.Clamp(legacyValue, min, max) : fallback;
+    }
+
+    private static PerformancePreset ParsePerformancePreset(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "low" => PerformancePreset.Low,
+        "high" => PerformancePreset.High,
+        "custom" => PerformancePreset.Custom,
+        _ => PerformancePreset.Medium,
+    };
+
+    /// <summary>
+    /// Parses [[rendering.lod.levels]]. Bands are sorted by distance, the first is pinned to 0,
+    /// distances are made strictly increasing, and values are clamped. Empty/invalid input falls
+    /// back to <paramref name="fallback"/>.
+    /// </summary>
+    internal static IReadOnlyList<LodBand> ParseLodBands(TomlTable? lodSection, IReadOnlyList<LodBand> fallback)
+    {
+        if (lodSection is null || !lodSection.TryGetValue("levels", out var raw))
+            return fallback;
+
+        IEnumerable<TomlTable> tableEntries = raw switch
+        {
+            TomlTableArray tableArray => tableArray,
+            TomlArray array => array.OfType<TomlTable>(),
+            _ => Enumerable.Empty<TomlTable>(),
+        };
+
+        var bands = new List<LodBand>();
+        foreach (var table in tableEntries)
+        {
+            float distance = TryReadFloat(table, "distance", out var rawDistance) ? MathF.Max(0f, rawDistance) : 0f;
+            int quantization = TryReadInt(table, "quantization", out var rawQuantization)
+                ? Math.Clamp(rawQuantization, OctreeQuantizer.MinSupportedLevel, OctreeQuantizer.MaxSupportedLevel)
+                : OctreeQuantizer.MinSupportedLevel;
+            float tessellation = TryReadFloat(table, "tessellation_scale", out var rawTessellation)
+                ? Math.Clamp(rawTessellation, 0.1f, 2.0f)
+                : 1.0f;
+            bands.Add(new LodBand(distance, quantization, tessellation));
+        }
+
+        if (bands.Count == 0)
+            return fallback;
+        if (bands.Count > 32)
+            bands.RemoveRange(32, bands.Count - 32);
+
+        bands.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
+        float next = 0f;
+        for (int i = 0; i < bands.Count; i++)
+        {
+            float distance = i == 0 ? 0f : MathF.Max(bands[i].Distance, next);
+            bands[i] = bands[i] with { Distance = distance };
+            next = distance + 1f;
+        }
+        return bands;
+    }
 
     private static bool TryReadBool(TomlTable? table, string key, out bool value)
     {

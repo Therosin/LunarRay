@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -20,6 +20,7 @@
 using System.Numerics;
 using System.Threading;
 using LunarRay.Core.World.Streaming;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 
@@ -106,19 +107,49 @@ public static class OctreePhase4Validation
         TaskManager.Start(targetFps: 120);
         try
         {
+            var catalog = new Dictionary<string, BiomeAssetDefinition>(StringComparer.Ordinal)
+            {
+                ["Plains"] = new()
+                {
+                    Name = "Plains",
+                    Category = "Temperate",
+                    Material = "grass",
+                    MacroGridSize = 64,
+                    BiomeRegionWorldSize = 128,
+                    TemplateScatterCount = 0,
+                    SymbolHeights = new Dictionary<string, float>(StringComparer.Ordinal)
+                    {
+                        ["0"] = 8f, ["."] = 8f, ["1"] = 8f, ["2"] = 8f, ["3"] = 8f,
+                    },
+                    Terrain = new BiomeTerrainProfile
+                    {
+                        BaseHeight = 8f, Relief = 0f, Frequency = 0.002f, Octaves = 1,
+                        Persistence = 0.5f, Lacunarity = 2f, RidgeStrength = 0f,
+                        TerraceSteps = 0, FeatureWidth = 64f, Roughness = 0f, RidgeSharpness = 0f,
+                    },
+                    Rules = [],
+                },
+            };
+            var provider = new RegionGridBiomeProvider(["Plains"], regionSize: 128, seed: 1337);
+
             var streamer = new OctreeChunkStreamer
             {
                 ChunkResolution = 4,
                 CellSize = 1f,
                 LoadRadius = 1,
-                FocusPosition = Vector3.Zero,
-                MaxChunkLoadsPerTick = 4,
-                MaxGpuUploadsPerTick = 4,
+                MinStreamChunkY = 0,
+                MaxStreamChunkY = 3,
+                FocusPosition = new Vector3(0f, 8f, 0f),
+                BiomeProvider = provider,
+                MaxConcurrentGenerationTasks = 2,
             };
+            streamer.ConfigureStreamingWorld(catalog, new TemplateCatalog(), 1337, chunkDepth: 2);
 
-            for (int i = 0; i < 12; i++)
+            for (int i = 0; i < 400; i++)
             {
                 streamer.Update(0.016f);
+                if (streamer.GetStreamingSnapshot().Any(static c => c.State == ChunkLifecycleState.Active))
+                    break;
                 Thread.Sleep(5);
             }
 

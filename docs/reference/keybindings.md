@@ -65,10 +65,13 @@ All actions live in `[keybindings]`. Defaults:
 | Action | Default | Function |
 |---|---|---|
 | `toggle_hud` | `F1` | Developer HUD |
-| `toggle_wireframe` | `F2` | Wireframe |
-| `toggle_depth_view` | `F3` | Colour by octree depth |
+| `toggle_debug_renderer` | `F10` | Cycle debug render stages: wireframe, leaf depth, leaf boundaries, region boundaries, chunk boundaries, all |
+| `lod_override` | `F7` | Cycle fixed render quality: normal bands → raw → Q1 → Q2 → Q4 → tess 0.5× → combined |
+| `lod_toggle` | `F8` | Toggle distance-based render LOD |
 | `view_dist_down` | `[` | Decrease render distance |
 | `view_dist_up` | `]` | Increase render distance |
+
+**F4** toggles the chunk lifecycle overlay directly (it is not a rebindable action).
 
 ## Chord grammar
 

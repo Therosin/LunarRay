@@ -88,8 +88,8 @@ Edits are applied immediately but remeshing is budgeted:
 Try, in order:
 
 1. Lower render distance with <kbd>[</kbd> or `dist 8`.
-2. Disable foliage: `[graphics].foliage_enabled = false`.
-3. Lower `foliage_distance`.
+2. Disable foliage: `[rendering.foliage] enabled = false`.
+3. Lower `[rendering.foliage] distance` / `density`.
 4. Increase `chunk_loads_per_tick` only if you have CPU headroom; chunk generation is
    the usual cost.
 5. Reduce very fine edits (`edit_grid_depth` 6–7) over large areas.

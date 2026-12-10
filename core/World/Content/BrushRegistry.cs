@@ -174,6 +174,7 @@ public sealed class BrushRegistry
 
     [LuaBindingGroup("Brushes")]
     [LuaBinding("Brushes.Count", "", "integer", "count.")]
+    [LuaBinding("Brushes.GetRevision", "", "integer", "Returns a revision that changes when the palette changes.")]
     [LuaBinding("Brushes.GetAll", "", "table[]", "get all.")]
     [LuaBinding("Brushes.GetQuickSlots", "", "table[]", "get quick slots.")]
     [LuaBinding("Brushes.Resolve", "spec:string", "table", "resolve.")]
@@ -182,7 +183,7 @@ public sealed class BrushRegistry
     {
         ArgumentNullException.ThrowIfNull(lua);
 
-        static DynValue ToLuaTable(LuaState state, BrushSpec spec)
+        DynValue ToLuaTable(LuaState state, BrushSpec spec)
         {
             var t = state.CreateTable();
             t["slot"] = spec.SlotId;
@@ -191,10 +192,20 @@ public sealed class BrushRegistry
             if (!string.IsNullOrWhiteSpace(spec.ResourceId)) t["resource"] = spec.ResourceId;
             if (!string.IsNullOrWhiteSpace(spec.CoverId)) t["cover"] = spec.CoverId;
             if (!string.IsNullOrWhiteSpace(spec.EffectId)) t["effect"] = spec.EffectId;
+            if (_contentRegistry?.TryGetBlock(spec.BlockId, out var block) == true)
+            {
+                if (spec.ResourceId is null && spec.CoverId is null && spec.EffectId is null
+                    && string.Equals(spec.Label, spec.BlockId, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(block.Name))
+                    t["name"] = block.Name;
+                if (block.ResolveBaseTexture(OctreeFace.Top) is { Length: > 0 } icon)
+                    t["icon"] = icon;
+            }
             return DynValue.NewTable(t);
         }
 
         lua.RegisterFunction("Brushes.Count", new Func<int>(() => Count));
+        lua.RegisterFunction("Brushes.GetRevision", new Func<long>(() => Revision));
 
         lua.RegisterFunction("Brushes.GetAll", new Func<DynValue>(() =>
         {

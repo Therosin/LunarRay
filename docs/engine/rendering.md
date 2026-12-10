@@ -1,132 +1,233 @@
 ---
 title: Meshing & rendering
-description: Multi-pass octree meshing, the layered texture atlas, blending and the lighting shader.
+description: Snapshot → mesh → upload → publish, per-chunk render quality, LOD, seam continuity, materials and lighting.
 ---
 
 # Meshing & rendering
 
-## Meshing
+The render path is deliberately split into four steps:
 
-`OctreeMesher.GenerateMesh(...)` walks the octree's solid leaves and emits faces grouped
-by **material key**. Output per key:
-
-- vertices, normals, UVs, indices
-- opacity (opaque/cutout/translucent)
-- biome blend materials + weights
-- foliage surfaces (isolated for the second pass)
-
-`MeshResult` is the aggregate. The mesher receives samplers so it can remain
-**crack-safe across chunk boundaries**:
-
-```csharp
-GenerateMesh(
-    node, origin, size, depth,
-    smoothFacePredicate,
-    externalSolidSampler,
-    contentRegistry,
-    externalNeighborSampler,
-    biomeBlendSampler)
+```text
+authoritative chunk (coherent snapshot)
+    → optional quantization (level > 0)
+    → SurfaceOctree
+    → AdaptiveSurfaceMesher.Build
+    → GPU upload
+    → atomic publication
 ```
 
-Faces adjacent to an unloaded/neighbouring chunk are decided with the external samplers,
-so shared edges agree from both sides. No gap, no duplicate wall.
+Collision, editing, simulation and persistence consume the authoritative octree. The
+mesher and renderer only consume derived snapshots.
 
-### Why the octree makes this harder
+## Snapshots and meshing
 
-A uniform grid has one neighbour per face. Here a face can be flush with many smaller
-leaves. The mesher compares against the deepest relevant neighbour and only emits a quad
-when the neighbour does not fully occlude it (`IsFaceFlushOpaque`). That is what keeps
-crack-free seams while allowing 1/8-size detail.
+`SurfaceOctree` is an immutable, worker-safe copy of a chunk's octree with hierarchical
+occupancy bounds. `TerrainRenderWork` builds/refreshes it on the owner thread and captures
+the source revision for the job.
 
-## Material keys
+`AdaptiveSurfaceMesher.Build` has two forms:
 
-Every face resolves to a composite key:
+```csharp
+Build(SurfaceOctree target, ISurfaceContent content,
+      IReadOnlyList<MeshNeighbor>? neighbors = null,
+      SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
+      CancellationToken cancellation = default);          // RenderQuality.Default
+
+Build(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
+      IReadOnlyList<MeshNeighbor>? neighbors = null,
+      SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
+      CancellationToken cancellation = default);
+```
+
+The explicit-quality overload captures tessellation for that build only. There is no global
+tessellation static.
+
+Output is a `SurfaceMesh`:
+
+- `Sections` — vertices/normals/UVs/indices grouped by `SurfaceMaterial`, with an optional
+  back material for coincident interfaces.
+- `Foliage` — exposed-top cover regions plus density, consumed by the foliage billboard
+  builder; see [Foliage and props](#foliage-and-props).
+- `FeatherBoundaries` / `BiomeBlends` — input for the lighting shader's material blending.
+- `UnresolvedNeighbors` — regions whose neighbour snapshot was missing.
+- `Stats` — visited branches, clip operations, triangles and allocations.
+
+`SurfaceDrawBatches.Convert` converts sections into Raylib-compatible batches;
+`RaylibSurfaceBatch.Upload` owns GPU handles on the graphics thread.
+
+## Per-chunk quality
+
+`RenderQuality(QuantizationLevel, TessellationScale)` is an immutable value:
+
+- `QuantizationLevel` is the requested octree snapshot level, clamped by
+  `OctreeQuantizer.MinSupportedLevel..MaxSupportedLevel` (0..16).
+- `TessellationScale` multiplies warped-patch tessellation, clamped `0.1..2.0`.
+- `RenderQuality.Default` is `(0, 1.0)`.
+
+`LodManager` is the policy authority. It consumes `[rendering.lod]` bands and the performance
+profile, measures distance to the chunk's **spatial bounds**, applies per-chunk hysteresis,
+and resolves one immutable `RenderQuality` per chunk:
+
+```csharp
+int level = Math.Clamp(
+    band.QuantizationLevel + profile.QuantizationLevelOffset,
+    terrain.MinimumQuantizationLevel,
+    OctreeQuantizer.MaxSupportedLevel);
+float tessellation = Math.Clamp(
+    band.TessellationScale * profile.TessellationScaleMultiplier * terrain.BaseTessellationScale,
+    0.1f, 2.0f);
+```
+
+The base tessellation and profile multiplier are composed exactly once here. With LOD
+disabled, the same policy resolves a uniform quality from `minimum_quantization_level` plus
+the preset and `base_tessellation_scale` (Q0/base at the defaults).
+
+## Quantized snapshots
+
+`QuantizedSurfaceCache` derives and caches lower-detail `SurfaceOctree` snapshots:
+
+- Key: `(chunk coord, source revision, level)`.
+- Q0 returns the coherent source snapshot directly — no quantization work.
+- Higher levels run `OctreeQuantizer.Quantize` on a worker and build the snapshot without a
+  second leaf copy (`SurfaceOctree.Adopt`).
+- Bounded capacity, revision pruning and resident pruning.
+- Concurrent jobs share one derived tree. A consumer's cancellation does not cancel or poison
+  the shared build; it is observed after resolution. Build failures are evicted and retried.
+
+Quantization is conservative: level 0 is exact, higher levels use an absolute error budget,
+and topology/materials/fluids are retained where they cannot be represented safely.
+
+## Job lifetimes and publication
+
+`TerrainRenderWork` keeps one scheduler and one published representation per chunk:
+
+- A job captures requested quality, source revision, and the **published seam quality** of
+  each participating face/edge neighbour.
+- A result is discarded if the target revision/quality or a participating neighbour's
+  displayed quality changed.
+- Q0 jobs bypass quantization. All jobs mesh only their target representation; the full
+  detail mesh is never built first for a lower-detail job.
+- Old graphics stay published until the replacement is uploaded; replacement is atomic.
+- Neighbour-presence/revision churn is coalesced by a settle window and a per-chunk rebuild
+  cooldown. Departure is prioritized, and a departed chunk's graphics are retained for a
+  bounded window so a shared wall is not exposed before adjacent replacements publish.
+
+Requested quality, published quality and seam compatibility are distinct. A neighbour's
+requested change alone does not rebuild dependants; its published representation does. That
+prevents cyclic invalidation between adjacent chunks.
+
+## Seam continuity
+
+Neighbours are passed as:
+
+```csharp
+readonly record struct MeshNeighbor(
+    MeshRegion Region, SurfaceOctree? Snapshot,
+    bool IsOutsideWorld = false, float TessellationScale = 1f);
+```
+
+The render job supplies each neighbour's snapshot at that neighbour's currently published
+quality and its tessellation scale. The mesher:
+
+- clips exposed faces against neighbouring solid geometry,
+- clips fluids against neighbouring fluids,
+- collects seam points from **both** target and neighbour representations,
+- contributes each side's tessellated boundary points along the shared plane,
+- uses `SurfaceAssembly`/`SeamIndex` to split edges at those points.
+
+Both sides therefore converge on the same T-junction set for same-level/different-tessellation,
+different-level, and raw↔quantized boundaries. The mesher never edits neighbour data and no
+filler/skirt surfaces are added.
+
+## Render passes
+
+`TerrainSurfaceRenderer` owns the published terrain draw:
+
+1. **Opaque** — atlas-batched terrain, then non-atlas opaque geometry.
+2. **Cutout** — alpha-tested materials (`SetAlphaCutoff(0.45f)`) and foliage billboards
+   (backface culling disabled).
+3. **Translucent** — water/lava and other translucent surfaces, depth-mask disabled and
+   sorted back-to-front by camera distance.
+
+`DrawShadows` reuses opaque/cutout geometry for the sun shadow map; translucent surfaces are
+excluded. Shadow invalidation is scoped by the terrain publication sequence and the light
+volume, not a global rebuild.
+
+## Materials and atlas
+
+Each face resolves to a layered material key:
 
 ```text
 layer:b=stone;r=copper;c=;e=crack;f=top
 ```
 
-- `b` block id, `r` resource, `c` cover, `e` effect
-- `f` face: `top`, `bottom`, `sides`
+- `b` block, `r` resource, `c` cover, `e` effect, `f` face.
+- `LayeredTextureCompositor` composites block + overlays into a 32×32 tile on demand.
+- `TerrainTextureAtlas` packs 32×32 tiles into wrap-padded 64×64 slots on a 1024×1024
+  RGBA8 texture (16×16 = 256 tiles), with mipmaps and anisotropic filtering.
+- `TerrainMaterialCache` owns non-atlas materials and texture lookups.
+- Padding is periodic so mip levels do not bleed between adjacent tiles.
 
-`LayeredTextureCompositor` composites the block face + overlays into a 32×32 tile on
-demand and caches it. `TerrainTextureAtlas` packs tiles into a padded 1024×1024 sheet
-(16×16 slots, 32 px tiles + 16 px padding) with mipmaps and anisotropic filtering.
-Padding prevents seam bleeding at mip levels.
+The atlas is enabled by default; `LUNARRAY_DISABLE_TERRAIN_ATLAS=1` disables it for debugging.
+A world with more distinct layer combinations than the atlas capacity falls back to
+per-material draws.
 
-`TerrainTextureAtlas.MaxTiles` is 256. A world with more distinct layer combinations
-than that will start reusing/failing to add tiles — a real constraint to watch when
-adding content.
+## Lighting and atmosphere
 
-## Render passes
+`TerrainLightingShader` provides:
 
-`OctreeChunkStreamer` draws visible buckets in three passes:
-
-1. **Opaque** — atlas-batched terrain, then non-atlas opaque geometry.
-2. **Cutout + foliage** — alpha-tested blocks and crossed-quad billboards.
-3. **Translucent** — water/lava, sorted after everything else.
-
-One atlas draw call per chunk per pass where possible; the HUD's draw-call count is the
-sum.
-
-## Blending
-
-Two independent systems:
-
-- **Surface feathering** (`feather` in block/cover YAML): a short ring-based ramp at
-  material transitions (`none` 0 m, `short` ~1–2 m, `medium` ~3–4 m).
-- **Biome blending** (`biomeBlend`): a wide (~20–35 m) organic crossfade driven by the
-  biome weight provider.
-
-Ore always stays crisp. Vertical walls and cliffs stay crisp. Only exposed top surfaces
-participate in the soft ramp, which is why a grass field fades while a stone tower does
-not.
-
-The mesher computes blend weights per vertex; the lighting shader samples the two
-materials and mixes them.
-
-## Lighting
-
-`TerrainLightingShader` uses:
-
-- a directional sun,
+- directional sun,
 - hemisphere ambient,
-- distance fog,
-- texture-array-style atlas sampling (`AtlasModeFlag`).
+- height/distance fog,
+- atlas channel sampling,
+- surface feathering and biome blending,
+- PCF terrain shadows and dynamic point lights.
 
-`OctreeChunkStreamer.UpdateLighting(cameraPos, sunDirection, fogColor)` updates uniforms
-each frame; fog start/end derive from render distance ratios in settings.
+`OctreeChunkStreamer.UpdateAtmosphere` updates uniforms each frame. `ShadowMapRenderer`
+renders the sun depth pass, `PointLightManager` supplies the nearest local lights, and
+`AtmosphereManager` owns time of day and environmental fog. Render-distance fog
+(`[rendering.fog]`) is independent of environmental height fog (`[atmosphere]`).
 
-## Foliage
+## Foliage and props
 
-`ChunkFoliageBuilder` produces deterministic crossed-quad billboards for covers. Each
-tuft picks from the cover's weighted `foliage` list, with a deterministic seed per
-position, scale range and (at biome borders) a weighted mix of both biomes' foliage.
-`FoliageShader` adds wind sway. Foliage is culled by `foliage_distance`/`foliage_density`.
+The mesher emits `FoliageRegion` contours for exposed covered top surfaces. For chunks within
+the foliage distance, `TerrainRenderWork` builds deterministic crossed-quad billboards on a
+worker (`ChunkFoliageBuilder`), uploads a GPU batch per foliage texture (split at the 16-bit
+index limit), and `TerrainSurfaceRenderer` draws them in the cutout pass with `FoliageShader`
+(wind sway, distance fade, shadows/lights). `[rendering.foliage]` gates
+enabled/distance/density.
 
-## Water
-
-Water is both content (`collision: fluid`) and a render surface. With voxel water enabled,
-the translucent pass draws fluid geometry; `show_water` toggles the optional sea plane
-when voxel water is not the source of truth.
+Deterministic trees, boulders and other world props are a separate system
+(`BiomePropManager`) and are not derived from the terrain mesh.
 
 ## Culling and visibility
 
 - `ViewFrustum` tests chunk bounds against the camera.
-- `UpdateFrustumVisibility(camera, aspect)` sets per-bucket visibility and counts.
-- `ShowWater`, `FoliageEnabled` and distance checks gate passes.
-- Unloading is decoupled from visibility; hidden chunks stay resident within hysteresis.
+- `UpdateFrustumVisibility(camera, aspect)` prepares render work, counts visible chunks,
+  triangles and draw calls, and keeps hidden resident chunks published within hysteresis.
+- `ShowWater`, `FoliageEnabled` and distance checks gate their respective systems.
+- Chunk residency is independent of visibility; camera rotation affects scheduling priority,
+  not LOD selection. LOD uses distance to bounds only.
 
-## Performance work
+## Diagnostics and tuning
 
-Cheap wins, in order:
+The developer HUD reports:
 
-1. Reduce `render_distance`.
-2. Raise atlas hit rate — reuse material combinations.
-3. Reduce foliage distance/density.
-4. Keep edits at coarser depths over large areas.
-5. Profile the per-frame budgets before raising them.
-6. Disable `lighting_shader` to isolate shader cost.
+- requested/published chunks by level and pending LOD replacements,
+- derived-cache hits/misses/count,
+- rebuild amplification (`quality`/`settle`/`departure`),
+- last quantization ms/allocation and mesh build ms,
+- visible triangles by level, visible chunks, draw calls and extraction stats,
+- frame/sim/stream/GPU/shadow timings and GC counts.
 
-`LoadedVertexCount`, `LoadedTriangleCount`, `VisibleDrawCallCount`, `AtlasTileCount` and
-`PendingLoadCount`/`PendingUploadCount` are the useful counters.
+Useful controls:
+
+- **F8** toggles distance LOD.
+- **F7** cycles raw/Q1/Q2/Q4/tessellation/combined fixed quality.
+- **F4** toggles the chunk lifecycle overlay.
+- **F10** cycles debug render stages.
+- **F1** toggles the HUD.
+
+For a baseline comparison, open the same scene with LOD off (Q0) and with F7 fixed presets.
+The offline `tools/QuantBench` measures quantization and meshing cost independently of the
+live renderer.

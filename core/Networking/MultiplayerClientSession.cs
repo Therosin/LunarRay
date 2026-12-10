@@ -16,6 +16,7 @@ using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
 using LunarRay.Core.Persistence;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Networking;
 

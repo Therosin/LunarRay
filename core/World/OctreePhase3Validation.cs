@@ -20,6 +20,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using LunarRay.Core.Mesher;
 
 namespace LunarRay.Core.World;
 
@@ -39,16 +40,8 @@ public static class OctreePhase3Validation
             return new ValidationReport(false, "World is null.", 0, 0);
 
         int crackCount = 0;
-        var mesh = OctreeMesher.GenerateMesh(
-            world.Root,
-            origin: Vector3.Zero,
-            size: 1f,
-            depth: 0,
-            smoothFacePredicate: static _ => false);
-
-        int meshCount = 0;
-        foreach (var kv in mesh.IndicesByMaterial)
-            meshCount += kv.Value.Count / 3;
+        var mesh = LunarRay.Core.Renderer.OctreeChunkStreamer.BuildStandaloneSurface(world.Root, 1f, null);
+        int meshCount = mesh.Stats.Triangles;
 
         bool worldHasSolid = WorldHasSolidLeaf(world.Root);
         if (worldHasSolid && meshCount == 0)

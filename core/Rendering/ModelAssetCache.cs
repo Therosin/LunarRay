@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -13,7 +13,9 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using LunarRay.Assets;
+using LunarRay.Core.Renderer;
 using Raylib_cs;
+using LunarRay.Core.Materials;
 
 namespace LunarRay.Core.Rendering;
 
@@ -169,6 +171,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
+    private readonly MaterialChannelCache _channelCache = new();
     private Material? _defaultLitMaterial;
 
     public static bool IsSupportedModelExtension(string? path)
@@ -412,7 +416,12 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 var sm = asset.ObjSubMeshes[i];
                 var mat = baseMat;
                 if (sm.Texture is { Id: > 0 } tex)
+                {
                     Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
+                    if (_compositesByTextureId.TryGetValue((int)tex.Id, out var composite))
+                        composite.ApplyTo(ref mat);
+                }
+                MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(sm.Mesh, mat, transposed);
                 draws++;
             }
@@ -426,6 +435,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
             {
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = m.MaterialCount > 0 ? m.Materials[matIdx] : baseMat;
+                MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(m.Meshes[i], mat, transposed);
                 draws++;
             }
@@ -439,6 +449,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
         _defaultLitMaterial ??= Raylib.LoadMaterialDefault();
         return _defaultLitMaterial.Value;
     }
+
+    private static CompositeTexture TextureOrEmpty(Texture2D texture)
+        => texture.Id > 0 ? CompositeTexture.Standalone(texture) : default;
 
     private Texture2D? GetOrLoadTexture(string vfsPath)
     {
@@ -459,7 +472,18 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     tex = Raylib.LoadTextureFromImage(img);
                     Raylib.UnloadImage(img);
                     if (tex.Id > 0)
+                    {
                         Raylib.SetTextureFilter(tex, TextureFilter.Bilinear);
+                        var channels = _channelCache.Resolve(norm, generateMipmaps: true, TextureFilter.Bilinear);
+                        _compositesByTextureId[(int)tex.Id] = new CompositeMaterial
+                        {
+                            Key = norm,
+                            Albedo = CompositeTexture.Standalone(tex),
+                            Normal = TextureOrEmpty(channels.Normal),
+                            Specular = TextureOrEmpty(channels.Specular),
+                            Emissive = TextureOrEmpty(channels.Emissive),
+                        };
+                    }
                 }
             }
         }
@@ -551,6 +575,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 }
             }
             _textureCache.Clear();
+            _compositesByTextureId.Clear();
+            _channelCache.Clear();
             _defaultLitMaterial = null;
         }
     }

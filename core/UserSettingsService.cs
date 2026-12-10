@@ -80,6 +80,13 @@ public sealed class UserSettingsService
 
         string sec = section.Trim().ToLowerInvariant();
         string k = key.Trim().ToLowerInvariant();
+        if (EngineSettings.TryMapLegacySetting(sec, k, out var mappedSection, out var mappedKey))
+        {
+            // Migrate a pre-existing legacy override to the canonical path so only one entry exists.
+            RemoveOverride(sec, k);
+            sec = mappedSection;
+            k = mappedKey;
+        }
 
         if (!_userOverrides.TryGetValue(sec, out var rawSec) || rawSec is not TomlTable secTable)
         {
@@ -106,11 +113,12 @@ public sealed class UserSettingsService
             {
                 _userOverrides.Remove(sec);
             }
-            else if (_userOverrides.TryGetValue(sec, out var rawSec) && rawSec is TomlTable secTable)
+            else
             {
-                secTable.Remove(key.Trim().ToLowerInvariant());
-                if (secTable.Count == 0)
-                    _userOverrides.Remove(sec);
+                string k = key.Trim().ToLowerInvariant();
+                RemoveOverride(sec, k);
+                if (EngineSettings.TryMapLegacySetting(sec, k, out var mappedSection, out var mappedKey))
+                    RemoveOverride(mappedSection, mappedKey);
             }
         }
 
@@ -155,6 +163,48 @@ public sealed class UserSettingsService
 
         return (sec, k) switch
         {
+            // New hierarchy
+            ("rendering", "render_distance") => s.RenderDistance,
+            ("rendering", "fov") => s.FieldOfView,
+            ("rendering", "frustum_culling") => s.FrustumCulling,
+            ("rendering", "texture_filter") => TextureFilterName(s.TextureFilter),
+            ("rendering", "mipmaps") => s.GenerateMipmaps,
+            ("rendering", "show_water") => s.ShowWater,
+            ("rendering.terrain", "minimum_quantization_level") => s.MinimumRenderQuantizationLevel,
+            ("rendering.terrain", "base_tessellation_scale") => s.TerrainTessellationScale,
+            ("rendering.terrain", "tessellation_scale") => s.TerrainTessellationScale,
+            ("rendering.terrain", "smooth_terrain_normals") => s.SmoothTerrainNormals,
+            ("rendering.terrain", "terrain_macro_variation") => s.TerrainMacroVariation,
+            ("rendering.foliage", "enabled") => s.FoliageEnabled,
+            ("rendering.foliage", "distance") => s.FoliageDistance,
+            ("rendering.foliage", "density") => s.FoliageDensity,
+            ("rendering.props", "enabled") => s.PropsEnabled,
+            ("rendering.props", "distance") => s.PropDistance,
+            ("rendering.shadows", "enabled") => s.ShadowsEnabled,
+            ("rendering.shadows", "map_size") => s.ShadowMapSize,
+            ("rendering.shadows", "distance") => s.ShadowDistance,
+            ("rendering.shadows", "strength") => s.ShadowStrength,
+            ("rendering.shadows", "terrain_taps") => s.TerrainShadowTaps,
+            ("rendering.lighting", "lighting_shader") => s.EnableLightingShader,
+            ("rendering.lighting", "max_point_lights") => s.MaxPointLights,
+            ("rendering.lighting", "point_light_distance") => s.PointLightDistance,
+            ("rendering.fog", "enabled") => s.FogEnabled,
+            ("rendering.fog", "start_ratio") => s.FogStartRatio,
+            ("rendering.fog", "end_ratio") => s.FogEndRatio,
+            ("rendering.lod", "enabled") => s.Lod.Enabled,
+            ("rendering.lod", "hysteresis") => s.Lod.HysteresisWorldUnits,
+            ("performance", "preset") => s.Performance.Preset.ToString().ToLowerInvariant(),
+            ("performance", "quality_multiplier") => s.Performance.ConfiguredQualityMultiplier,
+            ("performance", "effective_quality_multiplier") => s.Performance.EffectiveQualityMultiplier,
+            ("performance", "adaptive") => s.Performance.AdaptiveQualityEnabled,
+            ("world", "seed") => s.WorldSeed,
+            ("world", "world_height") => s.WorldHeight,
+            ("world", "player_residency_radius") => s.PlayerResidencyRadius,
+            ("world", "unload_hysteresis_chunks") => s.UnloadHysteresisChunks,
+            ("generation", "biome_region_size") => s.BiomeRegionSize,
+            ("generation", "organic_biome_blending") => s.OrganicBiomeBlending,
+            ("generation", "terrain_quantization_level") => s.TerrainQuantizationLevel,
+            // Legacy paths (still readable/writable during migration)
             ("graphics", "render_distance") => s.RenderDistance,
             ("graphics", "fov") => s.FieldOfView,
             ("graphics", "fog_enabled") => s.FogEnabled,
@@ -166,11 +216,23 @@ public sealed class UserSettingsService
             ("graphics", "foliage_density") => s.FoliageDensity,
             ("graphics", "props_enabled") => s.PropsEnabled,
             ("graphics", "prop_distance") => s.PropDistance,
+            ("graphics", "terrain_tessellation_scale") => s.TerrainTessellationScale,
+            ("graphics", "terrain_macro_variation") => s.TerrainMacroVariation,
+            ("graphics", "terrain_lod_enabled") => s.TerrainLodEnabled,
+            ("graphics", "player_residency_radius") => s.PlayerResidencyRadius,
             ("atmosphere", "shadows_enabled") => s.ShadowsEnabled,
+            ("atmosphere", "shadow_map_size") => s.ShadowMapSize,
             ("atmosphere", "shadow_distance") => s.ShadowDistance,
             ("atmosphere", "shadow_strength") => s.ShadowStrength,
+            ("atmosphere", "terrain_shadow_taps") => s.TerrainShadowTaps,
+            ("atmosphere", "max_point_lights") => s.MaxPointLights,
+            ("atmosphere", "point_light_distance") => s.PointLightDistance,
             ("atmosphere", "time_of_day") => s.TimeOfDay,
             ("atmosphere", "time_scale") => s.TimeScale,
+            ("world", "biome_region_size") => s.BiomeRegionSize,
+            ("world", "organic_biome_blending") => s.OrganicBiomeBlending,
+            ("world", "terrain_quantization_level") => s.TerrainQuantizationLevel,
+            ("performance", "unload_hysteresis_chunks") => s.UnloadHysteresisChunks,
             ("audio", "enabled") => s.AudioEnabled,
             ("audio", "master_volume") => s.MasterVolume,
             ("audio", "sfx_volume") => s.SfxVolume,
@@ -324,12 +386,34 @@ public sealed class UserSettingsService
         return null;
     }
 
+    private void RemoveOverride(string section, string key)
+    {
+        if (!_userOverrides.TryGetValue(section, out var raw) || raw is not TomlTable table)
+            return;
+        table.Remove(key);
+        if (table.Count == 0)
+            _userOverrides.Remove(section);
+    }
+
     private static bool IsIntegerKey(string section, string key)
     {
         string k = key.Trim().ToLowerInvariant();
         return k is "render_distance" or "foliage_distance" or "target_fps" or "max_updates_per_tick"
-            or "autosave_interval_seconds" or "shadow_map_size" or "world_height" or "seed";
+            or "autosave_interval_seconds" or "shadow_map_size" or "world_height" or "seed"
+            or "minimum_quantization_level" or "player_residency_radius" or "unload_hysteresis_chunks"
+            or "biome_region_size" or "max_point_lights" or "terrain_taps" or "map_size";
     }
+
+    private static string TextureFilterName(TextureFilter filter) => filter switch
+    {
+        TextureFilter.Point => "point",
+        TextureFilter.Bilinear => "bilinear",
+        TextureFilter.Trilinear => "trilinear",
+        TextureFilter.Anisotropic4X => "anisotropic_4x",
+        TextureFilter.Anisotropic8X => "anisotropic_8x",
+        TextureFilter.Anisotropic16X => "anisotropic_16x",
+        _ => "anisotropic_4x",
+    };
 
     private string SerializeOverridesToml()
     {

@@ -22,12 +22,14 @@ using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
+using LunarRay.Core.Materials;
 using LunarRay.Core.Rendering;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Entities;
 
@@ -1038,6 +1040,7 @@ public sealed class EntityManager
         lua.RegisterType<EntityLuaHandle>();
         lua.RegisterType<EntityScriptContext>();
         lua.RegisterType<AiActionView>();
+        CompositeMaterialLuaBindings.Install(lua.Global.Globals, LayeredTextureCompositor.ComposeKey);
 
         lua.RegisterFunction("Entities.Spawn", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((prefabId, x, y, z, opts) =>
         {

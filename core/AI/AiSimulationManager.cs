@@ -21,6 +21,7 @@ using System.Numerics;
 using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.AI;
 

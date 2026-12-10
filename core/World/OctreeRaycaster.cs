@@ -71,15 +71,17 @@ public static class OctreeRaycaster
         float bestDist = maxDistance;
         bool found = false;
         OctreeRaycastHit bestHit = default;
+        var expanded = new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
 
+        ResolveBounds(root, rootOrigin, rootSize);
         Traverse(root, rootOrigin, rootSize);
         hit = bestHit;
         return found;
 
         void Traverse(EditableOctreeNode node, Vector3 min, float size)
         {
-            var max = min + new Vector3(size);
-            if (!IntersectAabb(rayOrigin, dir, min, max, bestDist, out float tEnter, out OctreeFace face))
+            var bounds = expanded.TryGetValue(node, out var custom) ? custom : (min, min + new Vector3(size));
+            if (!IntersectAabb(rayOrigin, dir, bounds.Item1, bounds.Item2, bestDist, out float tEnter, out OctreeFace face))
                 return;
 
             if (!node.IsInternal)
@@ -88,6 +90,21 @@ public static class OctreeRaycaster
                     return;
                 if (leafFilter is not null && !leafFilter(node))
                     return;
+
+                if (node.HasAnyGeometryDeformation)
+                {
+                    tEnter = float.PositiveInfinity;
+                    for (int f = 0; f < 6; f++)
+                    {
+                        var candidate = (OctreeFace)f;
+                        var patch = OctreeCellGeometry.Face(node, min, size, candidate);
+                        if (patch.TryIntersect(rayOrigin, dir, out float distance) && distance < tEnter)
+                        {
+                            tEnter = distance;
+                            face = candidate;
+                        }
+                    }
+                }
 
                 if (tEnter >= 0f && tEnter < bestDist)
                 {
@@ -121,6 +138,35 @@ public static class OctreeRaycaster
                 Traverse(node.GetChildOrThrow(child), childMin, childSize);
                 pathBuffer.RemoveAt(pathBuffer.Count - 1);
             }
+        }
+
+        (Vector3 Min, Vector3 Max) ResolveBounds(EditableOctreeNode node, Vector3 min, float size)
+        {
+            var low = min;
+            var high = min + new Vector3(size);
+            if (node.IsInternal)
+            {
+                float half = size / 2;
+                for (byte i = 0; i < 8; i++)
+                {
+                    var offset = new Vector3(i & 1, (i >> 1) & 1, (i >> 2) & 1) * half;
+                    var child = ResolveBounds(node.GetChildOrThrow(i), min + offset, half);
+                    low = Vector3.Min(low, child.Min);
+                    high = Vector3.Max(high, child.Max);
+                }
+            }
+            else if (node.LeafState == OctreeCellState.Solid && node.HasAnyGeometryDeformation)
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    var point = OctreeCellGeometry.Corner(node, min, size, (OctreeCorner)i);
+                    low = Vector3.Min(low, point);
+                    high = Vector3.Max(high, point);
+                }
+            }
+            if (low != min || high != min + new Vector3(size))
+                expanded[node] = (low, high);
+            return (low, high);
         }
     }
 

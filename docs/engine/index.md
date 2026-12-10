@@ -22,8 +22,8 @@ LunarRay is a .NET 10 application that:
 - hosts a retained/immediate 2D UI,
 - and exposes all of it through Lua bindings.
 
-It is not a general-purpose renderer or a networked engine. It is a focused,
-single-player world engine with an editor in the same process.
+It is not a general-purpose renderer. It is a focused, editable world engine with an
+in-process editor and optional authoritative multiplayer/dedicated-server support.
 
 ## Dependencies
 
@@ -33,7 +33,7 @@ single-player world engine with an editor in the same process.
 | MoonSharp | 2.0.0 | Lua 5.2 VM |
 | YamlDotNet | 15.1.2 | Content and biome YAML |
 | Tomlyn | 0.15.0 | `engine.toml` |
-| MSTest | 4.5.3 | `LunarRay.Tests` |
+| MSTest | 4.5.3 | `LunarRay.Settings.Tests`, `LunarRay.Meshing.Tests` |
 
 Target: `net10.0`, nullable enabled, unsafe allowed (Raylib interop).
 
@@ -55,12 +55,17 @@ core/
   Token.cs            lease tokens and gates
   GameKeys.cs         persistent key/value lifecycle
   ConditionObserver   sampled boolean edges
-  World/              octree, generation, streaming, meshing, editor
+  World/              octree, generation, streaming, collision, editor
+  Mesher/              SurfaceOctree, adaptive mesher, clipping, seam assembly, RenderQuality
+  Renderer/            terrain renderer, LOD policy/cache, atlas, shaders, shadows
+  Settings/            typed settings sections/profile/LOD bands
   AI/                 NPC mind, emotion, perception, utility AI, locomotion, dialogue
 Lua/                  LuaState, namespaces, main-thread queue
 FileSystem/           VFS + FS bindings
 Assets/               asset loading + bindings
-LunarRay.Tests/       engine tests
+LunarRay.Settings.Tests/  engine.toml, migration, profiles, LOD bands
+LunarRay.Meshing.Tests/   mesher, quantization, render-quality, LOD/seam/cache tests
+LunarRay.Tests/       legacy engine scenarios (when present)
 ```
 
 ## Design contracts
@@ -82,6 +87,8 @@ LunarRay.Tests/       engine tests
 - [Architecture](/engine/architecture) — startup, loop, scenes, threading.
 - [Octree world](/engine/octree) — the data model and edit commands.
 - [Chunk streaming](/engine/streaming) — budgets, async pipeline, journal.
-- [Meshing & rendering](/engine/rendering) — passes, atlas, blending.
+- [Meshing & rendering](/engine/rendering) — snapshots, LOD, passes, atlas, seams.
+- [Engine settings](/engine-settings) — hierarchy, migration, profiles, LOD bands.
+- [Octree quantization](/octree-quantization) — the derived-snapshot primitive.
 - [Lua runtime](/engine/lua-runtime) — namespaces, isolation, node scripts.
 - [Validation](/engine/validation) — the five deterministic scenarios.

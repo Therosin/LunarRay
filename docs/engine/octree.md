@@ -88,6 +88,25 @@ This is the backbone of [validation](/engine/validation):
 initial hash → apply N commands → post hash → apply inverses → initial hash again
 ```
 
+## Derived render snapshots
+
+The renderer does not mutate the authoritative tree to obtain LOD. It derives a separate
+snapshot with `OctreeQuantizer.Quantize(root, bounds, level)`:
+
+- level 0 is an exact structural copy;
+- levels > 0 are absolute error budgets, preserving topology/materials/fluids where they
+  cannot be represented safely;
+- the result is cached by `(chunk, revision, level)` in `QuantizedSurfaceCache`;
+- it is only consumed by `AdaptiveSurfaceMesher`/`TerrainSurfaceRenderer`.
+
+Collision, editing, simulation, persistence and replication always read the authoritative
+tree. See [Octree quantization](/octree-quantization) and
+[Meshing & rendering](/engine/rendering).
+
+Generation-time terrain simplification is separate: `[generation] terrain_quantization_level`
+(default `0.5`, `0` = full resolution) alters the authoritative generated shape before
+collapse.
+
 ## Collision and raycasting
 
 - `OctreeCollider.MoveAndSlide(...)` sweeps an AABB through the octree with slide

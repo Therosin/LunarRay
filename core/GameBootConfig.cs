@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -226,6 +226,7 @@ public sealed class GameBootConfig
             LoadRadius = settings.RenderDistance,
             MinStreamChunkY = 0,
             MaxStreamChunkY = MaxStreamChunkY,
+            TerrainQuantizationLevel = settings.TerrainQuantizationLevel,
             UseOrganicBiomeBlending = OrganicBiomeBlending,
             EnableMultiChunkStreaming = true,
             EnableBiomeGenerationScaffold = enableScaffold,

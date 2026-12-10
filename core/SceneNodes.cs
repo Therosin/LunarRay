@@ -3,6 +3,7 @@ using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Lua;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core;
 

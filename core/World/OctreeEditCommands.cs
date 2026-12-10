@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -24,6 +24,10 @@ namespace LunarRay.Core.World;
 public interface IOctreeEditCommand
 {
     string Name { get; }
+
+    /// <summary>Root-relative path of the node this command modifies; used for incremental snapshot refresh.</summary>
+    OctreeNodePath Path { get; }
+
     OctreeEditCommandResult Apply(EditableOctreeWorld world);
 }
 
@@ -100,7 +104,7 @@ public sealed class MergeNodeCommand : IOctreeEditCommand
 
         var before = node.CloneDeep();
         if (!node.TryMergeUniformChildren())
-            return new OctreeEditCommandResult(false, "Merge requires 8 leaf children with identical occupancy.", null, null);
+            return new OctreeEditCommandResult(false, "Merge requires 8 undeformed leaf children with identical payloads.", null, null);
 
         return new OctreeEditCommandResult(true, null, new RestoreNodeSnapshotCommand(Path, before), world.ComputeDeterministicStateHash());
     }
@@ -153,6 +157,7 @@ public sealed class PushPullFaceCommand : IOctreeEditCommand
 
         var before = node.CloneDeep();
         node.AddFaceOffset(Face, Delta);
+        world.SnapFaceToWorldGrid(Path, node, Face);
 
         return new OctreeEditCommandResult(true, null, new RestoreNodeSnapshotCommand(Path, before), world.ComputeDeterministicStateHash());
     }
@@ -181,6 +186,7 @@ public sealed class CornerDisplacementCommand : IOctreeEditCommand
 
         var before = node.CloneDeep();
         node.AddCornerDisplacement(Corner, Delta);
+        world.SnapCornerToWorldGrid(Path, node, Corner);
 
         return new OctreeEditCommandResult(true, null, new RestoreNodeSnapshotCommand(Path, before), world.ComputeDeterministicStateHash());
     }
@@ -192,12 +198,19 @@ public sealed class SetFaceMaterialCommand : IOctreeEditCommand
     public OctreeNodePath Path { get; }
     public OctreeFace Face { get; }
     public string? MaterialId { get; }
+    private readonly bool _storedValue;
 
     public SetFaceMaterialCommand(OctreeNodePath path, OctreeFace face, string? materialId)
+        : this(path, face, materialId, storedValue: false)
+    {
+    }
+
+    internal SetFaceMaterialCommand(OctreeNodePath path, OctreeFace face, string? materialId, bool storedValue)
     {
         Path = path;
         Face = face;
         MaterialId = materialId;
+        _storedValue = storedValue;
     }
 
     public OctreeEditCommandResult Apply(EditableOctreeWorld world)
@@ -208,7 +221,10 @@ public sealed class SetFaceMaterialCommand : IOctreeEditCommand
             return new OctreeEditCommandResult(false, "Per-face material assignment requires a leaf node.", null, null);
 
         var before = node.CloneDeep();
-        node.SetFaceMaterial(Face, MaterialId);
+        if (_storedValue)
+            node.SetStoredFaceMaterial(Face, MaterialId);
+        else
+            node.SetFaceMaterial(Face, MaterialId);
 
         return new OctreeEditCommandResult(true, null, new RestoreNodeSnapshotCommand(Path, before), world.ComputeDeterministicStateHash());
     }
@@ -255,7 +271,7 @@ public sealed class SetBlockLayersCommand : IOctreeEditCommand
         if (!string.IsNullOrWhiteSpace(BlockId))
         {
             for (int f = 0; f < 6; f++)
-                node.SetFaceMaterial((OctreeFace)f, BlockId);
+                node.SetStoredFaceMaterial((OctreeFace)f, BlockId);
         }
 
         return new OctreeEditCommandResult(true, null, new RestoreNodeSnapshotCommand(Path, before), world.ComputeDeterministicStateHash());

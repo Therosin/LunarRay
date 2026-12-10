@@ -75,8 +75,7 @@ See [Devices, wiring & programmable blocks](/guide/devices).
 | Input | Action |
 |---|---|
 | <kbd>F1</kbd> | Toggle the developer HUD |
-| <kbd>F2</kbd> | Toggle wireframe rendering |
-| <kbd>F3</kbd> | Colour chunks by octree leaf depth |
+| <kbd>F10</kbd> | Cycle the debug renderer: wireframe, leaf depth, leaf boundaries, region boundaries, chunk boundaries, all |
 
 ## Console essentials
 

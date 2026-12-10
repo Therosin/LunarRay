@@ -27,9 +27,17 @@ function OnInitPreloaded()
 end
 
 function OnGameStateChanged(state)
+    local MainMenu = require("GUI.MainMenu")
     local LoadingScreen = require("GUI.LoadingScreen")
-    if state == "playing" or state == "menu" then
+    if state == "loading" then
+        MainMenu.Hide()
+        LoadingScreen.Show()
+    elseif state == "playing" or state == "paused" then
+        MainMenu.Hide()
         LoadingScreen.Hide()
+    elseif state == "menu" then
+        LoadingScreen.Hide()
+        MainMenu.Show()
     end
 end
 
@@ -44,8 +52,7 @@ function OnWorldReady(worldId)
 end
 
 function OnReturnToMenu()
-    local MainMenu = require("GUI.MainMenu")
-    MainMenu.Show()
+    OnGameStateChanged("menu")
 end
 
 return {

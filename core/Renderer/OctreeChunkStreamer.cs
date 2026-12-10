@@ -1,0 +1,617 @@
+﻿/**
+ * Copyright (C) 2026 Theros <https://github.com/therosin>
+ *
+ * This file is part of LunarRay.
+ *
+ * LunarRay is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LunarRay is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using LunarRay.Assets;
+using LunarRay.Core;
+using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Streaming;
+using LunarRay;
+using Raylib_cs;
+using LunarRay.Core.World;
+using LunarRay.Core.Mesher;
+
+namespace LunarRay.Core.Renderer;
+
+/// <summary>Renderer-only diagnostic stages cycled by one key. Triangle edges are the wireframe stage.</summary>
+public enum DebugRendererMode
+{
+    Off,
+    Wireframe,
+    LeafDepth,
+    LeafBoundaries,
+    RegionBoundaries,
+    ChunkBoundaries,
+    All,
+}
+
+/// <summary>
+/// Asynchronous octree chunk streamer, multi-pass renderer (Opaque / Cutout+Foliage / Translucent Fluids),
+/// layered texture compositor host, fluid simulator, and live Sauerbraten editor runtime.
+/// </summary>
+public sealed partial class OctreeChunkStreamer : Node
+{
+    private const float ChunkWorldSizeMultiplier = 1f;
+
+    // Multi-chunk streaming runtime
+    private readonly ConcurrentDictionary<OctreeChunkCoord, EditableOctreeWorld> _chunkWorlds = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkRevisions = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, long> _chunkContentRevisions = new();
+
+    // Per-chunk edit delta for the most recent revision step, so the renderer can refresh its
+    // snapshot in place. Overwritten each edit (never accumulated), so memory stays O(chunks).
+    private const int MaxTrackedChangePaths = 8192;
+    private readonly ConcurrentDictionary<OctreeChunkCoord, ChunkChange> _chunkChanges = new();
+    private readonly record struct ChunkChange(long FromRevision, long ToRevision, OctreeNodePath[] Paths);
+
+    private long _replicationRootRevision;
+    private readonly ConcurrentDictionary<OctreeChunkCoord, (byte OpenMask, byte SimMask)> _chunkBoundaryMasks = new();
+    private readonly HashSet<OctreeChunkCoord> _editedChunks = new();
+    private readonly ConcurrentDictionary<OctreeChunkCoord, byte> _unsavedChunks = new();
+
+    /// <summary>Optional thread-safe persistence hook invoked before procedural terrain generation when loading a chunk.</summary>
+    public Func<OctreeChunkCoord, EditableOctreeWorld?>? ChunkPersistenceLoader { get; set; }
+
+    /// <summary>Optional persistence hook invoked when flushing a modified chunk (on unload or explicit SaveWorld).</summary>
+    public Action<OctreeChunkCoord, EditableOctreeWorld>? ChunkPersistenceSaver { get; set; }
+
+    public int UnsavedChunkCount => _unsavedChunks.Count;
+
+    private IReadOnlyDictionary<string, BiomeAssetDefinition>? _streamBiomeCatalog;
+    private TemplateCatalog? _streamTemplateCatalog;
+    private StampCatalog? _streamStampCatalog;
+    private int _streamWorldSeed = 1337;
+    private float _streamTerrainQuantization;
+    private int _streamChunkDepth = 4;
+    private bool _multiChunkStreamingEnabled;
+
+    // Shared GPU resources owned strictly by the streamer
+    private readonly TerrainLightingShader _terrainShader = new();
+    private readonly TerrainLightingShader _instancedTerrainShader = new(instanced: true);
+    private readonly FoliageShader _foliageShader = new();
+    private readonly LayeredTextureCompositor _textureCompositor = new();
+    private readonly TerrainTextureAtlas _terrainAtlas = new();
+    private readonly FluidSimulation _fluidSim = new();
+    private readonly VoxelUpdateSystem _voxelSim = new();
+
+    private Material _atlasMaterial;
+    private bool _atlasMaterialInitialized;
+    private Material _vertexColorLitMaterial;
+    private bool _vertexColorLitMaterialInitialized;
+
+    // Cached streaming state to avoid redundant per-frame Voronoi/WFC column scans
+    internal readonly struct ColumnExtent
+    {
+        public readonly int MinChunkY;
+        public readonly int MaxChunkY;
+        public readonly bool Flooded;
+        public ColumnExtent(int minChunkY, int maxChunkY, bool flooded)
+        {
+            MinChunkY = minChunkY;
+            MaxChunkY = maxChunkY;
+            Flooded = flooded;
+        }
+    }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int ChunkX, int ChunkZ), ColumnExtent> _columnSurfaceChunkYCache = new();
+    private OctreeBiomeTerrainGenerator.TerrainColumnCache _terrainColumns = new();
+    private readonly List<Vector3> _multiFocusPositions = [];
+    private readonly Dictionary<string, StreamingAnchor> _anchors = new(StringComparer.Ordinal);
+    private readonly List<SimulationInterestRegion> _voxelSimInterests = [];
+
+    private readonly TerrainMaterialCache _materials;
+
+    public OctreeChunkStreamer()
+    {
+        _materials = new TerrainMaterialCache(_terrainShader, _foliageShader, _textureCompositor);
+    }
+
+    // Chunk streaming queues & state machine
+    private readonly OctreeChunkStreamingState _streamingState = new();
+    private readonly ConcurrentQueue<PendingGenerationResult> _pendingGenerationResults = new();
+
+    // Live edit undo/redo stacks across streamed chunks
+    private readonly Stack<ChunkEditHistoryEntry> _undoStack = new();
+    private readonly Stack<ChunkEditHistoryEntry> _redoStack = new();
+    private const int MaxUndoHistory = 256;
+
+    private readonly Logger _logger = new("OctreeChunkStreamer");
+    private readonly object _streamEpochLock = new();
+    private long _streamEpoch;
+    private int _generationJobQueued;
+    private float _elapsedTime;
+
+    public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
+    public int StreamWorldSeed => _streamWorldSeed;
+    public IReadOnlyDictionary<string, BiomeAssetDefinition>? StreamBiomeCatalog => _streamBiomeCatalog;
+    public int StreamChunkDepth => _streamChunkDepth;
+
+    public EditableOctreeWorld EditableWorld { get; } = new(OctreeCellState.Empty);
+    public WorldContentRegistry? ContentRegistry
+    {
+        get => _materials.ContentRegistry;
+        set => _materials.ContentRegistry = value;
+    }
+    public FluidSimulation FluidSim => _fluidSim;
+    public VoxelUpdateSystem VoxelSim => _voxelSim;
+    internal bool MultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
+    public long GetChunkRevision(OctreeChunkCoord coord) => _chunkRevisions.TryGetValue(coord, out var rev) ? rev : 0;
+
+    // Lightweight per-frame CPU phase timings (milliseconds) for Dev HUD profiling
+    public double LastSimTickMs { get; private set; }
+    public double LastRemeshDispatchMs { get; private set; }
+    public double LastStreamEnqueueMs { get; private set; }
+    public double LastGpuUploadMs { get; private set; }
+    public double LastGpuUnloadMs { get; private set; }
+    public int LastGpuUploadCount { get; private set; }
+
+    public int ChunkResolution { get; set; } = 16;
+    public float CellSize { get; set; } = 1f;
+    public int LoadRadius { get; set; } = 10;
+    /// <summary>XZ radius (chunks) around the player where the camera-Y band is demanded for residency/caves.</summary>
+    public int PlayerResidencyRadius { get; set; } = 6;
+    private bool _terrainLodEnabled;
+    public bool TerrainLodEnabled
+    {
+        get => _lodManager?.Enabled ?? _terrainLodEnabled;
+        set
+        {
+            _terrainLodEnabled = value;
+            if (_lodManager is { } manager)
+                manager.Enabled = value;
+        }
+    }
+    public int TerrainLodStartChunks { get; set; } = 6;
+    public int TerrainLodStepChunks { get; set; } = 5;
+    public int TerrainLodMaxLevel { get; set; } = 3;
+    public float TerrainLodHysteresisChunks { get; set; } = 1.0f;
+    public int MinStreamChunkY { get; set; } = 0;
+    public int MaxStreamChunkY { get; set; } = 3;
+    public bool ClampVerticalStreaming { get; set; } = true;
+    public bool AllowEmptyFocusIdle { get; set; }
+    public double WorldTimeSeconds { get; set; }
+    public double OfflineElapsedSeconds { get; internal set; }
+    public double AppliedOfflineCatchupSeconds { get; internal set; }
+    public Vector3 FocusPosition { get; set; } = Vector3.Zero;
+
+    public event Action<OctreeChunkCoord>? OnChunkLoaded;
+    public event Action<OctreeChunkCoord>? OnChunkUnloaded;
+
+    public void SetFocusPositions(IEnumerable<Vector3>? positions)
+    {
+        _multiFocusPositions.Clear();
+        if (positions is not null)
+        {
+            foreach (var pos in positions)
+            {
+                if (float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z))
+                    _multiFocusPositions.Add(pos);
+            }
+        }
+        if (_multiFocusPositions.Count > 0)
+            FocusPosition = _multiFocusPositions[0];
+        ForceDemandRefresh();
+    }
+
+    public StreamingAnchor SetAnchor(string id, Vector3 position, int radiusChunks = 1, string owner = "script", bool persist = false)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            throw new ArgumentException("Anchor ID cannot be empty.", nameof(id));
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            throw new ArgumentException("Anchor position must be finite.", nameof(position));
+
+        string cleanId = id.Trim();
+        string cleanOwner = string.IsNullOrWhiteSpace(owner) ? "script" : owner.Trim();
+        var anchor = new StreamingAnchor(cleanId, position, Math.Clamp(radiusChunks, 0, 24), cleanOwner, persist);
+        _anchors[cleanId] = anchor;
+        ForceDemandRefresh();
+        return anchor;
+    }
+
+    public bool RemoveAnchor(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+        if (!_anchors.Remove(id.Trim()))
+            return false;
+        ForceDemandRefresh();
+        return true;
+    }
+
+    public int ClearAnchors(string? owner = null)
+    {
+        if (_anchors.Count == 0)
+            return 0;
+
+        int removed = 0;
+        if (string.IsNullOrWhiteSpace(owner))
+        {
+            removed = _anchors.Count;
+            _anchors.Clear();
+        }
+        else
+        {
+            string targetOwner = owner.Trim();
+            foreach (string key in _anchors.Where(kv => string.Equals(kv.Value.Owner, targetOwner, StringComparison.Ordinal)).Select(kv => kv.Key).ToArray())
+            {
+                if (_anchors.Remove(key))
+                    removed++;
+            }
+        }
+
+        if (removed > 0)
+        {
+            ForceDemandRefresh();
+        }
+        return removed;
+    }
+
+    public bool TryGetAnchor(string id, out StreamingAnchor anchor)
+    {
+        if (!string.IsNullOrWhiteSpace(id) && _anchors.TryGetValue(id.Trim(), out var found))
+        {
+            anchor = found;
+            return true;
+        }
+        anchor = default!;
+        return false;
+    }
+
+    public IReadOnlyList<StreamingAnchor> GetAnchors()
+        => _anchors.Values.OrderBy(static a => a.Id, StringComparer.Ordinal).ToArray();
+
+    public IReadOnlyList<StreamingAnchor> GetPersistentAnchors()
+        => _anchors.Values.Where(static a => a.Persist).OrderBy(static a => a.Id, StringComparer.Ordinal).ToArray();
+
+    public int MaxChunkLoadsPerTick { get; set; } = 12;
+    public int MaxChunkUnloadsPerTick { get; set; } = 8;
+    public int MaxGpuUploadsPerTick { get; set; } = 8;
+    public int MaxGpuUnloadsPerTick { get; set; } = 12;
+    public int MaxBackgroundLoadSchedulesPerTick { get; set; } = 16;
+    public int MaxBackgroundUnloadSchedulesPerTick { get; set; } = 16;
+    public int UnloadHysteresisChunks { get; set; } = 2;
+    public int MaxDirtyRemeshesPerFrame { get; set; } = 4;
+    public float RemeshDispatchBudgetMs { get; set; } = 1.5f;
+
+    // Rendering & optimization settings (driven by engine.toml [graphics] & [performance])
+    public bool SmoothTerrainNormals { get; set; } = true;
+    public TextureFilter TextureFilterMode
+    {
+        get => _materials.TextureFilterMode;
+        set => _materials.TextureFilterMode = value;
+    }
+    public bool GenerateMipmaps
+    {
+        get => _materials.GenerateMipmaps;
+        set => _materials.GenerateMipmaps = value;
+    }
+    public bool EnableLightingShader
+    {
+        get => _materials.EnableLightingShader;
+        set
+        {
+            if (_materials.EnableLightingShader == value)
+                return;
+            _surfaceRenderer?.Dispose();
+            _surfaceRenderer = null;
+            _materials.EnableLightingShader = value;
+        }
+    }
+    public bool FogEnabled { get; set; } = true;
+    public float FogStartRatio { get; set; } = 0.68f;
+    public float FogEndRatio { get; set; } = 0.98f;
+    public bool EnableFrustumCulling { get; set; } = true;
+    public bool ShowWater { get; set; } = true;
+    public bool FoliageEnabled { get; set; } = true;
+    public int FoliageDistanceChunks { get; set; } = 5;
+    public float FoliageDensity { get; set; } = 1.0f;
+    public bool EnableFluidSimulation { get; set; } = true;
+
+    public float ChunkWorldSize => ChunkResolution * CellSize * ChunkWorldSizeMultiplier;
+    public bool IsMultiChunkStreamingEnabled => _multiChunkStreamingEnabled;
+    public bool IsTerrainShaderActive => EnableLightingShader && _terrainShader.IsReady;
+    internal ViewFrustum? EntityRenderFrustum { get; private set; }
+    internal long ShadowGeometryRevision { get; private set; }
+    private float FoliageFadeEnd => MathF.Max(ChunkWorldSize * Math.Max(1, FoliageDistanceChunks), 24f) * 0.98f;
+    public bool HasVoxelWaterEnabled => ShowWater && ContentRegistry is not null && ContentRegistry.TryGetBlock("water", out _);
+
+    public int ActiveChunkCount => _surfaceRenderer?.PublishedChunks ?? 0;
+    public int VisibleChunkCount { get; private set; }
+    public int VisibleTriangleCount { get; private set; }
+    public int VisibleDrawCallCount { get; private set; }
+    internal int VoxelEntityDrawCalls { get; set; }
+    public int AtlasTileCount => _surfaceRenderer?.AtlasTileCount ?? 0;
+    public int LoadedChunkWorldCount => _chunkWorlds.Count;
+    public int PendingLoadCount => _chunkDemand.Values.Count(d => d.WorldDemand && !_chunkWorlds.ContainsKey(d.Coord));
+    public int UndoCount => _undoStack.Count;
+    public int RedoCount => _redoStack.Count;
+
+    public readonly record struct WorldWarmupProgress(
+        bool PlayerChunkLoaded,
+        int LoadedChunks,
+        int TargetChunks,
+        int PendingLoads,
+        int PendingUploads,
+        float Progress01,
+        bool IsReady);
+
+    public WorldWarmupProgress GetWarmupProgress(Vector3 focusPos, int maxRadius = 8)
+    {
+        if (!_multiChunkStreamingEnabled)
+            return new WorldWarmupProgress(true, 1, 1, 0, 0, 1f, true);
+
+        float chunkSize = ChunkWorldSize;
+        var focusCoord = OctreeChunkCoord.FromWorldPosition(focusPos, chunkSize);
+        int radius = Math.Clamp(Math.Min(LoadRadius, maxRadius), 1, Math.Max(1, LoadRadius));
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - radius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + radius;
+        bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
+
+        int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
+        int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
+        int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
+
+        int targetChunks = 0;
+        int loadedChunks = 0;
+        int readyRadius = Math.Clamp(Math.Max(ImmediateCoverageChunks, 2), 1, Math.Max(1, radius));
+        int readyTarget = 0;
+        int readyLoaded = 0;
+        for (int x = -radius; x <= radius; x++)
+        {
+            for (int z = -radius; z <= radius; z++)
+            {
+                if ((x * x) + (z * z) > (radius * radius) + 1)
+                    continue;
+
+                bool haveSurface = false;
+                int surfaceLo = minY, surfaceHi = maxY;
+                bool havePlayer = false;
+                int playerLo = Math.Clamp(focusBandMin, minY, maxY);
+                int playerHi = Math.Clamp(focusBandMax, minY, maxY);
+                if (smartVerticalBand)
+                {
+                    int colChunkX = focusCoord.X + x;
+                    int colChunkZ = focusCoord.Z + z;
+                    if (TryGetCachedColumnExtent(colChunkX, colChunkZ, minY, maxY, out var extent))
+                    {
+                        haveSurface = true;
+                        surfaceLo = Math.Clamp(extent.MinChunkY, minY, maxY);
+                        surfaceHi = Math.Clamp(extent.MaxChunkY, minY, maxY);
+                        havePlayer = (x * x) + (z * z) <= Math.Min(Math.Max(1, PlayerResidencyRadius) * Math.Max(1, PlayerResidencyRadius), (radius * radius) + 1);
+                    }
+                    else
+                    {
+                        bool immediate = ((x * x) + (z * z)) <= (long)ImmediateCoverageChunks * ImmediateCoverageChunks * 2;
+                        if (!immediate)
+                            continue;
+                        havePlayer = true;
+                    }
+                }
+                else
+                {
+                    haveSurface = true;
+                    surfaceLo = minY;
+                    surfaceHi = maxY;
+                }
+
+                if (haveSurface)
+                    CountRange(surfaceLo, surfaceHi);
+                if (havePlayer)
+                    CountRange(playerLo, playerHi);
+
+                void CountRange(int lo, int hi)
+                {
+                    for (int y = lo; y <= hi; y++)
+                    {
+                        targetChunks++;
+                        var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
+                        bool resident = _chunkWorlds.ContainsKey(coord);
+                        if (resident)
+                            loadedChunks++;
+                        if (Math.Abs(x) <= readyRadius && Math.Abs(z) <= readyRadius)
+                        {
+                            readyTarget++;
+                            if (resident)
+                                readyLoaded++;
+                        }
+                    }
+                }
+            }
+        }
+
+        var playerCoord = new OctreeChunkCoord(focusCoord.X, Math.Clamp(focusCoord.Y, minY, maxY), focusCoord.Z);
+        bool playerChunkLoaded = _chunkWorlds.ContainsKey(playerCoord);
+
+        float progress01 = targetChunks > 0 ? Math.Clamp((float)loadedChunks / targetChunks, 0f, 1f) : 1f;
+        bool nearCovered = readyTarget == 0 || readyLoaded >= readyTarget;
+        bool isReady = playerChunkLoaded && nearCovered;
+        return new WorldWarmupProgress(playerChunkLoaded, loadedChunks, targetChunks, PendingLoadCount, PendingUploadCount, progress01, isReady);
+    }
+
+    public int LoadedVertexCount => _surfaceRenderer?.PublishedVertices ?? 0;
+    public int LoadedTriangleCount => _surfaceRenderer?.PublishedTriangles ?? 0;
+    public DebugRendererMode DebugRenderer { get; set; }
+
+    /// <summary>D. Triangle edges are the F10 wireframe stage; A/B/D are separate stages.</summary>
+    public void CycleDebugRenderer()
+        => DebugRenderer = DebugRenderer switch
+        {
+            DebugRendererMode.Off => DebugRendererMode.Wireframe,
+            DebugRendererMode.Wireframe => DebugRendererMode.LeafDepth,
+            DebugRendererMode.LeafDepth => DebugRendererMode.LeafBoundaries,
+            DebugRendererMode.LeafBoundaries => DebugRendererMode.RegionBoundaries,
+            DebugRendererMode.RegionBoundaries => DebugRendererMode.ChunkBoundaries,
+            DebugRendererMode.ChunkBoundaries => DebugRendererMode.All,
+            _ => DebugRendererMode.Off,
+        };
+
+    public int DebugExtractionBranches => _surfaceRenderer?.ExtractionBranches ?? 0;
+    public int DebugExtractionClips => _surfaceRenderer?.ExtractionClips ?? 0;
+    public long DebugAllocatedBytes => _surfaceRenderer?.ExtractionAllocations ?? 0;
+
+    private IBiomeProvider _biomeProvider = NoOpBiomeProvider.Instance;
+    public IBiomeProvider BiomeProvider
+    {
+        get => _biomeProvider;
+        set
+        {
+            if (_biomeProvider == value) return;
+            _biomeProvider = value;
+            _terrainColumns = new();
+            _columnSurfaceChunkYCache.Clear();
+        _columnSurfaceRequests.Clear();
+        Interlocked.Increment(ref _columnScanVersion);
+            _columnSurfaceRequests.Clear();
+            Interlocked.Increment(ref _columnScanVersion);
+        }
+    }
+    public string CurrentBiome { get; private set; } = "Plains";
+    public string LastGenerationHash { get; private set; } = string.Empty;
+    public int LastGenerationAppliedCommandCount { get; private set; }
+
+    private float _baseTessellationScale = 1f;
+    private RenderQuality BaseRenderQuality => new(0, _baseTessellationScale);
+
+    public void ApplyEngineSettings(EngineSettings settings)
+    {
+        if (settings is null) return;
+        LoadRadius = settings.RenderDistance;
+        PlayerResidencyRadius = settings.PlayerResidencyRadius;
+        _baseTessellationScale = settings.TerrainTessellationScale;
+        // Generation-time quantization (intentional pre-collapse terrain quantum), not render LOD.
+        _streamTerrainQuantization = settings.Generation.TerrainQuantizationLevel;
+        var previousLod = _lodManager;
+        _lodManager = LodManager.FromSettings(settings);
+        _terrainLodEnabled = settings.TerrainLodEnabled;
+        if (previousLod is not null && _lodRuntimeOverride)
+        {
+            // F7/F8 are developer overrides; keep them across a settings reload rather than
+            // silently reverting the live experiment.
+            if (previousLod.DebugMode != LodDebugMode.Normal)
+            {
+                if (previousLod.FixedQuality is { } fixedQuality)
+                    _lodManager.SetFixedQuality(fixedQuality);
+                else
+                    _lodManager.SetDebugMode(previousLod.DebugMode);
+            }
+            else if (previousLod.Enabled != settings.Lod.Enabled)
+            {
+                _lodManager.Enabled = previousLod.Enabled;
+            }
+        }
+        _surfaceRenderer?.SetBaseRenderQuality(BaseRenderQuality);
+        _surfaceRenderer?.SetQualityProvider(_lodManager.Resolve);
+        TerrainLodStartChunks = settings.TerrainLodStartChunks;
+        TerrainLodStepChunks = settings.TerrainLodStepChunks;
+        TerrainLodMaxLevel = settings.TerrainLodMaxLevel;
+        TerrainLodHysteresisChunks = settings.TerrainLodHysteresisChunks;
+        SmoothTerrainNormals = settings.SmoothTerrainNormals;
+        TextureFilterMode = settings.TextureFilter;
+        GenerateMipmaps = settings.GenerateMipmaps;
+        EnableLightingShader = settings.EnableLightingShader;
+        _terrainShader.ConfigureQuality(settings.TerrainShadowTaps, settings.TerrainMacroVariation);
+        _instancedTerrainShader.ConfigureQuality(settings.TerrainShadowTaps, settings.TerrainMacroVariation);
+        FogEnabled = settings.FogEnabled;
+        FogStartRatio = settings.FogStartRatio;
+        FogEndRatio = settings.FogEndRatio;
+        EnableFrustumCulling = settings.FrustumCulling;
+        ShowWater = settings.ShowWater;
+        FoliageEnabled = settings.FoliageEnabled;
+        FoliageDistanceChunks = settings.FoliageDistance;
+        FoliageDensity = settings.FoliageDensity;
+        _surfaceRenderer?.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
+        EnableFluidSimulation = !_remoteAuthority && settings.SimulationEnabled;
+        _voxelSim.Enabled = EnableFluidSimulation;
+        _voxelSim.SimulationRadius = settings.SimulationRadius;
+        _voxelSim.MaxUpdatesPerTick = settings.SimulationMaxUpdatesPerTick;
+        _voxelSim.BudgetMs = settings.SimulationBudgetMs;
+        MaxChunkLoadsPerTick = settings.ChunkLoadsPerTick;
+        MaxChunkUnloadsPerTick = settings.ChunkUnloadsPerTick;
+        MaxGpuUploadsPerTick = settings.ChunkGpuUploadsPerTick;
+        MaxGpuUnloadsPerTick = settings.ChunkGpuUnloadsPerTick;
+        MaxBackgroundLoadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
+        MaxBackgroundUnloadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
+        UnloadHysteresisChunks = settings.UnloadHysteresisChunks;
+        MaxDirtyRemeshesPerFrame = settings.MaxDirtyRemeshesPerFrame;
+        // Bounded stage dispatch and retention remain public properties; defaults leave one
+        // background worker for non-terrain engine systems.
+    }
+
+    public void ConfigureStreamingWorld(
+        IReadOnlyDictionary<string, BiomeAssetDefinition> biomeCatalog,
+        TemplateCatalog templateCatalog,
+        int worldSeed,
+        int chunkDepth = 4,
+        StampCatalog? stampCatalog = null)
+    {
+        if (biomeCatalog is null || biomeCatalog.Count == 0)
+            return;
+
+        _streamBiomeCatalog = CloneBiomeCatalog(biomeCatalog);
+        _streamTemplateCatalog = templateCatalog ?? new TemplateCatalog();
+        _streamStampCatalog = stampCatalog ?? StampCatalog.Empty;
+        _streamWorldSeed = worldSeed;
+        _streamChunkDepth = Math.Clamp(chunkDepth, 2, 6);
+        ChunkResolution = 1 << _streamChunkDepth;
+        _columnSurfaceChunkYCache.Clear();
+        _columnSurfaceRequests.Clear();
+        Interlocked.Increment(ref _columnScanVersion);
+        _terrainColumns = new();
+        _multiChunkStreamingEnabled = true;
+        ForceDemandRefresh();
+    }
+
+    public override void Update(float dt)
+    {
+        float safeWorldDt = Math.Clamp(dt, 0f, 5f);
+        _elapsedTime += safeWorldDt;
+        WorldTimeSeconds += safeWorldDt;
+        PumpGenerationApply();
+        CurrentBiome = BiomeProvider.GetBiomeAt(FocusPosition.X, FocusPosition.Z);
+
+        long tSim = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)
+        {
+            CollectVoxelSimulationInterests(_voxelSimInterests);
+            _voxelSim.Tick(dt, CollectionsMarshal.AsSpan(_voxelSimInterests), this, ContentRegistry);
+        }
+        long tRemesh = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tRemesh).TotalMilliseconds;
+
+        RefreshChunkDemand(dt);
+        long tStream = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tStream).TotalMilliseconds;
+
+        ApplyCompletedChunkWork();
+        DispatchChunkWork();
+        long tDispatch = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastRemeshDispatchMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tDispatch).TotalMilliseconds;
+        LastStreamEnqueueMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tDispatch).TotalMilliseconds;
+
+        EvictChunkWorlds();
+        long tGpuUp = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastStreamEnqueueMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tGpuUp).TotalMilliseconds;
+
+        base.Update(dt);
+    }
+}

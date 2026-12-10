@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -32,6 +32,7 @@ using LunarRay.FileSystem;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Persistence;
 
@@ -446,6 +447,7 @@ public sealed class WorldPersistenceService
             LoadRadius = defaults.LoadRadius,
             MinStreamChunkY = defaults.MinStreamChunkY,
             MaxStreamChunkY = Math.Max(3, (worldHeight / chunkRes) - 1),
+            TerrainQuantizationLevel = defaults.TerrainQuantizationLevel,
             UseOrganicBiomeBlending = meta.OrganicBiomeBlending,
             EnableMultiChunkStreaming = defaults.EnableMultiChunkStreaming,
             EnableBiomeGenerationScaffold = defaults.EnableBiomeGenerationScaffold,

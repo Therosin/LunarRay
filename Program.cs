@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -19,6 +19,7 @@ using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using MoonSharp.Interpreter;
 using LunarRay.Assets;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay;
 
@@ -303,7 +304,7 @@ internal static class Program
                 warmupStreamer.FocusPosition = session.Player.Position;
                 warmupElapsedSec = 0f;
                 lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
-                if (lastWarmupProgress.IsReady)
+                if (lastWarmupProgress.IsReady && !warmupStreamer.IsMultiChunkStreamingEnabled)
                     FinishWorldLoadingIntoPlaying();
                 else
                     EmitLoadProgress("streaming", 0.25f, $"Streaming terrain (0/{lastWarmupProgress.TargetChunks} chunks)...");
@@ -329,6 +330,7 @@ internal static class Program
                 tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
             gameState = GameLifecycleState.Playing;
             InvokeLuaGlobal("OnGameStateChanged", "playing");
+            _logger.LogInfo($"Entered play for '{session.Persistence.WorldId}' with {session.Streamer?.VisibleChunkCount ?? 0} visible terrain chunks.");
         }
 
         void SetPaused(bool paused)
@@ -548,7 +550,8 @@ internal static class Program
         // Stage 1: fire OnInitPreloaded() (init.lua boot / main menu / settings / loading screen setup)
         bootConfig.InvokeOnInitPreloaded();
 
-        if (!bootConfig.DeferWorldLoad)
+        bool autoPlayForDiagnostics = Environment.GetEnvironmentVariable("LUNARRAY_AUTOPLAY") == "1";
+        if (!bootConfig.DeferWorldLoad || autoPlayForDiagnostics)
         {
             RequestLoadWorld(bootConfig.WorldId, bootConfig.WorldSeed, newWorld: false);
         }
@@ -559,6 +562,23 @@ internal static class Program
 
         var playerInput = new PlayerInputSnapshot();
         var frameProf = new FrameProfilerState();
+        bool streamDiagEnabled = Environment.GetEnvironmentVariable("LUNARRAY_STREAM_DIAG") == "1";
+        long nextStreamDiagAt = 0;
+        string? captureDirectory = Environment.GetEnvironmentVariable("LUNARRAY_CAPTURE_FRAMES");
+        bool capturedLoading = false;
+        int capturedWorldFrames = 0;
+        long nextCaptureAt = 0;
+
+        void CaptureDiagnosticFrame(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(captureDirectory))
+                return;
+            Directory.CreateDirectory(captureDirectory);
+            Rlgl.DrawRenderBatchActive();
+            var image = Raylib.LoadImageFromScreen();
+            try { Raylib.ExportImage(image, Path.Combine(captureDirectory, fileName)); }
+            finally { Raylib.UnloadImage(image); }
+        }
 
         while (!quitRequested && !Raylib.WindowShouldClose())
         {
@@ -712,15 +732,33 @@ internal static class Program
                     {
                         warmupElapsedSec += dt;
                         warmupStreamer.FocusPosition = session.Player.Position;
+                        float warmAspect = Raylib.GetScreenHeight() > 0
+                            ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
+                            : 16f / 9f;
+                        warmupStreamer.SetDemandView(
+                            session.Player.GetVisualEyePosition(),
+                            session.Player.GetLookDirection(),
+                            engineSettings.FieldOfView,
+                            warmAspect,
+                            warmupStreamer.ChunkWorldSize * (warmupStreamer.LoadRadius + 4));
                         warmupStreamer.Update(dt);
 
                         var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
-                        lastWarmupProgress = wp;
-                        float overallProgress = 0.25f + (0.75f * wp.Progress01);
-                        EmitLoadProgress(
-                            "streaming",
-                            overallProgress,
-                            $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
+                        bool presentationReady = !warmupStreamer.IsMultiChunkStreamingEnabled;
+                        if (!presentationReady && wp.PlayerChunkLoaded)
+                        {
+                            var warmCamera = session.Camera;
+                            warmCamera.Position = session.Player.GetVisualEyePosition();
+                            warmCamera.Target = warmCamera.Position + session.Player.GetLookDirection();
+                            warmupStreamer.UpdateFrustumVisibility(warmCamera, warmAspect);
+                            presentationReady = warmupStreamer.IsSpawnTerrainPresented(warmCamera.Position);
+                        }
+                        lastWarmupProgress = wp with { IsReady = wp.IsReady && presentationReady };
+                        if (wp.IsReady && !presentationReady)
+                            EmitLoadProgress("preparing_view", 0.90f, "Preparing the first terrain view...");
+                        else
+                            EmitLoadProgress("streaming", 0.25f + (0.65f * wp.Progress01),
+                                $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
 
                         bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
                             && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
@@ -729,13 +767,13 @@ internal static class Program
                             FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");
                             continue;
                         }
-                        if (wp.IsReady || timedOut)
+                        if (lastWarmupProgress.IsReady || timedOut)
                         {
-                            if (timedOut && !wp.IsReady)
+                            if (timedOut && !lastWarmupProgress.IsReady)
                             {
                                 _logger.LogWarning(
                                     $"World load warmup timed out after {warmupElapsedSec:F1}s " +
-                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}).");
+                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}, firstViewReady={presentationReady}).");
                             }
                             FinishWorldLoadingIntoPlaying();
                             continue;
@@ -762,6 +800,11 @@ internal static class Program
                 Raylib.BeginDrawing();
                 Raylib.ClearBackground(new Color(14, 18, 26, 255));
                 screenOverlay.RenderFrame(menuUnlocked, null);
+                if (captureDirectory is not null && gameState == GameLifecycleState.Loading && !capturedLoading)
+                {
+                    capturedLoading = true;
+                    CaptureDiagnosticFrame("loading.png");
+                }
                 Raylib.EndDrawing();
 
                 if (gameState == GameLifecycleState.Loading)
@@ -866,10 +909,12 @@ internal static class Program
                     editMode = !editMode;
                 if (KeyBindingManager.WasPressed("toggle_hud"))
                     showHud = !showHud;
-                if (KeyBindingManager.WasPressed("toggle_wireframe"))
-                    wireframeMode = !wireframeMode;
-                if (streamerNode is not null && KeyBindingManager.WasPressed("toggle_depth_view"))
-                    streamerNode.DebugColorByLeafDepth = !streamerNode.DebugColorByLeafDepth;
+                if (streamerNode is not null && KeyBindingManager.WasPressed("toggle_debug_renderer"))
+                    streamerNode.CycleDebugRenderer();
+                if (streamerNode is not null && KeyBindingManager.WasPressed("lod_override"))
+                    streamerNode.CycleTerrainLodOverride();
+                if (streamerNode is not null && KeyBindingManager.WasPressed("lod_toggle"))
+                    streamerNode.ToggleTerrainLod();
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_down"))
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius - 1, 2, 24);
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_up"))
@@ -946,6 +991,19 @@ internal static class Program
                 luaQMs = Stopwatch.GetElapsedTime(tLuaQStart, tWorldStart).TotalMilliseconds;
 
                 root.Update(dt);
+                if (streamDiagEnabled && session.Streamer is { } diagStreamer && Environment.TickCount64 >= nextStreamDiagAt)
+                {
+                    nextStreamDiagAt = Environment.TickCount64 + 2000;
+                    _logger.LogInfo($"STREAMDIAG resident={diagStreamer.LoadedChunkWorldCount} " +
+                        $"genQueued={diagStreamer.PendingGenerationDemandCount} genActive={diagStreamer.ActiveGenerationTaskCount} " +
+                        $"genAvgMs={diagStreamer.AverageGenerationExecutionMs:F1} gpuChunks={diagStreamer.ActiveChunkCount} " +
+                        $"renderPending={diagStreamer.PendingUploadCount} uploads={diagStreamer.LastGpuUploadCount} " +
+                        $"visible={diagStreamer.VisibleChunkCount} triangles={diagStreamer.VisibleTriangleCount} draws={diagStreamer.VisibleDrawCallCount} " +
+                        $"fps={Raylib.GetFPS()} frameMs={frameProf.TotalFrameMs:F1} worldMs={frameProf.WorldMs:F1} " +
+                        $"prepareMs={frameProf.FrustumMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
+                    float diagnosticAspect = (float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight());
+                    _logger.LogInfo($"STREAMCOVERAGE wanted/resident/published {diagStreamer.DescribeTerrainCoverage(camera, diagnosticAspect)}");
+                }
                 long tEntStart = Stopwatch.GetTimestamp();
                 worldMs = Stopwatch.GetElapsedTime(tWorldStart, tEntStart).TotalMilliseconds;
 
@@ -1081,7 +1139,9 @@ internal static class Program
             skyDome.Draw3D(camera.Position, atmo);
             shadowMap.BindShadowTexture(ShadowMapRenderer.DefaultShadowTextureSlot);
 
+            wireframeMode = streamerNode?.DebugRenderer is DebugRendererMode.Wireframe or DebugRendererMode.All;
             if (wireframeMode) Rlgl.EnableWireMode();
+            streamerNode?.DrawTerrainOpaque();
             root.Draw(dt);
 
             long tPropsDrawStart = Stopwatch.GetTimestamp();
@@ -1089,6 +1149,7 @@ internal static class Program
                 ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                 : 16f / 9f;
             biomeProps.Draw3D(camera, propAspect);
+            streamerNode?.DrawTerrainTranslucent();
             double propsDrawMs = Stopwatch.GetElapsedTime(tPropsDrawStart).TotalMilliseconds;
             if (wireframeMode) Rlgl.DisableWireMode();
 
@@ -1141,7 +1202,6 @@ internal static class Program
                     brushRegistry.GetByIndex(selectedMaterialIndex).Label,
                     fDown,
                     rDown,
-                    wireframeMode,
                     cameraCaptured,
                     biomeProps.LastDrawCalls,
                     shadowMap.LastDrawCalls,
@@ -1149,7 +1209,15 @@ internal static class Program
                     shadowCpuMs,
                     colorCpuMs,
                     lastAutosaveMs,
-                    frameProf);
+                    frameProf,
+                    shadowMap);
+            }
+
+            // Drawn independently of the main HUD so it works even with the HUD hidden.
+            if (streamerNode is not null)
+            {
+                DrawChunkLifecycleOverlay(streamerNode, camera);
+                streamerNode.LogCrosshairDiagnostics(camera);
             }
 
             if (isPaused)
@@ -1161,6 +1229,11 @@ internal static class Program
             long tEndDrawStart = Stopwatch.GetTimestamp();
             double uiMs = Stopwatch.GetElapsedTime(tUiStart, tEndDrawStart).TotalMilliseconds;
 
+            if (captureDirectory is not null && capturedWorldFrames < 5 && Environment.TickCount64 >= nextCaptureAt)
+            {
+                CaptureDiagnosticFrame($"world-{capturedWorldFrames++}.png");
+                nextCaptureAt = Environment.TickCount64 + 4500;
+            }
             Raylib.EndDrawing();
             long frameEnd = Stopwatch.GetTimestamp();
             double endDrawMs = Stopwatch.GetElapsedTime(tEndDrawStart, frameEnd).TotalMilliseconds;
@@ -1275,7 +1348,6 @@ internal static class Program
         string activeMaterial,
         bool fDown,
         bool rDown,
-        bool wireframeMode,
         bool cursorCaptured,
         int propDraws,
         int shadowDraws,
@@ -1283,39 +1355,66 @@ internal static class Program
         double shadowCpuMs,
         double colorCpuMs,
         double? lastAutosaveMs,
-        FrameProfilerState prof)
+        FrameProfilerState prof,
+        ShadowMapRenderer? shadowMap = null)
     {
         float gridSize = streamer is not null ? streamer.ChunkWorldSize / (1 << editGridDepth) : 1f;
 
-        Raylib.DrawRectangle(10, 10, 620, 266, new Color(14, 20, 30, 185));
-        Raylib.DrawRectangleLines(10, 10, 620, 266, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
+        // Full-width, compact multi-column debug band (adapts to resolution; no overflow/overlap).
+        int screenW = Raylib.GetScreenWidth();
+        int px = 8, py = 8, pw = screenW - 16;
+        int colW = Math.Max(200, pw / 4);
+        int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
+        const int lineH = 15, small = 13;
+        bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
+        int contentRows = 10 + (showSurface ? 1 : 0);
+        int ph = 8 + 20 + contentRows * lineH + 8;
+        Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
+        Raylib.DrawRectangleLines(px, py, pw, ph, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
 
+        var cText = new Color(205, 222, 240, 255);
+        var cGreen = new Color(180, 232, 195, 255);
+        var cGold = new Color(250, 220, 140, 255);
+        var cBlue = new Color(185, 220, 255, 255);
+        var cPurple = new Color(210, 200, 245, 255);
+        var cGrey = new Color(180, 190, 205, 255);
+        var cLime = new Color(255, 232, 160, 255);
+
+        int y = py + 8;
         int fps = Raylib.GetFPS();
         string biome = streamer?.CurrentBiome ?? "?";
-        Raylib.DrawText($"LunarRay Engine | {fps} FPS | Biome: {biome}", 20, 18, 18, Color.RayWhite);
-        Raylib.DrawText(
-            $"Pos: ({player.Position.X:F1}, {player.Position.Y:F1}, {player.Position.Z:F1}) | State: {player.ModeLabel}{(player.HasLuaScript ? " [Lua]" : "")}",
-            20, 40, 15, new Color(205, 222, 240, 255));
+        Raylib.DrawText($"LunarRay Engine | {fps} FPS | Biome: {biome}", tx0, y, 17, Color.RayWhite);
+        y += 22;
 
-        if (streamer is not null)
-        {
-            int drawnTris = streamer.EnableFrustumCulling ? streamer.VisibleTriangleCount : streamer.LoadedTriangleCount;
-            Raylib.DrawText(
-                $"Chunks: {streamer.VisibleChunkCount}/{streamer.ActiveChunkCount} | Draws: {streamer.VisibleDrawCallCount} (Atlas:{streamer.AtlasTileCount}) | Dist[[/]]: {streamer.LoadRadius} | Tris: {drawnTris:N0}",
-                20, 58, 15, new Color(180, 232, 195, 255));
-        }
+        int drawnTris = streamer is not null && streamer.EnableFrustumCulling
+            ? streamer.VisibleTriangleCount
+            : streamer?.LoadedTriangleCount ?? 0;
+        string tris = drawnTris >= 1_000_000 ? $"{drawnTris / 1_000_000.0:F2}M"
+            : drawnTris >= 1_000 ? $"{drawnTris / 1_000.0:F1}k"
+            : drawnTris.ToString();
+
+        Raylib.DrawText($"Pos ({player.Position.X:F1}, {player.Position.Y:F1}, {player.Position.Z:F1})", tx0, y, small, cText);
+        Raylib.DrawText($"State: {player.ModeLabel}{(player.HasLuaScript ? " [Lua]" : "")}", tx1, y, small, cText);
+        Raylib.DrawText($"Cursor: {(cursorCaptured ? "Locked" : "Free")} | Debug: {(streamer?.DebugRenderer.ToString() ?? "Off")}", tx2, y, small, cGrey);
+        Raylib.DrawText($"3D {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " cached" : "")}", tx3, y, small, cGreen);
+        y += lineH;
+
+        Raylib.DrawText($"Chunks {streamer?.VisibleChunkCount ?? 0} / {streamer?.ActiveChunkCount ?? 0} pub", tx0, y, small, cGreen);
+        Raylib.DrawText($"Draws {streamer?.VisibleDrawCallCount ?? 0} (Atlas {streamer?.AtlasTileCount ?? 0})", tx1, y, small, cGreen);
+        Raylib.DrawText($"Dist {streamer?.LoadRadius ?? 0}", tx2, y, small, cGreen);
+        Raylib.DrawText($"Tris {tris}", tx3, y, small, cGreen);
+        y += lineH;
 
         string modeLabel = !editMode
             ? $"EXPLORE ({player.ModeLabel}) | V: Toggle Fly | B: Edit Mode"
             : (rDown ? "EDIT: Corner Push/Pull (R+Scroll)"
                 : (fDown ? "EDIT: Face Push/Pull (F+Scroll)"
                     : "EDIT: Carve/Place (Scroll) | T: Cover | G: Effect"));
-        Color modeColor = editMode ? new Color(100, 240, 255, 255) : new Color(210, 215, 225, 255);
-        Raylib.DrawText(modeLabel, 20, 78, 15, modeColor);
+        Raylib.DrawText(modeLabel, tx0, y, small, editMode ? new Color(100, 240, 255, 255) : new Color(210, 215, 225, 255));
+        y += lineH;
 
-        Raylib.DrawText(
-            $"Grid: {gridSize:0.###} (d{editGridDepth}) | Brush: {activeMaterial} | Undo/Redo: {streamer?.UndoCount ?? 0}/{streamer?.RedoCount ?? 0}",
-            20, 98, 15, new Color(250, 220, 140, 255));
+        Raylib.DrawText($"Grid {gridSize:0.###} (d{editGridDepth}) | Brush: {activeMaterial} | Undo/Redo {streamer?.UndoCount ?? 0}/{streamer?.RedoCount ?? 0}", tx0, y, small, cGold);
+        y += lineH;
 
         string targetText = "Edit overlay hidden (press B)";
         if (editMode && gridSel.HasValue)
@@ -1336,34 +1435,166 @@ internal static class Program
         {
             targetText = "Target: <aim at terrain>";
         }
-        Raylib.DrawText(targetText, 20, 118, 14, new Color(160, 210, 255, 255));
+        Raylib.DrawText(targetText, tx0, y, small, new Color(160, 210, 255, 255));
+        y += lineH;
 
-        string flags = $"Cursor[Alt/Tab]: {(cursorCaptured ? "Locked" : "Free")} | Wire[F2]: {(wireframeMode ? "ON" : "OFF")} | Depth[F3]: {(streamer?.DebugColorByLeafDepth == true ? "ON" : "OFF")}";
-        Raylib.DrawText(flags, 20, 138, 14, new Color(180, 190, 205, 255));
-        Raylib.DrawText($"3D draws (terrain/props/grids/shadow)  {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " (cached)" : "")}",
-            20, 158, 14, new Color(180, 232, 195, 255));
-        string saveTime = lastAutosaveMs is { } ms ? $" | Last autosave {ms:F1} ms" : string.Empty;
-        Raylib.DrawText($"Frame {prof.TotalFrameMs:F1}ms | Phys/Plr {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2} | World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2} | Frust {prof.FrustumMs:F2}",
-            20, 178, 13, new Color(255, 232, 160, 255));
-        Raylib.DrawText($"World: Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2} | GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}",
-            20, 196, 13, new Color(185, 220, 255, 255));
-        Raylib.DrawText($"Render: Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2} | 3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | EndDraw {prof.EndDrawMs:F1}{saveTime}",
-            20, 214, 13, new Color(180, 232, 195, 255));
+        Raylib.DrawText($"Frame {prof.TotalFrameMs:F1} ms", tx0, y, small, cLime);
+        Raylib.DrawText($"Phys {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2}", tx1, y, small, cLime);
+        Raylib.DrawText($"World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2}", tx2, y, small, cLime);
+        Raylib.DrawText($"Frust {prof.FrustumMs:F2}", tx3, y, small, cLime);
+        y += lineH;
+
+        Raylib.DrawText($"Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2}", tx0, y, small, cBlue);
+        Raylib.DrawText($"GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}", tx1, y, small, cBlue);
+        Raylib.DrawText($"Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2}", tx2, y, small, cGreen);
+        Raylib.DrawText($"3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | End {prof.EndDrawMs:F1}", tx3, y, small, cGreen);
+        y += lineH;
+
+        var sim = streamer?.VoxelSim;
         long heapMb = GC.GetTotalMemory(false) / (1024 * 1024);
         int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
-        var sim = streamer?.VoxelSim;
-        Raylib.DrawText($"SimQ: {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp ({sim?.LastProcessedCount ?? 0}/tk, {sim?.LastMutatedCount ?? 0} mut) | Dirty {streamer?.DirtyChunkCount ?? 0} | InFlt {streamer?.PendingRemeshInFlightCount ?? 0} | Up {streamer?.LastGpuUploadCount ?? 0}",
-            20, 232, 13, new Color(210, 200, 245, 255));
-        Raylib.DrawText($"GC Heap: {heapMb} MB | Collections (G0/G1/G2): {g0}/{g1}/{g2}",
-            20, 250, 13, new Color(180, 190, 205, 255));
+        Raylib.DrawText($"SimQ {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp", tx0, y, small, cPurple);
+        Raylib.DrawText($"Gen {streamer?.ActiveGenerationTaskCount ?? 0}/{streamer?.PendingGenerationDemandCount ?? 0}", tx1, y, small, cPurple);
+        Raylib.DrawText($"Render pending {streamer?.PendingUploadCount ?? 0}", tx2, y, small, cPurple);
+        Raylib.DrawText($"GC {heapMb} MB | {g0}/{g1}/{g2}", tx3, y, small, cGrey);
+        y += lineH;
+
+        Raylib.DrawText(streamer?.LodSummary ?? "LOD n/a", tx0, y, small, cPurple);
+        y += lineH;
+
+        string saveTime = lastAutosaveMs is { } ms ? $" | Autosave {ms:F1} ms" : string.Empty;
+        Raylib.DrawText($"Shadow rb={shadowMap?.RebuildCount ?? 0} reuse={shadowMap?.ReuseCount ?? 0} why={shadowMap?.LastInvalidationReason ?? "-"}{saveTime}", tx0, y, small, cGreen);
+        y += lineH;
+
+        if (showSurface)
+        {
+            Raylib.DrawText($"Surface {streamer!.DebugExtractionBranches} branches | {streamer.DebugExtractionClips} clips | {streamer.DebugAllocatedBytes / 1048576.0:F1} MB", tx0, y, small, new Color(255, 210, 140, 255));
+        }
 
         int h = Raylib.GetScreenHeight();
         string footer = editMode
             ? "B: Exit | Scroll: Carve/Place | F+Scr: Face | R+Scr: Corner | Ctrl+Scr: Grid | T: Cover | G: Fx | 1-8: Brush | Ctrl+Z/Y"
-            : "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | B: Edit | [/]: Dist | F1-F3 | Alt/Tab: Cursor | `: Console";
+            : "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | B: Edit | [/]: Dist | F7/F8: LOD | F1, F10 | Alt/Tab: Cursor | `: Console";
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
+    }
+
+    // Per-chunk lifecycle diagnostic: walks chunk cells along the camera ray (including cells with
+    // no resident world) so a missing chunk can be inspected without an octree hit. F4 toggles,
+    // F5 cycles the focus cell, F6 locks/unlocks the focused cell for monitoring while moving.
+    private static void DrawChunkLifecycleOverlay(OctreeChunkStreamer streamer, Camera3D camera)
+    {
+        if (Raylib.IsKeyPressed(KeyboardKey.F4))
+            streamer.ChunkDiagnosticsEnabled = !streamer.ChunkDiagnosticsEnabled;
+        if (!streamer.ChunkDiagnosticsEnabled)
+            return;
+
+        var chunks = streamer.ChunksAlongCameraRay(camera, 6);
+        if (chunks.Count > 0)
+        {
+            if (Raylib.IsKeyPressed(KeyboardKey.F5))
+                streamer.DiagnosticFocusIndex = (streamer.DiagnosticFocusIndex + 1) % chunks.Count;
+            if (Raylib.IsKeyPressed(KeyboardKey.F6))
+            {
+                int focus = Math.Clamp(streamer.DiagnosticFocusIndex, 0, chunks.Count - 1);
+                streamer.LockedDiagnosticChunk = streamer.LockedDiagnosticChunk == chunks[focus] ? null : chunks[focus];
+            }
+        }
+
+        // Narrow strip pinned to the left edge, below the HUD, so it never covers the crosshair.
+        // Each chunk is its own block, word-wrapped to the measured INNER pixel width (so nothing
+        // runs past the border) with a vertical gap between blocks.
+        const int x = 8;
+        const int startY = 200;
+        const int width = 300;
+        const int padding = 8;
+        const int rightPad = 8;
+        const int lineH = 13;
+        const int fontSize = 12;
+        const int blockGap = 6;
+        int contentWidth = width - padding - rightPad;
+        int indent = Raylib.MeasureText("  ", fontSize);
+        int detailWidth = contentWidth - indent;
+
+        var cHeader = new Color(150, 250, 190, 255);
+        var cText = new Color(200, 224, 214, 255);
+        var cFocus = new Color(255, 240, 150, 255);
+        var cWarn = new Color(255, 180, 160, 255);
+
+        var lines = new List<(string Text, Color Color, int GapAfter)>
+        {
+            ("CHUNK DIAG  F5 focus  F6 lock  F4 off", cHeader, blockGap)
+        };
+
+        if (streamer.LockedDiagnosticChunk is { } locked)
+        {
+            lines.Add(($"LOCKED {locked.X},{locked.Y},{locked.Z}", cFocus, 0));
+            int before = lines.Count;
+            foreach (var raw in streamer.DescribeChunkLifecycle(locked, camera.Position).Split('\n'))
+                foreach (var w in WrapToPixels(raw.Trim(), detailWidth, fontSize))
+                    lines.Add(("  " + w, cText, 0));
+            if (lines.Count > before)
+                lines[^1] = (lines[^1].Text, lines[^1].Color, blockGap);
+        }
+        else if (chunks.Count == 0)
+        {
+            lines.Add(("no chunk cells along ray", cWarn, 0));
+        }
+        else
+        {
+            int focus = Math.Clamp(streamer.DiagnosticFocusIndex, 0, chunks.Count - 1);
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                var c = chunks[i];
+                bool f = i == focus;
+                lines.Add(($"{(f ? ">" : " ")} {c.X},{c.Y},{c.Z}", f ? cFocus : cText, 0));
+                var wrapped = WrapToPixels(streamer.DescribeChunkStateCompact(c).Trim(), detailWidth, fontSize).ToList();
+                foreach (var w in wrapped)
+                    lines.Add(("  " + w, cText, 0));
+                lines[^1] = (lines[^1].Text, lines[^1].Color, blockGap);
+            }
+        }
+
+        int height = padding * 2 + lines.Sum(l => lineH + l.GapAfter);
+        Raylib.DrawRectangle(x, startY, width, height, new Color(10, 26, 20, 210));
+        Raylib.DrawRectangleLines(x, startY, width, height, new Color(90, 220, 160, 210));
+        int ty = startY + padding;
+        foreach (var (text, color, gap) in lines)
+        {
+            if (text.Length != 0)
+                Raylib.DrawText(text, x + padding, ty, fontSize, color);
+            ty += lineH + gap;
+        }
+    }
+
+    /// <summary>Word-wraps to a measured pixel width so a narrow panel never overflows its border.</summary>
+    private static IEnumerable<string> WrapToPixels(string text, int maxPixels, int fontSize)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            yield return string.Empty;
+            yield break;
+        }
+        var sb = new System.Text.StringBuilder();
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (sb.Length == 0)
+            {
+                sb.Append(word);
+                continue;
+            }
+            sb.Append(' ').Append(word);
+            if (Raylib.MeasureText(sb.ToString(), fontSize) > maxPixels)
+            {
+                sb.Length -= word.Length + 1;
+                yield return sb.ToString();
+                sb.Clear();
+                sb.Append(word);
+            }
+        }
+        if (sb.Length > 0)
+            yield return sb.ToString();
     }
 
     private static bool TryHandleValidationCli(string[] args, EngineSettings engineSettings)
@@ -1817,6 +2048,7 @@ internal static class Program
                 LoadRadius = baseOptions.LoadRadius,
                 MinStreamChunkY = baseOptions.MinStreamChunkY,
                 MaxStreamChunkY = baseOptions.MaxStreamChunkY,
+                TerrainQuantizationLevel = baseOptions.TerrainQuantizationLevel,
                 UseOrganicBiomeBlending = remoteJoin?.OrganicBiomeBlending ?? baseOptions.UseOrganicBiomeBlending,
                 EnableMultiChunkStreaming = baseOptions.EnableMultiChunkStreaming,
                 EnableBiomeGenerationScaffold = baseOptions.EnableBiomeGenerationScaffold,

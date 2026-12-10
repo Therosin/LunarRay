@@ -33,7 +33,7 @@ jobs:
         run: dotnet build LunarRay.sln --no-restore --configuration Release --verbosity minimal
 
       - name: Run unit & integration tests
-        run: dotnet test LunarRay.Tests/LunarRay.Tests.csproj --no-build --configuration Release --verbosity minimal
+        run: dotnet test LunarRay.Meshing.Tests/LunarRay.Meshing.Tests.csproj --no-build --configuration Release --verbosity minimal
 
       - name: Dedicated server smoke test
         run: dotnet run --project LunarRay.Server/LunarRay.Server.csproj --no-build --configuration Release -- --port 0 --idle-tickrate 2 --smoke-test

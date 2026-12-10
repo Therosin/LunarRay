@@ -52,14 +52,19 @@ dotnet run --project LunarRay.Server/LunarRay.Server.csproj -- --port 27015 --wo
 ### Run Tests & World Validation
 
 ```bash
-dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+dotnet test LunarRay.Settings.Tests/LunarRay.Settings.Tests.csproj
+dotnet test LunarRay.Meshing.Tests/LunarRay.Meshing.Tests.csproj
 ```
+
+World validation scenarios are available through the `--phase1-validate` … `--phase5-validate`
+CLI flags and `LUNARRAY_PHASE*_VALIDATE` environment variables.
 
 ---
 
 ## Documentation & Tools
 
 - **Documentation site:** See [`docs/`](docs/README.md) (VitePress site deployed via GitHub Pages).
+- **Engine configuration:** See [`docs/engine-settings.md`](docs/engine-settings.md) for the settings hierarchy, legacy-key migration, performance profiles, LOD bands and the render-quality pipeline.
 - **AssetStudio:** Open [`tools/AssetStudio.html`](tools/AssetStudio.html) directly in any browser (or via the **Tools** section of the documentation site) to author multi-resolution YAML voxel prefabs offline with zero dependencies.
 
 ---
@@ -71,7 +76,7 @@ LunarRay/
 ├── core/                  # C# engine: octree terrain, entities, IO network, networking, sandbox, UI host
 ├── Lua/                   # MoonSharp runtime, script loader, namespaces
 ├── LunarRay.Server/       # Headless dedicated server binary sharing core/ and Lua/
-├── engine.toml            # Engine, graphics, keybinding, and brush configuration
+├── engine.toml            # Engine, rendering, performance, world/generation, keybinding and brush configuration
 ├── package/
 │   ├── Assets/            # YAML blocks, biomes, templates, stamps, textures, prefabs
 │   └── Scripts/           # Lua game layer: init.lua, player controller, UI, commands, devices

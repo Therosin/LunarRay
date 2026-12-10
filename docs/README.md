@@ -28,7 +28,7 @@ bun run dev       # local preview with hot reload
 | [`world/`](world/index.md) | Biomes, templates, stamps |
 | [`lua/`](lua/index.md) | The complete scripting surface with signatures |
 | [`reference/`](reference/index.md) | `engine.toml`, keybindings, API index, file layout, glossary |
-| [`engine/`](engine/index.md) | Architecture, octree, streaming, meshing, Lua runtime, validation |
+| [`engine/`](engine/index.md) | Architecture, octree, streaming, meshing/LOD, settings, quantization, Lua runtime, validation |
 
 ## Theming
 
