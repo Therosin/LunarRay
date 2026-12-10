@@ -5,10 +5,10 @@ description: Run the LunarRay dedicated server binary and join with graphical cl
 
 # Multiplayer & dedicated server
 
-LunarRay ships unified release archives per platform (`LunarRay-win-x64.zip` on Windows and `LunarRay-linux-x64.tar.gz` on Linux) containing both binaries alongside the shared `package/` content directory:
+LunarRay ships unified release archives per platform (`LunarRay-windows-x64.zip` on Windows and `LunarRay-linux-x64.zip` on Linux) containing both binaries alongside the shared `package/` content directory:
 
-- **`LunarRay`** — the graphical client (Raylib window, client-side terrain streaming, input capture, and UI).
-- **`LunarRay.Server`** — the headless dedicated server (authoritative world simulation, UDP transport, player physics, and disk persistence).
+- **`LunarRay[.exe]`** — the graphical client (Raylib window, client-side terrain streaming, input capture, and UI).
+- **`LunarRay.Server[.exe]`** — the headless dedicated server (authoritative world simulation, UDP transport, player physics, and disk persistence).
 - **`package/`** — shared `Assets/`, `Scripts/` (loose folders or `.zip` archives), and persistent `data/` storage (saves and logs).
 
 ---

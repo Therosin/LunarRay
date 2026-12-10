@@ -213,6 +213,7 @@ export default defineConfig({
             { text: 'Meshing & rendering', link: '/engine/rendering' },
             { text: 'Engine settings', link: '/engine-settings' },
             { text: 'Octree quantization', link: '/octree-quantization' },
+            { text: 'CI & rolling releases', link: '/engine/ci' },
             { text: 'Lua runtime', link: '/engine/lua-runtime' },
             { text: 'Networking & dedicated server', link: '/engine/networking' },
             { text: 'NPC & AI', link: '/engine/npc-ai' },

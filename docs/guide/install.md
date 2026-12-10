@@ -22,6 +22,10 @@ package/
 Edit `package/engine.toml`, add files under `package/Scripts/` and `package/Assets/`,
 then start the executable again. There is no compile step for content.
 
+Release archives (`LunarRay-windows-x64.zip`, `LunarRay-linux-x64.zip`) contain the client,
+`LunarRay.Server`, both under the same root with `engine.toml` and `package/`; run either
+executable directly from the extracted directory.
+
 ::: warning Edit the copy you run
 There may be several copies of `engine.toml`. The engine checks the executable
 directory first, then the current directory, then `package/` under the current
@@ -49,7 +53,7 @@ Scripts and assets are resolved by walking upward from the executable, so the sa
 Run the tests when you change engine code:
 
 ```sh
-dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+dotnet test LunarRay.sln --configuration Release
 ```
 
 ## First launch checklist

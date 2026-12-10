@@ -52,12 +52,12 @@ dotnet run --project LunarRay.Server/LunarRay.Server.csproj -- --port 27015 --wo
 ### Run Tests & World Validation
 
 ```bash
-dotnet test LunarRay.Settings.Tests/LunarRay.Settings.Tests.csproj
-dotnet test LunarRay.Meshing.Tests/LunarRay.Meshing.Tests.csproj
+dotnet test LunarRay.sln --configuration Release
 ```
 
-World validation scenarios are available through the `--phase1-validate` … `--phase5-validate`
-CLI flags and `LUNARRAY_PHASE*_VALIDATE` environment variables.
+CI builds once per platform, runs every test project in the solution, and publishes two
+unified archives: `LunarRay-windows-x64.zip` and `LunarRay-linux-x64.zip`. See
+[CI, packaging & rolling releases](docs/engine/ci.md).
 
 ---
 
@@ -82,7 +82,8 @@ LunarRay/
 │   └── Scripts/           # Lua game layer: init.lua, player controller, UI, commands, devices
 ├── tools/                 # Standalone browser authoring tools (AssetStudio)
 ├── docs/                  # VitePress documentation site
-└── LunarRay.Tests/        # Automated MSTest suite
+├── LunarRay.Settings.Tests/  # engine.toml, profiles and LOD policy tests
+└── LunarRay.Meshing.Tests/   # mesher, quantization, render-quality and LOD tests
 ```
 
 ---

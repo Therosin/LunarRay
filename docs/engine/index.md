@@ -65,7 +65,6 @@ FileSystem/           VFS + FS bindings
 Assets/               asset loading + bindings
 LunarRay.Settings.Tests/  engine.toml, migration, profiles, LOD bands
 LunarRay.Meshing.Tests/   mesher, quantization, render-quality, LOD/seam/cache tests
-LunarRay.Tests/       legacy engine scenarios (when present)
 ```
 
 ## Design contracts
@@ -90,5 +89,6 @@ LunarRay.Tests/       legacy engine scenarios (when present)
 - [Meshing & rendering](/engine/rendering) — snapshots, LOD, passes, atlas, seams.
 - [Engine settings](/engine-settings) — hierarchy, migration, profiles, LOD bands.
 - [Octree quantization](/octree-quantization) — the derived-snapshot primitive.
+- [CI & rolling releases](/engine/ci) — one build/test/package pipeline.
 - [Lua runtime](/engine/lua-runtime) — namespaces, isolation, node scripts.
 - [Validation](/engine/validation) — the five deterministic scenarios.
