@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -133,6 +133,12 @@ public static class TaskManager
     private static readonly ConcurrentQueue<Action> _backgroundWork = new();
 
     public static bool IsRunning => Volatile.Read(ref _running) != 0;
+
+    /// <summary>Diagnostics: work items queued but not yet started by a worker.</summary>
+    public static int PendingBackgroundCount => _backgroundWork.Count;
+
+    /// <summary>Diagnostics: number of background worker threads.</summary>
+    public static int BackgroundWorkerCount => _backgroundWorkerCount;
 
     public static void Start(int targetFps = 60, int backgroundWorkers = 0)
     {

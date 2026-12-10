@@ -1,6 +1,6 @@
 ---
 title: engine.toml
-description: Complete reference for every engine setting — window, graphics, performance, controls, world and diagnostics.
+description: Reference for the current engine.toml hierarchy, defaults, clamps, migration and environment overrides.
 ---
 
 # engine.toml
@@ -14,7 +14,30 @@ The engine looks for the file in:
 2. the current directory,
 3. `./package/engine.toml`.
 
-Missing keys use the defaults below.
+Missing keys use the built-in defaults. Sections are grouped by responsibility; legacy
+`[graphics]`, `[world]`, `[performance]` and `[atmosphere]` keys are still accepted. The
+values below match the shipped `engine.toml`; a few built-in fallbacks differ when the file
+is absent (for example `render_distance` falls back to `10`).
+
+## Settings hierarchy
+
+```text
+[performance]        quality preset + execution budgets
+[world]              authoritative world identity and residency
+[generation]         procedural generation (NOT render quantization)
+[rendering]          general render properties
+[rendering.terrain]  render quantization floor + base tessellation
+[rendering.foliage]  grass/flower billboards
+[rendering.props]    biome prop scatter
+[rendering.shadows]  directional shadow pass
+[rendering.lighting] sun/ambient/point-light shader
+[rendering.lod]      distance quality bands (LodManager)
+[rendering.fog]      render-distance fog
+[atmosphere]         time of day + environmental height fog
+```
+
+The flat `EngineSettings` properties remain the single source of truth; the typed sections
+are projections. See [Engine settings](/engine-settings) for migration and precedence.
 
 ## `[engine]`
 
@@ -51,76 +74,203 @@ Missing keys use the defaults below.
 | `high_dpi` | `true` | bool | High-DPI rendering |
 | `msaa4x` | `true` | bool | 4× MSAA |
 
-## `[graphics]`
+## `[performance]`
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `render_distance` | `10` | 2–24 | Chunk radius (10 ≈ 160 units) |
+| `preset` | `"medium"` | `low`, `medium`, `high`, `custom` | Quality profile; medium is the neutral baseline |
+| `quality_multiplier` | `1.0` | 0.25–4.0 | Raw multiplier used only by `custom` |
+| `adaptive` | `false` | bool | Parsed but unused; no FPS controller yet |
+| `chunk_loads_per_tick` | `12` | 1–32 | New chunks queued per frame |
+| `chunk_unloads_per_tick` | `8` | 1–32 | Distant chunks queued for unload |
+| `chunk_gpu_uploads_per_tick` | `8` | 1–32 | Render meshes uploaded per frame |
+| `chunk_gpu_unloads_per_tick` | `12` | 1–64 | GPU buffers freed per frame |
+| `chunk_background_schedules_per_tick` | `16` | 1–64 | Generation jobs scheduled per frame |
+| `max_dirty_remeshes_per_frame` | `4` | 1–16 | Edited chunks remeshed per frame |
+
+The preset resolves once into `PerformanceProfile`:
+
+| Profile field | Low (0.5) | Medium (1.0) | High (2.0) | Effect |
+|---|---|---|---|---|
+| `TessellationScaleMultiplier` | 0.5 | 1.0 | 2.0 | Higher quality → finer |
+| `QuantizationLevelOffset` | +1 | 0 | −1 | Higher quality → finer snapshots |
+| `FullDetailDistanceScale` | 0.5 | 1.0 | 2.0 | Higher quality → farther full detail |
+| `FoliageDensityScale` | 0.5 | 1.0 | 2.0 | Higher quality → denser |
+| `ShadowResolutionScale` | 0.5 | 1.0 | 2.0 | Higher quality → larger |
+
+The profile biases render quality only. It never changes authoritative world data,
+generation, collision, persistence or simulation accuracy. `adaptive` has no consumer.
+
+## `[world]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `seed` | `1337` | int | Generation seed |
+| `world_height` | `256` | 128–512 | Height in blocks, normalized to the chunk grid |
+| `player_residency_radius` | `6` | 2–24 | XZ chunk radius demanding the camera-Y band for caves/overhangs/collision |
+| `unload_hysteresis_chunks` | `2` | 0–6 | Extra margin beyond render distance before unloading |
+
+## `[generation]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `biome_region_size` | `256` | 64–1024 | Macro biome scale, world units |
+| `organic_biome_blending` | `true` | bool | Domain-warped borders vs. square grid |
+| `terrain_quantization_level` | `0.5` | 0–16 | Vertical terrain quantum applied before octree construction/collapse |
+
+`terrain_quantization_level` is **generation-time terrain simplification**, not render
+quantization:
+
+- `0.5` snaps generated heights to half-block steps.
+- `0.0` is the explicit full-resolution opt-in.
+- It changes the authoritative generated shape (and therefore collision/editing), not the
+  runtime LOD representation.
+- Changing it affects newly generated chunks; regenerate a world for a consistent
+  comparison.
+
+Do not confuse it with `[rendering.terrain] minimum_quantization_level` or the LOD bands.
+
+Legacy `[world] biome_region_size`, `[world] organic_biome_blending` and
+`[world] terrain_quantization_level` are still accepted; `[generation]` wins.
+
+## `[rendering]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `render_distance` | `20` | 2–24 | Horizontal chunk radius (20 ≈ 320 units) |
 | `fov` | `65.0` | 40–110 | Vertical FOV, degrees |
-| `fog_enabled` | `true` | bool | Distance fog |
-| `fog_start_ratio` | `0.68` | 0.1–0.95 | Fog start as a fraction of render distance |
-| `fog_end_ratio` | `0.98` | 0.2–1.5 | Fog peak as a fraction of render distance |
-| `smooth_terrain_normals` | `true` | bool | Smooth shading vs. faceted |
+| `frustum_culling` | `true` | bool | Skip chunks outside the view frustum |
 | `texture_filter` | `"anisotropic_4x"` | `point`, `bilinear`, `trilinear`, `anisotropic_4x`, `anisotropic_8x`, `anisotropic_16x` | Texture sampling |
 | `mipmaps` | `true` | bool | Generate mipmaps |
-| `lighting_shader` | `true` | bool | Sun + hemisphere ambient + fog shader |
 | `show_water` | `true` | bool | Draw the water surface |
-| `foliage_enabled` | `true` | bool | Grass/flowers billboards |
-| `foliage_distance` | `5` | 1–12 | Foliage chunk radius |
-| `foliage_density` | `1.0` | 0.1–2.5 | Billboard density multiplier |
-| `props_enabled` | `true` | bool | Deterministic biome prop scatter (trees, boulders, cairns) |
-| `prop_distance` | `96.0` | 24–320 | Prop render radius in world units |
 
-`render_distance` is also accepted under `[world]` for convenience; `[graphics]` wins.
+Legacy `[graphics]` keys (`render_distance`, `fov`, `fog_*`, `texture_filter`, `mipmaps`,
+`show_water`, etc.) are normalized onto the canonical paths.
 
-::: tip Fog ratios
-`fog_end_ratio` is forced above `fog_start_ratio + 0.05`. If you set them too close, the
-engine nudges the end value.
-:::
-
-## `[atmosphere]`
+## `[rendering.terrain]`
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `time_of_day` | `10.0` | 0–24 | Starting hour (`6`=sunrise, `12`=noon, `18`=sunset, `0`=midnight) |
-| `time_scale` | `0.0` | 0–4 | Hours advanced per real second (`0` = static time) |
-| `fog_density` | `0.0042` | 0–0.08 | Exponential height-fog density |
-| `fog_height_falloff` | `0.028` | 0–0.25 | Vertical attenuation above `fog_base_height` |
-| `fog_base_height` | `18.0` | -256–512 | World Y where valley mist sits densest |
-| `shadows_enabled` | `true` | bool | Directional sun shadow map pass |
-| `shadow_map_size` | `2048` | 512–4096 | Shadow depth texture resolution (power of two) |
-| `shadow_distance` | `110.0` | 24–320 | Independent shadow radius in world units (decoupled from `render_distance`) |
-| `shadow_strength` | `0.65` | 0–1 | Shadow darkening strength |
-| `max_point_lights` | `12` | 0–16 | Max simultaneous dynamic point lights evaluated in shaders |
-| `point_light_distance` | `96.0` | 8–320 | Max camera distance to include dynamic point lights |
+| `minimum_quantization_level` | `0` | 0–16 | Floor for LOD-selected render quantization |
+| `base_tessellation_scale` | `1.0` | 0.1–2.0 | Base warped-patch tessellation multiplier |
+| `smooth_terrain_normals` | `true` | bool | Smooth shading vs. crisp facets |
+| `terrain_macro_variation` | `true` | bool | Procedural terrain color and biome blend detail |
+
+The base tessellation scale and the performance-profile multiplier are composed exactly once
+by `LodManager`; the mesher never re-applies them. `tessellation_scale` is accepted as an
+alias for `base_tessellation_scale`.
+
+## `[rendering.foliage]` / `[rendering.props]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `foliage.enabled` | `true` | bool | Wind-swaying grass/flower billboards |
+| `foliage.distance` | `5` | 1–12 | Foliage chunk radius |
+| `foliage.density` | `1.0` | 0.1–2.5 | Billboard density multiplier |
+
+Foliage is built from the mesher's exposed top surfaces and drawn in the cutout pass when
+enabled and within distance.
+| `props.enabled` | `true` | bool | Deterministic biome prop scatter (trees, boulders, cairns) |
+| `props.distance` | `96.0` | 24–320 | Prop render radius, world units |
+
+## `[rendering.shadows]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | bool | Directional sun shadow map pass |
+| `map_size` | `2048` | 512–4096 | Shadow depth texture resolution (power of two) |
+| `distance` | `110.0` | 24–320 | Shadow radius in world units, independent of render distance |
+| `strength` | `0.65` | 0–1 | Shadow darkening |
+| `terrain_taps` | `4` | 4 or 9 | Lower pixel cost vs. softer terrain shadows |
+
+Legacy `[atmosphere] shadows_enabled`, `shadow_map_size`, `shadow_distance`,
+`shadow_strength` and `terrain_shadow_taps` are accepted.
+
+## `[rendering.lighting]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `lighting_shader` | `true` | bool | Directional sun + hemisphere ambient + fog shader |
+| `max_point_lights` | `12` | 0–16 | Max simultaneous dynamic point lights |
+| `point_light_distance` | `96.0` | 8–320 | Max camera distance to evaluate local point lights |
+
+Legacy `[atmosphere] max_point_lights` / `point_light_distance` are accepted.
+
+## `[rendering.lod]`
+
+```toml
+[rendering.lod]
+enabled = false
+hysteresis = 16.0
+
+[[rendering.lod.levels]]
+distance = 0.0
+quantization = 0
+tessellation_scale = 1.0
+
+[[rendering.lod.levels]]
+distance = 64.0
+quantization = 2
+tessellation_scale = 0.75
+```
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | bool | Distance-based render LOD; F8 toggles at runtime |
+| `hysteresis` | `16.0` | 0–256 | World-unit margin around each band boundary |
+| `levels[].distance` | — | ≥ 0 | World-unit threshold; band applies up to the next threshold |
+| `levels[].quantization` | — | 0–16 | Octree snapshot level for the band |
+| `levels[].tessellation_scale` | — | 0.1–2.0 | Multiplier on the base tessellation |
+
+Band distances are measured to the chunk's spatial bounds and scaled by the profile's
+`FullDetailDistanceScale`. Bands are sorted, the first is pinned to `0`, and distances are
+made strictly increasing. With LOD disabled, a uniform quality is resolved from
+`minimum_quantization_level` plus the preset and `base_tessellation_scale`; at the defaults
+that is Q0/base.
+
+Developer controls:
+
+- **F8** toggles LOD.
+- **F7** cycles normal → raw (Q0) → Q1 → Q2 → Q4 → tessellation 0.5× → combined.
+
+See [Meshing & rendering](/engine/rendering) for the runtime pipeline.
+
+## `[rendering.fog]` / `[atmosphere]`
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `fog.enabled` | `true` | bool | Render-distance fog |
+| `fog.start_ratio` | `0.68` | 0.1–0.95 | Fog start as a fraction of render distance |
+| `fog.end_ratio` | `0.98` | 0.2–1.5 | Fog peak as a fraction of render distance |
+| `atmosphere.time_of_day` | `10.0` | 0–24 | Starting hour |
+| `atmosphere.time_scale` | `0.0` | 0–4 | Hours advanced per real second; `0` = static |
+| `atmosphere.fog_density` | `0.0042` | 0–0.08 | Exponential height-fog density |
+| `atmosphere.fog_height_falloff` | `0.028` | 0–0.25 | Vertical attenuation above base height |
+| `atmosphere.fog_base_height` | `18.0` | -256–512 | World Y where valley mist is densest |
 
 ## `[audio]`
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | bool | Initialize audio device on startup |
-| `master_volume` | `0.85` | 0–1 | Global master audio bus gain |
-| `sfx_volume` | `0.90` | 0–1 | 2D & 3D sound effects bus gain |
-| `music_volume` | `0.60` | 0–1 | Streaming music bus gain |
-| `ambient_volume` | `0.70` | 0–1 | Environmental ambient loop bus gain |
-| `ui_volume` | `0.80` | 0–1 | Interface feedback bus gain |
+| `master_volume` | `0.85` | 0–1 | Global master bus gain |
+| `sfx_volume` | `0.90` | 0–1 | 2D & 3D sound effects bus |
+| `music_volume` | `0.60` | 0–1 | Streaming music bus |
+| `ambient_volume` | `0.70` | 0–1 | Environmental ambient loop bus |
+| `ui_volume` | `0.80` | 0–1 | Interface feedback bus |
 
-## `[performance]`
+## `[simulation]`
+
+Controls the generic cellular voxel update scheduler (`VoxelUpdateSystem`), driving fluids
+and Lua-scripted block/cover/resource/effect updates.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `frustum_culling` | `true` | bool | Skip chunks outside the view |
-| `fluid_simulation` | `true` | bool | Cellular water/lava simulation |
-| `chunk_loads_per_tick` | `12` | 1–32 | New chunks queued per frame |
-| `chunk_unloads_per_tick` | `8` | 1–32 | Distant chunks queued for unload |
-| `chunk_gpu_uploads_per_tick` | `8` | 1–32 | Non-empty meshes uploaded per frame |
-| `chunk_gpu_unloads_per_tick` | `12` | 1–64 | GPU buffers freed per frame |
-| `chunk_background_schedules_per_tick` | `16` | 1–64 | Generation/meshing jobs per frame |
-| `unload_hysteresis_chunks` | `2` | 0–6 | Extra margin before unloading |
-| `max_dirty_remeshes_per_frame` | `4` | 1–16 | Edited chunks remeshed per frame |
-
-These are **budgets**, not targets. Raising them smooths pop-in at the cost of frame
-time; lowering them reduces spikes but makes streaming lazier.
+| `enabled` | `true` | bool | Master toggle (inherits legacy `fluid_simulation` if omitted) |
+| `radius` | `64.0` | 16–256 | Active simulation radius around each focus, world units |
+| `max_updates_per_tick` | `64` | 1–512 | Max queued cell updates dispatched per tick |
+| `budget_ms` | `2.0` | 0.25–16 | Frame-time budget for cellular steps |
+| `offline_catchup_max_seconds` | `86400.0` | `-1`, `0`, `0–31536000` | Max shutdown seconds added on load |
 
 ## `[controls]`
 
@@ -138,44 +288,15 @@ time; lowering them reduces spikes but makes streaming lazier.
 | `default_edit_grid_depth` | `4` | 2–7 | Starting editor detail |
 | `player_script` | `"Core/Player.lua"` | scripts path | Default controller |
 
-The default controller reads most of these through the player handle, so changing them
-here also changes its feel.
-
-## `[world]`
-
-| Key | Default | Range | Meaning |
-|---|---|---|---|
-| `seed` | `1337` | int | Generation seed |
-| `world_height` | `256` | 128–512 | Height in blocks, snapped up to a 16-block multiple |
-| `biome_region_size` | `256` | 64–1024 | Macro biome scale, world units |
-| `organic_biome_blending` | `true` | bool | Domain-warped borders vs. square grid |
-
-`engine.toml` seeds and heights are defaults; `init.lua` can override them per game.
-Sea level defaults to `floor(height / 3)`.
-
 ## `[storage]`
-
-Controls portable/profile world saves, autosave, and `Assets/InitialData/` materialization.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `data_dir` | `"data"` | Writable data directory (portable relative to binary; supports `{AppData}`, `{LocalAppData}`, `{UserHome}`) |
-| `world_id` | `"default"` | Active world folder under `<data_dir>/worlds/<world_id>` (can be overridden via `world.id` in `init.lua`) |
-| `initial_data_prefix` | `"InitialData"` | `Assets` VFS prefix materialized on first boot or `Save.NewGame()` |
-| `save_on_exit` | `true` | Automatically save the active world on clean shutdown |
-| `autosave_interval_seconds` | `120` | Periodic autosave interval in seconds (`0` disables) |
-
-## `[simulation]`
-
-Controls the generic cellular voxel update scheduler (`VoxelUpdateSystem`), driving fluids (`Water.lua`, `Lava.lua`) and any Lua-scripted `on_update` block/cover/resource/effect:
-
-| Key | Default | Range | Meaning |
-|---|---|---|---|
-| `enabled` | `true` | bool | Master toggle for cellular voxel simulation (inherits `fluid_simulation` if omitted) |
-| `radius` | `64.0` | 16–256 | Active simulation radius around each player focus in world units (streaming anchors also keep their full anchored chunk columns active independently) |
-| `max_updates_per_tick` | `64` | 1–512 | Maximum queued cell updates dispatched per simulation tick |
-| `budget_ms` | `2.0` | 0.25–16 | Frame time budget allocated to cellular simulation steps |
-| `offline_catchup_max_seconds` | `86400.0` | `-1`, `0`, `0–31536000` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on load (`0` pauses while stopped; `-1` uncapped; `LunarRay.Server --offline-catchup-max-sec` overrides) |
+| `data_dir` | `"data"` | Writable data directory (portable; supports `{AppData}`, `{LocalAppData}`, `{UserHome}`) |
+| `world_id` | `"default"` | Active world folder under `<data_dir>/worlds/<world_id>` |
+| `initial_data_prefix` | `"InitialData"` | Assets VFS prefix materialized on first boot / New Game |
+| `save_on_exit` | `true` | Save the active world on clean shutdown |
+| `autosave_interval_seconds` | `120` | Periodic autosave interval (`0` disables) |
 
 ## `[diagnostics]`
 
@@ -184,32 +305,30 @@ Controls the generic cellular voxel update scheduler (`VoxelUpdateSystem`), driv
 | `capture_cursor_on_start` | `true` | Lock the cursor at launch |
 | `show_dev_hud` | `false` | Show the developer HUD |
 
+The chunk lifecycle overlay is off by default; **F4** toggles it.
+
 ## `[keybindings]`
 
-A free-form map of **action name → chord**. Unknown action names are allowed; they become
-queryable with `Input.IsDown("name")`.
+A free-form map of **action name → chord**. Unknown actions are allowed and queryable from
+Lua. Defaults include `lod_override = "F7"` and `lod_toggle = "F8"` in addition to the
+standard movement/editor bindings. See [Keybindings](/reference/keybindings).
 
 ```toml
 [keybindings]
 toggle_console = "Grave"
 move_forward = "W"
-jump = "Space"
+lod_toggle = "F8"
 my_action = "Ctrl+Shift+M"
 ```
 
-Defaults are listed on [Keybindings](/reference/keybindings). Invalid chords are logged
-and ignored.
+Invalid chords are logged and ignored.
 
 ## `[brushes]`
 
-Defines composite editor and construction brushes (`block[+resource][+cover][+effect]`).
-The `palette` array sets the ordered editor palette; the first eight entries are
-selectable with <kbd>1</kbd>–<kbd>8</kbd>. Named keys define aliases usable in Lua
-(`Brushes.*`), buildable grids, and AssetStudio palettes. Positive numeric keys are
-appended in numeric order. When `palette` is omitted, the first named alias is
-added before the numeric entries. For example, with numeric keys `1` and `2`
-and a named alias `slot_1`, quick slot 1 selects `slot_1` and quick slot 2
-selects the entry from numeric key `1`.
+Defines composite editor/construction brushes (`block[+resource][+cover][+effect]`). The
+`palette` array sets the ordered palette; the first eight entries are selectable with
+<kbd>1</kbd>–<kbd>8</kbd>. Named keys define aliases usable in Lua, buildable grids and
+AssetStudio palettes.
 
 ```toml
 [brushes]
@@ -224,16 +343,23 @@ snowy_stone = "stone+snow"
 | `LUNARRAY_SCENE_PRESET` | `singleplayer` or `headless` |
 | `LUNARRAY_PHASE2_GENERATE_SCAFFOLD` | `0` disables the biome generation scaffold |
 | `LUNARRAY_PHASE1_VALIDATE` … `PHASE5_VALIDATE` | `1` runs that validation scenario |
+| `LUNARRAY_LOD_ENABLED` | `0`/`1` overrides distance LOD |
+| `LUNARRAY_LOD_DEBUG` | `raw`, `q1`, `q2`, `q4`, `tess`, `combined` |
+| `LUNARRAY_LOD_QUANT_LEVEL` | Fixed render quantization level |
+| `LUNARRAY_LOD_TESS` | Fixed tessellation scale |
+| `LUNARRAY_DISABLE_TERRAIN_ATLAS` | `1` disables the runtime terrain atlas |
+| `LUNARRAY_STREAM_DIAG` | Enables streaming diagnostics |
 | `DOCS_BASE` | Documentation build base path |
 
 ## Precedence
 
 ```text
-defaults  <  engine.toml  <  <data_dir>/user.toml (Settings.*)  <  init.lua world/game overrides
+built-in defaults  <  engine.toml  <  <data_dir>/user.toml (Settings.*)  <  init.lua world/game overrides
 ```
 
-Use `Settings.Set` / `Settings.Save()` (or the in-game **Settings** menu) to persist player graphics, audio, simulation, and keybinding preferences in `user.toml` without modifying `engine.toml`.
-```
+`user.toml` always wins over `engine.toml`. Legacy user keys are normalized to canonical
+paths before merging, so older configs keep overriding newer base files. `Settings.Set` /
+`Settings.Save()` (or the in-game **Settings** menu) write only explicit overrides.
 
-`init.lua` cannot override window, graphics, performance, diagnostics or keybindings —
-those are `engine.toml` only.
+`init.lua` cannot override window, rendering/performance, diagnostics or keybindings; those
+are `engine.toml`/`user.toml` only.

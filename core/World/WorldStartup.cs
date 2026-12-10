@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -24,6 +24,7 @@ using LunarRay.Core.World.Streaming;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 
@@ -56,6 +57,7 @@ public sealed class WorldStartupOptions
     public int LoadRadius { get; init; } = 10;
     public int MinStreamChunkY { get; init; } = 0;
     public int MaxStreamChunkY { get; init; } = 15;
+    public float TerrainQuantizationLevel { get; init; } = 0.5f;
 
     // Enables organic domain-warped Voronoi biome blending (vs rigid square region grid).
     public bool UseOrganicBiomeBlending { get; init; } = true;
@@ -200,6 +202,7 @@ public sealed class DefaultWorldRuntimeFactory : IWorldRuntimeFactory
                     OriginX = opt.GenerationOriginX,
                     OriginY = opt.GenerationOriginY,
                     OriginZ = opt.GenerationOriginZ,
+                    TerrainQuantizationLevel = opt.TerrainQuantizationLevel,
                 });
         }
         else

@@ -21,6 +21,8 @@ using System.Numerics;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using Raylib_cs;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Entities;
 
@@ -56,11 +58,12 @@ public sealed class VoxelGridComponent : IDisposable
     ];
 
     private readonly HashSet<VoxelGridCell> _occupiedCells = [];
-    private readonly List<OctreeChunkStreamer.VoxelGpuMeshEntry> _gpuMeshes = [];
+    private readonly List<VoxelDrawMesh> _gpuMeshes = [];
     private SharedPrefabMesh? _sharedPrefab;
     private SharedPrefabMesh.Lease? _sharedMesh;
-    private IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
+    private IReadOnlyList<VoxelDrawMesh> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
     private bool _meshDirty = true;
+    private long _builtMaterialRevision = -1;
     private float? _renderDeformation;
 
     public EditableOctreeWorld World { get; }
@@ -256,24 +259,25 @@ public sealed class VoxelGridComponent : IDisposable
 
     internal sealed class SharedPrefabMesh
     {
-        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?), Lease> _leases = [];
+        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?, long), Lease> _leases = [];
 
-        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry)
+        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry,
+            long materialRevision)
         {
-            var key = (streamer, registry);
+            var key = (streamer, registry, materialRevision);
             if (!_leases.TryGetValue(key, out var lease))
             {
-                lease = new Lease(this, key, streamer.BuildGpuMeshesForOctree(grid.BuildCpuMesh(registry)));
+                lease = new Lease(this, key, streamer.UploadStandaloneSurface(grid.BuildCpuMesh(registry)));
                 _leases.Add(key, lease);
             }
             lease.Users++;
             return lease;
         }
 
-        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?) key,
-            IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?, long) key,
+            IReadOnlyList<VoxelDrawMesh> meshes)
         {
-            public IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes { get; } = meshes;
+            public IReadOnlyList<VoxelDrawMesh> Meshes { get; } = meshes;
             public int Users { get; set; }
 
             public void Release()
@@ -475,20 +479,13 @@ public sealed class VoxelGridComponent : IDisposable
         return true;
     }
 
-    public OctreeMesher.MeshResult BuildCpuMesh(WorldContentRegistry? contentRegistry)
-    {
-        return OctreeMesher.GenerateMesh(
-            World.Root,
-            Vector3.Zero,
-            RootSize,
-            BaseDepth,
-            static _ => false,
-            contentRegistry: contentRegistry);
-    }
+    public SurfaceMesh BuildCpuMesh(WorldContentRegistry? contentRegistry)
+        => OctreeChunkStreamer.BuildStandaloneSurface(World.Root, RootSize, contentRegistry);
 
     public void EnsureGpuMeshes(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry)
     {
-        if (!IsMeshDirty)
+        long materialRevision = streamer?.MaterialVertexColorRevision ?? 0;
+        if (!IsMeshDirty && _builtMaterialRevision == materialRevision)
             return;
 
         if (streamer is null || !Raylib.IsWindowReady())
@@ -496,9 +493,10 @@ public sealed class VoxelGridComponent : IDisposable
 
         ReleaseGpuMeshes();
         if (_sharedPrefab is not null)
-            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry);
+            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry, materialRevision);
         else
-            _gpuMeshes.AddRange(streamer.BuildGpuMeshesForOctree(BuildCpuMesh(contentRegistry)));
+            _gpuMeshes.AddRange(streamer.UploadStandaloneSurface(BuildCpuMesh(contentRegistry)));
+        _builtMaterialRevision = materialRevision;
         IsMeshDirty = false;
     }
 
@@ -663,13 +661,13 @@ public sealed class VoxelGridComponent : IDisposable
         _gpuMeshes.Clear();
     }
 
-    private static void UnloadMeshes(IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+    private static void UnloadMeshes(IReadOnlyList<VoxelDrawMesh> meshes)
     {
         if (meshes.Count == 0) return;
         if (Raylib.IsWindowReady())
         {
             for (int i = 0; i < meshes.Count; i++)
-                Raylib.UnloadMesh(meshes[i].Mesh);
+                meshes[i].Dispose();
         }
     }
 

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -22,6 +22,8 @@ using System.Numerics;
 using LunarRay.Assets;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World.Content;
 
@@ -383,26 +385,7 @@ public static class VoxelModelLoader
         for (byte i = 0; i < 8; i++)
             CollapseUniformSubtrees(node.GetChildOrThrow(i));
 
-        // Only merge when all 8 children are undeformed leaves with identical state AND material layers
-        var first = node.GetChildOrThrow(0);
-        if (first.IsInternal || first.HasAnyGeometryDeformation)
-            return;
-
-        for (byte i = 1; i < 8; i++)
-        {
-            var c = node.GetChildOrThrow(i);
-            if (c.IsInternal || c.LeafState != first.LeafState || c.HasAnyGeometryDeformation)
-                return;
-            if (first.LeafState == OctreeCellState.Solid &&
-                (!string.Equals(c.BlockId, first.BlockId, StringComparison.Ordinal) ||
-                 !string.Equals(c.ResourceId, first.ResourceId, StringComparison.Ordinal) ||
-                 !string.Equals(c.CoverId, first.CoverId, StringComparison.Ordinal) ||
-                 !string.Equals(c.EffectId, first.EffectId, StringComparison.Ordinal)))
-            {
-                return;
-            }
-        }
-
+        // TryMergeUniformChildren enforces undeformed leaves with identical payloads.
         node.TryMergeUniformChildren();
     }
 

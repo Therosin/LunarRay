@@ -1,5 +1,18 @@
 # LunarRay Engine Configuration
-# Player-facing window, graphics, performance, controls, and world settings.
+# Player-facing window, rendering, performance, controls, world and generation settings.
+#
+# Sections are grouped by responsibility:
+#   [performance]        quality preset + execution budgets
+#   [world]              authoritative world properties and residency
+#   [generation]         procedural generation (NOT render quantization)
+#   [rendering]          general render properties
+#   [rendering.terrain]  render quantization floor + base surface tessellation
+#   [rendering.lod]      distance quality bands (LodManager)
+#   [rendering.fog]      render-distance fog
+#   [atmosphere]         environmental time of day and height fog
+#
+# Legacy keys from earlier [graphics]/[world]/[performance]/[atmosphere] layouts are still
+# accepted; where both exist, the new section wins. See docs/engine-settings.md.
 
 [engine]
 debug = false
@@ -24,23 +37,94 @@ resizable = true
 high_dpi = true
 msaa4x = true
 
-[graphics]
-render_distance = 10                # horizontal chunk radius (2..24; 10 = 160 units)
+[performance]
+preset = "medium"                   # low | medium | high | custom (medium = baseline 1.0)
+quality_multiplier = 1.0            # used only when preset = "custom" (0.25..4.0)
+adaptive = false                    # future dynamic quality control; disabled by default
+chunk_loads_per_tick = 12           # max new chunks queued per frame (1..32)
+chunk_unloads_per_tick = 8          # max distant chunks queued for unload per frame (1..32)
+chunk_gpu_uploads_per_tick = 8      # max non-empty chunk meshes uploaded to GPU per frame (1..32)
+chunk_gpu_unloads_per_tick = 12     # max unloaded chunk GPU buffers freed per frame (1..64)
+chunk_background_schedules_per_tick = 16  # max worker generation/meshing jobs per frame (1..64)
+max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1..16)
+
+[world]
+seed = 1337
+world_height = 256                  # max world height in blocks (min 128, max 512; sea level defaults to 1/3 height)
+player_residency_radius = 6         # XZ chunk radius where the camera-Y band is demanded for caves/overhangs/collision (2..24)
+unload_hysteresis_chunks = 2        # extra chunk margin beyond render_distance before unloading (0..6)
+
+[generation]
+biome_region_size = 256             # macro biome scale in world units (64..1024)
+organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
+terrain_quantization_level = 0.5    # default vertical terrain quantum (half block); 0 = full-resolution opt-in
+
+[rendering]
+render_distance = 20                # horizontal chunk radius (2..24; 20 = 320 units)
 fov = 65.0                          # vertical field of view in degrees (40..110)
-fog_enabled = true
-fog_start_ratio = 0.68              # fraction of render distance where fog starts (0.1..0.95)
-fog_end_ratio = 0.98                # fraction of render distance where fog peaks (0.2..1.5)
-smooth_terrain_normals = true       # true = smooth shaded hills, false = crisp low-poly facets
+frustum_culling = true              # skip drawing chunks outside camera view frustum
 texture_filter = "anisotropic_4x"   # point | bilinear | trilinear | anisotropic_4x | anisotropic_8x | anisotropic_16x
 mipmaps = true
-lighting_shader = true              # directional sun + hemisphere ambient + fog shader
-terrain_macro_variation = true      # procedural terrain color and biome blend detail
 show_water = true
-foliage_enabled = true              # wind-swaying grass & flower billboards on grass covers
-foliage_distance = 5                # chunk radius for foliage rendering (1..12)
-foliage_density = 1.0               # foliage scatter density multiplier (0.1..2.5)
-props_enabled = true                 # deterministic biome prop scatter (trees, boulders, cairns)
-prop_distance = 96.0                 # prop render radius in world units (24..320)
+
+[rendering.terrain]
+minimum_quantization_level = 0      # floor for LOD-selected render quantization (0..16)
+base_tessellation_scale = 1.0       # base warped-terrain tessellation multiplier applied once by LOD (0.1..2.0)
+smooth_terrain_normals = true       # true = smooth shaded hills, false = crisp low-poly facets
+terrain_macro_variation = true      # procedural terrain color and biome blend detail
+
+[rendering.foliage]
+enabled = true                      # wind-swaying grass & flower billboards on grass covers
+distance = 5                        # chunk radius for foliage rendering (1..12)
+density = 1.0                       # foliage scatter density multiplier (0.1..2.5)
+
+[rendering.props]
+enabled = true                      # deterministic biome prop scatter (trees, boulders, cairns)
+distance = 96.0                     # prop render radius in world units (24..320)
+
+[rendering.shadows]
+enabled = true                      # directional sun shadow map pass
+map_size = 2048                     # depth texture resolution (512 | 1024 | 2048 | 4096)
+distance = 110.0                    # independent shadow radius in world units (24..320; decoupled from render_distance)
+strength = 0.65                     # shadow darkening intensity (0.0..1.0)
+terrain_taps = 4                    # 4 for lower pixel cost, 9 for softer terrain shadows
+
+[rendering.lighting]
+lighting_shader = true              # directional sun + hemisphere ambient + fog shader
+max_point_lights = 12               # max simultaneous active local point lights in shader (0..16)
+point_light_distance = 96.0         # max camera distance to evaluate local point lights (8..320)
+
+[rendering.lod]
+enabled = false                     # distance-based render LOD policy (F8 toggles at runtime)
+hysteresis = 16.0                   # world units of hysteresis around each band boundary
+
+# Bands: distance is world units; quantization is the octree snapshot level; tessellation_scale
+# multiplies the base surface tessellation. Distance is measured to chunk bounds and scaled by
+# the performance profile's full-detail distance scale.
+[[rendering.lod.levels]]
+distance = 0.0
+quantization = 0
+tessellation_scale = 1.0
+
+[[rendering.lod.levels]]
+distance = 64.0
+quantization = 2
+tessellation_scale = 0.75
+
+[[rendering.lod.levels]]
+distance = 128.0
+quantization = 4
+tessellation_scale = 0.5
+
+[[rendering.lod.levels]]
+distance = 224.0
+quantization = 6
+tessellation_scale = 0.25
+
+[rendering.fog]
+enabled = true
+start_ratio = 0.68                  # fraction of render distance where fog starts (0.1..0.95)
+end_ratio = 0.98                    # fraction of render distance where fog peaks (0.2..1.5)
 
 [atmosphere]
 time_of_day = 10.0                  # starting hour in 0..24 (6=sunrise, 12=noon, 18=sunset, 0=midnight)
@@ -48,13 +132,6 @@ time_scale = 0.0                    # hours advanced per real second (0.0 = stat
 fog_density = 0.0042                # exponential height-fog density (0.0..0.08)
 fog_height_falloff = 0.028          # vertical attenuation above fog_base_height (0.0..0.25)
 fog_base_height = 18.0              # world Y where valley mist sits densest
-shadows_enabled = true              # directional sun shadow map pass
-shadow_map_size = 2048              # depth texture resolution (512 | 1024 | 2048 | 4096)
-shadow_distance = 110.0             # independent shadow radius in world units (24..320; decoupled from render_distance)
-shadow_strength = 0.65              # shadow darkening intensity (0.0..1.0)
-terrain_shadow_taps = 4             # 4 for lower pixel cost, 9 for softer terrain shadows
-max_point_lights = 12               # max simultaneous active local point lights in shader (0..16)
-point_light_distance = 96.0         # max camera distance to evaluate local point lights (8..320)
 
 [audio]
 enabled = true                      # initialize audio device on startup
@@ -63,17 +140,6 @@ sfx_volume = 0.90                   # 2D & 3D sound effects bus (0.0..1.0)
 music_volume = 0.60                 # streaming music bus (0.0..1.0)
 ambient_volume = 0.70               # environmental ambient loop bus (0.0..1.0)
 ui_volume = 0.80                    # interface feedback bus (0.0..1.0)
-
-[performance]
-frustum_culling = true              # skip drawing chunks outside camera view frustum
-fluid_simulation = true             # legacy alias for [simulation].enabled
-chunk_loads_per_tick = 12           # max new chunks queued per frame (1..32)
-chunk_unloads_per_tick = 8          # max distant chunks queued for unload per frame (1..32)
-chunk_gpu_uploads_per_tick = 8      # max non-empty chunk meshes uploaded to GPU per frame (1..32)
-chunk_gpu_unloads_per_tick = 12     # max unloaded chunk GPU buffers freed per frame (1..64)
-chunk_background_schedules_per_tick = 16  # max worker generation/meshing jobs per frame (1..64)
-unload_hysteresis_chunks = 2        # extra chunk margin beyond render_distance before unloading (0..6)
-max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1..16)
 
 [simulation]
 enabled = true                      # generic cellular voxel update scheduler (fluids, spreading covers, effects)
@@ -93,12 +159,6 @@ sprint_multiplier = 3.0             # Shift speed multiplier (1..10)
 edit_reach = 64.0                   # max raycast distance in Edit Mode (8..256)
 default_edit_grid_depth = 4         # initial Sauerbraten grid depth (2=4.0 .. 7=0.125)
 player_script = "Core/Player.lua"   # Lua controller script inside Scripts VFS
-
-[world]
-seed = 1337
-world_height = 256                  # max world height in blocks (min 128, max 512; sea level defaults to 1/3 height)
-biome_region_size = 256             # macro biome scale in world units (64..1024)
-organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
 
 [storage]
 data_dir = "data"                   # portable path next to binary; supports {AppData}, {LocalAppData}, {UserHome}
@@ -133,6 +193,8 @@ sprint = "LeftShift"
 toggle_fly = "V"
 toggle_edit = "B"
 toggle_hud = "F1"
+lod_override = "F7"                # cycle fixed render quality presets (raw/Q1/Q2/Q4/tess/combined)
+lod_toggle = "F8"                  # toggle distance-based render LOD
 toggle_wireframe = "F2"
 toggle_depth_view = "F3"
 view_dist_down = "["

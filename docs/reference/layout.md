@@ -34,8 +34,10 @@ LunarRay/
 │  ├─ Assets/                 ← edit your content here
 │  └─ data/                   ← FS root at runtime
 ├─ docs/                      this VitePress site
-├─ plans/                     design notes
-└─ LunarRay.Tests/            MSTest test project
+├─ .github/workflows/          CI, docs deploy and rolling releases
+├─ .github/scripts/            cross-platform release assembly
+├─ LunarRay.Settings.Tests/     settings/profile/LOD tests
+└─ LunarRay.Meshing.Tests/      mesher/quantization/render-quality tests
 ```
 
 ## `package/Scripts`

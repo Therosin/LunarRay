@@ -52,14 +52,19 @@ dotnet run --project LunarRay.Server/LunarRay.Server.csproj -- --port 27015 --wo
 ### Run Tests & World Validation
 
 ```bash
-dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+dotnet test LunarRay.sln --configuration Release
 ```
+
+CI builds once per platform, runs every test project in the solution, and publishes two
+unified archives: `LunarRay-windows-x64.zip` and `LunarRay-linux-x64.zip`. See
+[CI, packaging & rolling releases](docs/engine/ci.md).
 
 ---
 
 ## Documentation & Tools
 
 - **Documentation site:** See [`docs/`](docs/README.md) (VitePress site deployed via GitHub Pages).
+- **Engine configuration:** See [`docs/engine-settings.md`](docs/engine-settings.md) for the settings hierarchy, legacy-key migration, performance profiles, LOD bands and the render-quality pipeline.
 - **AssetStudio:** Open [`tools/AssetStudio.html`](tools/AssetStudio.html) directly in any browser (or via the **Tools** section of the documentation site) to author multi-resolution YAML voxel prefabs offline with zero dependencies.
 
 ---
@@ -71,13 +76,14 @@ LunarRay/
 ├── core/                  # C# engine: octree terrain, entities, IO network, networking, sandbox, UI host
 ├── Lua/                   # MoonSharp runtime, script loader, namespaces
 ├── LunarRay.Server/       # Headless dedicated server binary sharing core/ and Lua/
-├── engine.toml            # Engine, graphics, keybinding, and brush configuration
+├── engine.toml            # Engine, rendering, performance, world/generation, keybinding and brush configuration
 ├── package/
 │   ├── Assets/            # YAML blocks, biomes, templates, stamps, textures, prefabs
 │   └── Scripts/           # Lua game layer: init.lua, player controller, UI, commands, devices
 ├── tools/                 # Standalone browser authoring tools (AssetStudio)
 ├── docs/                  # VitePress documentation site
-└── LunarRay.Tests/        # Automated MSTest suite
+├── LunarRay.Settings.Tests/  # engine.toml, profiles and LOD policy tests
+└── LunarRay.Meshing.Tests/   # mesher, quantization, render-quality and LOD tests
 ```
 
 ---

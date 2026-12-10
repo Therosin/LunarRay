@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -18,6 +18,7 @@
  */
 
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using LunarRay.Assets;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
@@ -27,6 +28,9 @@ using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
+using LunarRay.Core.Materials;
 
 namespace LunarRay.Core.Entities;
 
@@ -68,6 +72,10 @@ public sealed class EntityNode : Node3D
     public string? VisualTexture { get; set; }
     public string? VisualActiveTexture { get; set; }
     public string? VisualEmissiveTexture { get; set; }
+    internal LuaCompositeMaterial? VisualMaterial { get; set; }
+    internal LuaCompositeMaterial? VisualActiveMaterial { get; set; }
+    internal bool AcceptsVisualMaterial => VoxelGrid is null && string.IsNullOrWhiteSpace(VisualModel)
+        && !string.Equals(VisualShape, "voxels", StringComparison.OrdinalIgnoreCase);
     public string? VisualLabel { get; set; }
     public string? VisualModel { get; set; }
     public string? VisualMtlOverride { get; set; }
@@ -78,8 +86,9 @@ public sealed class EntityNode : Node3D
     private readonly List<(Mesh Mesh, Texture2D? Texture)> _objOverrideMeshes = [];
     private int _builtVoxelOverrideRevision = -1;
     private long _builtVoxelGridMeshRevision = -1;
+    private long _builtVoxelMaterialRevision = -1;
     private readonly List<(Mesh Mesh, Texture2D? Texture)> _voxelOverrideMeshes = [];
-    private readonly List<OctreeChunkStreamer.VoxelGpuMeshEntry> _voxelUnoverriddenMeshes = [];
+    private readonly List<VoxelDrawMesh> _voxelUnoverriddenMeshes = [];
     public Vector3 VisualScale { get; set; } = Vector3.One;
     public Vector3 VisualOffset { get; set; } = Vector3.Zero;
     public IReadOnlyList<PrefabVoxelEntry>? VoxelVisuals { get; internal set; }
@@ -351,16 +360,17 @@ public sealed class EntityNode : Node3D
             {
                 DrawBoxWithSurfaceOverrides(localCenter, drawSize, fillColor);
             }
-            else if (TryResolveVisualTexture(out var tex, out float u0, out float v0, out float u1, out float v1))
+            else if (TryResolveVisualComposite(out var composite))
             {
-                Color tint = IsEmissive ? Color.White : new Color((byte)235, (byte)240, (byte)248, Color.A);
-                if (TryBeginEmissiveShader())
+                Color tint = VisualCompositeTint(composite);
+                var uv = composite.Albedo.UvRect;
+                if (TryBeginBoxMaterialShader(composite))
                 {
-                    DrawTexturedBox(localCenter, drawSize, tex, tint, u0, v0, u1, v1);
+                    DrawTexturedBox(localCenter, drawSize, composite.Albedo.Texture, tint, uv.X, uv.Y, uv.X + uv.Width, uv.Y + uv.Height);
                     Raylib.EndShaderMode();
                 }
                 else
-                    DrawTexturedBox(localCenter, drawSize, tex, tint, u0, v0, u1, v1);
+                    DrawTexturedBox(localCenter, drawSize, composite.Albedo.Texture, tint, uv.X, uv.Y, uv.X + uv.Width, uv.Y + uv.Height);
             }
             else
             {
@@ -376,24 +386,23 @@ public sealed class EntityNode : Node3D
     }
 
     private static readonly Dictionary<string, Texture2D?> _assetTextureCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
+    private static readonly MaterialChannelCache _assetChannelCache = new();
+    private static readonly CompositeMaterialCache _compositeMaterials = new();
+    private static readonly ConditionalWeakTable<LuaCompositeMaterial, CompositeMaterial> _scriptComposites = new();
     private static readonly Dictionary<string, Texture2D> _labelTextureCache = new(StringComparer.Ordinal);
     private static Shader _emissiveShader;
     private static int _emissiveMapLocation = -1;
+    private static int _boxAlphaCutoffLocation = -1;
+    private static int _boxEmissiveEnabledLocation = -1;
+    private static int _boxEmissiveUvLocation = -1;
     private static bool _emissiveShaderAttempted;
 
     // Device box textures are drawn with Raylib's unlit shader. The emissive map is
     // an RGB contribution (black means none), sampled at the current color tile UV.
-    private bool TryBeginEmissiveShader()
+    private bool TryBeginBoxMaterialShader(CompositeMaterial material)
     {
-        if (string.IsNullOrWhiteSpace(VisualEmissiveTexture))
-            return false;
-        string path = VisualEmissiveTexture.Trim();
-        if (!_assetTextureCache.TryGetValue(path, out var map))
-        {
-            map = LoadTextureFromAssets(path);
-            _assetTextureCache[path] = map;
-        }
-        if (!map.HasValue || map.Value.Id == 0)
+        if (!material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
             return false;
         if (!_emissiveShaderAttempted)
         {
@@ -405,30 +414,62 @@ public sealed class EntityNode : Node3D
                 uniform sampler2D texture0;
                 uniform sampler2D emissiveMap;
                 uniform vec4 colDiffuse;
+                uniform vec4 emissiveUv;
+                uniform float emissiveEnabled;
+                uniform float alphaCutoff;
                 out vec4 finalColor;
                 void main() {
                     vec4 base = texture(texture0, fragTexCoord) * colDiffuse * fragColor;
-                    vec3 emission = texture(emissiveMap, fragTexCoord).rgb;
+                    if (base.a < alphaCutoff) discard;
+                    vec3 emission = vec3(0.0);
+                    if (emissiveEnabled > 0.5)
+                        emission = texture(emissiveMap, fragTexCoord * emissiveUv.xy + emissiveUv.zw).rgb;
                     finalColor = vec4(max(base.rgb, emission * base.a), base.a);
                 }
                 """);
             if (_emissiveShader.Id != 0 && _emissiveShader.Id != Rlgl.GetShaderIdDefault())
+            {
                 _emissiveMapLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveMap");
+                _boxAlphaCutoffLocation = Raylib.GetShaderLocation(_emissiveShader, "alphaCutoff");
+                _boxEmissiveEnabledLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveEnabled");
+                _boxEmissiveUvLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveUv");
+            }
         }
-        if (_emissiveMapLocation < 0)
+        if (_boxAlphaCutoffLocation < 0)
             return false;
         Raylib.BeginShaderMode(_emissiveShader);
-        Raylib.SetShaderValueTexture(_emissiveShader, _emissiveMapLocation, map.Value);
+        Raylib.SetShaderValue(_emissiveShader, _boxAlphaCutoffLocation,
+            material.Opacity == VoxelOpacity.Cutout ? 0.5f : 0f, ShaderUniformDataType.Float);
+        Raylib.SetShaderValue(_emissiveShader, _boxEmissiveEnabledLocation, material.HasEmissive ? 1f : 0f, ShaderUniformDataType.Float);
+        if (material.HasEmissive)
+        {
+            var source = material.Albedo.UvRect;
+            var destination = material.Emissive.UvRect;
+            float scaleX = destination.Width / source.Width, scaleY = destination.Height / source.Height;
+            var uv = new Vector4(scaleX, scaleY, destination.X - source.X * scaleX, destination.Y - source.Y * scaleY);
+            Raylib.SetShaderValue(_emissiveShader, _boxEmissiveUvLocation, uv, ShaderUniformDataType.Vec4);
+            MaterialChannelBinder.BindTexture(_emissiveShader, _emissiveMapLocation, 1, material.Emissive.Texture);
+        }
         return true;
     }
 
-    private bool TryResolveVisualTexture(out Texture2D texture, out float u0, out float v0, out float u1, out float v1)
+    private Color VisualCompositeTint(CompositeMaterial material)
     {
-        texture = default;
-        u0 = 0f; v0 = 0f; u1 = 1f; v1 = 1f;
-        if (!Raylib.IsWindowReady())
-            return false;
+        var tint = IsEmissive ? Color.White : new Color((byte)235, (byte)240, (byte)248, Color.A);
+        return new Color((byte)(tint.R * material.Tint.R / 255), (byte)(tint.G * material.Tint.G / 255),
+            (byte)(tint.B * material.Tint.B / 255), (byte)(tint.A * material.Tint.A / 255));
+    }
 
+    private bool TryResolveVisualComposite(out CompositeMaterial composite)
+    {
+        composite = null!;
+        var scripted = IsEmissive ? VisualActiveMaterial ?? VisualMaterial : VisualMaterial;
+        if (scripted is not null)
+        {
+            composite = _scriptComposites.GetValue(scripted, ResolveScriptComposite);
+            if (composite.Albedo.HasTexture)
+                return true;
+        }
         string? texSpec = (IsEmissive && !string.IsNullOrWhiteSpace(VisualActiveTexture))
             ? VisualActiveTexture
             : VisualTexture;
@@ -443,31 +484,114 @@ public sealed class EntityNode : Node3D
                     cached = LoadTextureFromAssets(atlasRef.FilePath);
                     _assetTextureCache[atlasRef.FilePath] = cached;
                 }
-                if (cached.HasValue && cached.Value.Id != 0)
+                if (cached is not { Id: > 0 } baseTexture)
+                    return false;
+
+                var uv = atlasRef.ComputeUvRect(baseTexture.Width, baseTexture.Height);
+                var rect = new Rectangle(uv.U0, uv.V0, uv.U1 - uv.U0, uv.V1 - uv.V0);
+                var channels = GetVisualChannels(atlasRef.FilePath);
+                var emissive = ResolveVisualEmissive(atlasRef.IsAtlasTile, rect);
+                string key = $"entity:{texSpec}|em:{VisualEmissiveTexture}|active:{IsEmissive}";
+                composite = _compositeMaterials.GetOrAdd(key, () => new CompositeMaterial
                 {
-                    texture = cached.Value;
-                    (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
-                    return true;
-                }
+                    Key = key,
+                    Albedo = CompositeTexture.Standalone(baseTexture, rect),
+                    Normal = ChannelTexture(channels.Normal, rect),
+                    Specular = ChannelTexture(channels.Specular, rect),
+                    Emissive = emissive,
+                    Tint = Color.White,
+                });
+                return true;
             }
         }
 
         if (!string.IsNullOrWhiteSpace(VisualLabel))
         {
-            string key = $"{VisualLabel}|{Color.R},{Color.G},{Color.B}|{(IsEmissive ? 1 : 0)}";
-            if (!_labelTextureCache.TryGetValue(key, out var labelTex))
+            // Matches the key the label cache is written with elsewhere. Bake on a miss: the old
+            // visual-texture path that used to do this is no longer on the draw path.
+            string labelKey = $"{VisualLabel}|{Color.R},{Color.G},{Color.B}|{(IsEmissive ? 1 : 0)}";
+            if (!_labelTextureCache.TryGetValue(labelKey, out var labelTex) || labelTex.Id == 0)
             {
                 labelTex = BakeLabelTexture(VisualLabel, Color, IsEmissive);
-                _labelTextureCache[key] = labelTex;
+                _labelTextureCache[labelKey] = labelTex;
             }
             if (labelTex.Id != 0)
             {
-                texture = labelTex;
+                string key = $"entity-label:{VisualLabel}|{Color.R},{Color.G},{Color.B}|{IsEmissive}";
+                composite = _compositeMaterials.GetOrAdd(key, () => new CompositeMaterial
+                {
+                    Key = key,
+                    Albedo = CompositeTexture.Standalone(labelTex),
+                    Tint = Color.White,
+                });
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static CompositeMaterial ResolveScriptComposite(LuaCompositeMaterial recipe) => new()
+    {
+        Key = recipe.Albedo,
+        Albedo = Resolve(recipe.Albedo),
+        Normal = Resolve(recipe.Normal),
+        Specular = Resolve(recipe.Specular),
+        Emissive = Resolve(recipe.Emissive),
+        Opacity = recipe.Opacity switch
+        {
+            "cutout" => VoxelOpacity.Cutout,
+            "translucent" => VoxelOpacity.Translucent,
+            _ => VoxelOpacity.Opaque,
+        },
+        Tint = new Color(recipe.Red, recipe.Green, recipe.Blue, recipe.Alpha),
+    };
+
+    private static CompositeTexture Resolve(string? spec)
+    {
+        if (spec is null)
+            return default;
+        var atlas = TextureAtlasRef.Parse(spec);
+        if (string.IsNullOrWhiteSpace(atlas.FilePath))
+            return default;
+        if (!_assetTextureCache.TryGetValue(atlas.FilePath, out var cached))
+            _assetTextureCache[atlas.FilePath] = cached = LoadTextureFromAssets(atlas.FilePath);
+        if (cached is not { Id: > 0 } texture)
+            return default;
+        var uv = atlas.ComputeUvRect(texture.Width, texture.Height);
+        return CompositeTexture.Standalone(texture, new Rectangle(uv.U0, uv.V0, uv.U1 - uv.U0, uv.V1 - uv.V0));
+    }
+
+    private static CompositeTexture TextureOrEmpty(Texture2D texture)
+        => texture.Id > 0 ? CompositeTexture.Standalone(texture) : default;
+
+    private static CompositeTexture ChannelTexture(Texture2D texture, Rectangle uvRect)
+        => texture.Id > 0 ? CompositeTexture.Standalone(texture, uvRect) : default;
+
+    private MaterialChannelSet GetVisualChannels(string basePath)
+        => _assetChannelCache.Resolve(basePath, generateMipmaps: true, TextureFilter.Bilinear);
+
+    private CompositeTexture ResolveVisualEmissive(bool baseIsAtlasTile, Rectangle baseUv)
+    {
+        if (string.IsNullOrWhiteSpace(VisualEmissiveTexture))
+            return default;
+        string path = VisualEmissiveTexture.Trim();
+        if (!_assetTextureCache.TryGetValue(path, out var cached))
+        {
+            cached = LoadTextureFromAssets(path);
+            _assetTextureCache[path] = cached;
+        }
+        if (cached is not { Id: > 0 } texture)
+            return default;
+
+        if (baseIsAtlasTile)
+            return CompositeTexture.Standalone(texture, baseUv);
+
+        var atlasRef = TextureAtlasRef.Parse(path);
+        if (!atlasRef.IsAtlasTile)
+            return CompositeTexture.Standalone(texture);
+        var e = atlasRef.ComputeUvRect(texture.Width, texture.Height);
+        return CompositeTexture.Standalone(texture, new Rectangle(e.U0, e.V0, e.U1 - e.U0, e.V1 - e.V0));
     }
 
     private static Texture2D? LoadTextureFromAssets(string vfsPath)
@@ -728,6 +852,18 @@ public sealed class EntityNode : Node3D
         texture = validTex;
         isAtlasTile = atlasRef.IsAtlasTile;
         (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
+        if (!_compositesByTextureId.ContainsKey((int)validTex.Id) && Raylib.IsWindowReady())
+        {
+            var channels = _assetChannelCache.Resolve(atlasRef.FilePath, true, TextureFilter.Bilinear);
+            _compositesByTextureId[(int)validTex.Id] = new CompositeMaterial
+            {
+                Key = atlasRef.FilePath,
+                Albedo = CompositeTexture.Standalone(validTex),
+                Normal = TextureOrEmpty(channels.Normal),
+                Specular = TextureOrEmpty(channels.Specular),
+                Emissive = TextureOrEmpty(channels.Emissive),
+            };
+        }
         return true;
     }
 
@@ -763,8 +899,9 @@ public sealed class EntityNode : Node3D
         float y0 = center.Y - hy, y1 = center.Y + hy;
         float z0 = center.Z - hz, z1 = center.Z + hz;
 
-        bool hasDefaultTex = TryResolveVisualTexture(out var defTex, out float du0, out float dv0, out float du1, out float dv1);
-        Color texTint = IsEmissive ? Color.White : new Color((byte)235, (byte)240, (byte)248, Color.A);
+        bool hasDefaultTex = TryResolveVisualComposite(out var defaultComposite);
+        var defaultUv = hasDefaultTex ? defaultComposite.Albedo.UvRect : new Rectangle(0f, 0f, 1f, 1f);
+        Color texTint = hasDefaultTex ? VisualCompositeTint(defaultComposite) : Color.White;
 
         DrawBoxFace("front", new(0f, 0f, 1f), new(x0, y0, z1), new(x1, y0, z1), new(x1, y1, z1), new(x0, y1, z1), 0f, 1f, 1f, 1f, 1f, 0f, 0f, 0f);
         DrawBoxFace("back", new(0f, 0f, -1f), new(x0, y0, z0), new(x0, y1, z0), new(x1, y1, z0), new(x1, y0, z0), 1f, 1f, 1f, 0f, 0f, 0f, 0f, 1f);
@@ -784,12 +921,15 @@ public sealed class EntityNode : Node3D
                 if (!isAtlas)
                     Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
 
+                Texture2D faceTexture = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
+                    ? faceComposite.Albedo.Texture
+                    : ovTex;
                 var uv0 = TransformFaceUv(lu0, lv0, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv1 = TransformFaceUv(lu1, lv1, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv2 = TransformFaceUv(lu2, lv2, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv3 = TransformFaceUv(lu3, lv3, ov, ou0, ov0, ou1, ov1, isAtlas);
 
-                Rlgl.SetTexture(ovTex.Id);
+                Rlgl.SetTexture(faceTexture.Id);
                 Rlgl.Begin(DrawMode.Quads);
                 Rlgl.Color4ub(Color.White.R, Color.White.G, Color.White.B, Color.A);
                 Rlgl.Normal3f(n.X, n.Y, n.Z);
@@ -804,16 +944,20 @@ public sealed class EntityNode : Node3D
 
             if (hasDefaultTex)
             {
-                Rlgl.SetTexture(defTex.Id);
+                bool materialShader = TryBeginBoxMaterialShader(defaultComposite);
+                Rlgl.SetTexture(defaultComposite.Albedo.Texture.Id);
                 Rlgl.Begin(DrawMode.Quads);
                 Rlgl.Color4ub(texTint.R, texTint.G, texTint.B, texTint.A);
                 Rlgl.Normal3f(n.X, n.Y, n.Z);
-                Rlgl.TexCoord2f(du0 + lu0 * (du1 - du0), dv0 + lv0 * (dv1 - dv0)); Rlgl.Vertex3f(p0.X, p0.Y, p0.Z);
-                Rlgl.TexCoord2f(du0 + lu1 * (du1 - du0), dv0 + lv1 * (dv1 - dv0)); Rlgl.Vertex3f(p1.X, p1.Y, p1.Z);
-                Rlgl.TexCoord2f(du0 + lu2 * (du1 - du0), dv0 + lv2 * (dv1 - dv0)); Rlgl.Vertex3f(p2.X, p2.Y, p2.Z);
-                Rlgl.TexCoord2f(du0 + lu3 * (du1 - du0), dv0 + lv3 * (dv1 - dv0)); Rlgl.Vertex3f(p3.X, p3.Y, p3.Z);
+                float u0 = defaultUv.X, v0 = defaultUv.Y, u1 = u0 + defaultUv.Width, v1 = v0 + defaultUv.Height;
+                Rlgl.TexCoord2f(u0 + lu0 * (u1 - u0), v0 + lv0 * (v1 - v0)); Rlgl.Vertex3f(p0.X, p0.Y, p0.Z);
+                Rlgl.TexCoord2f(u0 + lu1 * (u1 - u0), v0 + lv1 * (v1 - v0)); Rlgl.Vertex3f(p1.X, p1.Y, p1.Z);
+                Rlgl.TexCoord2f(u0 + lu2 * (u1 - u0), v0 + lv2 * (v1 - v0)); Rlgl.Vertex3f(p2.X, p2.Y, p2.Z);
+                Rlgl.TexCoord2f(u0 + lu3 * (u1 - u0), v0 + lv3 * (v1 - v0)); Rlgl.Vertex3f(p3.X, p3.Y, p3.Z);
                 Rlgl.End();
                 Rlgl.SetTexture(0);
+                if (materialShader)
+                    Raylib.EndShaderMode();
                 return;
             }
 
@@ -861,6 +1005,11 @@ public sealed class EntityNode : Node3D
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : baseMat;
                 Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
+                if (_compositesByTextureId.TryGetValue((int)tex.Id, out var overrideMaterial))
+                    overrideMaterial.ApplyTo(ref mat);
+                else
+                    CompositeMaterial.ClearOptionalChannels(ref mat);
+                MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(m.Meshes[i], mat, transposed);
             }
         }
@@ -884,7 +1033,12 @@ public sealed class EntityNode : Node3D
             var (mesh, tex) = _objOverrideMeshes[i];
             var mat = baseMat;
             if (tex is { Id: > 0 } validTex)
+            {
                 Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, validTex);
+                if (_compositesByTextureId.TryGetValue((int)validTex.Id, out var overrideMaterial))
+                    overrideMaterial.ApplyTo(ref mat);
+            }
+            MaterialChannelBinder.Bind(ref mat);
             Raylib.DrawMesh(mesh, mat, transposed);
         }
     }
@@ -983,7 +1137,9 @@ public sealed class EntityNode : Node3D
         if (VoxelGrid is null || !Raylib.IsWindowReady())
             return 0;
 
-        if (_builtVoxelOverrideRevision != _surfaceOverrideRevision || _builtVoxelGridMeshRevision != VoxelGrid.MeshRevision)
+        if (_builtVoxelOverrideRevision != _surfaceOverrideRevision
+            || _builtVoxelGridMeshRevision != VoxelGrid.MeshRevision
+            || _builtVoxelMaterialRevision != streamer.MaterialVertexColorRevision)
             RebuildVoxelGridOverrideMeshes(streamer, contentRegistry);
 
         float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
@@ -1076,133 +1232,72 @@ public sealed class EntityNode : Node3D
         UnloadVoxelGridOverrideMeshes();
         _builtVoxelOverrideRevision = _surfaceOverrideRevision;
         _builtVoxelGridMeshRevision = VoxelGrid?.MeshRevision ?? 0;
+        _builtVoxelMaterialRevision = streamer.MaterialVertexColorRevision;
 
         if (VoxelGrid is null || !Raylib.IsWindowReady())
             return;
 
         var cpuMesh = VoxelGrid.BuildCpuMesh(contentRegistry);
-        var remaining = new OctreeMesher.MeshResult();
+        var remaining = new List<SurfaceSection>();
         var buckets = new Dictionary<string, (Texture2D? Tex, List<float> Pos, List<float> Norm, List<float> Uv, List<byte> Col)>(StringComparer.Ordinal);
-
-        foreach (var (matId, srcVerts) in cpuMesh.VerticesByMaterial)
+        foreach (var section in cpuMesh.Sections)
         {
-            if (!cpuMesh.IndicesByMaterial.TryGetValue(matId, out var srcIndices) || srcIndices.Count < 3)
-                continue;
-
-            var srcNorms = cpuMesh.NormalsByMaterial[matId];
-            var srcUvs = cpuMesh.UVsByMaterial[matId];
-            cpuMesh.VertexAoByMaterial.TryGetValue(matId, out var srcAo);
-            cpuMesh.BlendMaterialsByMaterial.TryGetValue(matId, out var srcBlendMats);
-            cpuMesh.BlendWeightsByMaterial.TryGetValue(matId, out var srcBlendWeights);
-            var opacity = cpuMesh.OpacityByMaterial.TryGetValue(matId, out var op) ? op : VoxelOpacity.Opaque;
-
-            List<Vector3>? remVerts = null;
-            List<Vector3>? remNorms = null;
-            List<Vector2>? remUvs = null;
-            List<int>? remIndices = null;
-            List<string?>? remBlendMats = null;
-            List<float>? remBlendWeights = null;
-            List<float>? remAo = null;
-
-            for (int i = 0; i + 2 < srcIndices.Count; i += 3)
+            // Use each side's material and winding when the mesher emits a two-sided interface.
+            if (section.BackMaterial is { } back)
             {
-                int i0 = srcIndices[i], i1 = srcIndices[i + 1], i2 = srcIndices[i + 2];
-                if (i0 >= srcVerts.Count || i1 >= srcVerts.Count || i2 >= srcVerts.Count)
+                var reversed = section.Indices.ToArray();
+                for (int i = 0; i < reversed.Length; i += 3)
+                    (reversed[i + 1], reversed[i + 2]) = (reversed[i + 2], reversed[i + 1]);
+                Add(section with { Material = back, BackMaterial = null, Indices = reversed,
+                    Vertices = section.Vertices.Select(v => v with { Normal = -v.Normal }).ToArray() });
+            }
+            Add(section with { BackMaterial = null });
+        }
+        UploadOverrideMeshBuckets(buckets, _voxelOverrideMeshes);
+        if (remaining.Count > 0)
+            _voxelUnoverriddenMeshes.AddRange(streamer.UploadStandaloneSurface(cpuMesh with { Sections = remaining }));
+
+        void Add(SurfaceSection section)
+        {
+            List<int>? retained = null;
+            for (int i = 0; i < section.Indices.Count; i += 3)
+            {
+                var normal = section.Vertices[section.Indices[i]].Normal;
+                string face = ResolveLocalFaceFromVector(normal);
+                if (!TryResolveSurfaceOverride(face, out var ov)
+                    || !TryResolveAssetTextureSpec(ov.Texture, out var texture, out float u0, out float v0, out float u1, out float v1, out bool atlas))
+                {
+                    retained ??= [];
+                    retained.Add(section.Indices[i]);
+                    retained.Add(section.Indices[i + 1]);
+                    retained.Add(section.Indices[i + 2]);
                     continue;
-
-                var triNorm = srcNorms[i0];
-                if (triNorm.LengthSquared() < 1e-6f)
-                {
-                    var cross = Vector3.Cross(srcVerts[i1] - srcVerts[i0], srcVerts[i2] - srcVerts[i0]);
-                    triNorm = cross.LengthSquared() > 1e-6f ? Vector3.Normalize(cross) : Vector3.UnitY;
                 }
-                string face = ResolveLocalFaceFromVector(triNorm);
-
-                if (TryResolveSurfaceOverride(face, out var ov)
-                    && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float u0, out float v0, out float u1, out float v1, out bool isAtlas))
+                string key = $"tex:{texture.Id}";
+                if (!buckets.TryGetValue(key, out var bucket))
                 {
-                    string bucketKey = $"tex:{ovTex.Id}";
-                    if (!buckets.TryGetValue(bucketKey, out var b))
-                    {
-                        if (!isAtlas)
-                            Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
-                        b = (ovTex, [], [], [], []);
-                        buckets[bucketKey] = b;
-                    }
-
-                    ReadOnlySpan<int> tri = [i0, i1, i2];
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int idx = tri[k];
-                        var p = srcVerts[idx];
-                        var n = srcNorms[idx];
-
-                        b.Pos.Add(p.X); b.Pos.Add(p.Y); b.Pos.Add(p.Z);
-                        b.Norm.Add(n.X); b.Norm.Add(n.Y); b.Norm.Add(n.Z);
-
-                        float lu = face switch
-                        {
-                            "top" or "bottom" => p.X,
-                            "front" => p.X,
-                            "back" => 1f - p.X,
-                            "left" => p.Z,
-                            _ => 1f - p.Z,
-                        };
-                        float lv = face switch
-                        {
-                            "top" or "bottom" => p.Z,
-                            _ => 1f - p.Y,
-                        };
-
-                        var uv = TransformFaceUv(lu, lv, ov, u0, v0, u1, v1, isAtlas);
-                        b.Uv.Add(uv.X);
-                        b.Uv.Add(uv.Y);
-
-                        float ao = srcAo is not null && idx < srcAo.Count ? srcAo[idx] : 1f;
-                        byte aoByte = (byte)Math.Clamp((int)MathF.Round(ao * 255f), 0, 255);
-                        b.Col.Add(aoByte); b.Col.Add(aoByte); b.Col.Add(aoByte); b.Col.Add(255);
-                    }
+                    if (!atlas)
+                        Raylib.SetTextureWrap(texture, TextureWrap.Repeat);
+                    bucket = (texture, [], [], [], []);
+                    buckets.Add(key, bucket);
                 }
-                else
+                for (int j = 0; j < 3; j++)
                 {
-                    if (remVerts is null)
-                    {
-                        remVerts = [];
-                        remNorms = [];
-                        remUvs = [];
-                        remIndices = [];
-                        remBlendMats = [];
-                        remBlendWeights = [];
-                        remAo = [];
-                        remaining.VerticesByMaterial[matId] = remVerts;
-                        remaining.NormalsByMaterial[matId] = remNorms;
-                        remaining.UVsByMaterial[matId] = remUvs;
-                        remaining.IndicesByMaterial[matId] = remIndices;
-                        remaining.BlendMaterialsByMaterial[matId] = remBlendMats;
-                        remaining.BlendWeightsByMaterial[matId] = remBlendWeights;
-                        remaining.VertexAoByMaterial[matId] = remAo;
-                        remaining.OpacityByMaterial[matId] = opacity;
-                    }
-
-                    ReadOnlySpan<int> tri = [i0, i1, i2];
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int idx = tri[k];
-                        remIndices!.Add(remVerts.Count);
-                        remVerts.Add(srcVerts[idx]);
-                        remNorms!.Add(srcNorms[idx]);
-                        remUvs!.Add(idx < srcUvs.Count ? srcUvs[idx] : Vector2.Zero);
-                        remBlendMats!.Add(srcBlendMats is not null && idx < srcBlendMats.Count ? srcBlendMats[idx] : null);
-                        remBlendWeights!.Add(srcBlendWeights is not null && idx < srcBlendWeights.Count ? srcBlendWeights[idx] : 0f);
-                        remAo!.Add(srcAo is not null && idx < srcAo.Count ? srcAo[idx] : 1f);
-                    }
+                    var vertex = section.Vertices[section.Indices[i + j]];
+                    var p = vertex.Position;
+                    var n = vertex.Normal;
+                    float u = face switch { "back" => 1 - p.X, "left" => p.Z, "right" => 1 - p.Z, _ => p.X };
+                    float v = face is "top" or "bottom" ? p.Z : 1 - p.Y;
+                    var uv = TransformFaceUv(u, v, ov, u0, v0, u1, v1, atlas);
+                    bucket.Pos.Add(p.X); bucket.Pos.Add(p.Y); bucket.Pos.Add(p.Z);
+                    bucket.Norm.Add(n.X); bucket.Norm.Add(n.Y); bucket.Norm.Add(n.Z);
+                    bucket.Uv.Add(uv.X); bucket.Uv.Add(uv.Y);
+                    bucket.Col.Add(255); bucket.Col.Add(255); bucket.Col.Add(255); bucket.Col.Add(255);
                 }
             }
+            if (retained is { Count: > 0 })
+                remaining.Add(section with { Indices = retained });
         }
-
-        UploadOverrideMeshBuckets(buckets, _voxelOverrideMeshes);
-        if (remaining.TotalVertexCount > 0)
-            _voxelUnoverriddenMeshes.AddRange(streamer.BuildGpuMeshesForOctree(remaining));
     }
 
     private static void UploadOverrideMeshBuckets(
@@ -1250,7 +1345,7 @@ public sealed class EntityNode : Node3D
         if (_voxelUnoverriddenMeshes.Count > 0 && Raylib.IsWindowReady())
         {
             for (int i = 0; i < _voxelUnoverriddenMeshes.Count; i++)
-                Raylib.UnloadMesh(_voxelUnoverriddenMeshes[i].Mesh);
+                _voxelUnoverriddenMeshes[i].Dispose();
         }
         _voxelUnoverriddenMeshes.Clear();
     }

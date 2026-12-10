@@ -82,8 +82,8 @@ foliage:
 | `foliageDensity` | Billboards per surface area; `0` disables |
 | `foliage` | Weighted list of billboards with scale range and texture |
 
-Foliage rendering is controlled by `[graphics].foliage_enabled`,
-`foliage_distance` and `foliage_density` in `engine.toml`.
+Foliage rendering is controlled by `[rendering.foliage] enabled`,
+`distance` and `density` in `engine.toml`.
 
 Covers can carry scripts too, and their `on_before_destroy` handler runs before the
 block itself is removed.

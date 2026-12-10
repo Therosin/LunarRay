@@ -27,6 +27,8 @@ using LunarRay.Core.World.Content;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 
@@ -71,13 +73,13 @@ public sealed class BiomePropManager : IDisposable
         public required Vector3 LocalMin { get; init; }
         public required Vector3 LocalMax { get; init; }
         public required float HorizontalRadius { get; init; }
-        public List<OctreeChunkStreamer.VoxelGpuMeshEntry> GpuMeshes { get; } = [];
+        public List<VoxelDrawMesh> GpuMeshes { get; } = [];
         public List<Matrix4x4> VisibleTransforms { get; } = [];
         public bool GpuBuilt { get; set; }
         public bool HasCutout { get; set; }
         public bool HasTranslucent { get; set; }
         public bool OwnsGpuMeshes { get; set; } = true;
-        public OctreeMesher.MeshResult? CpuMesh { get; set; }
+        public SurfaceMesh? CpuMesh { get; set; }
         public LoadedModelAsset? ModelAsset { get; set; }
 
         public void UnloadGpu()
@@ -85,7 +87,7 @@ public sealed class BiomePropManager : IDisposable
             if (OwnsGpuMeshes && GpuMeshes.Count > 0 && Raylib.IsWindowReady())
             {
                 for (int i = 0; i < GpuMeshes.Count; i++)
-                    Raylib.UnloadMesh(GpuMeshes[i].Mesh);
+                    GpuMeshes[i].Dispose();
             }
             GpuMeshes.Clear();
             GpuBuilt = false;
@@ -115,6 +117,7 @@ public sealed class BiomePropManager : IDisposable
 
     private int _cachedSeed = int.MinValue;
     private long _cachedEpoch = -1;
+    private long _cachedMaterialRevision = -1;
     private readonly List<(int X, int Z)> _columnOffsets = [];
     private (int X, int Z) _columnFocus;
     private int _columnRadius;
@@ -152,6 +155,38 @@ public sealed class BiomePropManager : IDisposable
     public int VisiblePropCount { get; private set; }
     public int LastDrawCalls { get; private set; }
     internal long ShadowRevision { get; private set; }
+
+    public long ComputeShadowToken(ShadowMapRenderer shadow, Vector3 shadowCenter, float shadowDistance)
+    {
+        float effectiveDist = MathF.Min(shadowDistance, _renderDistance);
+        float maxDistSq = (effectiveDist + 16f) * (effectiveDist + 16f);
+        long hash = 0;
+        foreach (var list in _chunkProps.Values)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var p = list[i];
+                if (_removedPropIds.Contains(p.Id)) continue;
+                if (Vector3.DistanceSquared(p.Position, shadowCenter) > maxDistSq) continue;
+                if (!shadow.IntersectsLightVolume(p.WorldBoundsMin, p.WorldBoundsMax)) continue;
+                unchecked
+                {
+                    long h = p.Id.GetHashCode(StringComparison.Ordinal);
+                    h = h * 31 + p.Position.X.GetHashCode();
+                    h = h * 31 + p.Position.Y.GetHashCode();
+                    h = h * 31 + p.Position.Z.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMin.X.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMin.Y.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMin.Z.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMax.X.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMax.Y.GetHashCode();
+                    h = h * 31 + p.WorldBoundsMax.Z.GetHashCode();
+                    hash ^= h;
+                }
+            }
+        }
+        return hash;
+    }
 
     public BiomePropManager(
         OctreeChunkStreamer? streamer,
@@ -962,13 +997,7 @@ public sealed class BiomePropManager : IDisposable
                 -(built.ContentMin.X + (span.X * 0.5f)),
                 -built.ContentMin.Y,
                 -(built.ContentMin.Z + (span.Z * 0.5f)));
-            var cpuMesh = OctreeMesher.GenerateMesh(
-                built.World.Root,
-                Vector3.Zero,
-                built.RootSize,
-                built.BaseDepth,
-                static _ => false,
-                contentRegistry: _contentRegistry);
+            var cpuMesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, _contentRegistry);
 
             var proto = new PropPrototype
             {
@@ -1018,7 +1047,7 @@ public sealed class BiomePropManager : IDisposable
                     var mat = litMat;
                     if (sm.Texture is { Id: > 0 } tex)
                         Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
-                    proto.GpuMeshes.Add(new OctreeChunkStreamer.VoxelGpuMeshEntry(sm.Mesh, mat, UsesAtlas: false, VoxelOpacity.Opaque));
+                    proto.GpuMeshes.Add(new VoxelDrawMesh(sm.Mesh, mat, UsesAtlas: false, VoxelOpacity.Opaque));
                 }
             }
             else if (reloaded.HasRaylibModel)
@@ -1032,7 +1061,7 @@ public sealed class BiomePropManager : IDisposable
                         {
                             int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                             var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : litMat;
-                            proto.GpuMeshes.Add(new OctreeChunkStreamer.VoxelGpuMeshEntry(m.Meshes[i], mat, UsesAtlas: false, VoxelOpacity.Opaque));
+                            proto.GpuMeshes.Add(new VoxelDrawMesh(m.Meshes[i], mat, UsesAtlas: false, VoxelOpacity.Opaque));
                         }
                     }
                 }
@@ -1046,7 +1075,7 @@ public sealed class BiomePropManager : IDisposable
             return;
 
         proto.UnloadGpu();
-        var built = _streamer.BuildGpuMeshesForOctree(proto.CpuMesh);
+        var built = _streamer.UploadStandaloneSurface(proto.CpuMesh);
         proto.GpuMeshes.AddRange(built);
         proto.HasCutout = built.Any(static m => m.Opacity == VoxelOpacity.Cutout);
         proto.HasTranslucent = built.Any(static m => m.Opacity == VoxelOpacity.Translucent);
@@ -1056,11 +1085,13 @@ public sealed class BiomePropManager : IDisposable
     private void RefreshScatterCache(OctreeChunkStreamer streamer)
     {
         var mount = AssetLoader.MountedFileSystem;
-        if (!ReferenceEquals(_assetsMount, mount))
+        long materialRevision = streamer.MaterialVertexColorRevision;
+        if (!ReferenceEquals(_assetsMount, mount) || _cachedMaterialRevision != materialRevision)
         {
             foreach (var prototype in _prototypes.Values)
                 prototype.Dispose();
             _prototypes.Clear();
+            _cachedMaterialRevision = materialRevision;
         }
 
         if (!ReferenceEquals(_assetsMount, mount)

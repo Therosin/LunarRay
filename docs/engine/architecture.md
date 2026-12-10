@@ -19,8 +19,9 @@ description: Startup sequence, main loop, scene tree, threading model and the Lu
 7. Run `GameBootConfig.LoadAndRun` → `init.lua` returns overrides.
 8. Create the Raylib window using settings + boot title.
 9. Create the world runtime (`DefaultWorldRuntimeFactory`) → biomes, content, brushes, streamer.
-10. Build the scene tree (`GameSceneTree.Create`), bind `Player`, and initialize `AccessManager`,
-    `EntityManager`, `IONetworkManager`, `WireOverlayRenderer`, and `SandboxManager`.
+10. Build the scene tree (`GameSceneTree.Create`), apply `EngineSettings` to the streamer,
+    bind `Player`, and initialize `AccessManager`, `EntityManager`, `IONetworkManager`,
+    `WireOverlayRenderer`, and `SandboxManager`.
 11. Invoke `on_world_ready` in `init.lua`.
 12. Start `TaskManager`, enter the loop.
 
@@ -43,10 +44,13 @@ while not close:
   sandboxManager.TickAll()           # cooperative sandbox slices
   conditionHost.Advance(dt * 1000)
   editor input / world edits
-  world lighting + frustum
+  streamer.UpdateFrustumVisibility(camera, aspect)
+      # owner-thread snapshots + LodManager + TerrainRenderWork scheduling/upload
+  world lighting + atmosphere uniforms
+  shadow pass / atmosphere update
   BeginDrawing
     BeginMode3D
-      root.Draw(dt)                  # streamer draws chunks
+      root.Draw(dt)                  # streamer draws published chunks
       entityManager.Draw()           # entity boxes & voxel grid meshes
       RemotePlayers.Draw3D()         # blocky humanoid avatars when connected remotely
       water, wire overlay, selection gizmos
@@ -113,22 +117,36 @@ See [Lua runtime](/engine/lua-runtime) for the details.
 
 | Thread | May do |
 |---|---|
-| Main | Lua, scene tree, input, rendering, GPU uploads, world edits |
+| Main | Lua, scene tree, input, rendering, GPU uploads, world edits, render quality selection, snapshot capture |
 | `TaskManager` tick | Fire timer callbacks; every Lua callback is posted to main |
-| Background workers | Generation/meshing payloads (`EnqueueBackground`), no GPU/Lua |
-| Chunk workers | Build octree/mesh data; results consumed on main |
+| Background workers | Generation jobs, meshing jobs (`EnqueueBackground`), no GPU/Lua |
+| Render workers | `TerrainRenderWork` jobs: derive/quantize snapshots (`QuantizedSurfaceCache`), build meshes and foliage billboards, return immutable results |
 
 `TaskManager.EnqueueBackground(Action)` is for deterministic CPU work. It must not touch
 GPU resources, scene nodes or `LuaState`.
+
+Render jobs may run concurrently with different qualities. They only read coherent snapshots
+and the shared derived-snapshot cache; publication and GPU upload happen on the main thread.
 
 The rule of thumb: **produce immutable data off-thread, apply it on-thread**.
 
 ## Settings and boot config
 
-`EngineSettings` is a record parsed from TOML with clamping at parse time.
+`EngineSettings` is a record parsed from TOML with clamping at parse time. Sections are
+grouped by responsibility (`[performance]`, `[world]`, `[generation]`, `[rendering]`,
+`[atmosphere]`, …), with the flat properties remaining the single source of truth. Legacy
+keys and `user.toml` overlays are migrated to canonical paths; see
+[Engine settings](/engine-settings).
+
+Notable render defaults:
+
+- Generation-time terrain quantum: `0.5` (half block); `0.0` = full-resolution opt-in.
+- Distance LOD: disabled by default; **F8** enables it, **F7** cycles fixed-quality presets.
+- Minimum render quantization: `Q0`; base tessellation: `1.0`.
+
 `GameBootConfig` merges those defaults with the table returned by `init.lua`, normalises
-world height to the chunk grid and computes sea level. It also owns the
-`on_world_ready` callback.
+world height to the chunk grid and computes sea level. It also owns the `on_world_ready`
+callback.
 
 ## Where to add a feature
 
@@ -139,4 +157,6 @@ world height to the chunk grid and computes sea level. It also owns the
 | A new content type | Extend `WorldContentRegistry` + loader + docs |
 | A new UI primitive | Add to `ScreenOverlay.Draw` and the LunarUI adapter |
 | A new debug view | Add a flag in `OctreeChunkStreamer` + keybinding |
+| A new render quality rule | Extend `LodManager`/`PerformanceProfile`; keep composition in one place |
+| A new derived snapshot form | Add to `QuantizedSurfaceCache`; never replace authoritative data |
 | A new validation scenario | Add a `--phaseN-validate` path in `Program` |

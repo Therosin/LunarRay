@@ -23,7 +23,7 @@
   <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(SkipPackageCopy)' != 'true'">
     <MakeDir Directories="$(MSBuildProjectDirectory)\..\package\" />
     <ItemGroup>
-      <ServerOutputFiles Include="$(TargetDir)**\*.*" Exclude="$(TargetDir)**\*.pdb;$(TargetDir)**\*.xml" />
+      <ServerOutputFiles Include="$(TargetDir)**\*.*" Exclude="$(TargetDir)**\*.pdb;$(TargetDir)**\*.xml;$(TargetDir)win-*\**\*" />
     </ItemGroup>
     <Copy
       SourceFiles="@(ServerOutputFiles)"

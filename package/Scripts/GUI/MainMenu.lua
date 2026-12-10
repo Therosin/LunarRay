@@ -14,7 +14,6 @@
 
 local UI = require("lib.LunarUI")
 local SettingsMenu = require("GUI.SettingsMenu")
-local LoadingScreen = require("GUI.LoadingScreen")
 
 local MainMenu = {
     _root = nil,
@@ -118,8 +117,6 @@ function MainMenu.Show()
         playBtn:On("Click", function()
             local wid = inputText(MainMenu._worldNameInput, "default")
             local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or 1337
-            MainMenu.Hide()
-            LoadingScreen.Show("Loading world '" .. wid .. "'...")
             Game.LoadWorld({ world_id = wid, seed = seed, new_world = false })
         end)
 
@@ -130,8 +127,6 @@ function MainMenu.Show()
         newBtn:On("Click", function()
             local wid = inputText(MainMenu._worldNameInput, "default")
             local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or math.random(1, 999999)
-            MainMenu.Hide()
-            LoadingScreen.Show("Generating new world '" .. wid .. "' (seed " .. tostring(seed) .. ")...")
             Game.LoadWorld({ world_id = wid, seed = seed, new_world = true })
         end)
 
@@ -170,8 +165,6 @@ function MainMenu.Show()
         joinBtn:On("Click", function()
             local host, port = parseHostPort(MainMenu._serverAddrInput and MainMenu._serverAddrInput.text)
             local pname = inputText(MainMenu._playerNameInput, "Player")
-            MainMenu.Hide()
-            LoadingScreen.Show("Connecting to " .. host .. ":" .. tostring(port) .. "...")
             if Game and Game.ConnectServer then
                 Game.ConnectServer({ host = host, port = port, player_name = pname })
             end

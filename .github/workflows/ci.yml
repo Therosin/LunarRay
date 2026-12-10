@@ -7,36 +7,164 @@ on:
     branches: [develop, main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CONFIGURATION: Release
+  DOTNET_VERSION: '10.0.x'
 
 jobs:
-  build-and-test:
-    name: Build, Test & Server Smoke (${{ matrix.os }})
+  build-test:
+    name: Build & Test (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            rid: win-x64
+            archive: LunarRay-windows-x64.zip
+            client_executable: LunarRay.exe
+            server_executable: LunarRay.Server.exe
+            script_shell: pwsh
+          - platform: linux-x64
+            os: ubuntu-latest
+            rid: linux-x64
+            archive: LunarRay-linux-x64.zip
+            client_executable: LunarRay
+            server_executable: LunarRay.Server
+            script_shell: bash
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      # One restore and one solution build per platform. Tests and both publishes reuse it.
       - name: Restore solution
-        run: dotnet restore LunarRay.sln
+        run: dotnet restore LunarRay.sln --nologo
 
       - name: Build solution
-        run: dotnet build LunarRay.sln --no-restore --configuration Release --verbosity minimal
+        run: >
+          dotnet build LunarRay.sln
+          --configuration ${{ env.CONFIGURATION }}
+          --no-restore
+          --nologo
+          -p:SkipPackageCopy=true
 
-      - name: Run unit & integration tests
-        run: dotnet test LunarRay.Tests/LunarRay.Tests.csproj --no-build --configuration Release --verbosity minimal
+      # The solution contains every active test project; future projects join automatically.
+      - name: Run all solution tests
+        run: >
+          dotnet test LunarRay.sln
+          --configuration ${{ env.CONFIGURATION }}
+          --no-build
+          --no-restore
+          --nologo
 
-      - name: Dedicated server smoke test
-        run: dotnet run --project LunarRay.Server/LunarRay.Server.csproj --no-build --configuration Release -- --port 0 --idle-tickrate 2 --smoke-test
+      # Publish only copies the already-built output. SkipPackageCopy prevents the local
+      # post-build package hook from mutating the CI staging area.
+      - name: Publish client
+        run: >
+          dotnet publish LunarRay.csproj
+          --configuration ${{ env.CONFIGURATION }}
+          --self-contained false
+          --no-build
+          --no-restore
+          -p:SkipPackageCopy=true
+          -o artifacts/client
+
+      - name: Publish dedicated server
+        run: >
+          dotnet publish LunarRay.Server/LunarRay.Server.csproj
+          --configuration ${{ env.CONFIGURATION }}
+          --self-contained false
+          --no-build
+          --no-restore
+          -p:SkipPackageCopy=true
+          -o artifacts/server
+
+      - name: Assemble distribution (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >
+          ./.github/scripts/assemble-distribution.ps1
+          -ClientDir artifacts/client
+          -ServerDir artifacts/server
+          -OutputDir "dist/LunarRay-${{ matrix.platform }}"
+          -ArchivePath "dist/${{ matrix.archive }}"
+          -RepositoryRoot .
+          -RuntimeIdentifier ${{ matrix.rid }}
+          -ClientExecutable ${{ matrix.client_executable }}
+          -ServerExecutable ${{ matrix.server_executable }}
+
+      - name: Assemble distribution (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: >
+          bash ./.github/scripts/assemble-distribution.sh
+          artifacts/client
+          artifacts/server
+          "dist/LunarRay-${{ matrix.platform }}"
+          "dist/${{ matrix.archive }}"
+          .
+          ${{ matrix.rid }}
+          ${{ matrix.client_executable }}
+          ${{ matrix.server_executable }}
+
+      - name: Extract distribution for smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath dist/verify -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path dist/verify | Out-Null
+          Expand-Archive -LiteralPath "dist/${{ matrix.archive }}" -DestinationPath dist/verify -Force
+
+      - name: Extract distribution for smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          rm -rf dist/verify
+          mkdir -p dist/verify
+          unzip -q "dist/${{ matrix.archive }}" -d dist/verify
+
+      - name: Dedicated server smoke test against extracted archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: dist/verify
+        run: |
+          ./${{ matrix.server_executable }} --port 0 --idle-tickrate 2 --log-file package/data/logs/server-smoke.log --smoke-test
+          $log = Get-ChildItem -LiteralPath "package/data/logs" -Filter 'server-smoke*.log' |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+          if ($null -eq $log) {
+            throw "Server smoke test did not create a server-smoke log."
+          }
+          $text = Get-Content -LiteralPath $log.FullName -Raw
+          if ($text -notmatch 'Mounted assets') { throw "Packaged Assets were not mounted." }
+          if ($text -notmatch 'Mounted scripts') { throw "Packaged Scripts were not mounted." }
+
+      - name: Dedicated server smoke test against extracted archive (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: dist/verify
+        run: |
+          ./${{ matrix.server_executable }} --port 0 --idle-tickrate 2 --log-file package/data/logs/server-smoke.log --smoke-test
+          log=$(ls -t package/data/logs/server-smoke*.log 2>/dev/null | head -n 1 || true)
+          test -n "$log" || { echo "Server smoke test did not create a server-smoke log." >&2; exit 1; }
+          grep -q 'Mounted assets' "$log" || { echo "Packaged Assets were not mounted." >&2; exit 1; }
+          grep -q 'Mounted scripts' "$log" || { echo "Packaged Scripts were not mounted." >&2; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
 
   docs-check:
     name: Docs Build Check
@@ -55,3 +183,93 @@ jobs:
       - name: Build VitePress site
         working-directory: docs
         run: bun run build
+
+  publish-rolling:
+    name: Publish Rolling Release
+    needs: [build-test, docs-check]
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && needs.build-test.result == 'success' && needs.docs-check.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: rolling-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          test -f release-assets/LunarRay-windows-x64.zip
+          test -f release-assets/LunarRay-linux-x64.zip
+          count=$(find release-assets -maxdepth 1 -type f -name '*.zip' | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "::error::Expected exactly two release archives, found $count."
+            find release-assets -maxdepth 1 -type f -print
+            exit 1
+          fi
+
+      - name: Update rolling tag and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FULL_REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$FULL_REF" = "refs/heads/main" ]; then
+            TAG="main-rolling"
+            TITLE="LunarRay Rolling (main)"
+            PRERELEASE_FLAG="--latest"
+          elif [ "$FULL_REF" = "refs/heads/develop" ]; then
+            TAG="develop-rolling"
+            TITLE="LunarRay Rolling (develop)"
+            PRERELEASE_FLAG="--prerelease"
+          else
+            echo "::error::Rolling releases only support 'refs/heads/main' and 'refs/heads/develop' (got '$FULL_REF')."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$TARGET_SHA"
+          git push -f origin "refs/tags/$TAG"
+
+          SHORT_SHA="${TARGET_SHA::7}"
+          NOTES="Rolling build from \`$REF_NAME\` at commit \`${SHORT_SHA}\` (${TARGET_SHA})."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Remove assets from the previous split-client/server and old unified naming.
+            existing=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              case "$asset" in
+                LunarRay-client-*|LunarRay-server-*|LunarRay-win-x64.zip|LunarRay-linux-x64.tar.gz)
+                  gh release delete-asset "$TAG" "$asset" --yes >/dev/null 2>&1 || true
+                  ;;
+              esac
+            done <<< "$existing"
+
+            gh release upload "$TAG" \
+              release-assets/LunarRay-windows-x64.zip \
+              release-assets/LunarRay-linux-x64.zip \
+              --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" \
+              release-assets/LunarRay-windows-x64.zip \
+              release-assets/LunarRay-linux-x64.zip \
+              --target "$TARGET_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              $PRERELEASE_FLAG
+          fi

@@ -89,7 +89,9 @@ MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 3
 
 ## Automated tests
 
-`LunarRay.Tests/ServerWorldHostTests.cs` & `NetworkingAndRpcTests.cs` verify:
+The legacy `LunarRay.Tests` project (not registered in `LunarRay.sln`) contains networking
+scenarios such as `ServerWorldHostTests.cs` and `NetworkingAndRpcTests.cs`; they are not part
+of CI while that suite is retired. They cover:
 
 - Keypair persistence across reloads and challenge verification (`PlayerIdentity`), plus rejection of forged signatures, missing challenges, and duplicate active keys.
 - Two-client loopback join, server-clock-bounded movement, periodic full snapshots, multi-player distant chunk retention, disconnect save, and reconnect position restoration by keypair `PlayerId`.

@@ -24,6 +24,7 @@ using LunarRay.Lua;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.Serialization;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World.Content;
 

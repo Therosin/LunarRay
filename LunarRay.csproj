@@ -10,10 +10,15 @@
 
   <ItemGroup>
     <PackageReference Include="LiteNetLib" Version="1.3.1" />
+    <PackageReference Include="LibTessDotNet" Version="1.1.15" />
     <PackageReference Include="MoonSharp" Version="2.0.0" />
     <PackageReference Include="Raylib-cs" Version="7.0.2" />
     <PackageReference Include="YamlDotNet" Version="15.1.2" />
     <PackageReference Include="Tomlyn" Version="0.15.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LunarRay.Tests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -23,10 +28,21 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove=".local\**\*.cs" />
+    <Compile Remove="LunarRay.Meshing.Tests\**\*.cs" />
+    <Compile Remove="LunarRay.Settings.Tests\**\*.cs" />
     <Compile Remove="LunarRay.Tests\**\*.cs" />
+    <Compile Remove="**\obj\**\*.cs" />
+    <Compile Remove="**\bin\**\*.cs" />
+    <None Remove=".local\**\*" />
     <None Remove="LunarRay.Tests\**\*" />
     <Compile Remove="LunarRay.Server\**\*.cs" />
     <None Remove="LunarRay.Server\**\*" />
+    <Compile Remove="tools\StreamingProbe\**\*.cs" />
+    <Compile Remove="tools\QuantBench\**\*.cs" />
+    <Compile Remove="docs\**\*.cs" />
+    <None Remove="tools\StreamingProbe\**\*" />
+    <None Remove="docs\public\**\*" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -49,9 +65,10 @@
     <!-- Create destination folder -->
     <MakeDir Directories="$(ProjectDir)package\" />
 
-    <!-- Gather all files except .pdb and .xml -->
+    <!-- Gather all files except .pdb/.xml and RID subfolders (e.g. a leftover win-x64\
+         publish inside the output dir, which must not be re-copied into package\). -->
     <ItemGroup>
-      <OutputFiles Include="$(TargetDir)**\*.*" Exclude="$(TargetDir)**\*.pdb;$(TargetDir)**\*.xml" />
+      <OutputFiles Include="$(TargetDir)**\*.*" Exclude="$(TargetDir)**\*.pdb;$(TargetDir)**\*.xml;$(TargetDir)win-*\**\*" />
     </ItemGroup>
 
     <!-- Copy files preserving directory structure -->

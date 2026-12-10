@@ -12,7 +12,7 @@ way to prove a world-pipeline change did not break determinism.
 ## Running
 
 ```sh
-dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+dotnet test LunarRay.sln --configuration Release
 
 dotnet run --project LunarRay.csproj -- --phase1-validate
 dotnet run --project LunarRay.csproj -- --phase2-validate
@@ -151,23 +151,21 @@ sample of the pipeline.
 
 ## What the tests cover
 
-`LunarRay.Tests` is an MSTest project covering:
+The active solution test projects are:
 
-- Lua runtime: namespaces, dotted names, containers, script folders,
-  `GameKeys`/`Tokens` semantics and races.
-- Engine runtime: settings parsing, boot config, scene construction, player movement,
-  key chord parsing and input priority.
-- World: template flags, biome macro generation, streaming lifecycle, journal replay,
-  editor commands and multi-depth edits.
-- File system: VFS loose-over-zip precedence and mount behaviour.
+- `LunarRay.Settings.Tests` — defaults, legacy migration, precedence, user overlays,
+  performance profiles, LOD bands, generation quantization and engine.toml values.
+- `LunarRay.Meshing.Tests` — octree data/quantization, adaptive meshing, render quality,
+  derived-snapshot cache, LOD policy, mixed-LOD seams, render-work scheduling and foliage
+  billboard generation.
 
-When changing public behaviour, prefer adding a focused test over expanding a scenario.
-Do not weaken existing assertions to accommodate a regression.
+When changing public behaviour, prefer adding a focused test to the relevant project over
+expanding a scenario. New test projects referenced by `LunarRay.sln` join CI automatically.
 
 ## A practical change checklist
 
 1. `dotnet build LunarRay.sln`
-2. `dotnet test LunarRay.Tests/LunarRay.Tests.csproj`
+2. `dotnet test LunarRay.sln --configuration Release --no-build`
 3. The phase(s) touching your change.
 4. For content: a preview render + a short in-game check.
 5. For docs: `cd docs && bun run build`.

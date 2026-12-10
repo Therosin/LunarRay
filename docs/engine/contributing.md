@@ -17,9 +17,13 @@ LunarRay is GPL-3.0. Source files carry the copyright header; keep it intact.
 
 ```sh
 dotnet build LunarRay.sln
-dotnet test LunarRay.Tests/LunarRay.Tests.csproj
+dotnet test LunarRay.sln --configuration Release --no-build --no-restore
 dotnet run --project LunarRay.csproj
 ```
+
+Testing the solution runs every active test project. The retired legacy suite is not part of
+the solution. CI builds once per platform and reuses that output for tests and release
+packaging; see [CI, packaging & rolling releases](/engine/ci).
 
 The post-build target copies the output into `package/`. If you only changed Lua or YAML,
 you do not need to rebuild the engine — but content assets are loaded from the same
@@ -45,7 +49,8 @@ you do not need to rebuild the engine — but content assets are loaded from the
 5. Handle exceptions so a bad script cannot crash the frame.
 6. Add it to [the Lua API index](/reference/lua-api) and the relevant page under
    `docs/lua/`.
-7. Add a test in `LunarRay.Tests` (runtime + Lua interaction).
+7. Add a test in the relevant active test project (`LunarRay.Settings.Tests` or
+   `LunarRay.Meshing.Tests`; new test projects in the solution join CI automatically).
 
 Prefer additive names. If you must rename, keep the old name as an alias for one release
 cycle and document the migration.
