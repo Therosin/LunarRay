@@ -65,13 +65,26 @@ public sealed class TerrainMaterialCache
     }
 
     public void SetVertexColorOverride(string materialId, Color color)
-        => _materialVertexColorOverrides[materialId] = color;
+    {
+        if (_materialVertexColorOverrides.TryGetValue(materialId, out var existing) && existing.Equals(color))
+            return;
+        _materialVertexColorOverrides[materialId] = color;
+        VertexColorRevision++;
+    }
+
+    /// <summary>Increments whenever a material vertex-colour override changes.</summary>
+    public long VertexColorRevision { get; private set; }
 
     public bool TryGetVertexColorOverride(string materialId, out Color color)
         => _materialVertexColorOverrides.TryGetValue(materialId, out color);
 
     public bool RemoveVertexColorOverride(string materialId)
-        => _materialVertexColorOverrides.Remove(materialId);
+    {
+        if (!_materialVertexColorOverrides.Remove(materialId))
+            return false;
+        VertexColorRevision++;
+        return true;
+    }
 
     internal bool IsTexturedMaterial(string materialKey) => _texturedMaterials.Contains(materialKey);
 

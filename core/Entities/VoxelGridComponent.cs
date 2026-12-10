@@ -63,6 +63,7 @@ public sealed class VoxelGridComponent : IDisposable
     private SharedPrefabMesh.Lease? _sharedMesh;
     private IReadOnlyList<VoxelDrawMesh> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
     private bool _meshDirty = true;
+    private long _builtMaterialRevision = -1;
     private float? _renderDeformation;
 
     public EditableOctreeWorld World { get; }
@@ -258,11 +259,12 @@ public sealed class VoxelGridComponent : IDisposable
 
     internal sealed class SharedPrefabMesh
     {
-        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?), Lease> _leases = [];
+        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?, long), Lease> _leases = [];
 
-        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry)
+        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry,
+            long materialRevision)
         {
-            var key = (streamer, registry);
+            var key = (streamer, registry, materialRevision);
             if (!_leases.TryGetValue(key, out var lease))
             {
                 lease = new Lease(this, key, streamer.UploadStandaloneSurface(grid.BuildCpuMesh(registry)));
@@ -272,7 +274,7 @@ public sealed class VoxelGridComponent : IDisposable
             return lease;
         }
 
-        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?) key,
+        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?, long) key,
             IReadOnlyList<VoxelDrawMesh> meshes)
         {
             public IReadOnlyList<VoxelDrawMesh> Meshes { get; } = meshes;
@@ -482,7 +484,8 @@ public sealed class VoxelGridComponent : IDisposable
 
     public void EnsureGpuMeshes(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry)
     {
-        if (!IsMeshDirty)
+        long materialRevision = streamer?.MaterialVertexColorRevision ?? 0;
+        if (!IsMeshDirty && _builtMaterialRevision == materialRevision)
             return;
 
         if (streamer is null || !Raylib.IsWindowReady())
@@ -490,9 +493,10 @@ public sealed class VoxelGridComponent : IDisposable
 
         ReleaseGpuMeshes();
         if (_sharedPrefab is not null)
-            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry);
+            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry, materialRevision);
         else
             _gpuMeshes.AddRange(streamer.UploadStandaloneSurface(BuildCpuMesh(contentRegistry)));
+        _builtMaterialRevision = materialRevision;
         IsMeshDirty = false;
     }
 

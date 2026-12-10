@@ -437,6 +437,12 @@ public sealed partial class OctreeChunkStreamer
     public void SetMaterialVertexColorOverride(string materialId, Color color) => _materials.SetVertexColorOverride(materialId, color);
     public void ClearMaterialVertexColorOverride(string materialId) => _materials.RemoveVertexColorOverride(materialId);
 
+    /// <summary>
+    /// Changes whenever a material vertex-colour override changes. Standalone entity/prop meshes
+    /// bake their tint at upload, so they use this to know when to re-upload.
+    /// </summary>
+    public long MaterialVertexColorRevision => _materials.VertexColorRevision;
+
     internal static SurfaceMesh BuildStandaloneSurface(EditableOctreeNode root, float size, WorldContentRegistry? registry)
     {
         var content = new RegistrySurfaceContent(registry);

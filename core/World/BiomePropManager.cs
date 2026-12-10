@@ -117,6 +117,7 @@ public sealed class BiomePropManager : IDisposable
 
     private int _cachedSeed = int.MinValue;
     private long _cachedEpoch = -1;
+    private long _cachedMaterialRevision = -1;
     private readonly List<(int X, int Z)> _columnOffsets = [];
     private (int X, int Z) _columnFocus;
     private int _columnRadius;
@@ -1084,11 +1085,13 @@ public sealed class BiomePropManager : IDisposable
     private void RefreshScatterCache(OctreeChunkStreamer streamer)
     {
         var mount = AssetLoader.MountedFileSystem;
-        if (!ReferenceEquals(_assetsMount, mount))
+        long materialRevision = streamer.MaterialVertexColorRevision;
+        if (!ReferenceEquals(_assetsMount, mount) || _cachedMaterialRevision != materialRevision)
         {
             foreach (var prototype in _prototypes.Values)
                 prototype.Dispose();
             _prototypes.Clear();
+            _cachedMaterialRevision = materialRevision;
         }
 
         if (!ReferenceEquals(_assetsMount, mount)

@@ -86,6 +86,7 @@ public sealed class EntityNode : Node3D
     private readonly List<(Mesh Mesh, Texture2D? Texture)> _objOverrideMeshes = [];
     private int _builtVoxelOverrideRevision = -1;
     private long _builtVoxelGridMeshRevision = -1;
+    private long _builtVoxelMaterialRevision = -1;
     private readonly List<(Mesh Mesh, Texture2D? Texture)> _voxelOverrideMeshes = [];
     private readonly List<VoxelDrawMesh> _voxelUnoverriddenMeshes = [];
     public Vector3 VisualScale { get; set; } = Vector3.One;
@@ -1134,7 +1135,9 @@ public sealed class EntityNode : Node3D
         if (VoxelGrid is null || !Raylib.IsWindowReady())
             return 0;
 
-        if (_builtVoxelOverrideRevision != _surfaceOverrideRevision || _builtVoxelGridMeshRevision != VoxelGrid.MeshRevision)
+        if (_builtVoxelOverrideRevision != _surfaceOverrideRevision
+            || _builtVoxelGridMeshRevision != VoxelGrid.MeshRevision
+            || _builtVoxelMaterialRevision != streamer.MaterialVertexColorRevision)
             RebuildVoxelGridOverrideMeshes(streamer, contentRegistry);
 
         float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
@@ -1227,6 +1230,7 @@ public sealed class EntityNode : Node3D
         UnloadVoxelGridOverrideMeshes();
         _builtVoxelOverrideRevision = _surfaceOverrideRevision;
         _builtVoxelGridMeshRevision = VoxelGrid?.MeshRevision ?? 0;
+        _builtVoxelMaterialRevision = streamer.MaterialVertexColorRevision;
 
         if (VoxelGrid is null || !Raylib.IsWindowReady())
             return;
