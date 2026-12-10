@@ -326,6 +326,43 @@ resource and cover layers. The server's existing content pre-events can
 still reject an edit. The engine sends committed changes through terrain replication.
 Callbacks run on the Lua main thread and receive `false,error` on rejection or timeout.
 
+### Terrain editor operations
+
+`Net.EditTerrainOp(opts, callback)` is the generic authoritative endpoint for the full
+editor. The server resolves the actor from the authenticated session, re-raycasts from
+that player's eye, validates reach/depth/material ids/corner/deltas, applies the edit to
+authoritative terrain, and replicates it.
+
+```lua
+Net.EditTerrainOp({ action = "paint", depth = 4, block = "stone", singleFace = true },
+  function(ok, err) if not ok then print(err) end end)
+
+Net.EditTerrainOp({ action = "push_corner", depth = 5, block = "stone",
+  corner = "TopLeftFront", deltaX = 0, deltaY = 0.125, deltaZ = 0 },
+  function(ok, err) if not ok then print(err) end end)
+```
+
+| Field | Meaning |
+|---|---|
+| `action` | `place`, `break`, `paint`, `cover`, `effect`, `push_face`, `push_corner` |
+| `depth` | Grid depth 1–7 |
+| `block`, `resource`, `cover`, `effect` | Layer ids (`blockId`/`resourceId`/`coverId`/`effectId` aliases accepted) |
+| `singleFace` | `paint`: one face vs the whole block |
+| `delta` | `push_face`: scalar offset |
+| `deltaX/Y/Z` (or `dx/dy/dz`) | `push_corner`: corner displacement |
+| `corner` | `push_corner`: `OctreeCorner` name |
+
+Server events: `world.before_edit` (generic cancellable gate for editor-only operations),
+then `world.before_paint`, `world.before_cover`, `world.before_effect` or
+`world.before_sculpt`; successful edits emit `world.painted`, `world.covered`,
+`world.effected` or `world.sculpted`. Place/break keep `world.before_place` /
+`world.before_break` and `world.placed` / `world.broken`.
+
+Undo and redo are **not** available to remote clients: the history is global to the
+streamer, not actor-scoped. `World.Edit.Undo/Redo` return `false` on a remote client and
+the server rejects `undo`/`redo` requests. Direct `World.Edit.*` mutations are also
+blocked on remote clients; use this endpoint so authority and permission hooks run.
+
 ## Game-defined rules and persistent mechanics
 
 `Server.Dispatch("game.name", context, decision?)` lets server modules share the same

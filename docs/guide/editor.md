@@ -5,9 +5,14 @@ description: Carve, place, paint and sculpt the octree world while it is running
 
 # The in-game editor
 
-LunarRay's editor is always in the executable. Press <kbd>B</kbd> and the world becomes
-editable; press it again to go back to playing. There is no separate tool, no export
-step, and undo works across every operation.
+The sample game bundles a complete terrain editor as an optional Lua module
+(`Core.WorldEditor`). Press <kbd>B</kbd> and the world becomes editable; press it again to
+go back to playing. There is no separate tool, no export step, and undo works across
+every operation.
+
+Terrain editing itself is an engine capability (`World.Edit.*`). The module owns the
+input, tool state and UI, so a game can omit it (`require`/`Init` from
+`Scripts/main.lua`) or build its own editor on the same primitives.
 
 ::: tip The short version
 <kbd>B</kbd> to edit · scroll up = carve, down = place · <kbd>Ctrl</kbd>+scroll = detail ·
@@ -16,16 +21,20 @@ hold <kbd>F</kbd>/<kbd>R</kbd> + scroll = sculpt · <kbd>Ctrl</kbd>+<kbd>Z</kbd>
 
 ## Entering edit mode
 
-Press <kbd>B</kbd>. The HUD turns cyan and starts reporting:
+Press <kbd>B</kbd>. A compact panel appears at the bottom of the screen:
 
 ```text
-EDIT | Grid: 1 (d4) | Brush: stone | Undo/Redo: 0/0
-Target: (23.5, 41.0, 18.5) | Block: dirt | Cover: grass
+TERRAIN EDITOR                                  Active
+[Carve / Place] [Face] [Corner] [Paint]
+Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (B)
+Grid 1m (d4)          Brush Stone          Step 0.125m
 ```
 
 The cyan box is the current grid cell. A yellow outline marks the face you are aiming
-at. Your reach is `edit_reach` (default **64 units**), so you can work on a cliff from
-the air.
+at. Holding <kbd>F</kbd> or <kbd>R</kbd> highlights the corresponding tool and switches
+the operation; releasing the key restores the tool you last clicked. Your reach is
+`edit_reach` (default **64 units**), so you can work on a cliff from the air. Hints in the
+panel always show your configured bindings.
 
 ## The palette & unlimited brushes
 
@@ -120,6 +129,13 @@ Every edit is a command with a deterministic inverse. The streamer keeps an undo
 A batch operation (like painting a whole block) is one history entry. The HUD shows
 `Undo/Redo` counts. The same command model is what validation uses to replay edits and
 verify the resulting world hash — see [Editor commands](/engine/editor).
+
+::: warning Multiplayer
+Remote clients can use the editor UI, but every mutation is sent to the server as an
+authoritative request (`Net.EditTerrainOp`) and revalidated there. Undo/redo history is
+local to a host, so those buttons are disabled on remote clients. Enabling the editor
+never grants noclip or server-side flight by itself.
+:::
 
 ## Keyboard summary
 

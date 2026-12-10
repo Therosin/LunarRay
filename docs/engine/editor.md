@@ -5,19 +5,55 @@ description: How the in-game editor builds, applies and undoes octree edits.
 
 # Editor internals
 
-The editor is not a separate mode of the data model — it is a thin input layer that
-turns ray hits into **edit command batches** on the streamer's editable worlds.
+The editor is not a separate mode of the data model. The engine exposes terrain editing
+as a capability (`IWorldEditHost`, implemented by `OctreeChunkStreamer`), and the bundled
+editor is an **optional Lua gameplay module** built on top of it. A game can omit the
+module, replace it, or call the same primitives from its own tools.
+
+`World.Edit.*` bindings expose the capability; `Program.cs` no longer contains editor
+input handling, selection rendering or editor HUD content.
+
+## Runtime editor module
+
+`package/Scripts/Core/WorldEditor/` is the bundled reference editor:
+
+| File | Responsibility |
+|---|---|
+| `init.lua` | Lifecycle (`Init`/`Enable`/`Disable`/`Shutdown`), mode toggle, per-frame input, brush/depth/tool state, UI state |
+| `Selection.lua` | Selection formatting/validation on top of `World.Edit.Select` |
+| `Tools.lua` | Tool precedence (`selectedTool` + held modifiers → `effectiveTool`) and operation dispatch |
+| `GUI/WorldEditor.lua` | Compact bottom-center LunarUI panel |
+
+Games opt in from `Scripts/main.lua`:
+
+```lua
+local WorldEditor = require("Core.WorldEditor")
+WorldEditor.Init()          -- in OnInitAllLoaded
+WorldEditor.Shutdown()      -- in OnWorldUnloading
+```
+
+`Enable()` calls `World.SetEditMode(true)`; `Disable()` clears it and clears the shared
+preview channel. The engine flag still gates builder/texture modes and editor flight.
 
 ## Input pipeline
 
 ```text
-mouse/camera
-  → streamer.TryRaycast(origin, dir, editReach)
-  → streamer.TryGetGridSelection(hit, editGridDepth, stepOutward, out GridEditSelection)
-  → command batch
-  → ExecuteChunkCommandBatch(coord, commands, editMin, editSize)
-  → forward + inverse pushed to undo stack
+Lua editor (Core.WorldEditor)
+  → World.RaycastFromCamera(reach, { includeTerrain = true })
+  → World.Edit.Select(hit, depth)
+  → World.Edit.Carve / Place / Paint / PushFace / PushCorner / CycleCover / CycleEffect
+    (or Net.EditTerrainOp on a remote client)
+  → C# streams the hit into the existing command batch:
+      streamer.TryGetGridSelection(...)
+      → command batch
+      → ExecuteChunkCommandBatch(coord, commands, editMin, editSize)
+      → forward + inverse pushed to undo stack
 ```
+
+The bindings accept the terrain decode fields returned by `World.RaycastFromCamera`
+(`chunkX/Y/Z`, `path`, `leafX/Y/Z`, `leafSize`), so custom editors can pass the hit table
+straight through. `World.Edit.Select` returns a table that also carries the grid cell,
+face, nearest corner and face normal for previews.
 
 `GridEditSelection` carries:
 
@@ -121,6 +157,11 @@ through the external neighbour sampler; there is no global remesh.
 - post-redo hash equals post-edit
 - multi-depth edits
 - undo/redo counts
+
+`LunarRay.Editor.Tests` covers the Lua-facing surface without a window: selection/hit
+round-tripping, every `World.Edit` operation and its arguments, remote read-only guards,
+history detach on world dispose, `Input.GetBinding` hints, `Tools`/`Selection` logic, the
+editor module lifecycle, and backwards-compatible `TerrainEditRequest` JSON.
 
 If you change command semantics, update both the scenario and the hash expectations
 deliberately — never re-pin a hash without understanding the diff.

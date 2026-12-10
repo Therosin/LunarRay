@@ -40,7 +40,7 @@ Target: `net10.0`, nullable enabled, unsafe allowed (Raylib interop).
 ## Top-level layout
 
 ```text
-Program.cs            entry point, main loop, editor input, CLI validation
+Program.cs            entry point, main loop, CLI validation
 engine.toml           defaults
 core/
   Node.cs             scene-tree base

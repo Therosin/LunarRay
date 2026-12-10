@@ -13,8 +13,7 @@ Dedicated server control: `Server.On(name, handler, owner?)`, `Server.Off(id)`,
 `Server.Dispatch(name, context, decision?)` dispatches game-defined `game.*` events.
 `Server.GetPlayerByPeer(peerId)` resolves authenticated senders and
 `Server.RegisterCommand(name, handler, owner?)` extends the trusted server console.
-Remote clients also have `Net.Interact(entityId, callback)` and
-`Net.EditTerrain(action, depth, blockId, callback)` for authoritative action requests.
+Remote clients also have `Net.Interact(entityId, callback)`, `Net.EditTerrain(action, depth, blockId, callback)` for authoritative place/break, and `Net.EditTerrainOp(opts, callback)` for the full editor surface.
 `PlayerData.Transfer(fromActor, toActor, section, resource, amount)` transfers resource
 balances atomically before notifying observers.
 See [server events and player handles](/lua/networking#server-event-subscriptions)
@@ -139,6 +138,18 @@ World.ClearMaterialTint(material)
 World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
 World.RaycastFromCamera(maxDist?, opts?) -> hit?
 World.IsEditMode() -> bool
+World.SetEditMode(active)
+World.Edit.IsAvailable() / IsLocalAuthority() -> bool
+World.Edit.GetReach() / GetGridSize(depth) / GetChunkWorldSize() / GetSculptStep() -> number
+World.Edit.GetDefaultGridDepth() / GetGridDepthRange() / GetHistory() -> table
+World.Edit.Select(hit, depth) -> selection?
+World.Edit.Inspect(hitOrSelection) -> table?
+World.Edit.Carve(hit, depth) / Place(hit, depth, block, res?, cover?, effect?) -> bool
+World.Edit.Paint(hit, depth, block, singleFace, res?, cover?) -> bool
+World.Edit.CycleCover(hit, depth) / CycleEffect(hit, depth) -> bool
+World.Edit.PushFace(hit, depth, delta, fallback?) -> bool
+World.Edit.PushCorner(hit, depth, corner, dx, dy, dz, fallback?) -> bool
+World.Edit.Undo() / Redo() -> bool        -- local authority only
 World.Props.IsEnabled() / SetEnabled(enabled)
 World.Props.GetRenderDistance() / SetRenderDistance(units)  -- 24..320
 World.Props.GetRemovedCount() / GetActiveChunkCount() / GetVisibleCount() -> int
@@ -148,6 +159,7 @@ World.Props.Raycast(ox, oy, oz, dx, dy, dz, maxDist?) -> hit?
 World.Props.Remove(propId) / Restore(propId) -> bool
 World.Props.ConvertToEntity(propId, ownerId?) -> entity?
 World.Preview.SetBox(opts) / SetGridCell(e, cx, cy, cz, opts?) / Clear() / IsVisible() / GetState()
+World.Preview.SetSelection(selection, { mode = "default" | "face" | "corner" })
 ```
 
 ## Atmosphere & Lighting
@@ -294,6 +306,7 @@ Input.IsDown(actionOrChord) -> bool
 Input.WasPressed(actionOrChord) -> bool      -- alias IsPressed
 Input.WasReleased(actionOrChord) -> bool
 Input.GetMouseWheel() -> number
+Input.GetBinding(actionOrChord) -> string?
 Input.HandledAny() -> bool
 Input.GetRawKeyState(chord) -> table
 
@@ -433,7 +446,9 @@ ctx:StepFluid(maxSpreadDist?, minFalloff?)
 -- Types:    BOOL, INT, FLOAT, STRING, VEC3, ENTITYID, JSON
 
 Net.IsServer() / Net.IsClient() / Net.IsDedicated() -> bool
-Net.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
+Net.Interact(entityId, callback)
+Net.EditTerrain(action, depth, blockId?, callback)
+Net.EditTerrainOp(opts, callback)         -- full editor op; server-validatedNet.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
 Net.GetConnectedPeers() -> integer[]
 Net.Expose(spec) -> classTable             -- ServerMethods, ClientMethods, ServerProperties
 Net.BindEntity(entityId, instance, classOrName) -> instance

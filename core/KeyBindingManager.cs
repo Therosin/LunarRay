@@ -350,6 +350,8 @@ public sealed class KeyBindingRegistry
     [LuaBinding("KeyBindingManager.UnregisterAll", "", "void", "unregister all.")]
     [LuaBinding("Input.GetRawKeyState", "chordSpec:string", "any", "get raw key state.")]
     [LuaBinding("KeyBindingManager.GetRawKeyState", "chordSpec:string", "any", "get raw key state.")]
+    [LuaBinding("Input.GetBinding", "actionOrChord:string", "string|nil", "Resolve an action or chord to its configured display text.")]
+    [LuaBinding("KeyBindingManager.GetBinding", "actionOrChord:string", "string|nil", "Resolve an action or chord to its configured display text.")]
     public void BindLua(LuaState lua, TokenRegistry? tokenRegistry = null)
     {
         if (lua is null) throw new ArgumentNullException(nameof(lua));
@@ -428,6 +430,8 @@ public sealed class KeyBindingRegistry
         RegisterBoth("WasReleased", new Func<string, bool>(WasReleased));
         RegisterBoth("IsPressed", new Func<string, bool>(WasPressed)); // LostMoon parity alias
         RegisterBoth("GetMouseWheel", new Func<float>(GetMouseWheelMove));
+        RegisterBoth("GetBinding", new Func<string, DynValue>(actionOrChord =>
+            TryGetBinding(actionOrChord, out var chord) ? DynValue.NewString(chord.ToString()) : DynValue.Nil));
         RegisterBoth("HandledAny", new Func<bool>(() => _handledAny));
 
         RegisterBoth("UnregisterPressAction", new Action<string>(UnregisterPressAction));

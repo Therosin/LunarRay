@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" Version="4.5.3" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LunarRay.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../package/Scripts/Core/WorldEditor/*.lua" Link="Lua/WorldEditor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../package/Scripts/GUI/WorldEditor.lua" Link="Lua/GUI/WorldEditor.lua" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../package/Scripts/lib/LunarUI.lua" Link="Lua/lib/LunarUI.lua" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

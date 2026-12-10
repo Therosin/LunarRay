@@ -49,10 +49,29 @@ public sealed class BuildPreviewRenderer
     private static readonly Color DefaultInvalidFill = new(235, 75, 75, 76);
     private static readonly Color DefaultInvalidWire = new(255, 120, 120, 235);
 
+    private static readonly Color SelectionBox = new(64, 238, 255, 240);
+    private static readonly Color SelectionFaceBox = new(255, 190, 50, 240);
+    private static readonly Color SelectionCornerBox = new(255, 110, 235, 240);
+    private static readonly Color SelectionFaceEdge = Color.Yellow;
+    private static readonly Color SelectionCornerEdge = Color.Yellow;
+    private static readonly Color SelectionCornerMarker = Color.Magenta;
+
     private readonly EntityManager? _entityManager;
     private BuildPreviewState _state;
+    private SelectionPreviewState _selection;
 
-    public bool IsVisible => _state.Visible;
+    private readonly record struct SelectionPreviewState(
+        bool Visible,
+        Vector3 CellMin,
+        float CellSize,
+        OctreeFace Face,
+        OctreeCorner Corner,
+        bool ShowCorner,
+        Color BoxColor,
+        Color FaceColor,
+        Color CornerColor);
+
+    public bool IsVisible => _state.Visible || _selection.Visible;
     public BuildPreviewState State => _state;
 
     public BuildPreviewRenderer(EntityManager? entityManager = null)
@@ -75,6 +94,7 @@ public sealed class BuildPreviewRenderer
             MathF.Max(0.05f, size.Y),
             MathF.Max(0.05f, size.Z));
 
+        _selection = default;
         _state = new BuildPreviewState(
             Visible: true,
             Center: center,
@@ -128,11 +148,55 @@ public sealed class BuildPreviewRenderer
     public void Clear()
     {
         _state = default;
+        _selection = default;
+    }
+
+    /// <summary>
+    /// Draws an octree grid selection (wire cell, targeted face and optional corner marker) through
+    /// the same single preview channel as placement ghosts. Used by the optional Lua terrain editor.
+    /// </summary>
+    public void SetSelection(
+        Vector3 cellMin,
+        float cellSize,
+        OctreeFace face,
+        OctreeCorner corner = OctreeCorner.TopLeftFront,
+        string? mode = null,
+        bool? showCorner = null)
+    {
+        if (cellSize <= 0f || !float.IsFinite(cellSize))
+        {
+            Clear();
+            return;
+        }
+
+        string normalised = string.IsNullOrWhiteSpace(mode) ? "default" : mode.Trim().ToLowerInvariant();
+        Color box = normalised == "corner" ? SelectionCornerBox
+            : normalised == "face" ? SelectionFaceBox
+            : SelectionBox;
+        Color faceEdge = normalised == "face" ? SelectionFaceBox : SelectionFaceEdge;
+
+        _state = default;
+        _selection = new SelectionPreviewState(
+            Visible: true,
+            CellMin: cellMin,
+            CellSize: cellSize,
+            Face: face,
+            Corner: corner,
+            ShowCorner: showCorner ?? normalised == "corner",
+            BoxColor: box,
+            FaceColor: faceEdge,
+            CornerColor: SelectionCornerMarker);
     }
 
     public void Draw3D()
     {
-        if (!_state.Visible || !Raylib.IsWindowReady())
+        if (!Raylib.IsWindowReady())
+            return;
+
+        if (_selection.Visible)
+            DrawSelection(_selection);
+
+        if (!_state.Visible)
             return;
 
         var s = _state;
@@ -197,9 +261,40 @@ public sealed class BuildPreviewRenderer
         }
     }
 
+    private static void DrawSelection(in SelectionPreviewState s)
+    {
+        var center = s.CellMin + new Vector3(s.CellSize * 0.5f);
+        float pad = s.CellSize + 0.012f;
+        Raylib.DrawCubeWires(center, pad, pad, pad, s.BoxColor);
+
+        var normal = OctreeRaycaster.GetFaceNormal(s.Face);
+        var corners = OctreeRaycaster.GetFaceCorners(s.Face);
+        var p0 = OctreeRaycaster.GetCornerWorldPosition(s.CellMin, s.CellSize, corners[0]) + (normal * 0.018f);
+        var p1 = OctreeRaycaster.GetCornerWorldPosition(s.CellMin, s.CellSize, corners[1]) + (normal * 0.018f);
+        var p2 = OctreeRaycaster.GetCornerWorldPosition(s.CellMin, s.CellSize, corners[3]) + (normal * 0.018f);
+        var p3 = OctreeRaycaster.GetCornerWorldPosition(s.CellMin, s.CellSize, corners[2]) + (normal * 0.018f);
+
+        Raylib.DrawLine3D(p0, p1, s.FaceColor);
+        Raylib.DrawLine3D(p1, p2, s.FaceColor);
+        Raylib.DrawLine3D(p2, p3, s.FaceColor);
+        Raylib.DrawLine3D(p3, p0, s.FaceColor);
+
+        var faceCenter = (p0 + p1 + p2 + p3) * 0.25f;
+        Raylib.DrawLine3D(faceCenter, faceCenter + (normal * MathF.Max(0.30f, s.CellSize * 0.45f)), s.FaceColor);
+
+        if (s.ShowCorner)
+        {
+            var cornerPos = OctreeRaycaster.GetCornerWorldPosition(s.CellMin, s.CellSize, s.Corner) + (normal * 0.02f);
+            float markerSize = MathF.Max(0.08f, s.CellSize * 0.16f);
+            Raylib.DrawCube(cornerPos, markerSize, markerSize, markerSize, s.CornerColor);
+            Raylib.DrawCubeWires(cornerPos, markerSize * 1.25f, markerSize * 1.25f, markerSize * 1.25f, SelectionCornerEdge);
+        }
+    }
+
     [LuaBindingGroup("Build preview")]
     [LuaBinding("World.Preview.SetBox", "opts:any", "void", "set box.")]
     [LuaBinding("World.Preview.SetGridCell", "entOrId:any;cx:integer;cy:integer;cz:integer;opts?:any|nil", "boolean", "set grid cell.")]
+    [LuaBinding("World.Preview.SetSelection", "selection:table;opts?:any|nil", "boolean", "Draw an octree grid selection in the shared preview channel.")]
     [LuaBinding("World.Preview.Clear", "", "void", "clear.")]
     [LuaBinding("World.Preview.IsVisible", "", "boolean", "is visible.")]
     [LuaBinding("World.Preview.GetState", "", "any", "get state.")]
@@ -259,28 +354,89 @@ public sealed class BuildPreviewRenderer
             return SetGridCell(id, cx, cy, cz, valid, fill, wire, showArrow, label);
         }));
 
+        lua.RegisterFunction("World.Preview.SetSelection", new Func<DynValue, DynValue?, bool>((selection, opts) =>
+        {
+            if (selection is null || selection.Type != DataType.Table || selection.Table is null
+                || !TryParseSelection(selection.Table, out var cellMin, out float cellSize, out var face, out var corner))
+            {
+                Clear();
+                return false;
+            }
+
+            string? mode = null;
+            bool? showCorner = null;
+            if (opts is not null && opts.Type == DataType.Table && opts.Table is not null)
+            {
+                mode = ReadString(opts.Table, "mode");
+                var sc = opts.Table.Get("showCorner");
+                if (sc.Type == DataType.Boolean)
+                    showCorner = sc.Boolean;
+            }
+
+            SetSelection(cellMin, cellSize, face, corner, mode, showCorner);
+            return true;
+        }));
+
         lua.RegisterFunction("World.Preview.Clear", new Action(Clear));
         lua.RegisterFunction("World.Preview.IsVisible", new Func<bool>(() => IsVisible));
         lua.RegisterFunction("World.Preview.GetState", new Func<DynValue>(() =>
         {
-            if (!_state.Visible)
+            if (!_state.Visible && !_selection.Visible)
                 return DynValue.Nil;
 
             var tbl = lua.CreateTable();
             tbl["visible"] = true;
-            tbl["x"] = _state.Center.X;
-            tbl["y"] = _state.Center.Y;
-            tbl["z"] = _state.Center.Z;
-            tbl["sx"] = _state.Size.X;
-            tbl["sy"] = _state.Size.Y;
-            tbl["sz"] = _state.Size.Z;
-            tbl["yaw"] = _state.YawDeg;
-            tbl["valid"] = _state.Valid;
-            tbl["showArrow"] = _state.ShowForwardArrow;
-            if (_state.Label is not null)
-                tbl["label"] = _state.Label;
+            if (_state.Visible)
+            {
+                tbl["x"] = _state.Center.X;
+                tbl["y"] = _state.Center.Y;
+                tbl["z"] = _state.Center.Z;
+                tbl["sx"] = _state.Size.X;
+                tbl["sy"] = _state.Size.Y;
+                tbl["sz"] = _state.Size.Z;
+                tbl["yaw"] = _state.YawDeg;
+                tbl["valid"] = _state.Valid;
+                tbl["showArrow"] = _state.ShowForwardArrow;
+                if (_state.Label is not null)
+                    tbl["label"] = _state.Label;
+            }
+            if (_selection.Visible)
+            {
+                var selection = lua.CreateTable();
+                selection["cellX"] = _selection.CellMin.X;
+                selection["cellY"] = _selection.CellMin.Y;
+                selection["cellZ"] = _selection.CellMin.Z;
+                selection["cellSize"] = _selection.CellSize;
+                selection["face"] = _selection.Face.ToString();
+                selection["nearestCorner"] = _selection.Corner.ToString();
+                tbl["selection"] = selection;
+            }
             return DynValue.NewTable(tbl);
         }));
+    }
+
+    private static bool TryParseSelection(Table t, out Vector3 cellMin, out float cellSize, out OctreeFace face, out OctreeCorner corner)
+    {
+        cellMin = new Vector3(
+            ReadFloat(t, "cellX", ReadFloat(t, "leafX", 0f)),
+            ReadFloat(t, "cellY", ReadFloat(t, "leafY", 0f)),
+            ReadFloat(t, "cellZ", ReadFloat(t, "leafZ", 0f)));
+        cellSize = ReadFloat(t, "cellSize", ReadFloat(t, "leafSize", 0f));
+        face = OctreeFace.Top;
+        corner = OctreeCorner.TopLeftFront;
+
+        if (cellSize <= 0f || !float.IsFinite(cellSize))
+            return false;
+
+        var faceValue = t.Get("face");
+        if (faceValue.Type == DataType.String && !Enum.TryParse(faceValue.String, ignoreCase: true, out face))
+            return false;
+
+        var cornerValue = t.Get("nearestCorner");
+        if (cornerValue.Type == DataType.String && !Enum.TryParse(cornerValue.String, ignoreCase: true, out corner))
+            return false;
+
+        return true;
     }
 
     private static string? ResolveEntityId(DynValue? val)

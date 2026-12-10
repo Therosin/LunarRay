@@ -30,6 +30,7 @@ using LunarRay.Core.World.Streaming;
 using LunarRay;
 using Raylib_cs;
 using LunarRay.Core.World;
+using LunarRay.Core.World.Editor;
 using LunarRay.Core.Mesher;
 
 namespace LunarRay.Core.Renderer;
@@ -50,7 +51,7 @@ public enum DebugRendererMode
 /// Asynchronous octree chunk streamer, multi-pass renderer (Opaque / Cutout+Foliage / Translucent Fluids),
 /// layered texture compositor host, fluid simulator, and live Sauerbraten editor runtime.
 /// </summary>
-public sealed partial class OctreeChunkStreamer : Node
+public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 {
     private const float ChunkWorldSizeMultiplier = 1f;
 

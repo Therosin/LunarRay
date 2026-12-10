@@ -31,11 +31,13 @@
     <Compile Remove=".local\**\*.cs" />
     <Compile Remove="LunarRay.Meshing.Tests\**\*.cs" />
     <Compile Remove="LunarRay.Settings.Tests\**\*.cs" />
+    <Compile Remove="LunarRay.Editor.Tests\**\*.cs" />
     <Compile Remove="LunarRay.Tests\**\*.cs" />
     <Compile Remove="**\obj\**\*.cs" />
     <Compile Remove="**\bin\**\*.cs" />
     <None Remove=".local\**\*" />
     <None Remove="LunarRay.Tests\**\*" />
+    <None Remove="LunarRay.Editor.Tests\**\*" />
     <Compile Remove="LunarRay.Server\**\*.cs" />
     <None Remove="LunarRay.Server\**\*" />
     <Compile Remove="tools\StreamingProbe\**\*.cs" />

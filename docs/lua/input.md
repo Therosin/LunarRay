@@ -46,10 +46,15 @@ Input.UnregisterBinding("dash")
 | `Input.WasPressed(actionOrChord)` | bool | Pressed this frame (alias `IsPressed`) |
 | `Input.WasReleased(actionOrChord)` | bool | Released this frame |
 | `Input.GetMouseWheel()` | number | Wheel delta |
+| `Input.GetBinding(actionOrChord)` | string? | Configured display text (for hints) |
 | `Input.HandledAny()` | bool | Whether a higher-priority handler claimed input |
 
 `IsDown` / `WasPressed` / `WasReleased` accept an **action name** or a **literal chord**
 (`Input.WasPressed("Ctrl+Z")`), so you can query without registering.
+
+`Input.GetBinding("edit_face_mode")` returns the configured chord text (`"F"`,
+`"Ctrl+Z"`, `"MouseMiddle"`) or `nil`. Use it for UI hints instead of hardcoding keys;
+it re-reads the live binding table, so rebinds are reflected immediately.
 
 ## Handlers
 

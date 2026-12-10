@@ -16,6 +16,7 @@ using LunarRay.Core.Rendering;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Editor;
 using LunarRay.FileSystem;
 using MoonSharp.Interpreter;
 using LunarRay.Assets;
@@ -28,10 +29,6 @@ internal static class Program
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
 
-    private const int MinEditGridDepth = 2; // 4.0 units
-    private const int MaxEditGridDepth = 7; // 0.125 units
-    private const float SculptStep = 0.125f;
-
     [System.STAThread]
     [LuaBindingGroup("Game lifecycle")]
     [LuaBinding("Game.GetState", "", "string", "get state.")]
@@ -41,6 +38,7 @@ internal static class Program
     [LuaBinding("Game.IsPaused", "", "boolean", "is paused.")]
     [LuaBinding("Game.IsEditMode", "", "boolean", "is edit mode.")]
     [LuaBinding("World.IsEditMode", "", "boolean", "is edit mode.")]
+    [LuaBinding("World.SetEditMode", "active:boolean", "void", "Set the engine terrain interaction mode; UI and tool ownership stay in Lua.")]
     [LuaBinding("Game.SetPaused", "arg1:boolean", "void", "set paused.")]
     [LuaBinding("Game.TogglePause", "", "void", "toggle pause.")]
     [LuaBinding("Game.SaveWorld", "", "boolean", "save world.")]
@@ -215,8 +213,6 @@ internal static class Program
         bool editMode = false;
         bool showHud = engineSettings.ShowDevHud;
         bool wireframeMode = false;
-        int editGridDepth = Math.Clamp(engineSettings.DefaultEditGridDepth, MinEditGridDepth, MaxEditGridDepth);
-        int selectedMaterialIndex = 2; // stone
         float autosaveTimer = 0f;
         double? lastAutosaveMs = null;
 
@@ -446,6 +442,7 @@ internal static class Program
         lua.RegisterFunction("Game.IsPaused", new Func<bool>(() => gameState == GameLifecycleState.Paused));
         lua.RegisterFunction("Game.IsEditMode", new Func<bool>(() => editMode));
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
+        lua.RegisterFunction("World.SetEditMode", new Action<bool>(active => editMode = active));
         lua.RegisterFunction("Game.SetPaused", new Action<bool>(SetPaused));
         lua.RegisterFunction("Game.TogglePause", new Action(() => SetPaused(gameState != GameLifecycleState.Paused)));
         lua.RegisterFunction("Game.SaveWorld", new Func<bool>(() =>
@@ -602,6 +599,8 @@ internal static class Program
                         enableScaffold,
                         lua,
                         audioManager,
+                        () => engineSettings.EditReach,
+                        () => engineSettings.DefaultEditGridDepth,
                         out bool loadOk,
                         out string? loadErr);
 
@@ -686,6 +685,8 @@ internal static class Program
                                 enableScaffold,
                                 lua,
                                 audioManager,
+                                () => engineSettings.EditReach,
+                                () => engineSettings.DefaultEditGridDepth,
                                 out bool loadOk,
                                 out string? loadErr,
                                 remoteJoin: joinResp,
@@ -816,7 +817,6 @@ internal static class Program
             var streamerNode = session.Streamer;
             var player = session.Player;
             var persistence = session.Persistence;
-            var brushRegistry = session.BrushRegistry;
             var entityManager = session.EntityManager;
             var atmosphere = session.Atmosphere;
             var pointLights = session.PointLights;
@@ -905,8 +905,6 @@ internal static class Program
             // --- Mode & diagnostic toggles ---
             if (!suppressGameplayKeys)
             {
-                if (KeyBindingManager.WasPressed("toggle_edit"))
-                    editMode = !editMode;
                 if (KeyBindingManager.WasPressed("toggle_hud"))
                     showHud = !showHud;
                 if (streamerNode is not null && KeyBindingManager.WasPressed("toggle_debug_renderer"))
@@ -919,15 +917,6 @@ internal static class Program
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius - 1, 2, 24);
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_up"))
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius + 1, 2, 24);
-
-                if (KeyBindingManager.WasPressed("palette_1")) selectedMaterialIndex = 0;
-                if (KeyBindingManager.WasPressed("palette_2")) selectedMaterialIndex = 1;
-                if (KeyBindingManager.WasPressed("palette_3")) selectedMaterialIndex = 2;
-                if (KeyBindingManager.WasPressed("palette_4")) selectedMaterialIndex = 3;
-                if (KeyBindingManager.WasPressed("palette_5")) selectedMaterialIndex = 4;
-                if (KeyBindingManager.WasPressed("palette_6")) selectedMaterialIndex = 5;
-                if (KeyBindingManager.WasPressed("palette_7")) selectedMaterialIndex = 6;
-                if (KeyBindingManager.WasPressed("palette_8")) selectedMaterialIndex = 7;
             }
 
             if (session.ClientSession is { } activeNetClient)
@@ -951,7 +940,8 @@ internal static class Program
             if (!isPaused)
             {
                 long tPhysStart = Stopwatch.GetTimestamp();
-                PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode, engineSettings);
+                PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode,
+                    editMode && !session.IsRemoteClient, engineSettings);
                 player.Step(playerInput, dt);
                 if (session.ClientSession is { } netClient)
                 {
@@ -1020,92 +1010,9 @@ internal static class Program
                 luaQMs = Stopwatch.GetElapsedTime(tLuaQStart).TotalMilliseconds;
             }
 
-            // --- Sauerbraten / Cube 2 octree editing ---
-            OctreeRaycastHit? currentTargetHit = null;
-            GridEditSelection? currentGridSel = null;
-            bool ctrlDown = Raylib.IsKeyDown(KeyboardKey.LeftControl) || Raylib.IsKeyDown(KeyboardKey.RightControl);
-            bool fDown = !suppressGameplayKeys && KeyBindingManager.IsDown("edit_face_mode");
-            bool rDown = !suppressGameplayKeys && KeyBindingManager.IsDown("edit_corner_mode");
-
+            // --- Frustum visibility (terrain interaction lives in the optional Lua editor) ---
             if (streamerNode is not null)
             {
-                if (editMode && !suppressGameplayKeys && !screenOverlay.ConsumedPointer)
-                {
-                    var forward = Vector3.Normalize(camera.Target - camera.Position);
-                    if (streamerNode.TryRaycast(camera.Position, forward, maxDistance: engineSettings.EditReach, out var hit))
-                    {
-                        currentTargetHit = hit;
-                        if (streamerNode.TryGetGridSelection(hit, editGridDepth, stepOutward: false, out var sel))
-                            currentGridSel = sel;
-                    }
-
-                    if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_undo"))
-                        streamerNode.UndoEdit();
-                    else if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_redo"))
-                        streamerNode.RedoEdit();
-
-                    float wheel = Raylib.GetMouseWheelMove();
-                    if (MathF.Abs(wheel) > 0.05f)
-                    {
-                        int scrollDir = wheel > 0f ? 1 : -1;
-
-                        if (ctrlDown)
-                        {
-                            editGridDepth = Math.Clamp(editGridDepth + scrollDir, MinEditGridDepth, MaxEditGridDepth);
-                            if (currentTargetHit.HasValue && streamerNode.TryGetGridSelection(currentTargetHit.Value, editGridDepth, stepOutward: false, out var refreshed))
-                                currentGridSel = refreshed;
-                        }
-                        else if (cameraCaptured && currentTargetHit.HasValue)
-                        {
-                            var activeHit = currentTargetHit.Value;
-                            var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
-
-                            if (session.ClientSession is { } terrainClient)
-                            {
-                                if (!fDown && !rDown)
-                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId,
-                                        resourceId: activeItem.ResourceId, coverId: activeItem.CoverId));
-                            }
-                            else if (fDown)
-                            {
-                                float faceDelta = scrollDir > 0 ? -SculptStep : SculptStep;
-                                streamerNode.TryPushPullFaceAtGrid(activeHit, editGridDepth, faceDelta, activeItem.BlockId);
-                            }
-                            else if (rDown && currentGridSel.HasValue)
-                            {
-                                var normal = OctreeRaycaster.GetFaceNormal(currentGridSel.Value.Face);
-                                var cornerDelta = (scrollDir > 0 ? -normal : normal) * SculptStep;
-                                streamerNode.TryPushPullCornerAtGrid(
-                                    activeHit,
-                                    editGridDepth,
-                                    currentGridSel.Value.NearestCorner,
-                                    cornerDelta,
-                                    activeItem.BlockId);
-                            }
-                            else
-                            {
-                                if (scrollDir > 0)
-                                    streamerNode.TryCarveAtGrid(activeHit, editGridDepth);
-                                else
-                                    streamerNode.TryPlaceBlockAtGrid(activeHit, editGridDepth, activeItem.BlockId, activeItem.ResourceId, activeItem.CoverId);
-                            }
-                        }
-                    }
-
-                    if (!session.IsRemoteClient && cameraCaptured && currentTargetHit.HasValue)
-                    {
-                        var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
-                        if (Raylib.IsMouseButtonPressed(MouseButton.Left))
-                            streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: true);
-                        else if (Raylib.IsMouseButtonPressed(MouseButton.Right))
-                            streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: false, activeItem.ResourceId, activeItem.CoverId);
-                        else if (KeyBindingManager.WasPressed("edit_paint"))
-                            streamerNode.TryCycleCoverAtGrid(currentTargetHit.Value, editGridDepth);
-                        else if (KeyBindingManager.WasPressed("edit_subdivide"))
-                            streamerNode.TryCycleEffectAtGrid(currentTargetHit.Value, editGridDepth);
-                    }
-                }
-
                 long tFrustStart = Stopwatch.GetTimestamp();
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
@@ -1156,9 +1063,6 @@ internal static class Program
             if (engineSettings.ShowWater && streamerNode?.HasVoxelWaterEnabled != true)
                 DrawWaterPlane(camera.Position, streamerNode);
 
-            if (editMode && currentGridSel.HasValue)
-                DrawSauerbratenSelection(currentGridSel.Value, fDown, rDown);
-
             wireOverlay.Draw3D((float)Raylib.GetTime());
             buildPreview.Draw3D();
             session.RemotePlayers?.Draw3D();
@@ -1183,7 +1087,7 @@ internal static class Program
                 int cx = Raylib.GetScreenWidth() / 2;
                 int cy = Raylib.GetScreenHeight() / 2;
                 Color crossColor = editMode
-                    ? (currentGridSel.HasValue ? new Color(90, 245, 255, 235) : new Color(255, 220, 100, 175))
+                    ? new Color(90, 245, 255, 235)
                     : new Color(255, 255, 255, 110);
                 Raylib.DrawLine(cx - 7, cy, cx + 7, cy, crossColor);
                 Raylib.DrawLine(cx, cy - 7, cx, cy + 7, crossColor);
@@ -1195,13 +1099,6 @@ internal static class Program
                     camera,
                     player,
                     streamerNode,
-                    editMode,
-                    editGridDepth,
-                    currentTargetHit,
-                    currentGridSel,
-                    brushRegistry.GetByIndex(selectedMaterialIndex).Label,
-                    fDown,
-                    rDown,
                     cameraCaptured,
                     biomeProps.LastDrawCalls,
                     shadowMap.LastDrawCalls,
@@ -1262,7 +1159,7 @@ internal static class Program
         Raylib.CloseWindow();
     }
 
-    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, EngineSettings settings)
+    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, EngineSettings settings)
     {
         float forward = 0f;
         float strafe = 0f;
@@ -1287,7 +1184,7 @@ internal static class Program
         input.mouse_sensitivity = settings.MouseSensitivity;
         input.invert_y = settings.InvertY;
         input.captured = captured;
-        input.edit_mode = editMode;
+        input.edit_mode = editFlight;
     }
 
     private static void DrawWaterPlane(Vector3 cameraPos, OctreeChunkStreamer? streamer)
@@ -1299,55 +1196,10 @@ internal static class Program
         Raylib.DrawPlane(waterCenter, new Vector2(extent, extent), new Color(36, 118, 174, 150));
     }
 
-    private static void DrawSauerbratenSelection(GridEditSelection sel, bool faceMode, bool cornerMode)
-    {
-        var center = sel.CellMin + new Vector3(sel.CellSize * 0.5f);
-        float pad = sel.CellSize + 0.012f;
-
-        Color boxColor = cornerMode
-            ? new Color(255, 110, 235, 240)
-            : (faceMode ? new Color(255, 190, 50, 240) : new Color(64, 238, 255, 240));
-
-        // 1. Grid-aligned octree selection box
-        Raylib.DrawCubeWires(center, pad, pad, pad, boxColor);
-
-        // 2. Highlighted targeted face ("the face you are facing") + normal indicator
-        var normal = OctreeRaycaster.GetFaceNormal(sel.Face);
-        var corners = OctreeRaycaster.GetFaceCorners(sel.Face);
-        var p0 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[0]) + (normal * 0.018f);
-        var p1 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[1]) + (normal * 0.018f);
-        var p2 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[3]) + (normal * 0.018f);
-        var p3 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[2]) + (normal * 0.018f);
-
-        Color faceEdgeColor = faceMode ? Color.Orange : Color.Yellow;
-        Raylib.DrawLine3D(p0, p1, faceEdgeColor);
-        Raylib.DrawLine3D(p1, p2, faceEdgeColor);
-        Raylib.DrawLine3D(p2, p3, faceEdgeColor);
-        Raylib.DrawLine3D(p3, p0, faceEdgeColor);
-
-        var faceCenter = (p0 + p1 + p2 + p3) * 0.25f;
-        Raylib.DrawLine3D(faceCenter, faceCenter + (normal * MathF.Max(0.30f, sel.CellSize * 0.45f)), faceEdgeColor);
-
-        // 3. Corner indicator when holding R (push/pull corner mode)
-        if (cornerMode)
-        {
-            float markerSize = MathF.Max(0.08f, sel.CellSize * 0.16f);
-            Raylib.DrawCube(sel.NearestCornerWorldPos + (normal * 0.02f), markerSize, markerSize, markerSize, Color.Magenta);
-            Raylib.DrawCubeWires(sel.NearestCornerWorldPos + (normal * 0.02f), markerSize * 1.25f, markerSize * 1.25f, markerSize * 1.25f, Color.Yellow);
-        }
-    }
-
     private static void DrawDevHud(
         Camera3D camera,
         PlayerNode player,
         OctreeChunkStreamer? streamer,
-        bool editMode,
-        int editGridDepth,
-        OctreeRaycastHit? targetHit,
-        GridEditSelection? gridSel,
-        string activeMaterial,
-        bool fDown,
-        bool rDown,
         bool cursorCaptured,
         int propDraws,
         int shadowDraws,
@@ -1358,8 +1210,6 @@ internal static class Program
         FrameProfilerState prof,
         ShadowMapRenderer? shadowMap = null)
     {
-        float gridSize = streamer is not null ? streamer.ChunkWorldSize / (1 << editGridDepth) : 1f;
-
         // Full-width, compact multi-column debug band (adapts to resolution; no overflow/overlap).
         int screenW = Raylib.GetScreenWidth();
         int px = 8, py = 8, pw = screenW - 16;
@@ -1367,14 +1217,13 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 10 + (showSurface ? 1 : 0);
+        int contentRows = 7 + (showSurface ? 1 : 0);
         int ph = 8 + 20 + contentRows * lineH + 8;
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
-        Raylib.DrawRectangleLines(px, py, pw, ph, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
+        Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
 
         var cText = new Color(205, 222, 240, 255);
         var cGreen = new Color(180, 232, 195, 255);
-        var cGold = new Color(250, 220, 140, 255);
         var cBlue = new Color(185, 220, 255, 255);
         var cPurple = new Color(210, 200, 245, 255);
         var cGrey = new Color(180, 190, 205, 255);
@@ -1403,39 +1252,6 @@ internal static class Program
         Raylib.DrawText($"Draws {streamer?.VisibleDrawCallCount ?? 0} (Atlas {streamer?.AtlasTileCount ?? 0})", tx1, y, small, cGreen);
         Raylib.DrawText($"Dist {streamer?.LoadRadius ?? 0}", tx2, y, small, cGreen);
         Raylib.DrawText($"Tris {tris}", tx3, y, small, cGreen);
-        y += lineH;
-
-        string modeLabel = !editMode
-            ? $"EXPLORE ({player.ModeLabel}) | V: Toggle Fly | B: Edit Mode"
-            : (rDown ? "EDIT: Corner Push/Pull (R+Scroll)"
-                : (fDown ? "EDIT: Face Push/Pull (F+Scroll)"
-                    : "EDIT: Carve/Place (Scroll) | T: Cover | G: Effect"));
-        Raylib.DrawText(modeLabel, tx0, y, small, editMode ? new Color(100, 240, 255, 255) : new Color(210, 215, 225, 255));
-        y += lineH;
-
-        Raylib.DrawText($"Grid {gridSize:0.###} (d{editGridDepth}) | Brush: {activeMaterial} | Undo/Redo {streamer?.UndoCount ?? 0}/{streamer?.RedoCount ?? 0}", tx0, y, small, cGold);
-        y += lineH;
-
-        string targetText = "Edit overlay hidden (press B)";
-        if (editMode && gridSel.HasValue)
-        {
-            string layerInfo = string.Empty;
-            if (targetHit.HasValue && streamer is not null
-                && streamer.TryInspectHitLeaf(targetHit.Value, out var bid, out var rid, out var cid, out var eid)
-                && !string.IsNullOrWhiteSpace(bid))
-            {
-                layerInfo = $" | {bid}";
-                if (!string.IsNullOrWhiteSpace(rid)) layerInfo += $"+{rid}";
-                if (!string.IsNullOrWhiteSpace(cid)) layerInfo += $" [{cid}]";
-                if (!string.IsNullOrWhiteSpace(eid)) layerInfo += $" ({eid})";
-            }
-            targetText = $"Face: {gridSel.Value.Face}{layerInfo}";
-        }
-        else if (editMode)
-        {
-            targetText = "Target: <aim at terrain>";
-        }
-        Raylib.DrawText(targetText, tx0, y, small, new Color(160, 210, 255, 255));
         y += lineH;
 
         Raylib.DrawText($"Frame {prof.TotalFrameMs:F1} ms", tx0, y, small, cLime);
@@ -1472,9 +1288,7 @@ internal static class Program
         }
 
         int h = Raylib.GetScreenHeight();
-        string footer = editMode
-            ? "B: Exit | Scroll: Carve/Place | F+Scr: Face | R+Scr: Corner | Ctrl+Scr: Grid | T: Cover | G: Fx | 1-8: Brush | Ctrl+Z/Y"
-            : "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | B: Edit | [/]: Dist | F7/F8: LOD | F1, F10 | Alt/Tab: Cursor | `: Console";
+        string footer = "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | [/]: Dist | F7/F8: LOD | F1, F10 | Alt/Tab: Cursor | `: Console";
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
@@ -1923,15 +1737,6 @@ internal static class Program
     }
 
     private sealed record WorldLoadRequest(string WorldId, int Seed, bool NewWorld);
-    private static async Task ReportTerrainEditAsync(Task<ServerWorldHost.ActionResponse> request)
-    {
-        try
-        {
-            var result = await request.ConfigureAwait(false);
-            if (!result.Ok) new Logger("Editor").LogWarning(result.Error ?? "Server rejected terrain edit.");
-        }
-        catch (Exception ex) { new Logger("Editor").LogWarning($"Terrain request failed: {ex.Message}"); }
-    }
 
     private sealed record RemoteConnectRequest(string Host, int Port, string PlayerName, string Key);
 
@@ -1952,6 +1757,7 @@ internal static class Program
         public IONetworkManager IoNetwork { get; }
         public WireOverlayRenderer WireOverlay { get; }
         public BuildPreviewRenderer BuildPreview { get; }
+        public WorldEditLuaBindings? EditBindings { get; set; }
         public BiomePropManager BiomeProps { get; }
         public SandboxManager SandboxManager { get; }
         public PlayerDataStore PlayerDataStore { get; }
@@ -2015,6 +1821,8 @@ internal static class Program
             bool enableScaffold,
             LuaState lua,
             AudioManager audioManager,
+            Func<float> editReachProvider,
+            Func<int> defaultEditDepthProvider,
             out bool ok,
             out string? error,
             WorldJoinResponse? remoteJoin = null,
@@ -2146,6 +1954,14 @@ internal static class Program
             sandboxManager.BindLua(lua);
             playerDataStore.BindLua(lua);
 
+            var editBindings = new WorldEditLuaBindings(
+                () => streamerNode,
+                () => isRemote,
+                editReachProvider,
+                defaultEditDepthProvider);
+            editBindings.BindLua(lua);
+            session.EditBindings = editBindings;
+
             Container.Register(brushRegistry);
             Container.Register(accessManager);
             Container.Register(entityManager);
@@ -2215,6 +2031,7 @@ internal static class Program
 
         public void Dispose()
         {
+            EditBindings?.Disable();
             RemotePlayers?.Clear();
             ClientSession?.Dispose();
             ClientTransport?.Dispose();
