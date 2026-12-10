@@ -504,18 +504,27 @@ public sealed class EntityNode : Node3D
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(VisualLabel)
-            && _labelTextureCache.TryGetValue($"{VisualLabel}|{Color.R}|{Color.G}|{Color.B}|{(IsEmissive ? 1 : 0)}", out var labelTex)
-            && labelTex.Id != 0)
+        if (!string.IsNullOrWhiteSpace(VisualLabel))
         {
-            string key = $"entity-label:{VisualLabel}|{Color.R},{Color.G},{Color.B}|{IsEmissive}";
-            composite = _compositeMaterials.GetOrAdd(key, () => new CompositeMaterial
+            // Matches the key the label cache is written with elsewhere. Bake on a miss: the old
+            // visual-texture path that used to do this is no longer on the draw path.
+            string labelKey = $"{VisualLabel}|{Color.R},{Color.G},{Color.B}|{(IsEmissive ? 1 : 0)}";
+            if (!_labelTextureCache.TryGetValue(labelKey, out var labelTex) || labelTex.Id == 0)
             {
-                Key = key,
-                Albedo = CompositeTexture.Standalone(labelTex),
-                Tint = Color.White,
-            });
-            return true;
+                labelTex = BakeLabelTexture(VisualLabel, Color, IsEmissive);
+                _labelTextureCache[labelKey] = labelTex;
+            }
+            if (labelTex.Id != 0)
+            {
+                string key = $"entity-label:{VisualLabel}|{Color.R},{Color.G},{Color.B}|{IsEmissive}";
+                composite = _compositeMaterials.GetOrAdd(key, () => new CompositeMaterial
+                {
+                    Key = key,
+                    Albedo = CompositeTexture.Standalone(labelTex),
+                    Tint = Color.White,
+                });
+                return true;
+            }
         }
 
         return false;
@@ -582,54 +591,6 @@ public sealed class EntityNode : Node3D
             return CompositeTexture.Standalone(texture);
         var e = atlasRef.ComputeUvRect(texture.Width, texture.Height);
         return CompositeTexture.Standalone(texture, new Rectangle(e.U0, e.V0, e.U1 - e.U0, e.V1 - e.V0));
-    }
-
-    private bool TryResolveVisualTexture(out Texture2D texture, out float u0, out float v0, out float u1, out float v1)
-    {
-        texture = default;
-        u0 = 0f; v0 = 0f; u1 = 1f; v1 = 1f;
-        if (!Raylib.IsWindowReady())
-            return false;
-
-        string? texSpec = (IsEmissive && !string.IsNullOrWhiteSpace(VisualActiveTexture))
-            ? VisualActiveTexture
-            : VisualTexture;
-
-        if (!string.IsNullOrWhiteSpace(texSpec))
-        {
-            var atlasRef = TextureAtlasRef.Parse(texSpec);
-            if (!string.IsNullOrWhiteSpace(atlasRef.FilePath))
-            {
-                if (!_assetTextureCache.TryGetValue(atlasRef.FilePath, out var cached))
-                {
-                    cached = LoadTextureFromAssets(atlasRef.FilePath);
-                    _assetTextureCache[atlasRef.FilePath] = cached;
-                }
-                if (cached.HasValue && cached.Value.Id != 0)
-                {
-                    texture = cached.Value;
-                    (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
-                    return true;
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(VisualLabel))
-        {
-            string key = $"{VisualLabel}|{Color.R},{Color.G},{Color.B}|{(IsEmissive ? 1 : 0)}";
-            if (!_labelTextureCache.TryGetValue(key, out var labelTex))
-            {
-                labelTex = BakeLabelTexture(VisualLabel, Color, IsEmissive);
-                _labelTextureCache[key] = labelTex;
-            }
-            if (labelTex.Id != 0)
-            {
-                texture = labelTex;
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static Texture2D? LoadTextureFromAssets(string vfsPath)

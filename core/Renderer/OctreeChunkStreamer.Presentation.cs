@@ -450,11 +450,21 @@ public sealed partial class OctreeChunkStreamer
         var result = new List<VoxelDrawMesh>();
         try
         {
-            foreach (var batch in SurfaceDrawBatches.Convert(surface))
+            foreach (var original in SurfaceDrawBatches.Convert(surface))
             {
-                var material = _materials.GetOrCreateMaterial(batch.MaterialKey ?? LayeredMaterialKey.Compose(batch.Material));
+                var opacity = (VoxelOpacity)original.Material.Opacity;
+                string key = original.MaterialKey ?? LayeredMaterialKey.Compose(original.Material);
+                // Standalone callers draw the cached material directly and never apply the terrain
+                // renderer's per-draw tint, so bake the resolved colour/alpha into vertex colours.
+                var tint = _materials.IsTexturedMaterial(key)
+                    ? _materials.ResolveAtlasVertexTint(key, opacity)
+                    : _materials.ResolveMaterialVertexColor(key, opacity);
+                var colors = new Color[original.Vertices.Length];
+                Array.Fill(colors, tint);
+                var batch = original with { VertexColors = colors };
+                var material = _materials.GetOrCreateMaterial(key);
                 var owner = RaylibSurfaceBatch.Upload(batch, graphicsThread);
-                result.Add(new VoxelDrawMesh(owner.Mesh, material, false, (VoxelOpacity)batch.Material.Opacity, owner));
+                result.Add(new VoxelDrawMesh(owner.Mesh, material, false, opacity, owner));
             }
             return result;
         }
