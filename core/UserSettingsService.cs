@@ -411,7 +411,8 @@ public sealed class UserSettingsService
     }
 
     private void RemoveSection(string section)
-    {        var parts = SplitPath(section);
+    {
+        var parts = SplitPath(section);
         if (parts.Length == 0)
             return;
 
