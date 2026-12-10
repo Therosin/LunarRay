@@ -56,7 +56,8 @@ public static class OctreeRaycaster
         Vector3 rayDirection,
         float maxDistance,
         out OctreeRaycastHit hit,
-        Func<EditableOctreeNode, bool>? leafFilter = null)
+        Func<EditableOctreeNode, bool>? leafFilter = null,
+        IDictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>? expandedBounds = null)
     {
         hit = default;
         if (root is null || rootSize <= 0f || maxDistance <= 0f)
@@ -71,9 +72,11 @@ public static class OctreeRaycaster
         float bestDist = maxDistance;
         bool found = false;
         OctreeRaycastHit bestHit = default;
-        var expanded = new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
+        var expanded = expandedBounds ?? new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
+        // Callers that cache expanded bounds for a chunk skip the full-tree scan on every ray.
+        if (expandedBounds is null)
+            CollectExpandedBounds(root, rootOrigin, rootSize, expanded);
 
-        ResolveBounds(root, rootOrigin, rootSize);
         Traverse(root, rootOrigin, rootSize);
         hit = bestHit;
         return found;
@@ -139,8 +142,23 @@ public static class OctreeRaycaster
                 pathBuffer.RemoveAt(pathBuffer.Count - 1);
             }
         }
+    }
 
-        (Vector3 Min, Vector3 Max) ResolveBounds(EditableOctreeNode node, Vector3 min, float size)
+    /// <summary>
+    /// Fills <paramref name="expanded"/> with the AABB of every node whose deformed geometry extends
+    /// beyond its nominal cell (internal nodes expand to include their descendants). Callers can
+    /// cache this per chunk and rebuild it only when the octree changes, so interactive picking does
+    /// not rescan the entire tree for every ray.
+    /// </summary>
+    public static void CollectExpandedBounds(
+        EditableOctreeNode root,
+        Vector3 rootOrigin,
+        float rootSize,
+        IDictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)> expanded)
+    {
+        Resolve(root, rootOrigin, rootSize);
+
+        (Vector3 Min, Vector3 Max) Resolve(EditableOctreeNode node, Vector3 min, float size)
         {
             var low = min;
             var high = min + new Vector3(size);
@@ -150,7 +168,7 @@ public static class OctreeRaycaster
                 for (byte i = 0; i < 8; i++)
                 {
                     var offset = new Vector3(i & 1, (i >> 1) & 1, (i >> 2) & 1) * half;
-                    var child = ResolveBounds(node.GetChildOrThrow(i), min + offset, half);
+                    var child = Resolve(node.GetChildOrThrow(i), min + offset, half);
                     low = Vector3.Min(low, child.Min);
                     high = Vector3.Max(high, child.Max);
                 }

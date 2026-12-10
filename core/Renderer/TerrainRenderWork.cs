@@ -12,7 +12,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         RenderQuality Quality, long Sequence);
     private sealed record Snapshot(TerrainReadChunk Source, SurfaceOctree Octree);
     private sealed record Stamp(long Epoch, TerrainReadChunk Target, TerrainReadChunk?[] Neighbors,
-        RenderQuality Quality, RenderQuality[] NeighborQualities);
+        RenderQuality Quality, RenderQuality[] NeighborQualities, bool FoliageEligible);
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
         SurfaceOctree? Source, RenderQuality Quality);
     private sealed record Ready(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches,
@@ -108,6 +108,16 @@ private long _publishSequence;
         _foliageCamera = camera;
         _foliageRange = MathF.Max(0f, maxDistance);
     }
+
+    /// <summary>
+    /// Whether a chunk's published graphics should contain foliage. Captured per build and compared
+    /// on publication validity so a chunk meshed before it entered foliage range is rebuilt when the
+    /// player walks close enough (and drops foliage when the setting or range changes).
+    /// </summary>
+    private bool FoliageEligible(MeshRegion region)
+        => _foliageBuilder is not null && _foliageEnabled && _foliageDensity > 0.01f
+            && (_foliageRange <= 0f
+                || LodManager.DistanceToBounds(_foliageCamera, region.Origin, region.Size) <= _foliageRange);
     internal bool IsNeighborhoodPublished(OctreeChunkCoord center)
     {
         if (!_published.ContainsKey(center))
@@ -339,6 +349,9 @@ private long _publishSequence;
                 // band boundary, so this does not thrash on small movement.
                 bool qualityChanged = !SameQuality(previous.Stamp.Quality, quality)
                     || !NeighborQualitiesCurrent(previous.Stamp);
+                // Foliage eligibility changes when the camera enters range or the policy toggles.
+                // Treat it like a requested-representation change so bare chunks fill in promptly.
+                bool foliageChanged = previous.Stamp.FoliageEligible != FoliageEligible(chunk.Region);
                 // Losing a participating neighbour is not symmetric with gaining one: the published
                 // mesh culled its shared wall, so retaining it leaves a real hole. Rebuild now.
                 bool lostNeighbour = false;
@@ -352,7 +365,7 @@ private long _publishSequence;
                         break;
                     }
                 }
-                bool selfChanged = targetChanged || qualityChanged;
+                bool selfChanged = targetChanged || qualityChanged || foliageChanged;
                 if (selfChanged)
                 {
                     rebuildReason = 1;
@@ -475,15 +488,13 @@ private long _publishSequence;
             }
         }
 
-        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities);
+        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, FoliageEligible(target.Region));
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var coordTarget = target.Coord;
         var regionTarget = target.Region;
         long revisionTarget = target.Revision;
-        bool buildFoliage = _foliageBuilder is not null && _foliageEnabled && _foliageDensity > 0.01f
-            && (_foliageRange <= 0f
-                || LodManager.DistanceToBounds(_foliageCamera, regionTarget.Origin, regionTarget.Size) <= _foliageRange);
+        bool buildFoliage = stamp.FoliageEligible;
         float foliageDensity = _foliageDensity;
         // Quality and the coherent source revision are captured here; every worker owns them.
         var task = Task.Run(() =>
@@ -593,6 +604,8 @@ private long _publishSequence;
         // The published representation must still match the requested quality; otherwise the
         // chunk is awaiting an LOD replacement even though its source is unchanged.
         if (!SameQuality(Quality(target.Coord, target.Region), stamp.Quality))
+            return false;
+        if (stamp.FoliageEligible != FoliageEligible(target.Region))
             return false;
         for (int i = 0; i < stamp.Neighbors.Length; i++)
         {

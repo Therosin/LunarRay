@@ -892,6 +892,7 @@ public sealed partial class OctreeChunkStreamer : Node
         world.SetWorldBounds(completion.Coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[completion.Coord] = world;
         _chunkRevisions[completion.Coord] = 0;
+        _rayBoundsCaches.TryRemove(completion.Coord, out _);
         _chunkContentRevisions[completion.Coord] = 0;
         _chunkChanges.TryRemove(completion.Coord, out _);
         _chunkHasSolid[completion.Coord] = completion.HasSolid;
@@ -1018,6 +1019,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!keepWorld)
         {
             _chunkWorlds.TryRemove(coord, out _);
+            _rayBoundsCaches.TryRemove(coord, out _);
             _chunkRevisions.TryRemove(coord, out _);
             _chunkContentRevisions.TryRemove(coord, out _);
             _chunkBoundaryMasks.TryRemove(coord, out _);

@@ -413,7 +413,7 @@ public sealed partial class OctreeChunkStreamer : Node
                 if (Vector3.DistanceSquared(rayOrigin, center) > (bestDist + maxRadius) * (bestDist + maxRadius))
                     continue;
 
-                if (OctreeRaycaster.TryRaycastOctree(world.Root, coord, origin, chunkSize, rayOrigin, rayDirection, bestDist, out var candidate, filter)
+                if (OctreeRaycaster.TryRaycastOctree(world.Root, coord, origin, chunkSize, rayOrigin, rayDirection, bestDist, out var candidate, filter, GetRayBounds(coord, world.Root, origin, GetChunkRevision(coord)))
                     && candidate.Distance < bestDist)
                 {
                     bestDist = candidate.Distance;
@@ -434,7 +434,28 @@ public sealed partial class OctreeChunkStreamer : Node
             rayDirection,
             maxDistance,
             out hit,
-            filter);
+            filter,
+            GetRayBounds(new OctreeChunkCoord(0, 0, 0), EditableWorld.Root, Vector3.Zero, _replicationRootRevision));
+    }
+
+    /// <summary>
+    /// Returns cached expanded bounds for a chunk, rebuilding them only when the root instance or
+    /// edit revision changes. This keeps interactive picking proportional to the ray path instead of
+    /// rescanning every nearby octree each frame.
+    /// </summary>
+    private IDictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)> GetRayBounds(
+        OctreeChunkCoord coord, EditableOctreeNode root, Vector3 origin, long revision)
+    {
+        var cache = _rayBoundsCaches.GetOrAdd(coord, _ => new RayBoundsCache());
+        var snapshot = cache.Current;
+        if (snapshot is null || !ReferenceEquals(snapshot.Root, root) || snapshot.Revision != revision)
+        {
+            var bounds = new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
+            OctreeRaycaster.CollectExpandedBounds(root, origin, ChunkWorldSize, bounds);
+            snapshot = new BoundsSnapshot(root, revision, bounds);
+            cache.Current = snapshot;
+        }
+        return snapshot.Bounds;
     }
 
     public bool TryInspectHitLeaf(OctreeRaycastHit hit, out string? blockId, out string? resourceId, out string? coverId, out string? effectId)

@@ -44,6 +44,7 @@ public sealed partial class OctreeChunkStreamer : Node
         world.SetWorldBounds(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[coord] = world;
         _pinnedChunks.Add(coord);
+        _rayBoundsCaches.TryRemove(coord, out _);
         _chunkRevisions.TryAdd(coord, 0);
         _demandRefreshForced = true;
     }
@@ -104,6 +105,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!_chunkWorlds.ContainsKey(coord)) return;
         world.SetWorldBounds(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[coord] = world;
+        _rayBoundsCaches.TryRemove(coord, out _);
         _chunkHasSolid.TryRemove(coord, out _);
         MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
     }
@@ -152,6 +154,7 @@ public sealed partial class OctreeChunkStreamer : Node
             while (_completedGenerations.TryDequeue(out _)) { }
 
             _chunkWorlds.Clear();
+            _rayBoundsCaches.Clear();
             _generationInFlight.Clear();
             _chunkHasSolid.Clear();
             _chunkDemand.Clear();

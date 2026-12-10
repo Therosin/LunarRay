@@ -65,6 +65,17 @@ public sealed partial class OctreeChunkStreamer : Node
     private readonly ConcurrentDictionary<OctreeChunkCoord, ChunkChange> _chunkChanges = new();
     private readonly record struct ChunkChange(long FromRevision, long ToRevision, OctreeNodePath[] Paths);
 
+    // Expanded deformation bounds used by interactive picking. Rebuilt only when a chunk's root or
+    // revision changes so a per-frame ray does not walk every node of every nearby chunk. Snapshots
+    // are immutable so a background/tick ray never reads a dictionary being rebuilt.
+    private readonly ConcurrentDictionary<OctreeChunkCoord, RayBoundsCache> _rayBoundsCaches = new();
+    private sealed class RayBoundsCache
+    {
+        public volatile BoundsSnapshot? Current;
+    }
+    private sealed record BoundsSnapshot(EditableOctreeNode Root, long Revision,
+        Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)> Bounds);
+
     private long _replicationRootRevision;
     private readonly ConcurrentDictionary<OctreeChunkCoord, (byte OpenMask, byte SimMask)> _chunkBoundaryMasks = new();
     private readonly HashSet<OctreeChunkCoord> _editedChunks = new();

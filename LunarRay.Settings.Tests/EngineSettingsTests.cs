@@ -543,8 +543,41 @@ public sealed class EngineSettingsTests
         }
     }
 
-    // ------------------------------------------------------------------ helpers
+    [TestMethod]
+    public void UserSettingsServicePersistsNestedOverridesAcrossReload()
+    {
+        string userPath = Path.Combine(Path.GetTempPath(), $"lr-settings-{Guid.NewGuid():N}.toml");
+        try
+        {
+            string baseToml = """
+                [rendering.foliage]
+                enabled = true
+                distance = 7
+                density = 0.5
+                """;
+            var service = new UserSettingsService(EngineSettings.LoadFromToml(baseToml), userPath, baseToml);
 
+            Assert.IsTrue(service.Set("rendering.foliage", "enabled", false));
+            Assert.IsTrue(service.Save());
+            Assert.IsTrue(File.ReadAllText(userPath).Contains("[rendering.foliage]"));
+
+            // Reloading parses the written header into nested tables, which must remain usable.
+            var reloaded = new UserSettingsService(EngineSettings.LoadFromToml(baseToml), userPath, baseToml);
+            Assert.IsFalse(reloaded.Current.FoliageEnabled, "A nested override must survive a restart.");
+            Assert.AreEqual(7, reloaded.Current.FoliageDistance);
+
+            Assert.IsTrue(reloaded.Set("rendering.foliage", "distance", 9));
+            Assert.AreEqual(9, reloaded.Current.FoliageDistance);
+            Assert.IsFalse(reloaded.Current.FoliageEnabled);
+        }
+        finally
+        {
+            if (File.Exists(userPath))
+                File.Delete(userPath);
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
     private static EngineSettings Parse(string toml) => EngineSettings.LoadFromToml(toml);
 
     private static string FindRepositoryFile(string name)

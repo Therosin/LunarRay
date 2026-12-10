@@ -376,7 +376,7 @@ public sealed partial class OctreeChunkStreamer
 
     internal void DrawTerrainTranslucent()
     {
-        _surfaceRenderer?.DrawTranslucent();
+        _surfaceRenderer?.DrawTranslucent(ShowWater);
         VisibleDrawCallCount = _surfaceRenderer?.DrawCalls ?? 0;
     }
 

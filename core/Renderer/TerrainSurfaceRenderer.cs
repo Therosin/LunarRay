@@ -479,7 +479,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         }
     }
 
-    internal void DrawTranslucent()
+    internal void DrawTranslucent(bool showFluids = true)
     {
         if (_translucent.Count == 0)
             return;
@@ -488,7 +488,11 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         {
             _shader.SetAlphaCutoff(0.02f);
             foreach (var item in _translucent)
+            {
+                if (!showFluids && IsFluidBatch(item.Batch))
+                    continue;
                 Draw(item);
+            }
         }
         finally
         {
@@ -498,6 +502,15 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             Rlgl.EnableDepthMask();
         }
     }
+
+    /// <summary>
+    /// True when a translucent batch is a fluid surface. The <c>ShowWater</c> setting uses this to
+    /// hide water that is already resident or persisted, not only chunks generated after the toggle.
+    /// </summary>
+    private bool IsFluidBatch(RaylibSurfaceBatch batch)
+        => batch.Material.Opacity == SurfaceOpacity.Translucent
+           && _materials.ContentRegistry?.TryGetBlock(batch.Material.BaseId, out var block) == true
+           && block.IsFluid;
 
     private unsafe void Draw(DrawItem item)
     {
