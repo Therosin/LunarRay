@@ -1007,6 +1007,8 @@ public sealed class EntityNode : Node3D
                 Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
                 if (_compositesByTextureId.TryGetValue((int)tex.Id, out var overrideMaterial))
                     overrideMaterial.ApplyTo(ref mat);
+                else
+                    CompositeMaterial.ClearOptionalChannels(ref mat);
                 MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(m.Meshes[i], mat, transposed);
             }

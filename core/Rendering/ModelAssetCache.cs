@@ -420,6 +420,12 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
                     if (_compositesByTextureId.TryGetValue((int)tex.Id, out var composite))
                         composite.ApplyTo(ref mat);
+                    else
+                        CompositeMaterial.ClearOptionalChannels(ref mat);
+                }
+                else
+                {
+                    CompositeMaterial.ClearOptionalChannels(ref mat);
                 }
                 MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(sm.Mesh, mat, transposed);

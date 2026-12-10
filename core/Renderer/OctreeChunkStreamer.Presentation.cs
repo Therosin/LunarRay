@@ -317,7 +317,7 @@ public sealed partial class OctreeChunkStreamer
         {
             _surfaceRenderer?.Dispose();
             _surfaceRendererRegistry = registry;
-            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry);
+            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry);
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
         }
@@ -416,6 +416,29 @@ public sealed partial class OctreeChunkStreamer
         }
         material = _vertexColorLitMaterial;
         return true;
+    }
+
+    private BiomeSurfaceBlend? SampleBiomeSurface(Vector3 world)
+    {
+        var sample = OctreeBiomeTerrainGenerator.SampleSecondaryBiomeSurface(
+            _biomeProvider, _streamBiomeCatalog, world.X, world.Y, world.Z, 0f, _streamWorldSeed);
+        if (sample.BlendWeight <= 0.004f || string.IsNullOrWhiteSpace(sample.SecondaryTopMaterialKey))
+            return null;
+        if (!LayeredMaterialKey.TryParse(sample.SecondaryTopMaterialKey, out var block, out var resource,
+                out var cover, out var effect, out var face))
+            return null;
+
+        static string? Clean(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
+        string? blockId = Clean(block);
+        string? resourceId = Clean(resource);
+        string? coverId = Clean(cover);
+        var opacity = (SurfaceOpacity)(ContentRegistry?.ResolveOpacity(blockId) ?? VoxelOpacity.Opaque);
+        var feather = (SurfaceFeather)(ContentRegistry?.ResolveSurfaceFeather(blockId, resourceId, coverId)
+            ?? SurfaceFeatherMode.None);
+        bool biomeBlend = ContentRegistry?.AllowsBiomeBlend(blockId, resourceId, coverId) == true;
+        return new BiomeSurfaceBlend(
+            new SurfaceMaterial(blockId ?? string.Empty, resourceId, coverId, Clean(effect), face, opacity, feather, biomeBlend),
+            sample.BlendWeight);
     }
 
     internal bool TryGetAtlasMaterial(out Material material)

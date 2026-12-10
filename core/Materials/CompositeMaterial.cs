@@ -57,12 +57,21 @@ public sealed class CompositeMaterial
     {
         if (Albedo.HasTexture)
             Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Albedo, Albedo.Texture);
-        if (Normal.HasTexture)
-            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Normal, Normal.Texture);
-        if (Specular.HasTexture)
-            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Specular, Specular.Texture);
-        if (Emissive.HasTexture)
-            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Emission, Emissive.Texture);
+        // Always write optional channels so a previous submesh cannot leak its maps into this one.
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Normal,
+            Normal.HasTexture ? Normal.Texture : default);
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Specular,
+            Specular.HasTexture ? Specular.Texture : default);
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Emission,
+            Emissive.HasTexture ? Emissive.Texture : default);
+    }
+
+    /// <summary>Clears authored normal/specular/emissive maps from a reused material.</summary>
+    public static void ClearOptionalChannels(ref Material material)
+    {
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Normal, default);
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Specular, default);
+        Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Emission, default);
     }
 }
 

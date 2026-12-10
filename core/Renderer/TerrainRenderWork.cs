@@ -533,7 +533,7 @@ private long _publishSequence;
             if (buildFoliage)
                 foliage = _foliageBuilder!(surface, regionTarget.Origin, foliageDensity);
             token.ThrowIfCancellationRequested();
-            return new Ready(surface, SurfaceDrawBatches.Convert(surface), foliage, meshTicks);
+            return new Ready(surface, SurfaceDrawBatches.Convert(surface, regionTarget.Origin), foliage, meshTicks);
         }, token);
         _jobs.Add(target.Coord, new Job(stamp, cancellation, task));
     }
