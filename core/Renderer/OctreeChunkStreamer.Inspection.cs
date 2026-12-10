@@ -447,15 +447,20 @@ public sealed partial class OctreeChunkStreamer : Node
         OctreeChunkCoord coord, EditableOctreeNode root, Vector3 origin, long revision)
     {
         var cache = _rayBoundsCaches.GetOrAdd(coord, _ => new RayBoundsCache());
-        var snapshot = cache.Current;
-        if (snapshot is null || !ReferenceEquals(snapshot.Root, root) || snapshot.Revision != revision)
+        // Publication is serialized so concurrent rays cannot overwrite a newer snapshot with an
+        // older root/revision build. The resulting dictionary is immutable once published.
+        lock (cache)
         {
-            var bounds = new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
-            OctreeRaycaster.CollectExpandedBounds(root, origin, ChunkWorldSize, bounds);
-            snapshot = new BoundsSnapshot(root, revision, bounds);
-            cache.Current = snapshot;
+            var snapshot = cache.Current;
+            if (snapshot is null || !ReferenceEquals(snapshot.Root, root) || snapshot.Revision != revision)
+            {
+                var bounds = new Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)>();
+                OctreeRaycaster.CollectExpandedBounds(root, origin, ChunkWorldSize, bounds);
+                snapshot = new BoundsSnapshot(root, revision, bounds);
+                cache.Current = snapshot;
+            }
+            return snapshot.Bounds;
         }
-        return snapshot.Bounds;
     }
 
     public bool TryInspectHitLeaf(OctreeRaycastHit hit, out string? blockId, out string? resourceId, out string? coverId, out string? effectId)

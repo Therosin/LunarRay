@@ -479,7 +479,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         }
     }
 
-    internal void DrawTranslucent(bool showFluids = true)
+    internal void DrawTranslucent(bool showWater = true)
     {
         if (_translucent.Count == 0)
             return;
@@ -489,7 +489,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             _shader.SetAlphaCutoff(0.02f);
             foreach (var item in _translucent)
             {
-                if (!showFluids && IsFluidBatch(item.Batch))
+                if (!showWater && IsWaterBatch(item.Batch))
                     continue;
                 Draw(item);
             }
@@ -504,13 +504,22 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     }
 
     /// <summary>
-    /// True when a translucent batch is a fluid surface. The <c>ShowWater</c> setting uses this to
-    /// hide water that is already resident or persisted, not only chunks generated after the toggle.
+    /// True when a translucent batch is the water block. <c>ShowWater</c> hides water that is already
+    /// resident or persisted; other translucent fluids such as lava stay visible.
     /// </summary>
-    private bool IsFluidBatch(RaylibSurfaceBatch batch)
-        => batch.Material.Opacity == SurfaceOpacity.Translucent
-           && _materials.ContentRegistry?.TryGetBlock(batch.Material.BaseId, out var block) == true
-           && block.IsFluid;
+    private bool IsWaterBatch(RaylibSurfaceBatch batch)
+    {
+        if (batch.Material.Opacity != SurfaceOpacity.Translucent)
+            return false;
+        string? id = batch.Material.BaseId;
+        if (string.Equals(id, "water", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Registry aliases that resolve to the canonical water block.
+        return _materials.ContentRegistry is { } registry
+               && registry.TryGetBlock(id, out var block)
+               && block.IsFluid
+               && string.Equals(block.Id, "water", StringComparison.OrdinalIgnoreCase);
+    }
 
     private unsafe void Draw(DrawItem item)
     {

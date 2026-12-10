@@ -457,6 +457,22 @@ public sealed record EngineSettings(
         return false;
     }
 
+    /// <summary>
+    /// Canonical section/key pairs that a legacy section's keys migrate to. Used to make a
+    /// section-level <c>Reset</c> of a legacy section clear the canonical overrides it maps to.
+    /// </summary>
+    internal static IReadOnlyList<(string NewSection, string NewKey)> GetLegacyTargets(string legacySection)
+    {
+        string sec = legacySection.Trim().ToLowerInvariant();
+        var targets = new List<(string NewSection, string NewKey)>();
+        foreach (var map in LegacyOverlayMap)
+        {
+            if (string.Equals(map.LegacySection, sec, StringComparison.OrdinalIgnoreCase))
+                targets.Add((map.NewSection, map.NewKey));
+        }
+        return targets;
+    }
+
     private readonly record struct LegacyOverlayEntry(
         string LegacySection, string LegacyKey, string NewSection, string NewKey);
 

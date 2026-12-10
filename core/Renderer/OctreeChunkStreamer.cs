@@ -71,7 +71,7 @@ public sealed partial class OctreeChunkStreamer : Node
     private readonly ConcurrentDictionary<OctreeChunkCoord, RayBoundsCache> _rayBoundsCaches = new();
     private sealed class RayBoundsCache
     {
-        public volatile BoundsSnapshot? Current;
+        public BoundsSnapshot? Current;
     }
     private sealed record BoundsSnapshot(EditableOctreeNode Root, long Revision,
         Dictionary<EditableOctreeNode, (Vector3 Min, Vector3 Max)> Bounds);

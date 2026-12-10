@@ -577,6 +577,40 @@ public sealed class EngineSettingsTests
         }
     }
 
+    [TestMethod]
+    public void UserSettingsServiceResetClearsLegacyTargetsAndPrunesNestedSections()
+    {
+        string userPath = Path.Combine(Path.GetTempPath(), $"lr-settings-{Guid.NewGuid():N}.toml");
+        try
+        {
+            string baseToml = """
+                [rendering]
+                render_distance = 8
+
+                [rendering.foliage]
+                distance = 7
+                """;
+            var service = new UserSettingsService(EngineSettings.LoadFromToml(baseToml), userPath, baseToml);
+
+            // The legacy key is migrated to rendering.render_distance; resetting the legacy section
+            // must clear that canonical override too.
+            Assert.IsTrue(service.Set("graphics", "render_distance", 14));
+            Assert.AreEqual(14, service.Current.RenderDistance);
+            Assert.IsTrue(service.Reset("graphics"));
+            Assert.AreEqual(8, service.Current.RenderDistance);
+
+            Assert.IsTrue(service.Set("rendering.foliage", "distance", 9));
+            Assert.AreEqual(9, service.Current.FoliageDistance);
+            Assert.IsTrue(service.Reset("rendering.foliage"));
+            Assert.AreEqual(7, service.Current.FoliageDistance);
+        }
+        finally
+        {
+            if (File.Exists(userPath))
+                File.Delete(userPath);
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
     private static EngineSettings Parse(string toml) => EngineSettings.LoadFromToml(toml);
 

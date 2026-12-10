@@ -106,6 +106,7 @@ public sealed class UserSettingsService
             string sec = section.Trim().ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(key))
             {
+                RemoveLegacySectionTargets(sec);
                 RemoveSection(sec);
             }
             else
@@ -401,9 +402,16 @@ public sealed class UserSettingsService
         PruneEmptyAncestors(trail, trail.Count);
     }
 
-    private void RemoveSection(string section)
+    private void RemoveLegacySectionTargets(string section)
     {
-        var parts = SplitPath(section);
+        // Resetting a legacy section (e.g. "graphics") must also drop the canonical overrides those
+        // keys migrate to, otherwise they survive the reset and keep overriding engine.toml.
+        foreach (var (mappedSection, mappedKey) in EngineSettings.GetLegacyTargets(section))
+            RemoveOverride(mappedSection, mappedKey);
+    }
+
+    private void RemoveSection(string section)
+    {        var parts = SplitPath(section);
         if (parts.Length == 0)
             return;
 
