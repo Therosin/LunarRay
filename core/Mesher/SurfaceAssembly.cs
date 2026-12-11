@@ -332,8 +332,12 @@ internal static class SurfaceAssembly
             var uv = face switch
             {
                 OctreeFace.Top or OctreeFace.Bottom => new Vector2(world.X, world.Z),
-                OctreeFace.Left or OctreeFace.Right => new Vector2(world.Z, world.Y),
-                _ => new Vector2(world.X, world.Y),
+                // Wall V must decrease as world Y increases: the atlas is uploaded from a Raylib
+                // Image (row 0 = top) and the shader passes UV straight through, so V grows
+                // downward in tile space. Using +Y here rendered every side texture vertically
+                // flipped (grass fringe at the foot of the wall, dirt above it).
+                OctreeFace.Left or OctreeFace.Right => new Vector2(world.Z, -world.Y),
+                _ => new Vector2(world.X, -world.Y),
             };
             section.Add(new SurfaceVertex(point,
                 smooth is { } patch && smoothNormals ? SmoothNormal(patch, point, normal) : normal, uv));
