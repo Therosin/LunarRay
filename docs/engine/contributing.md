@@ -49,8 +49,9 @@ you do not need to rebuild the engine — but content assets are loaded from the
 5. Handle exceptions so a bad script cannot crash the frame.
 6. Add it to [the Lua API index](/reference/lua-api) and the relevant page under
    `docs/lua/`.
-7. Add a test in the relevant active test project (`LunarRay.Settings.Tests` or
-   `LunarRay.Meshing.Tests`; new test projects in the solution join CI automatically).
+7. Add a test in the relevant active test project (`LunarRay.Settings.Tests`,
+   `LunarRay.Meshing.Tests` or `LunarRay.Editor.Tests`; new test projects in the solution
+   join CI automatically).
 
 Prefer additive names. If you must rename, keep the old name as an alias for one release
 cycle and document the migration.
@@ -62,7 +63,8 @@ cycle and document the migration.
 3. Ensure it works at any path depth (subdivide on the way down).
 4. Dispatch content events if the edit changes layers.
 5. Mark the chunk dirty and let the streamer budget the remesh.
-6. Extend `OctreePhase5Validation` and the editor docs.
+6. Extend `OctreePhase5Validation` and the editor docs. If the edit is exposed to Lua,
+   add a `World.Edit.*` binding and cover it in `LunarRay.Editor.Tests`.
 
 ## Determinism
 

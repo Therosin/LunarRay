@@ -15,6 +15,7 @@
 local Console = require("GUI.Console")
 local Devices = require("Core.Devices")
 local Build = require("Core.Build")
+local WorldEditor = require("Core.WorldEditor")
 local PauseMenu = require("GUI.PauseMenu")
 
 -- Stage 2: invoked after World, ContentRegistry, Biomes, Player01, Entities, and IO are ready.
@@ -32,6 +33,7 @@ function OnInitAllLoaded()
     Console.Init({ visible = false })
     Devices.Init()
     Build.Init()
+    WorldEditor.Init()
     PauseMenu.Init()
 end
 
@@ -42,6 +44,7 @@ end
 -- Invoked when Game.ReturnToMenu() unloads the active world.
 function OnWorldUnloading()
     PauseMenu.Destroy()
+    if WorldEditor.Shutdown then WorldEditor.Shutdown() end
     if Build.Shutdown then Build.Shutdown() end
     if Devices.Shutdown then Devices.Shutdown() end
     if Console.Destroy then Console.Destroy() end

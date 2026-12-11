@@ -97,7 +97,7 @@ player:log(message)
 | `mouse_sensitivity` | number | From settings |
 | `invert_y` | bool | From settings |
 | `captured` | bool | Gameplay input is live (cursor locked, no UI capturing) |
-| `edit_mode` | bool | Editor is active |
+| `edit_mode` | bool | Local editor flight is active (host/singleplayer only) |
 
 ```lua
 function on_update(player, input, dt)
@@ -106,12 +106,16 @@ function on_update(player, input, dt)
   end
 
   if input.edit_mode then
-    -- free flight so the editor is usable
+    -- free flight so the local editor is usable
     return
   end
   -- ... movement
 end
 ```
+
+`input.edit_mode` is never set on remote multiplayer clients: they may use the editor UI,
+but movement stays authoritative and non-flying. Use `World.IsEditMode()` for UI mode
+gating; use `input.edit_mode` only for local free flight.
 
 ## Binding a controller
 

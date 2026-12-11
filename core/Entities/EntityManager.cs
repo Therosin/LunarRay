@@ -1239,7 +1239,24 @@ public sealed class EntityManager
             if (hit.Entity is not null)
                 tbl["entity"] = UserData.Create(GetHandle(hit.Entity));
             if (hit.TerrainHit.HasValue)
-                tbl["face"] = hit.TerrainHit.Value.Face.ToString();
+            {
+                var terrain = hit.TerrainHit.Value;
+                tbl["face"] = terrain.Face.ToString();
+                tbl["depth"] = terrain.Path.Depth;
+                tbl["chunkX"] = terrain.ChunkCoord.X;
+                tbl["chunkY"] = terrain.ChunkCoord.Y;
+                tbl["chunkZ"] = terrain.ChunkCoord.Z;
+                tbl["leafX"] = terrain.LeafMin.X;
+                tbl["leafY"] = terrain.LeafMin.Y;
+                tbl["leafZ"] = terrain.LeafMin.Z;
+                tbl["leafSize"] = terrain.LeafSize;
+
+                var pathTable = lua.CreateTable();
+                var segments = terrain.Path.Segments;
+                for (int i = 0; i < segments.Length; i++)
+                    pathTable[i + 1] = segments[i];
+                tbl["path"] = pathTable;
+            }
             if (hit.HitCell.HasValue)
             {
                 tbl["hitCellX"] = hit.HitCell.Value.X;

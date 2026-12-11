@@ -23,7 +23,7 @@ interface and behaviour in Lua.
 | A first-person player with Lua movement | The movement feel you want |
 | Block/resource/cover/effect content types | The blocks your game is made of |
 | Lua scripting, UI, console, input, timers | Menus, HUD, commands and gameplay |
-| An in-game Sauerbraten-style editor | The places worth building |
+| An optional Lua terrain editor | The places worth building |
 
 Nothing is compiled to add content. A block is a YAML file. A game rule is a Lua file.
 A biome is a YAML file. The only C# you touch is the engine's own internals — and only
@@ -88,7 +88,7 @@ flowchart LR
   while crafted blocks and ore stay crisp.
 - **Lua owns gameplay**: the default player controller is a Lua script, not a C# black
   box. You can replace it without rebuilding the engine.
-- **Editable while running**: the editor and the game are the same process. The console
-  can evaluate Lua and reload scripts live.
+- **Editable while running**: the bundled Lua editor and the game share one process. The
+  console can evaluate Lua and reload scripts live.
 
 Next: [install it and take a walk](/guide/install).

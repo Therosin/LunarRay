@@ -159,6 +159,7 @@ export default defineConfig({
             { text: 'Overview', link: '/lua/' },
             { text: 'Boot & lifecycle', link: '/lua/lifecycle' },
             { text: 'World', link: '/lua/world' },
+            { text: 'World editor module', link: '/lua/world-editor' },
             { text: 'Entities, Brushes & Access', link: '/lua/entities' },
             { text: 'IO Network & Messaging', link: '/lua/io' },
             { text: 'Networking & RPCs', link: '/lua/networking' },

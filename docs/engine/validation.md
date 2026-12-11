@@ -125,6 +125,10 @@ Phase5Validation.UndoCount
 Phase5Validation.RedoCount
 ```
 
+This scenario validates the engine command/hash path. The Lua-facing surface
+(`World.Edit.*`, `Net.EditTerrainOp`, the optional module and panel) is covered by
+`LunarRay.Editor.Tests`.
+
 ## Preview CLI
 
 Renders terrain to PNG without opening a window:

@@ -1,23 +1,62 @@
 ---
 title: Editor internals
-description: How the in-game editor builds, applies and undoes octree edits.
+description: How terrain edit commands are built, applied and undone, and how the optional Lua editor uses them.
 ---
 
 # Editor internals
 
-The editor is not a separate mode of the data model — it is a thin input layer that
-turns ray hits into **edit command batches** on the streamer's editable worlds.
+The editor is not a separate mode of the data model. The engine exposes terrain editing
+as a capability (`IWorldEditHost`, implemented by `OctreeChunkStreamer`), and the bundled
+editor is an **optional Lua gameplay module** built on top of it. A game can omit the
+module, replace it, or call the same primitives from its own tools.
+
+`World.Edit.*` bindings expose the capability; `Program.cs` no longer contains editor
+input handling, selection rendering or editor HUD content.
+
+## Runtime editor module
+
+`package/Scripts/Core/WorldEditor/` is the bundled reference editor:
+
+| File | Responsibility |
+|---|---|
+| `init.lua` | Lifecycle (`Init`/`Enable`/`Disable`/`Shutdown`), mode toggle, per-frame input, brush/depth/tool state, UI state |
+| `Selection.lua` | Selection formatting/validation on top of `World.Edit.Select` |
+| `Tools.lua` | Tool precedence (`selectedTool` + held modifiers → `effectiveTool`) and operation dispatch |
+| `GUI/WorldEditor.lua` | Compact bottom-center LunarUI panel |
+
+Full module API, tool-state model and custom-editor examples:
+[World editor module](/lua/world-editor).
+
+Games opt in from `Scripts/main.lua`:
+
+```lua
+local WorldEditor = require("Core.WorldEditor")
+WorldEditor.Init()          -- in OnInitAllLoaded
+WorldEditor.Shutdown()      -- in OnWorldUnloading
+```
+
+`Enable()` calls `World.SetEditMode(true)`; `Disable()` clears it and clears the shared
+preview channel. The engine flag still gates builder/texture modes and editor flight.
 
 ## Input pipeline
 
 ```text
-mouse/camera
-  → streamer.TryRaycast(origin, dir, editReach)
-  → streamer.TryGetGridSelection(hit, editGridDepth, stepOutward, out GridEditSelection)
-  → command batch
-  → ExecuteChunkCommandBatch(coord, commands, editMin, editSize)
-  → forward + inverse pushed to undo stack
+Lua editor (Core.WorldEditor)
+  → World.RaycastFromCamera(reach, { includeTerrain = true })
+  → World.Edit.Select(hit, depth)
+  → World.Edit.Carve / Place / Paint / PushFace / PushCorner / CycleCover / CycleEffect
+    (or Net.EditTerrainOp on a remote client)
+  → C# streams the hit into the existing command batch:
+      streamer.TryGetGridSelection(...)
+      → command batch
+      → ExecuteChunkCommandBatch(coord, commands, editMin, editSize)
+      → forward + inverse pushed to undo stack
 ```
+
+The bindings accept the terrain decode fields returned by `World.RaycastFromCamera`
+(`chunkX/Y/Z`, `path`, `leafX/Y/Z`, `leafSize`), so custom editors can pass the hit table
+straight through. `World.Edit.Select` returns a table that also carries the grid cell,
+face, nearest corner and face normal for previews.
 
 `GridEditSelection` carries:
 
@@ -37,17 +76,17 @@ cell along the face normal).
 
 ## Operations
 
-| Editor action | Streamer entry point | Commands |
-|---|---|---|
-| Carve | `TryCarveAtGrid` | ensure depth → `SetLeafStateCommand(Empty)` |
-| Place | `TryPlaceBlockAtGrid` | ensure depth → `SetLeafStateCommand(Solid)` → `SetBlockLayersCommand` |
-| Paint face | `TryPaintAtGrid(singleFaceOnly: true)` | `SetFaceMaterialCommand` |
-| Paint block | `TryPaintAtGrid(singleFaceOnly: false)` | `SetBlockLayersCommand` |
-| Push/pull face | `TryPushPullFaceAtGrid` | ensure leaf → `PushPullFaceCommand` |
-| Push/pull corner | `TryPushPullCornerAtGrid` | ensure leaf → `CornerDisplacementCommand` |
-| Cycle cover | `TryCycleCoverAtGrid` | `SetCoverCommand` |
-| Cycle effect | `TryCycleEffectAtGrid` | `SetEffectCommand` |
-| Undo / redo | `UndoEdit` / `RedoEdit` | inverse batches |
+| Editor action | `World.Edit` | Streamer entry point | Commands |
+|---|---|---|---|
+| Carve | `Carve` | `TryCarveAtGrid` | ensure depth → `SetLeafStateCommand(Empty)` |
+| Place | `Place` | `TryPlaceBlockAtGrid` | ensure depth → `SetLeafStateCommand(Solid)` → `SetBlockLayersCommand` |
+| Paint face | `Paint(..., true)` | `TryPaintAtGrid(singleFaceOnly: true)` | `SetFaceMaterialCommand` |
+| Paint block | `Paint(..., false)` | `TryPaintAtGrid(singleFaceOnly: false)` | `SetBlockLayersCommand` |
+| Push/pull face | `PushFace` | `TryPushPullFaceAtGrid` | ensure leaf → `PushPullFaceCommand` |
+| Push/pull corner | `PushCorner` | `TryPushPullCornerAtGrid` | ensure leaf → `CornerDisplacementCommand` |
+| Cycle cover | `CycleCover` | `TryCycleCoverAtGrid` | `SetCoverCommand` |
+| Cycle effect | `CycleEffect` | `TryCycleEffectAtGrid` | `SetEffectCommand` |
+| Undo / redo | `Undo` / `Redo` | `UndoEdit` / `RedoEdit` | inverse batches |
 
 Face offsets are clamped to `[-0.875, 0.875]` of the cell; a delta under `1e-4` is a
 no-op. Corner displacement is applied to the nearest corner under the cursor.
@@ -69,7 +108,9 @@ exactly.
 
 ## `OctreeEditorService`
 
-A higher-level, headlessable editor model used by tests (and available for tooling):
+A higher-level, headlessable editor model used by tests (and available for tooling).
+It is **not** used by the bundled Lua editor; it exists alongside the direct streamer
+helpers for deterministic replay and future tools.
 
 - holds an `OctreeEditorSelection(Path, TargetDepth)`
 - applies selection operations (`ApplySelectionLeafState`, `ApplySelectionFacePushPull`,
@@ -121,6 +162,11 @@ through the external neighbour sampler; there is no global remesh.
 - post-redo hash equals post-edit
 - multi-depth edits
 - undo/redo counts
+
+`LunarRay.Editor.Tests` covers the Lua-facing surface without a window: selection/hit
+round-tripping, every `World.Edit` operation and its arguments, remote read-only guards,
+history detach on world dispose, `Input.GetBinding` hints, `Tools`/`Selection` logic, the
+editor module lifecycle, and backwards-compatible `TerrainEditRequest` JSON.
 
 If you change command semantics, update both the scenario and the hash expectations
 deliberately — never re-pin a hash without understanding the diff.

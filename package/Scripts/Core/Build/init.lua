@@ -180,6 +180,12 @@ function Build.Init(opts)
             local inTex = TextureMode.IsActive()
             HotbarUI.SetVisible(not inEdit and not inTex)
 
+            -- The optional terrain editor owns the shared preview channel while active.
+            -- Inactive modes must not clear or overwrite it every frame.
+            if inEdit then
+                return
+            end
+
             if inTex then
                 if World and World.Preview then
                     World.Preview.Clear()
@@ -187,7 +193,7 @@ function Build.Init(opts)
                 return
             end
 
-            if not inEdit and Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
+            if Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
                 local wheel = Input.GetMouseWheel()
                 if wheel and wheel ~= 0 then
                     Hotbar.Cycle(actorId, wheel > 0 and -1 or 1)

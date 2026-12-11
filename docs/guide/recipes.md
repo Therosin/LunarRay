@@ -207,6 +207,9 @@ Screen.OnDraw(function()
 end, true)
 ```
 
+`World.IsEditMode()` follows `World.SetEditMode(active)`. The bundled editor sets it from
+`Enable`/`Disable`; custom tools can drive the same flag.
+
 ## Composing conditions
 
 `Scripts/lib/Predicates.lua` has combinators:

@@ -62,7 +62,7 @@ dotnet test LunarRay.sln --configuration Release
 2. Terrain streams in around you (a few seconds on first run).
 3. Move with `WASD`, look with the mouse.
 4. Press <kbd>&#96;</kbd> to open the console. Type `pos` and press Enter.
-5. Press <kbd>B</kbd> to enter edit mode; the HUD switches to editing readouts.
+5. Press <kbd>B</kbd> to enter edit mode; the compact terrain editor panel appears.
 
 If the world is empty or the window is black, see
 [Troubleshooting](/guide/troubleshooting).

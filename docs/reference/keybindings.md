@@ -133,8 +133,9 @@ home for bindings; runtime changes last for the session.
 
 ## Conflict notes
 
-- The editor uses mouse wheel and clicks directly while edit mode is active and the
-  pointer is not over UI (`Screen.IsPointerOverUI()`).
+- The optional Lua editor polls wheel/clicks only while edit mode is active, the cursor
+  is locked, and the pointer is not over UI (`Screen.IsPointerOverUI()`). It registers no
+  permanent key handlers, and its panel hints use `Input.GetBinding(...)`.
 - `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
 - When gameplay input is suppressed by a UI token, movement and editor actions stop, but
   `toggle_console` is still delivered so the console can be closed while typing.

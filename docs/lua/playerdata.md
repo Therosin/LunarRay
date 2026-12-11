@@ -38,12 +38,14 @@ the 3D pass so Lua builders and tools can show crisp placement previews:
 |---|---|
 | `World.Preview.SetBox(opts)` | `{ x, y, z, sx?, sy?, sz?, yaw?, valid?, color?, wireColor?, showArrow?, label? }` |
 | `World.Preview.SetGridCell(entityOrId, cx, cy, cz, opts?)` | Highlights a voxel cell transformed by the grid's position, yaw, and `voxelScale` |
+| `World.Preview.SetSelection(selection, opts?)` | Draws an octree grid selection (`mode = "default" \| "face" \| "corner"`) |
 | `World.Preview.Clear()` | Hides the preview |
 | `World.Preview.IsVisible()` | `-> bool` |
 | `World.Preview.GetState()` | `-> table?` |
 
-Also available: `World.IsEditMode() -> bool`, so Lua hotbars and builders can yield cleanly
-while the Sauerbraten terrain sculpt editor (<kbd>B</kbd>) is active.
+Also available: `World.IsEditMode() -> bool` and `World.SetEditMode(active)`, so Lua
+hotbars and builders can yield cleanly while the terrain editor (<kbd>B</kbd>) is active.
+The preview renderer has a single shared slot; only the active mode should write to it.
 
 ## Bundled Lua modules built on `PlayerData`
 

@@ -230,8 +230,13 @@ public sealed partial class MultiplayerClientSession : IDisposable
 
     public Task<ServerWorldHost.ActionResponse> EditTerrainAsync(string action, int depth, string? blockId = null,
         int timeoutMs = 5000, CancellationToken ct = default, string? resourceId = null, string? coverId = null)
+        => EditTerrainRequestAsync(new(action, depth, blockId, resourceId, coverId), timeoutMs, ct);
+
+    /// <summary>Sends a full authoritative terrain edit request (place/break/paint/sculpt/cover/effect).</summary>
+    public Task<ServerWorldHost.ActionResponse> EditTerrainRequestAsync(ServerWorldHost.TerrainEditRequest request,
+        int timeoutMs = 5000, CancellationToken ct = default)
         => RequestSessionJsonAsync<ServerWorldHost.TerrainEditRequest, ServerWorldHost.ActionResponse>(
-            "terrain_edit", new(action, depth, blockId, resourceId, coverId), timeoutMs, "terrain_edit", ct);
+            "terrain_edit", request, timeoutMs, "terrain_edit", ct);
 
     public async Task<WorldJoinResponse> JoinAsync(
         string? playerName = null,

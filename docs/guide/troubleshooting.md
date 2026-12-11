@@ -80,7 +80,8 @@ Edits are applied immediately but remeshing is budgeted:
 `max_dirty_remeshes_per_frame` (default 4). A large change can take several frames.
 
 - Look away and back to force a chunk remesh.
-- If the selection is empty, you may be aiming at air; check the HUD target line.
+- If the selection is empty, you may be aiming at air; check the editor panel's target
+  or status line.
 - Redo/undo history only covers the current session.
 
 ## Performance is poor

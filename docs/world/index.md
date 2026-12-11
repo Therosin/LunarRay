@@ -50,8 +50,8 @@ produce the same world, which is what makes the validation hashes meaningful.
   surface layers. Seed + config = identical terrain.
 - **Not deterministic:** chunk load order. Streaming loads and unloads around the player;
   the generated result does not depend on it.
-- **Edits** are separate from generation. The editor writes octree commands on top of
-  the generated world.
+- **Edits** are separate from generation. The Lua editor calls `World.Edit.*`, which writes
+  octree commands on top of the generated world.
 
 See [Validation](/engine/validation) for the hash-based checks that enforce this.
 

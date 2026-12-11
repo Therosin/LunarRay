@@ -75,7 +75,7 @@ end
 function GridBuilder.UpdatePreview(actorId, hitOverride)
     if not World or not World.Preview then return false end
     if World.IsEditMode and World.IsEditMode() then
-        World.Preview.Clear()
+        -- The terrain editor is the active mode; it owns the shared preview channel.
         return false
     end
     if Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked() then

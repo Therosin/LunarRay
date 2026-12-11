@@ -87,12 +87,17 @@ Methods:
 | `mouse_sensitivity` | number | From `engine.toml` |
 | `invert_y` | bool | From `engine.toml` |
 | `captured` | bool | Cursor is locked and gameplay input is live |
-| `edit_mode` | bool | The editor is active |
+| `edit_mode` | bool | Local editor flight is active (host/singleplayer only) |
 
 ::: tip Respect `captured` and `edit_mode`
 When `captured` is false (a UI window is open), ignore look input. When `edit_mode`
 is true, the default controller switches to free flight. Your controller should do the
 same or the editor becomes unusable.
+
+`input.edit_mode` is deliberately false on remote multiplayer clients even while the
+editor UI is active — remote clients never receive local noclip. Use
+`World.IsEditMode()` when you need the editor's UI mode, and `input.edit_mode` only for
+local flight.
 :::
 
 ## A minimal controller
@@ -122,7 +127,7 @@ function on_update(player, input, dt)
       player.pitch + input.mouse_dy * input.mouse_sensitivity * sign))
   end
 
-  -- Edit mode and explicit fly both use noclip flight
+  -- Local edit mode and explicit fly both use noclip flight
   if input.edit_mode or player.is_flying then
     local speed = player.fly_speed
     if input.sprint_down then speed = speed * player.sprint_multiplier end

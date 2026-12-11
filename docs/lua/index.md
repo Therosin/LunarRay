@@ -80,6 +80,11 @@ These wrappers gate a local function call. To send work to another process, use
 | `Tasks` | timers and per-frame callbacks | [Timers](/lua/tasks) |
 | `GameKeys`, `Tokens`, `Conditions` | persistent state, leases, edge detection | [State](/lua/state) |
 | `lib.LunarUI`, `lib.EventManager`, `lib.ParseArgs`, `lib.Predicates` | bundled Lua libraries | [Screen](/lua/screen), [IO](/lua/io), [Commands](/lua/commands) |
+| `Core.WorldEditor` | optional terrain editor module | [World editor module](/lua/world-editor) |
+
+Bundled optional gameplay modules live under `Core/*` and are opted into from
+`Scripts/main.lua`: `Core.Build` (grid builder/catalog), `Core.Devices` (prefabs/wiring)
+and `Core.WorldEditor` (interactive terrain editor).
 
 ## Conventions
 

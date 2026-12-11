@@ -5,7 +5,7 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-LunarRay ships an opt-in Lua building and player-progression pack (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (60 FPS 3D placement ghosts).
+LunarRay ships an opt-in Lua building and player-progression pack (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
 
 ::: tip 100% opt-in & Lua-configured
 Remove `require("Core.Build").Init()` from `Scripts/main.lua` to start from a blank slate, or

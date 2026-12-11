@@ -41,6 +41,69 @@ account for edits you made with the editor. Use `Player:sample_ground_y(x, z)` f
 collision-aware ground under the player.
 :::
 
+## Terrain editing
+
+`World.IsEditMode()` reports whether the engine is in interactive terrain edit
+mode; `World.SetEditMode(active)` sets it. The flag affects editor flight and keeps
+builder/texture modes mutually exclusive. It does **not** grant authority: on a remote
+client all local mutation bindings below are read-only.
+
+The raw engine primitives live on `World.Edit` and are usable without the bundled
+editor:
+
+```lua
+local hit = World.RaycastFromCamera(64, { includeTerrain = true, includeEntities = false })
+local sel = hit and World.Edit.Select(hit, 4)
+if sel then
+  World.Edit.Place(hit, 4, "stone", nil, "grass", nil)
+end
+```
+
+| Call | Returns | Notes |
+|---|---|---|
+| `World.Edit.IsAvailable()` | bool | The active world exposes edit primitives |
+| `World.Edit.IsLocalAuthority()` | bool | True in singleplayer or on the host; false on remote clients |
+| `World.Edit.GetReach()` | number | Configured `edit_reach` |
+| `World.Edit.GetDefaultGridDepth()` | int | Initial depth from `engine.toml` |
+| `World.Edit.GetGridDepthRange()` | table | `{ min, max }` (2–7) |
+| `World.Edit.GetGridSize(depth)` | number | Cell size in world units |
+| `World.Edit.GetChunkWorldSize()` | number | One streamed chunk's world size |
+| `World.Edit.GetSculptStep()` | number | Face/corner sculpt step |
+| `World.Edit.GetHistory()` | table | `{ undo, redo }` counts |
+| `World.Edit.Select(hit, depth)` | table? | Grid selection at `depth` |
+| `World.Edit.Inspect(hitOrSelection)` | table? | `{ block, resource?, cover?, effect? }` |
+| `World.Edit.Carve(hit, depth)` | bool | Remove the targeted cell |
+| `World.Edit.Place(hit, depth, block, resource?, cover?, effect?)` | bool | Place in the adjacent cell |
+| `World.Edit.Paint(hit, depth, block, singleFace, resource?, cover?)` | bool | Paint one face or the whole block |
+| `World.Edit.CycleCover(hit, depth)` / `CycleEffect(hit, depth)` | bool | Advance layered material |
+| `World.Edit.PushFace(hit, depth, delta, fallbackBlock?)` | bool | Push/pull the targeted face |
+| `World.Edit.PushCorner(hit, depth, corner, dx, dy, dz, fallbackBlock?)` | bool | Displace a corner |
+| `World.Edit.Undo()` / `Redo()` | bool | Local authority only |
+
+A hit table from `World.Raycast`/`World.RaycastFromCamera` now carries the terrain
+decode fields (`chunkX/Y/Z`, `path`, `leafX/Y/Z`, `leafSize`, `depth`), so it can be
+passed straight to `World.Edit.Select`/operations. A selection table also carries
+`cellX/Y/Z`, `cellSize`, `face`, `nearestCorner`, `cornerX/Y/Z` and
+`faceNormalX/Y/Z`.
+
+Draw the selection in the shared preview channel:
+
+```lua
+World.Preview.SetSelection(sel, { mode = "face" })  -- "default" | "face" | "corner"
+World.Preview.Clear()
+```
+
+The preview renderer is a **single shared channel**. Only the active interaction mode
+(build ghosts, terrain selection) should write to it; when a mode yields control it should
+clear its own preview instead of clearing every frame while inactive. `SetBox` and
+`SetSelection` replace each other, so switching modes never leaves two ghosts behind.
+
+The optional `Core.WorldEditor` module (bundled with the sample game) builds a complete
+tool UI on top of these primitives. Games can omit it and write their own editor. On a
+remote client, mutations must use `Net.EditTerrainOp`; see
+[Networking](/lua/networking#terrain-editor-operations) and the
+[World editor module](/lua/world-editor).
+
 ## Material tinting
 
 Tint a base material by multiplying its vertex colours. `r`, `g`, `b` are 0–255.
