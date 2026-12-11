@@ -418,15 +418,15 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
                 // beyond the mesh radius wait until they are actually visible.
                 if (squared > distance * distance)
                     return null;
-                return distance * distance * 3 + squared;
+                return (distance * distance * 3) + squared;
             }
             if (squared <= chunk.Region.Size * chunk.Region.Size)
                 return squared;
             // Interleave near and mid-distance surface columns before spending work on
             // buried or empty vertical neighbors. Near-player chunks remain urgent.
             if (surfaceBand(chunk))
-                return chunk.Region.Size * chunk.Region.Size + squared * 0.25f;
-            return distance * distance + squared;
+                return (chunk.Region.Size * chunk.Region.Size) + (squared * 0.25f);
+            return (distance * distance) + squared;
         }
 
         bool Retain(TerrainReadChunk chunk)
@@ -439,7 +439,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     }
 
     private float DistanceSquared(DrawItem item) => Vector3.DistanceSquared(_cameraPosition,
-        item.Origin + (item.Batch.Bounds.Min + item.Batch.Bounds.Max) * 0.5f);
+        item.Origin + ((item.Batch.Bounds.Min + item.Batch.Bounds.Max) * 0.5f));
 
     internal void SetTime(float elapsed) => _elapsed = elapsed;
 
@@ -531,13 +531,13 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             bool atlas = batch.AtlasPage >= 0;
             cpu += TerrainRenderWork<TerrainChunkGraphics>.MeasureMeshBuffers(
                 batch.Mesh.VertexCount, batch.Mesh.TriangleCount, atlas);
-            gpu += (long)batch.Mesh.VertexCount * (atlas ? 52 : 36)
-                + (long)batch.Mesh.TriangleCount * 6;
+            gpu += ((long)batch.Mesh.VertexCount * (atlas ? 52 : 36))
+                + ((long)batch.Mesh.TriangleCount * 6);
         }
         long foliageTriangles = 0;
         foreach (var foliage in graphics.Foliage)
             foliageTriangles += foliage.TriangleCount;
-        gpu += foliageTriangles * (FoliageTriangleVertices * 36 + 6);
+        gpu += foliageTriangles * ((FoliageTriangleVertices * 36) + 6);
         // Retained native mesh buffers (positions, normals, UVs, colours, indices) stay allocated
         // until UnloadMesh, so charge them against the CPU cache instead of a constant.
         cpu += graphics.Foliage.Count * 192L;

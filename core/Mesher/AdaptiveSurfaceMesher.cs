@@ -326,7 +326,7 @@ public static class AdaptiveSurfaceMesher
         {
             // Sample just outside the face plane so the query lands in the neighbour cell rather
             // than on the shared boundary.
-            var probe = (faceBounds.Min + faceBounds.Max) * 0.5f + normal * (node.Size * 0.01f);
+            var probe = ((faceBounds.Min + faceBounds.Max) * 0.5f) + (normal * (node.Size * 0.01f));
             for (int i = 0; i < _roots.Count; i++)
             {
                 var (root, shift, _) = _roots[i];
@@ -365,7 +365,7 @@ public static class AdaptiveSurfaceMesher
                     return null;
                 if (node.FullOpaque || node.Children is not { } children)
                     return node;
-                var centre = node.Nominal.Min + new Vector3(node.Size) * 0.5f;
+                var centre = node.Nominal.Min + (new Vector3(node.Size) * 0.5f);
                 int index = (point.X >= centre.X ? 1 : 0)
                     | (point.Y >= centre.Y ? 2 : 0)
                     | (point.Z >= centre.Z ? 4 : 0);
@@ -754,7 +754,7 @@ public static class AdaptiveSurfaceMesher
             var corners = new Vector3[8];
             for (int i = 0; i < 8; i++)
             {
-                var point = min + node.Size * new Vector3(i & 1, 0, (i >> 2) & 1);
+                var point = min + (node.Size * new Vector3(i & 1, 0, (i >> 2) & 1));
                 if ((i & 2) == 0)
                 {
                     point.Y = Height(node, shift);

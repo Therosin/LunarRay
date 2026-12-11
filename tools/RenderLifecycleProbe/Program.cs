@@ -336,7 +336,7 @@ static FoliageMeshData MakeFoliage()
         {
             if (Math.Abs(d - cx) + Math.Abs(e - cz) != 1)
                 continue;
-            int ni = e * span + d;
+            int ni = (e * span) + d;
             neighbors.Add(new MeshNeighbor(corpus[ni].Region, snaps[ni]));
         }
         var metrics = new SurfaceMeshMetrics();
@@ -389,7 +389,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
 {
     if (depth == 0)
     {
-        int wx = cx * 16 + x, wz = cz * 16 + z;
+        int wx = (cx * 16) + x, wz = (cz * 16) + z;
         int height = BenchHeight(wx, wz);
         bool solid = y < height;
         node.ForceLeafState(solid ? OctreeCellState.Solid : OctreeCellState.Empty);
@@ -400,9 +400,9 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         {
             // A third of the surface cells are warped so the corpus exercises tessellated patches
             // as well as planar ones.
-            if ((wx * 31 + wz * 17) % 3 == 0)
+            if (((wx * 31) + (wz * 17)) % 3 == 0)
                 node.AddFaceOffset(OctreeFace.Top, 0.18f);
-            if ((wx * 13 + wz * 7) % 5 == 0)
+            if (((wx * 13) + (wz * 7)) % 5 == 0)
                 node.AddFaceOffset(OctreeFace.Right, 0.12f);
         }
         return;

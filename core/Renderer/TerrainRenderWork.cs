@@ -774,7 +774,6 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         for (int i = 0; i < _scanCoords.Count; i++)
             _firstBuildDeferredSince.Remove(_scanCoords[i]);
 
-
         _scheduleComplete = false;
         _scheduleCursor = 0;
     }
@@ -1438,7 +1437,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             {
                 float size = target.Region.Size;
                 var offset = NeighborOffsets[i];
-                var origin = target.Region.Origin + size * new Vector3(offset.X, offset.Y, offset.Z);
+                var origin = target.Region.Origin + (size * new Vector3(offset.X, offset.Y, offset.Z));
                 sources[i] = new NeighborSource(new MeshRegion(origin, size), neighborCoord, -1, null, default);
             }
         }
@@ -1734,16 +1733,16 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     }
 
     internal static long MeasureMeshBuffers(int vertices, int triangles, bool atlas)
-        => (long)vertices * (atlas ? 52 : 36) + (long)triangles * 6;
+        => ((long)vertices * (atlas ? 52 : 36)) + ((long)triangles * 6);
 
     internal static long MeasureFoliageRegions(IReadOnlyList<FoliageRegion> regions)
     {
-        long bytes = regions.Count == 0 ? 0 : 24 + regions.Count * 8L;
+        long bytes = regions.Count == 0 ? 0 : 24 + (regions.Count * 8L);
         foreach (var region in regions)
         {
-            bytes += 48 + 24 + region.WorldContours.Count * 8L;
+            bytes += 48 + 24 + (region.WorldContours.Count * 8L);
             foreach (var contour in region.WorldContours)
-                bytes += 24 + contour.Count * 12L;
+                bytes += 24 + (contour.Count * 12L);
         }
         return bytes;
     }

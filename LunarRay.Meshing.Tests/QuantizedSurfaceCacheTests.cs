@@ -132,7 +132,7 @@ public sealed class QuantizedSurfaceCacheTests
             {
                 for (int i = 0; i < 50; i++)
                 {
-                    var c = coords[(t * 50 + i) % coords.Length];
+                    var c = coords[((t * 50) + i) % coords.Length];
                     var r = cache.Get(c, 1, Region, source, 1);
                     Assert.IsNotNull(r);
                 }
