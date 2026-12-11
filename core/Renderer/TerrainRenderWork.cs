@@ -126,6 +126,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         select new OctreeChunkCoord(x, y, z)).ToArray();
 
     private const int SettleTicks = 2;
+    private const int FirstBuildDeferTicks = 8;
     private const int RebuildCooldownTicks = 4;
     private const int BoundaryRetentionTicks = 12;
     private const int FoliageScanTicks = 8;
@@ -178,6 +179,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private readonly List<OctreeChunkCoord> _changedCoords = [];
     private readonly List<OctreeChunkCoord> _scanCoords = [];
     private readonly Dictionary<OctreeChunkCoord, int> _staleSince = [];
+    private readonly Dictionary<OctreeChunkCoord, int> _firstBuildDeferredSince = [];
+    private readonly HashSet<OctreeChunkCoord> _scheduledThisPass = [];
     private readonly Dictionary<OctreeChunkCoord, int> _lastScheduled = [];
     private readonly Dictionary<OctreeChunkCoord, RenderQuality> _requested = [];
     // Per-refresh memo of the LOD provider so a chunk is not re-evaluated for every neighbour
@@ -557,6 +560,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _derived.Prune(static _ => false);
         _retry.Clear();
         _staleSince.Clear();
+        _firstBuildDeferredSince.Clear();
+        _scheduledThisPass.Clear();
         _lastScheduled.Clear();
         _requested.Clear();
         _qualityMemo.Clear();
@@ -721,6 +726,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         }
         for (int i = 0; i < _scanCoords.Count; i++)
             _lastScheduled.Remove(_scanCoords[i]);
+        _scanCoords.Clear();
+        foreach (var coord in _firstBuildDeferredSince.Keys)
+        {
+            if (!_resident.ContainsKey(coord))
+                _scanCoords.Add(coord);
+        }
+        for (int i = 0; i < _scanCoords.Count; i++)
+            _firstBuildDeferredSince.Remove(_scanCoords[i]);
+
 
         _scheduleComplete = false;
         _scheduleCursor = 0;
@@ -979,6 +993,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         int limit = Math.Max(0, workerLimit);
         if (_scheduleComplete || limit == 0)
             return;
+        _scheduledThisPass.Clear();
         int running = PendingCount;
         while (running < limit && _scheduleCursor < _wanted.Count)
         {
@@ -1006,12 +1021,24 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 else if (reason == 2) _departureRebuilds++;
                 else if (reason == 3) _settleRebuilds++;
                 _lastScheduled[coord] = _tick;
+                _scheduledThisPass.Add(coord);
                 _staleSince.Remove(coord);
             }
             catch (Exception error)
             {
                 Fail(coord, error);
             }
+        }
+        // A deferred first build must be retried without waiting for a completion or a demand
+        // refresh: rewind the scan to the earliest deferred rank and keep the pass open.
+        if (_firstBuildDeferredSince.Count > 0)
+        {
+            foreach (var deferred in _firstBuildDeferredSince.Keys)
+            {
+                if (_rank.TryGetValue(deferred, out int rank) && rank < _scheduleCursor)
+                    _scheduleCursor = rank;
+            }
+            _scheduleComplete = false;
         }
         if (_scheduleCursor >= _wanted.Count)
             _scheduleComplete = true;
@@ -1023,6 +1050,44 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         var coord = chunk.Coord;
         if (!_active.TryGetValue(coord, out var active))
         {
+            // First build: avoid constructing a provisional representation when a neighbour that
+            // would participate in the mesh is already on its way (in flight / about to publish).
+            // Only defer on evidence of arrival; a merely absent neighbour never defers.
+            bool defer = false;
+            for (int i = 0; i < NeighborOffsets.Length; i++)
+            {
+                var ncoord = Neighbor(coord, i);
+                if (!Participates(ncoord, out _))
+                    continue;
+                if (_active.ContainsKey(ncoord))
+                    continue;
+                // Evidence the neighbour will publish imminently: a surface job that was already in
+                // flight before this scheduling pass (not one scheduled earlier this same pass).
+                if (!(HasPendingBuild(ncoord) && !_scheduledThisPass.Contains(ncoord)))
+                    continue;
+                defer = true;
+                break;
+            }
+            if (defer)
+            {
+                if (!_firstBuildDeferredSince.TryGetValue(coord, out int deferredSince))
+                {
+                    _firstBuildDeferredSince[coord] = _tick;
+                    _staleSince.Remove(coord);
+                    return false;
+                }
+                if (_tick - deferredSince < FirstBuildDeferTicks)
+                {
+                    _staleSince.Remove(coord);
+                    return false;
+                }
+                // Bounded window expired: build anyway so the chunk is never starved.
+                _firstBuildDeferredSince.Remove(coord);
+            }
+            else
+            {
+                _firstBuildDeferredSince.Remove(coord);
+            }
             _staleSince.Remove(coord);
             return true;
         }

@@ -519,6 +519,29 @@ public sealed class TerrainRenderWorkTests
         Assert.IsTrue(work.CacheEvictions >= 0);
     }
 
+    [TestMethod]
+    public async Task DefersFirstBuildWhilePredictableNeighbourIsInFlight()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        var first = Chunk(0);
+        var neighbor = Chunk(1);
+        var demand = new HashSet<OctreeChunkCoord> { first.Coord, neighbor.Coord };
+        void Frame() => work.Tick(1, [first, neighbor], c => demand.Contains(c.Coord) ? (c.Coord.Equals(neighbor.Coord) ? -1f : 0f) : null, 1, 1, 1);
+
+        Frame();
+        Assert.IsNull(GraphicsOf(work, first.Coord),
+            "first must not publish a provisional representation while neighbour is in flight");
+
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        for (int i = 0; i < 4; i++)
+        {
+            Frame();
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.IsNotNull(GraphicsOf(work, first.Coord),
+            "first must publish once the neighbour has published");
+    }
     private static void TickAll(TerrainRenderWork<Resource> work, IReadOnlyList<TerrainReadChunk> chunks)
         => work.Tick(1, chunks, _ => 0f, workerLimit: 2, uploadLimit: 2, releaseLimit: 2);
 
