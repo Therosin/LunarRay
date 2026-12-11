@@ -19,6 +19,12 @@ internal static class SurfaceDrawBatches
 {
     internal const int MaxVertices = ushort.MaxValue + 1;
 
+    // NOTE: A single source section that contains more than one secondary material blends every
+    // vertex toward that section's dominant secondary (greatest total blend weight). Finer
+    // fidelity would require splitting the section by secondary material. This is safe because
+    // triangles never span sections: indices are remapped within a section before being appended
+    // to a packed group, so a triangle's provoking vertex always comes from one section and one
+    // constant tileB, preventing the per-triangle secondary-material switching.
     internal static IReadOnlyList<SurfaceDrawBatch> PackAtlas(IReadOnlyList<SurfaceDrawBatch> input,
         Func<SurfaceMaterial, SurfaceAtlasPlacement?> resolve, int vertexLimit = MaxVertices)
     {
@@ -27,6 +33,7 @@ internal static class SurfaceDrawBatches
         var output = new List<SurfaceDrawBatch>();
         var groups = new Dictionary<(int Page, SurfaceOpacity Opacity), AtlasGroup>();
         var blendTiles = new Dictionary<SurfaceMaterial, int?>();
+
         foreach (var batch in input)
         {
             if (batch.Material.Opacity == SurfaceOpacity.Translucent || batch.Vertices.Length > vertexLimit
@@ -50,13 +57,57 @@ internal static class SurfaceDrawBatches
             foreach (ushort index in batch.Indices)
                 group.Indices.Add(checked((ushort)(offset + index)));
             int count = batch.Vertices.Length;
+
+            // Choose a single secondary tile for this source section (one material), so tileB is
+            // constant across every vertex/triangle of the section even after it is merged into a
+            // packed atlas group. Different sections in the same group keep their own tileB.
+            int sectionTileB = placement.Tile;
+            if (batch.BlendMaterials is { } sectionBlendMaterials && batch.BlendWeights is { } sectionBlendWeights)
+            {
+                var sectionTotals = new Dictionary<int, float>();
+                int sc = Math.Min(count, Math.Min(sectionBlendMaterials.Length, sectionBlendWeights.Length));
+                for (int v = 0; v < sc; v++)
+                {
+                    if (sectionBlendMaterials[v] is not { } blendMaterial || sectionBlendWeights[v] <= 0.004f)
+                        continue;
+                    if (!blendTiles.TryGetValue(blendMaterial, out int? tile))
+                    {
+                        tile = resolve(blendMaterial) is { } secondary && secondary.Page == placement.Page
+                            ? secondary.Tile
+                            : null;
+                        blendTiles[blendMaterial] = tile;
+                    }
+                    if (tile is { } blendTile && blendTile != placement.Tile)
+                    {
+                        float w = MathF.Min(sectionBlendWeights[v], 0.55f);
+                        sectionTotals.TryGetValue(blendTile, out float cur);
+                        sectionTotals[blendTile] = cur + w;
+                    }
+                }
+                if (sectionTotals.Count > 0)
+                {
+                    int bestTile = placement.Tile;
+                    float bestWeight = float.NegativeInfinity;
+                    bool first = true;
+                    foreach (var t in sectionTotals)
+                    {
+                        if (first || t.Value > bestWeight)
+                        {
+                            bestWeight = t.Value;
+                            bestTile = t.Key;
+                            first = false;
+                        }
+                    }
+                    sectionTileB = bestTile;
+                }
+            }
+
             int metaStart = group.Metadata.Count;
             group.Metadata.Capacity = Math.Max(group.Metadata.Capacity, metaStart + count);
             CollectionsMarshal.SetCount(group.Metadata, metaStart + count);
             var meta = CollectionsMarshal.AsSpan(group.Metadata).Slice(metaStart, count);
             for (int v = 0; v < count; v++)
             {
-                int tileB = placement.Tile;
                 float blend = 0f;
                 if (batch.BlendMaterials is { } blendMaterials && batch.BlendWeights is { } blendWeights
                     && v < blendMaterials.Length && v < blendWeights.Length
@@ -71,11 +122,10 @@ internal static class SurfaceDrawBatches
                     }
                     if (tile is { } blendTile && blendTile != placement.Tile)
                     {
-                        tileB = blendTile;
                         blend = MathF.Min(blendWeights[v], 0.55f);
                     }
                 }
-                meta[v] = new Vector4(placement.Tile, tileB, blend, 2);
+                meta[v] = new Vector4(placement.Tile, sectionTileB, blend, 2);
             }
             int colorStart = group.Colors.Count;
             group.Colors.Capacity = Math.Max(group.Colors.Capacity, colorStart + count);
