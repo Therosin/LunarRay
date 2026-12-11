@@ -116,6 +116,9 @@ public sealed record EngineSettings(
     double OfflineCatchupMaxSeconds = 86400.0,
     // [world] intentional pre-collapse terrain height quantization (0 = full-resolution opt-in)
     float TerrainQuantizationLevel = 0.5f,
+    // [generation] bounded heightfield cleanup before octree construction
+    bool GeometryCleanup = true,
+    float GeometryCleanupStrength = 1.0f,
     // [graphics] distance-based render LOD bands; authoritative data is unaffected
     bool TerrainLodEnabled = false,
     int TerrainLodStartChunks = 6,
@@ -136,7 +139,14 @@ public sealed record EngineSettings(
     int MinimumRenderQuantizationLevel = 0,
     // [rendering.lod] configurable quality bands (pending LODManager; not consumed yet).
     IReadOnlyList<LodBand>? LodBands = null,
-    float LodHysteresisWorldUnits = 16.0f)
+    float LodHysteresisWorldUnits = 16.0f,
+    // [performance] bounded terrain render-product cache and scheduling budgets (megabytes/counts)
+    int TerrainCacheCpuMegabytes = 192,
+    int TerrainCacheGpuMegabytes = 192,
+    int TerrainQuantizedCacheMegabytes = 96,
+    int TerrainMaxRepresentationsPerChunk = 4,
+    int FoliageBuildsPerTick = 2,
+    int TerrainDemandRefreshTicks = 60)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -301,7 +311,8 @@ public sealed record EngineSettings(
 
     public WorldSettings World => new(WorldSeed, WorldHeight, PlayerResidencyRadius, UnloadHysteresisChunks);
 
-    public GenerationSettings Generation => new(BiomeRegionSize, OrganicBiomeBlending, TerrainQuantizationLevel);
+    public GenerationSettings Generation => new(BiomeRegionSize, OrganicBiomeBlending, TerrainQuantizationLevel,
+        GeometryCleanup, GeometryCleanupStrength);
 
     public RenderingSettings Rendering => new(
         RenderDistance, FieldOfView, FrustumCulling, TextureFilter, GenerateMipmaps, ShowWater);
@@ -310,6 +321,15 @@ public sealed record EngineSettings(
         MinimumRenderQuantizationLevel, TerrainTessellationScale, SmoothTerrainNormals, TerrainMacroVariation);
 
     public FoliageSettings Foliage => new(FoliageEnabled, FoliageDistance, FoliageDensity);
+
+    /// <summary>Bounded terrain render-product cache and scheduling budgets.</summary>
+    public TerrainBudgetSettings TerrainBudget => new(
+        Math.Max(1, TerrainCacheCpuMegabytes) * 1024L * 1024L,
+        Math.Max(1, TerrainCacheGpuMegabytes) * 1024L * 1024L,
+        Math.Max(1, TerrainQuantizedCacheMegabytes) * 1024L * 1024L,
+        TerrainMaxRepresentationsPerChunk,
+        FoliageBuildsPerTick,
+        TerrainDemandRefreshTicks);
 
     public PropsSettings Props => new(PropsEnabled, PropDistance);
 
@@ -749,6 +769,12 @@ public sealed record EngineSettings(
         int unloadHysteresis = ReadIntPrecedence(root, "unload_hysteresis_chunks",
             Default.UnloadHysteresisChunks, 0, 6, world, performance);
         int maxDirtyRemeshes = ReadInt(root, performance, "max_dirty_remeshes_per_frame", Default.MaxDirtyRemeshesPerFrame, 1, 16);
+        int terrainCacheCpuMb = ReadInt(root, performance, "terrain_cache_cpu_mb", Default.TerrainCacheCpuMegabytes, 16, 4096);
+        int terrainCacheGpuMb = ReadInt(root, performance, "terrain_cache_gpu_mb", Default.TerrainCacheGpuMegabytes, 16, 4096);
+        int terrainQuantizedCacheMb = ReadInt(root, performance, "terrain_quantized_cache_mb", Default.TerrainQuantizedCacheMegabytes, 8, 2048);
+        int terrainMaxRepresentations = ReadInt(root, performance, "terrain_max_representations_per_chunk", Default.TerrainMaxRepresentationsPerChunk, 1, 16);
+        int foliageBuildsPerTick = ReadInt(root, performance, "foliage_builds_per_tick", Default.FoliageBuildsPerTick, 0, 16);
+        int terrainDemandRefreshTicks = ReadInt(root, performance, "terrain_demand_refresh_ticks", Default.TerrainDemandRefreshTicks, 1, 600);
 
         float mouseSensitivity = ReadFloat(root, controls, "mouse_sensitivity", Default.MouseSensitivity, 0.0004f, 0.02f);
         bool invertY = ReadBool(root, controls, "invert_y", Default.InvertY);
@@ -771,6 +797,10 @@ public sealed record EngineSettings(
             Default.OrganicBiomeBlending, generation, world);
         float terrainQuantizationLevel = ReadFloatPrecedence(root, "terrain_quantization_level",
             Default.TerrainQuantizationLevel, 0f, 16f, generation, world);
+        bool geometryCleanup = ReadBoolPrecedence(root, "geometry_cleanup",
+            Default.GeometryCleanup, generation, world);
+        float geometryCleanupStrength = ReadFloatPrecedence(root, "geometry_cleanup_strength",
+            Default.GeometryCleanupStrength, 0f, 4f, generation, world);
         string bootScript = ReadString(root, engine, "boot_script", Default.BootScript);
 
         bool captureCursorOnStart = ReadBool(root, diagnostics, "capture_cursor_on_start", Default.CaptureCursorOnStart);
@@ -919,6 +949,12 @@ public sealed record EngineSettings(
             ChunkBackgroundSchedulesPerTick: chunkBgSchedulesPerTick,
             UnloadHysteresisChunks: unloadHysteresis,
             MaxDirtyRemeshesPerFrame: maxDirtyRemeshes,
+            TerrainCacheCpuMegabytes: terrainCacheCpuMb,
+            TerrainCacheGpuMegabytes: terrainCacheGpuMb,
+            TerrainQuantizedCacheMegabytes: terrainQuantizedCacheMb,
+            TerrainMaxRepresentationsPerChunk: terrainMaxRepresentations,
+            FoliageBuildsPerTick: foliageBuildsPerTick,
+            TerrainDemandRefreshTicks: terrainDemandRefreshTicks,
             MouseSensitivity: mouseSensitivity,
             InvertY: invertY,
             WalkSpeed: walkSpeed,
@@ -972,6 +1008,8 @@ public sealed record EngineSettings(
             SimulationBudgetMs: simulationBudgetMs,
             OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds,
             TerrainQuantizationLevel: terrainQuantizationLevel,
+            GeometryCleanup: geometryCleanup,
+            GeometryCleanupStrength: geometryCleanupStrength,
             PerformancePreset: performancePreset,
             ConfiguredQualityMultiplier: configuredQualityMultiplier,
             AdaptiveQualityEnabled: adaptiveQuality,

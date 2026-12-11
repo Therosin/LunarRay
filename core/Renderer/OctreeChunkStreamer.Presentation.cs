@@ -17,6 +17,9 @@ public sealed partial class OctreeChunkStreamer
     private LodManager? _lodManager;
     private int _lodPruneTick;
     private bool _lodRuntimeOverride;
+    // Bumped by the developer LOD controls; folded into DemandSignature so a policy change is not
+    // invisible until the periodic backstop refresh.
+    private long _lodPolicyRevision;
     private WorldContentRegistry? _surfaceRendererRegistry;
     private readonly Vector4[] _lightPositions = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private readonly Vector4[] _lightColors = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
@@ -59,6 +62,7 @@ public sealed partial class OctreeChunkStreamer
         _lodRuntimeOverride = true;
         if (_lodManager is { } lod)
             lod.Enabled = !lod.Enabled;
+        _lodPolicyRevision++;
     }
 
     /// <summary>Cycles raw / quantization-only / tessellation-only / combined fixed-quality presets.</summary>
@@ -67,6 +71,7 @@ public sealed partial class OctreeChunkStreamer
         EnsureLodManager();
         _lodRuntimeOverride = true;
         _lodManager?.CycleDebugMode();
+        _lodPolicyRevision++;
     }
 
     /// <summary>Pins an explicit quality (level, tessellation) or clears it with null.</summary>
@@ -75,6 +80,7 @@ public sealed partial class OctreeChunkStreamer
         EnsureLodManager();
         _lodRuntimeOverride = true;
         _lodManager?.SetFixedQuality(quality);
+        _lodPolicyRevision++;
     }
 
     internal string DescribeTerrainCoverage(Camera3D camera, float aspect)
@@ -317,15 +323,17 @@ public sealed partial class OctreeChunkStreamer
         {
             _surfaceRenderer?.Dispose();
             _surfaceRendererRegistry = registry;
-            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry);
+            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry, RenderBudgets);
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
             _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var chunks = ReadTerrainChunks();
+        LastReadChunksMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (_lodManager is { } lodPolicy && ++_lodPruneTick % 120 == 0)
             lodPolicy.Prune(chunks.Select(chunk => chunk.Coord));
+        long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _surfaceRenderer.Prepare(StreamEpoch, chunks, camera.Position, EntityRenderFrustum,
             MathF.Max(1, LoadRadius) * ChunkWorldSize, workers: Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
             MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>
@@ -334,12 +342,49 @@ public sealed partial class OctreeChunkStreamer
                     && chunk.Coord.Y >= surfaceExt.MinChunkY && chunk.Coord.Y <= surfaceExt.MaxChunkY;
                 int waterY = (int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunk.Region.Size);
                 return terrain || ShowWater && chunk.Coord.Y == waterY;
-            });
+            }, DemandSignature(camera, aspect, nearClip, farClip), ResidencyFingerprint);
+        LastPrepareMs = System.Diagnostics.Stopwatch.GetElapsedTime(prepareStart).TotalMilliseconds;
         LastGpuUploadCount = _surfaceRenderer.UploadedThisFrame;
-        LastGpuUploadMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        LastGpuUploadMs = _surfaceRenderer.LastUploadMs;
+        LastGpuUnloadMs = _surfaceRenderer.LastDisposalMs;
         VisibleChunkCount = _surfaceRenderer.VisibleChunks;
         VisibleTriangleCount = _surfaceRenderer.VisibleTriangles;
         ShadowGeometryRevision = _surfaceRenderer.ShadowRevision;
+    }
+
+    /// <summary>
+    /// Quantized camera/view signature. Demand, ranking and LOD selection refresh only when the
+    /// position moves past a few world units, the view rotates by a fraction of a degree, the
+    /// projection changes, or the LOD policy is mutated. An unchanged frame never re-ranks.
+    /// </summary>
+    private long DemandSignature(Camera3D camera, float aspect, float nearClip, float farClip)
+    {
+        const float positionQuantum = 4f;
+        const float directionQuantum = 128f;
+        var forward = camera.Target - camera.Position;
+        float length = forward.Length();
+        if (length > 1e-6f)
+            forward /= length;
+        long hash = (long)MathF.Round(camera.Position.X / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Position.Y / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Position.Z / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.X * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.Y * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.Z * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.X * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.Y * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.Z * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.FovY * 16f);
+        // Projection and culling policy bound which chunks are creditable, so a window resize or
+        // clip change must re-rank even when the camera has not moved.
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(aspect * 4096f);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(nearClip * 4096f);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(farClip * 16f);
+        hash = hash * 0x100000001B3L ^ (EnableFrustumCulling ? 1L : 0L);
+        // F7/F8 and fixed-quality mutations happen outside the camera; this counter makes them
+        // visible to the demand refresh without rebuilding every tick.
+        hash = hash * 0x100000001B3L ^ _lodPolicyRevision;
+        return hash;
     }
 
     public void UpdateAtmosphere(Vector3 position, in AtmosphereSnapshot atmo, ShadowMapRenderer? shadows, PointLightManager? lights)

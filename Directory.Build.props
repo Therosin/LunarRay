@@ -1,0 +1,33 @@
+<Project>
+
+  <!--
+    Repo-wide compiler guard.
+
+    CS7022 ("The entry point of the program is global code; ignoring 'Program.Main' entry point")
+    happens whenever a second source file with top-level statements is compiled into the game
+    assembly, which is exactly what an unglobbed helper/tool under tools/ does. The result is a
+    silently wrong entry point: the exe starts and runs the tool instead of the game. That is not
+    a warning worth dismissing, so it is promoted to an error everywhere.
+  -->
+  <PropertyGroup>
+    <WarningsAsErrors>$(WarningsAsErrors);CS7022</WarningsAsErrors>
+  </PropertyGroup>
+
+  <!--
+    Render/mesh instrumentation (timers and path counters used to attribute per-chunk cost).
+
+    Compiled in for Debug, and for Release only when explicitly requested:
+      dotnet build -c Release -p:LunarRayDiagnostics=true
+    Shipping builds therefore contain no measurement code at all. Even when compiled in, the
+    instrumentation stays inert unless LUNARRAY_MESH_DIAG=1 is set at run time (see MeshDiagnostics).
+  -->
+  <PropertyGroup Condition="'$(LunarRayDiagnostics)' == ''">
+    <LunarRayDiagnostics Condition="'$(Configuration)' == 'Debug'">true</LunarRayDiagnostics>
+    <LunarRayDiagnostics Condition="'$(Configuration)' != 'Debug'">false</LunarRayDiagnostics>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(LunarRayDiagnostics)' == 'true'">
+    <DefineConstants>$(DefineConstants);LUNARRAY_DIAGNOSTICS</DefineConstants>
+  </PropertyGroup>
+
+</Project>

@@ -57,6 +57,8 @@ public sealed partial class OctreeChunkStreamer : Node
             : [(new OctreeChunkCoord(0, 0, 0), EditableWorld, _replicationRootRevision)];
 
     private readonly List<TerrainReadChunk> _terrainReadChunks = [];
+    /// <summary>Fingerprint of the last <see cref="ReadTerrainChunks"/> observation.</summary>
+    internal long ResidencyFingerprint { get; private set; } = long.MinValue;
     internal IReadOnlyList<TerrainReadChunk> ReadTerrainChunks()
     {
         _terrainReadChunks.Clear();
@@ -68,6 +70,7 @@ public sealed partial class OctreeChunkStreamer : Node
             AttachChange(coord, revision, out long from, out var paths);
             _terrainReadChunks.Add(new TerrainReadChunk(coord, new MeshRegion(EditableWorld.WorldOrigin, size),
                 EditableWorld, revision, from, paths));
+            ResidencyFingerprint = TerrainReadChunk.Fingerprint(_terrainReadChunks);
             return _terrainReadChunks;
         }
         foreach (var (coord, world) in _chunkWorlds)
@@ -77,6 +80,7 @@ public sealed partial class OctreeChunkStreamer : Node
             _terrainReadChunks.Add(new TerrainReadChunk(coord, new MeshRegion(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize),
                 world, revision, from, paths));
         }
+        ResidencyFingerprint = TerrainReadChunk.Fingerprint(_terrainReadChunks);
         return _terrainReadChunks;
     }
 
@@ -225,7 +229,8 @@ public sealed partial class OctreeChunkStreamer : Node
                 new OctreeBiomeTerrainGenerator.ColumnSampleCache(
                     originX, originZ, size, _streamWorldSeed, BiomeProvider,
                     _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog,
-                    null, _streamTerrainQuantization));
+                    null, _streamTerrainQuantization,
+                    _streamGeometryCleanup, _streamGeometryCleanupStrength));
             (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
         }
         else

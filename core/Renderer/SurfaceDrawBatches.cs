@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using LunarRay.Core.Materials;
@@ -18,6 +19,12 @@ internal static class SurfaceDrawBatches
 {
     internal const int MaxVertices = ushort.MaxValue + 1;
 
+    // NOTE: A single source section that contains more than one secondary material blends every
+    // vertex toward that section's dominant secondary (greatest total blend weight). Finer
+    // fidelity would require splitting the section by secondary material. This is safe because
+    // triangles never span sections: indices are remapped within a section before being appended
+    // to a packed group, so a triangle's provoking vertex always comes from one section and one
+    // constant tileB, preventing the per-triangle secondary-material switching.
     internal static IReadOnlyList<SurfaceDrawBatch> PackAtlas(IReadOnlyList<SurfaceDrawBatch> input,
         Func<SurfaceMaterial, SurfaceAtlasPlacement?> resolve, int vertexLimit = MaxVertices)
     {
@@ -26,6 +33,7 @@ internal static class SurfaceDrawBatches
         var output = new List<SurfaceDrawBatch>();
         var groups = new Dictionary<(int Page, SurfaceOpacity Opacity), AtlasGroup>();
         var blendTiles = new Dictionary<SurfaceMaterial, int?>();
+
         foreach (var batch in input)
         {
             if (batch.Material.Opacity == SurfaceOpacity.Translucent || batch.Vertices.Length > vertexLimit
@@ -49,13 +57,57 @@ internal static class SurfaceDrawBatches
             foreach (ushort index in batch.Indices)
                 group.Indices.Add(checked((ushort)(offset + index)));
             int count = batch.Vertices.Length;
+
+            // Choose a single secondary tile for this source section (one material), so tileB is
+            // constant across every vertex/triangle of the section even after it is merged into a
+            // packed atlas group. Different sections in the same group keep their own tileB.
+            int sectionTileB = placement.Tile;
+            if (batch.BlendMaterials is { } sectionBlendMaterials && batch.BlendWeights is { } sectionBlendWeights)
+            {
+                var sectionTotals = new Dictionary<int, float>();
+                int sc = Math.Min(count, Math.Min(sectionBlendMaterials.Length, sectionBlendWeights.Length));
+                for (int v = 0; v < sc; v++)
+                {
+                    if (sectionBlendMaterials[v] is not { } blendMaterial || sectionBlendWeights[v] <= 0.004f)
+                        continue;
+                    if (!blendTiles.TryGetValue(blendMaterial, out int? tile))
+                    {
+                        tile = resolve(blendMaterial) is { } secondary && secondary.Page == placement.Page
+                            ? secondary.Tile
+                            : null;
+                        blendTiles[blendMaterial] = tile;
+                    }
+                    if (tile is { } blendTile && blendTile != placement.Tile)
+                    {
+                        float w = MathF.Min(sectionBlendWeights[v], 0.55f);
+                        sectionTotals.TryGetValue(blendTile, out float cur);
+                        sectionTotals[blendTile] = cur + w;
+                    }
+                }
+                if (sectionTotals.Count > 0)
+                {
+                    int bestTile = placement.Tile;
+                    float bestWeight = float.NegativeInfinity;
+                    bool first = true;
+                    foreach (var t in sectionTotals)
+                    {
+                        if (first || t.Value > bestWeight)
+                        {
+                            bestWeight = t.Value;
+                            bestTile = t.Key;
+                            first = false;
+                        }
+                    }
+                    sectionTileB = bestTile;
+                }
+            }
+
             int metaStart = group.Metadata.Count;
             group.Metadata.Capacity = Math.Max(group.Metadata.Capacity, metaStart + count);
             CollectionsMarshal.SetCount(group.Metadata, metaStart + count);
             var meta = CollectionsMarshal.AsSpan(group.Metadata).Slice(metaStart, count);
             for (int v = 0; v < count; v++)
             {
-                int tileB = placement.Tile;
                 float blend = 0f;
                 if (batch.BlendMaterials is { } blendMaterials && batch.BlendWeights is { } blendWeights
                     && v < blendMaterials.Length && v < blendWeights.Length
@@ -70,11 +122,10 @@ internal static class SurfaceDrawBatches
                     }
                     if (tile is { } blendTile && blendTile != placement.Tile)
                     {
-                        tileB = blendTile;
                         blend = MathF.Min(blendWeights[v], 0.55f);
                     }
                 }
-                meta[v] = new Vector4(placement.Tile, tileB, blend, 2);
+                meta[v] = new Vector4(placement.Tile, sectionTileB, blend, 2);
             }
             int colorStart = group.Colors.Count;
             group.Colors.Capacity = Math.Max(group.Colors.Capacity, colorStart + count);
@@ -106,21 +157,41 @@ internal static class SurfaceDrawBatches
     }
 
     internal static IReadOnlyList<SurfaceDrawBatch> Convert(SurfaceMesh mesh, Vector3 origin = default,
-        int vertexLimit = MaxVertices)
+        int vertexLimit = MaxVertices, SurfaceMeshMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(mesh);
         if (vertexLimit is < 3 or > MaxVertices)
             throw new ArgumentOutOfRangeException(nameof(vertexLimit));
+        long allocStart = metrics is null ? 0 : GC.GetAllocatedBytesForCurrentThread();
         var result = new List<SurfaceDrawBatch>();
-        var biomeIndex = mesh.BiomeBlends.Count > 0 ? BuildBiomeIndex(mesh.BiomeBlends) : null;
+        var ids = new MaterialIdResolver();
+        var biomeIndex = mesh.BiomeBlends.Count > 0 ? BuildBiomeIndex(mesh.BiomeBlends, ids) : null;
         foreach (var section in mesh.Sections)
         {
+            long tValidate = metrics is null ? 0 : Stopwatch.GetTimestamp();
             Validate(section);
-            var (blendMaterials, blendWeights) = ResolveBlends(mesh, section, section.Material, origin, biomeIndex);
+            if (metrics is not null)
+                metrics.ConvertValidateTicks += Stopwatch.GetTimestamp() - tValidate;
+
+            long tBlend = metrics is null ? 0 : Stopwatch.GetTimestamp();
+            var (blendMaterials, blendWeights) = ResolveBlends(mesh, section, section.Material, origin, biomeIndex, ids, metrics);
+            if (metrics is not null)
+                metrics.ConvertBlendTicks += Stopwatch.GetTimestamp() - tBlend;
+
+            long tBuild = metrics is null ? 0 : Stopwatch.GetTimestamp();
+            if (metrics is not null)
+            {
+                metrics.ConvertSections++;
+                metrics.ConvertVertices += section.Vertices.Count;
+            }
             Build(section, section.Material, reverse: false, blendMaterials, blendWeights);
             if (section.BackMaterial is { } back)
                 Build(section, back, reverse: true, null, null);
+            if (metrics is not null)
+                metrics.ConvertBuildTicks += Stopwatch.GetTimestamp() - tBuild;
         }
+        if (metrics is not null)
+            metrics.ConvertAllocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocStart;
         return result;
 
         void Build(SurfaceSection source, SurfaceMaterial material, bool reverse,
@@ -182,6 +253,7 @@ internal static class SurfaceDrawBatches
                 }
                 result.Add(new SurfaceDrawBatch(material, vertices.ToArray(), indices.ToArray(), -1, null, null, key,
                     hasBlend ? batchMaterials.ToArray() : null, hasBlend ? batchWeights.ToArray() : null));
+                if (metrics is not null) metrics.ConvertBatches++;
                 indices.Clear();
                 vertices.Clear();
                 batchMaterials.Clear();
@@ -197,7 +269,8 @@ internal static class SurfaceDrawBatches
     /// </summary>
     private static (SurfaceMaterial?[]? Materials, float[]? Weights) ResolveBlends(
         SurfaceMesh mesh, SurfaceSection section, SurfaceMaterial material, Vector3 origin,
-        Dictionary<(int X, int Z), List<BiomeBlendPoint>>? biomeIndex)
+        Dictionary<(int X, int Z), List<(BiomeBlendPoint Point, int PrimaryId)>>? biomeIndex,
+        MaterialIdResolver ids, SurfaceMeshMetrics? metrics = null)
     {
         int count = section.Vertices.Count;
         if (count == 0 || material.Face != OctreeFace.Top)
@@ -211,17 +284,33 @@ internal static class SurfaceDrawBatches
         var materials = new SurfaceMaterial?[count];
         var weights = new float[count];
 
-        var relevantBoundaries = new List<FeatherBoundary>();
+        long tFeather = metrics is null ? 0 : Stopwatch.GetTimestamp();
+        int selfId = ids.Id(material);
+        float selfFeatherWidth = FeatherWidth(material.Feather);
+
+        // Hoist everything that depends only on the section material: the original code resolved the
+        // same boundary materials and widths once per vertex, 269k string key compositions a build.
+        var relevantBoundaries = new List<PreparedBoundary>();
         if (feather)
         {
             foreach (var boundary in mesh.FeatherBoundaries)
             {
-                if (SameMaterialKey(boundary.First, material) || SameMaterialKey(boundary.Second, material))
-                    relevantBoundaries.Add(boundary);
+                if (metrics is not null) metrics.ConvertMaterialKeyCalls += 2;
+                int firstId = ids.Id(boundary.First);
+                int secondId = ids.Id(boundary.Second);
+                if (firstId != selfId && secondId != selfId)
+                    continue;
+                var other = firstId == selfId ? boundary.Second : boundary.First;
+                int otherId = firstId == selfId ? secondId : firstId;
+                if (otherId == selfId)
+                    continue;
+                float width = MathF.Min(selfFeatherWidth, FeatherWidth(other.Feather));
+                if (width <= 0.01f)
+                    continue;
+                relevantBoundaries.Add(new PreparedBoundary(boundary.A, boundary.B, other, width));
             }
         }
 
-        float selfFeatherWidth = FeatherWidth(material.Feather);
         for (int i = 0; i < count; i++)
         {
             var world = section.Vertices[i].Position + origin;
@@ -230,6 +319,7 @@ internal static class SurfaceDrawBatches
 
             if (biome)
             {
+                long tBiome = metrics is null ? 0 : Stopwatch.GetTimestamp();
                 float bestDistanceSq = float.MaxValue;
                 int cellX = (int)MathF.Floor(world.X / BiomeIndexCellSize);
                 int cellZ = (int)MathF.Floor(world.Z / BiomeIndexCellSize);
@@ -238,9 +328,10 @@ internal static class SurfaceDrawBatches
                 {
                     if (!biomeIndex!.TryGetValue((cx, cz), out var points))
                         continue;
-                    foreach (var point in points)
+                    foreach (var (point, primaryId) in points)
                     {
-                        if (!SameMaterialKey(point.Primary, material) || point.Blend.Weight <= 0.004f)
+                        if (metrics is not null) metrics.ConvertBiomeCandidates++;
+                        if (primaryId != selfId)
                             continue;
                         float dx = point.Position.X - world.X;
                         float dz = point.Position.Z - world.Z;
@@ -253,27 +344,19 @@ internal static class SurfaceDrawBatches
                         }
                     }
                 }
+                if (metrics is not null)
+                    metrics.ConvertBiomeTicks += Stopwatch.GetTimestamp() - tBiome;
             }
 
             foreach (var boundary in relevantBoundaries)
             {
-                SurfaceMaterial other;
-                if (SameMaterialKey(boundary.First, material))
-                    other = boundary.Second;
-                else
-                    other = boundary.First;
-                if (SameMaterialKey(other, material))
-                    continue;
-
-                float width = MathF.Min(selfFeatherWidth, FeatherWidth(other.Feather));
-                if (width <= 0.01f)
-                    continue;
+                if (metrics is not null) metrics.ConvertBoundaryChecks++;
                 float distance = DistanceToSegment(world, boundary.A, boundary.B);
-                float weight = 0.5f * MathF.Max(0f, 1f - (distance / width));
+                float weight = 0.5f * MathF.Max(0f, 1f - (distance / boundary.Width));
                 if (weight > bestWeight)
                 {
                     bestWeight = weight;
-                    bestMaterial = other;
+                    bestMaterial = boundary.Material;
                 }
             }
 
@@ -283,29 +366,69 @@ internal static class SurfaceDrawBatches
                 weights[i] = MathF.Min(bestWeight, 0.55f);
             }
         }
+        if (metrics is not null)
+            metrics.ConvertFeatherTicks += Stopwatch.GetTimestamp() - tFeather;
         return (materials, weights);
+    }
+
+    private readonly record struct PreparedBoundary(Vector3 A, Vector3 B, SurfaceMaterial Material, float Width);
+
+    /// <summary>
+    /// Section-local identity for a surface material. Equivalent to
+    /// <see cref="LayeredMaterialKey.Compose(SurfaceMaterial)"/> equality, but resolved to an int
+    /// once per distinct material instead of rebuilding strings per comparison.
+    /// </summary>
+    private readonly record struct MaterialIdentity(string BaseId, string? ResourceId, string? CoverId,
+        string? EffectId, int FaceGroup)
+    {
+        internal static MaterialIdentity From(SurfaceMaterial material) => new(
+            (material.BaseId ?? string.Empty).Trim(),
+            material.ResourceId?.Trim(),
+            material.CoverId?.Trim(),
+            material.EffectId?.Trim(),
+            material.Face switch
+            {
+                OctreeFace.Top => 0,
+                OctreeFace.Bottom => 1,
+                _ => 2,
+            });
+    }
+
+    private sealed class MaterialIdResolver
+    {
+        private readonly Dictionary<MaterialIdentity, int> _ids = new();
+
+        internal int Id(SurfaceMaterial material)
+        {
+            var identity = MaterialIdentity.From(material);
+            if (_ids.TryGetValue(identity, out int id))
+                return id;
+            id = _ids.Count;
+            _ids[identity] = id;
+            return id;
+        }
     }
 
     private const float BiomeIndexCellSize = 2f;
     private const float BiomeIndexMaxDistanceSq = 9f;
 
-    private static Dictionary<(int X, int Z), List<BiomeBlendPoint>> BuildBiomeIndex(
-        IReadOnlyList<BiomeBlendPoint> points)
+    private static Dictionary<(int X, int Z), List<(BiomeBlendPoint Point, int PrimaryId)>> BuildBiomeIndex(
+        IReadOnlyList<BiomeBlendPoint> points, MaterialIdResolver ids)
     {
-        var index = new Dictionary<(int X, int Z), List<BiomeBlendPoint>>();
+        var index = new Dictionary<(int X, int Z), List<(BiomeBlendPoint, int)>>();
         foreach (var point in points)
         {
+            // A point whose weight cannot beat the 0.004 threshold can never be selected.
+            if (point.Blend.Weight <= 0.004f)
+                continue;
             var key = ((int)MathF.Floor(point.Position.X / BiomeIndexCellSize),
                 (int)MathF.Floor(point.Position.Z / BiomeIndexCellSize));
             if (!index.TryGetValue(key, out var bucket))
                 index[key] = bucket = [];
-            bucket.Add(point);
+            bucket.Add((point, ids.Id(point.Primary)));
         }
         return index;
     }
-
-    private static bool SameMaterialKey(SurfaceMaterial a, SurfaceMaterial b)
-        => string.Equals(LayeredMaterialKey.Compose(a), LayeredMaterialKey.Compose(b), StringComparison.Ordinal);
 
     private static float FeatherWidth(SurfaceFeather feather) => feather switch
     {

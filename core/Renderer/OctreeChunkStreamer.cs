@@ -95,6 +95,8 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private StampCatalog? _streamStampCatalog;
     private int _streamWorldSeed = 1337;
     private float _streamTerrainQuantization;
+    private bool _streamGeometryCleanup = true;
+    private float _streamGeometryCleanupStrength = 1f;
     private int _streamChunkDepth = 4;
     private bool _multiChunkStreamingEnabled;
 
@@ -175,7 +177,17 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public double LastStreamEnqueueMs { get; private set; }
     public double LastGpuUploadMs { get; private set; }
     public double LastGpuUnloadMs { get; private set; }
+    public double LastReadChunksMs { get; private set; }
+    public double LastPrepareMs { get; private set; }
     public int LastGpuUploadCount { get; private set; }
+    /// <summary>Bounded terrain render-product budgets (owner-thread, applied to the 3D pipeline).</summary>
+    internal TerrainRenderBudgets RenderBudgets { get; private set; } = TerrainRenderBudgets.Default;
+    /// <summary>Owner-thread preparation attribution (prep/lod/vis/stats/atlas/upload/disposal).</summary>
+    public string PipelineSummary => _surfaceRenderer?.DescribePipeline() ?? "-";
+    /// <summary>Render-product cache counters (representations, hits, evictions, bytes).</summary>
+    public string CacheSummary => _surfaceRenderer?.DescribeCache() ?? "-";
+    /// <summary>Per-build attribution; empty unless mesh diagnostics are compiled in and enabled.</summary>
+    public string BuildSummary => _surfaceRenderer?.DescribeBuild() ?? "-";
 
     public int ChunkResolution { get; set; } = 16;
     public float CellSize { get; set; } = 1f;
@@ -506,7 +518,17 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         PlayerResidencyRadius = settings.PlayerResidencyRadius;
         _baseTessellationScale = settings.TerrainTessellationScale;
         // Generation-time quantization (intentional pre-collapse terrain quantum), not render LOD.
+        bool generationPolicyChanged =
+            _streamTerrainQuantization != settings.Generation.TerrainQuantizationLevel
+            || _streamGeometryCleanup != settings.Generation.GeometryCleanup
+            || _streamGeometryCleanupStrength != settings.Generation.GeometryCleanupStrength;
         _streamTerrainQuantization = settings.Generation.TerrainQuantizationLevel;
+        _streamGeometryCleanup = settings.Generation.GeometryCleanup;
+        _streamGeometryCleanupStrength = settings.Generation.GeometryCleanupStrength;
+        // Cached columns already hold heights sampled under the previous policy; force the next
+        // discovery/generation pass to re-sample rather than reusing stale cleaned columns.
+        if (generationPolicyChanged)
+            ResetColumnSurfaceCache();
         var previousLod = _lodManager;
         _lodManager = LodManager.FromSettings(settings);
         _terrainLodEnabled = settings.TerrainLodEnabled;
@@ -561,6 +583,15 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         MaxBackgroundUnloadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
         UnloadHysteresisChunks = settings.UnloadHysteresisChunks;
         MaxDirtyRemeshesPerFrame = settings.MaxDirtyRemeshesPerFrame;
+        var budget = settings.TerrainBudget;
+        RenderBudgets = new TerrainRenderBudgets(
+            QuantizedCacheBytes: budget.QuantizedCacheBytes,
+            CacheCpuBytes: budget.CacheCpuBytes,
+            CacheGpuBytes: budget.CacheGpuBytes,
+            MaxRepresentationsPerChunk: budget.MaxRepresentationsPerChunk,
+            FoliageBuildsPerTick: budget.FoliageBuildsPerTick,
+            DemandRefreshTicks: budget.DemandRefreshTicks);
+        _surfaceRenderer?.SetBudgets(RenderBudgets);
         // Bounded stage dispatch and retention remain public properties; defaults leave one
         // background worker for non-terrain engine systems.
     }

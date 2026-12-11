@@ -990,9 +990,12 @@ internal static class Program
                         $"renderPending={diagStreamer.PendingUploadCount} uploads={diagStreamer.LastGpuUploadCount} " +
                         $"visible={diagStreamer.VisibleChunkCount} triangles={diagStreamer.VisibleTriangleCount} draws={diagStreamer.VisibleDrawCallCount} " +
                         $"fps={Raylib.GetFPS()} frameMs={frameProf.TotalFrameMs:F1} worldMs={frameProf.WorldMs:F1} " +
-                        $"prepareMs={frameProf.FrustumMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
+                        $"prepareMs={frameProf.PrepareMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
                     float diagnosticAspect = (float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight());
                     _logger.LogInfo($"STREAMCOVERAGE wanted/resident/published {diagStreamer.DescribeTerrainCoverage(camera, diagnosticAspect)}");
+                    var buildSummary = diagStreamer.BuildSummary;
+                    if (!string.IsNullOrEmpty(buildSummary))
+                        _logger.LogInfo($"STREAMBUILD {buildSummary}");
                 }
                 long tEntStart = Stopwatch.GetTimestamp();
                 worldMs = Stopwatch.GetElapsedTime(tWorldStart, tEntStart).TotalMilliseconds;
@@ -1217,7 +1220,7 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 7 + (showSurface ? 1 : 0);
+        int contentRows = 9 + (showSurface ? 1 : 0);
         int ph = 8 + 20 + contentRows * lineH + 8;
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
         Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
@@ -1257,11 +1260,11 @@ internal static class Program
         Raylib.DrawText($"Frame {prof.TotalFrameMs:F1} ms", tx0, y, small, cLime);
         Raylib.DrawText($"Phys {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2}", tx1, y, small, cLime);
         Raylib.DrawText($"World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2}", tx2, y, small, cLime);
-        Raylib.DrawText($"Frust {prof.FrustumMs:F2}", tx3, y, small, cLime);
+        Raylib.DrawText($"Frust {prof.FrustumMs:F2} | Read {prof.ReadMs:F2}", tx3, y, small, cLime);
         y += lineH;
 
         Raylib.DrawText($"Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2}", tx0, y, small, cBlue);
-        Raylib.DrawText($"GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}", tx1, y, small, cBlue);
+        Raylib.DrawText($"Prep {prof.PrepareMs:F2} | GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}", tx1, y, small, cBlue);
         Raylib.DrawText($"Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2}", tx2, y, small, cGreen);
         Raylib.DrawText($"3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | End {prof.EndDrawMs:F1}", tx3, y, small, cGreen);
         y += lineH;
@@ -1276,6 +1279,10 @@ internal static class Program
         y += lineH;
 
         Raylib.DrawText(streamer?.LodSummary ?? "LOD n/a", tx0, y, small, cPurple);
+        y += lineH;
+        Raylib.DrawText(streamer?.PipelineSummary ?? "Pipeline n/a", tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.CacheSummary ?? "Cache n/a", tx0, y, small, cGrey);
         y += lineH;
 
         string saveTime = lastAutosaveMs is { } ms ? $" | Autosave {ms:F1} ms" : string.Empty;
@@ -1683,6 +1690,8 @@ internal static class Program
         public double SimMs { get; private set; }
         public double RemeshMs { get; private set; }
         public double StreamMs { get; private set; }
+        public double PrepareMs { get; private set; }
+        public double ReadMs { get; private set; }
         public double GpuUpMs { get; private set; }
         public double GpuUnMs { get; private set; }
 
@@ -1714,6 +1723,8 @@ internal static class Program
                 SimMs = Smooth(SimMs, streamer.LastSimTickMs, _initialized);
                 RemeshMs = Smooth(RemeshMs, streamer.LastRemeshDispatchMs, _initialized);
                 StreamMs = Smooth(StreamMs, streamer.LastStreamEnqueueMs, _initialized);
+                PrepareMs = Smooth(PrepareMs, streamer.LastPrepareMs, _initialized);
+                ReadMs = Smooth(ReadMs, streamer.LastReadChunksMs, _initialized);
                 GpuUpMs = Smooth(GpuUpMs, streamer.LastGpuUploadMs, _initialized);
                 GpuUnMs = Smooth(GpuUnMs, streamer.LastGpuUnloadMs, _initialized);
             }

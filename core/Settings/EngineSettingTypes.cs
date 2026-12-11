@@ -56,7 +56,9 @@ public readonly record struct WorldSettings(
 public readonly record struct GenerationSettings(
     int BiomeRegionSize,
     bool OrganicBiomeBlending,
-    float TerrainQuantizationLevel);
+    float TerrainQuantizationLevel,
+    bool GeometryCleanup = true,
+    float GeometryCleanupStrength = 1.0f);
 
 /// <summary>[rendering] general render properties.</summary>
 public readonly record struct RenderingSettings(
@@ -75,6 +77,20 @@ public readonly record struct TerrainRenderSettings(
     bool TerrainMacroVariation);
 
 public readonly record struct FoliageSettings(bool Enabled, int DistanceChunks, float Density);
+
+/// <summary>
+/// [performance] bounded terrain render-product cache and scheduling budgets. Bytes are the
+/// retained budgets for inactive products and derived quantized trees; the number of cached
+/// representations per chunk and per-tick workloads are explicit caps so memory and CPU stay
+/// bounded regardless of how the camera moves.
+/// </summary>
+public readonly record struct TerrainBudgetSettings(
+    long CacheCpuBytes,
+    long CacheGpuBytes,
+    long QuantizedCacheBytes,
+    int MaxRepresentationsPerChunk,
+    int FoliageBuildsPerTick,
+    int DemandRefreshTicks);
 
 public readonly record struct PropsSettings(bool Enabled, float Distance);
 

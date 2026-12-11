@@ -42,8 +42,10 @@
     <None Remove="LunarRay.Server\**\*" />
     <Compile Remove="tools\StreamingProbe\**\*.cs" />
     <Compile Remove="tools\QuantBench\**\*.cs" />
+    <Compile Remove="tools\RenderLifecycleProbe\**\*.cs" />
     <Compile Remove="docs\**\*.cs" />
     <None Remove="tools\StreamingProbe\**\*" />
+    <None Remove="tools\RenderLifecycleProbe\**\*" />
     <None Remove="docs\public\**\*" />
   </ItemGroup>
 

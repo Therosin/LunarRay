@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -133,7 +133,9 @@ public static class OctreeBiomeTerrainGenerator
             TemplateCatalog templateCatalog,
             StampCatalog? stampCatalog,
             Func<float, float, float>? heightSampler = null,
-            float terrainQuantizationLevel = 0f)
+            float terrainQuantizationLevel = 0f,
+            bool geometryCleanup = true,
+            float geometryCleanupStrength = 1f)
         {
             Func<float, float, float> sampleHeight = heightSampler ?? ((x, z) => BiomeMacroWorld.SampleTerrain(
                 x, z, seed, provider, catalog, templateCatalog, stampCatalog).Height);
@@ -188,6 +190,181 @@ public static class OctreeBiomeTerrainGenerator
 
             if (quantization > 1f && quantization < worldSize)
                 ApplyCoarseTerrainQuantization(worldSize, quantization);
+
+            if (geometryCleanup && geometryCleanupStrength > 0f)
+                CleanupTerrainGeometry(sampleHeight, quantization, geometryCleanupStrength);
+        }
+
+        /// <summary>
+        /// Bounded heightfield cleanup after sampling and generation quantization, before octree
+        /// construction. Three cheap local operations over a 3x3 structuring element:
+        /// <list type="number">
+        /// <item>Morphological opening removes isolated protrusions: erode then dilate, accepted
+        /// only where the protrusion is no taller than the tolerance.</item>
+        /// <item>Morphological closing fills small notches and depressions: dilate then erode,
+        /// accepted only where the depression is no deeper than the tolerance.</item>
+        /// <item>Local planar fitting consolidates coherent slopes: a 3x3 window is accepted as a
+        /// plane only when every sample lies within tolerance of the fitted plane, in which case the
+        /// centre snaps onto it. A plane is unchanged by either morphological operator, so genuine
+        /// slopes, ridges and cliffs survive.</item>
+        /// </list>
+        /// The tolerance scales with the generation quantum (at Q1 it may remove one-unit spikes,
+        /// which is exactly the artefact being targeted). The neighbourhood is padded by three rings
+        /// re-sampled from the deterministic world-space height function, and every stage also runs
+        /// one ring past the chunk's own corners: opening + closing need a two-cell radius, the
+        /// planar fit needs one more so the neighbour sharing a corner reads the same cleaned
+        /// values. Otherwise the same world position can be cleaned differently on each side of a
+        /// chunk boundary. One pass, every change bounded by the tolerance.
+        /// </summary>
+        /// <summary>3x3 erosion (minimum) or dilation (maximum); borders are copied unchanged.</summary>
+        private static void Morph(float[] source, float[] target, int stride, bool minimum)
+        {
+            int cells = stride * stride;
+            Array.Copy(source, target, cells);
+            for (int z = 1; z < stride - 1; z++)
+            {
+                for (int x = 1; x < stride - 1; x++)
+                {
+                    int i = (z * stride) + x;
+                    float value = source[i];
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float sample = source[i + (dz * stride) + dx];
+                        value = minimum ? MathF.Min(value, sample) : MathF.Max(value, sample);
+                    }
+                    target[i] = value;
+                }
+            }
+        }
+
+        private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
+        {
+            float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
+            int pad = 3;
+            int stride = CornerStride + (pad * 2);
+            int cells = stride * stride;
+            var padded = new float[cells];
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
+
+            // Deterministic halo: the same world positions a neighbouring chunk samples internally.
+            for (int z = 0; z < stride; z++)
+            {
+                int wz = OriginZ + z - pad;
+                for (int x = 0; x < stride; x++)
+                {
+                    if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
+                        continue;
+                    padded[(z * stride) + x] = QuantizeTerrainHeight(sampleHeight(OriginX + x - pad, wz), quantum);
+                }
+            }
+
+            var eroded = new float[cells];
+            var opened = new float[cells];
+            var dilated = new float[cells];
+            var closed = new float[cells];
+            var cleaned = new float[cells];
+            Array.Copy(padded, cleaned, cells);
+
+            Morph(padded, eroded, stride, minimum: true);
+            Morph(eroded, opened, stride, minimum: false);
+            Morph(padded, dilated, stride, minimum: false);
+            Morph(dilated, closed, stride, minimum: true);
+
+            // The planar fit below reads a 3x3 window, so the ring just outside the chunk has to
+            // hold cleaned values too: at a shared corner the neighbour reads those same world
+            // positions as its own interior. Pad = 3 keeps opened/closed valid one ring out.
+            for (int z = pad - 1; z <= pad + CornerStride; z++)
+            {
+                for (int x = pad - 1; x <= pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float raw = padded[i];
+                    // Opening can only lower a protrusion; closing can only raise a notch.
+                    if (raw - opened[i] <= tolerance && opened[i] < raw)
+                        cleaned[i] = opened[i];
+                    if (closed[i] - cleaned[i] <= tolerance && closed[i] > cleaned[i])
+                        cleaned[i] = closed[i];
+                }
+            }
+
+            // Local planar fitting: accept a 3x3 window as a plane only if all nine samples agree
+            // with the least-squares plane, then move the centre onto it. The window is read from a
+            // snapshot so the result cannot depend on iteration order (an in-place pass would make
+            // shared corners differ between chunks).
+            var stable = new float[cells];
+            Array.Copy(cleaned, stable, cells);
+            for (int z = pad; z < pad + CornerStride; z++)
+            {
+                for (int x = pad; x < pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float mean = 0f, gx = 0f, gz = 0f;
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float h = stable[i + (dz * stride) + dx];
+                        mean += h;
+                        gx += h * dx;
+                        gz += h * dz;
+                    }
+                    mean /= 9f;
+                    gx /= 6f;
+                    gz /= 6f;
+                    bool planar = true;
+                    for (int dz = -1; dz <= 1 && planar; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float predicted = mean + (gx * dx) + (gz * dz);
+                        if (MathF.Abs(stable[i + (dz * stride) + dx] - predicted) > tolerance)
+                        {
+                            planar = false;
+                            break;
+                        }
+                    }
+                    if (planar)
+                    {
+                        // The least-squares plane value at the centre is the window mean. When the
+                        // sample already lies on that plane -- notably the bilerp of a coarse
+                        // generation lattice -- leave it untouched. Snapping it to the full quantum
+                        // would step an already-exact slope and prevent the intended cell collapse.
+                        if (MathF.Abs(mean - stable[i]) <= 1e-3f)
+                            continue;
+                        // Stay on the quantization lattice. A fractional mean here is what produced
+                        // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
+                        // aligned; rounding keeps every shared corner on the same grid as the
+                        // sampler while still consolidating the slope.
+                        float grid = MathF.Max(quantum, 1e-4f);
+                        float candidate = MathF.Round(mean / grid) * grid;
+                        // Opening/closing has already moved this sample; bound the net change against
+                        // the original to keep the whole cleanup within one tolerance.
+                        if (MathF.Abs(candidate - padded[i]) <= tolerance)
+                            cleaned[i] = candidate;
+                    }
+                }
+            }
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(cleaned, ((z + pad) * stride) + pad, CornerHeights, z * CornerStride, CornerStride);
+
+            // Centre heights drive occupancy; corners drive the rendered patch. Make the centre the
+            // bilinear value of its corners when the two agree within tolerance, so a cell is never
+            // classified solid against a surface that its own corners do not describe.
+            for (int z = 0; z < WorldSize; z++)
+            {
+                int row = z * WorldSize;
+                int cornerRow = z * CornerStride;
+                for (int x = 0; x < WorldSize; x++)
+                {
+                    float cornerAverage = 0.25f * (
+                        CornerHeights[cornerRow + x] + CornerHeights[cornerRow + x + 1]
+                        + CornerHeights[cornerRow + CornerStride + x] + CornerHeights[cornerRow + CornerStride + x + 1]);
+                    if (MathF.Abs(CenterHeights[row + x] - cornerAverage) <= tolerance)
+                        CenterHeights[row + x] = cornerAverage;
+                }
+            }
         }
 
         private void ApplyCoarseTerrainQuantization(int worldSize, float quantizationLevel)
@@ -381,7 +558,9 @@ public static class OctreeBiomeTerrainGenerator
             templateCatalog,
             stampCatalog,
             heightSampler,
-            settings.TerrainQuantizationLevel);
+            settings.TerrainQuantizationLevel,
+            settings.GeometryCleanup,
+            settings.GeometryCleanupStrength);
         var cache = sharedColumns?.GetOrAdd(settings.OriginX, settings.OriginZ, worldSize, CreateColumn) ?? CreateColumn();
 
         var generated = BuildWorldNodeDirect(

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using LibTessDotNet;
 using LunarRay.Core.World;
@@ -9,6 +10,13 @@ namespace LunarRay.Core.Mesher;
 
 internal static class SurfaceAssembly
 {
+    // Per-thread scratch for seam-edge parameter lists: meshing runs on short-lived workers, and
+    // a small reusable list replaces one SortedSet allocation per seam-constrained triangle.
+    // Invariant: Edge() must not be re-entered on the same thread while a scratch list is in use.
+    [ThreadStatic]
+    private static List<float>? _edgeScratchStorage;
+    private static List<float> EdgeScratch => _edgeScratchStorage ??= new List<float>(8);
+
     private readonly record struct PlaneKey(int X, int Y, int Z, int Distance)
     {
         internal static PlaneKey From(Fragment fragment) => new(
@@ -40,7 +48,8 @@ internal static class SurfaceAssembly
 
     internal static SurfaceMesh Build(List<Fragment> fragments, Vector3 origin, ISurfaceContent content,
         MeshRegion[] unresolved, IReadOnlyList<Vector3> seamPoints, float size, float tessellationScale,
-        SurfaceTextureSpace textureSpace, int visited, int clips, bool smoothNormals, CancellationToken cancellation)
+        SurfaceTextureSpace textureSpace, int visited, int clips, bool smoothNormals, CancellationToken cancellation,
+        SurfaceMeshMetrics? metrics = null)
     {
         var sections = new Dictionary<(SurfaceMaterial Front, SurfaceMaterial? Back), SectionBuilder>();
         var foliage = new List<FoliageRegion>();
@@ -51,8 +60,12 @@ internal static class SurfaceAssembly
         foreach (var fragment in fragments)
             if (fragment.SmoothPatch is { } smoothPatch && smoothSeen.Add(smoothPatch))
                 smoothPatches.Add(smoothPatch);
+        long tSeams = metrics is null ? 0 : Stopwatch.GetTimestamp();
         var seams = new SeamIndex(seamPoints, size, smoothPatches, tessellationScale);
+        if (metrics is not null)
+            metrics.AssemblySeamIndexTicks += Stopwatch.GetTimestamp() - tSeams;
         var uvOrigin = textureSpace == SurfaceTextureSpace.World ? origin : Vector3.Zero;
+        long tGroup = metrics is null ? 0 : Stopwatch.GetTimestamp();
         foreach (var group in fragments.GroupBy(fragment => (fragment.Material, fragment.BackMaterial)))
         {
             cancellation.ThrowIfCancellationRequested();
@@ -74,12 +87,28 @@ internal static class SurfaceAssembly
                 {
                     cancellation.ThrowIfCancellationRequested();
                     var normal = set[0].Normal;
-                    var contours = set.Count == 1 ? new[] { Clean(set[0].Points) } : Union(set, normal);
+                    Vector3[][] contours;
+                    if (set.Count == 1)
+                    {
+                        contours = new[] { Clean(set[0].Points) };
+                    }
+                    else
+                    {
+                        if (metrics is not null) metrics.UnionCalls++;
+                        if (metrics is not null) metrics.TessCalls++;
+                        long tUnion = metrics is null ? 0 : Stopwatch.GetTimestamp();
+                        contours = Union(set, normal);
+                        if (metrics is not null)
+                            metrics.AssemblyUnionTicks += Stopwatch.GetTimestamp() - tUnion;
+                    }
                     foreach (var contour in contours)
                         RecordBoundary(contour, group.Key.Material);
                     RecordFoliage(contours, group.Key.Material);
                     RecordBiomeField(contours, normal, group.Key.Material);
-                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams, smoothNormals);
+                    long tTri = metrics is null ? 0 : Stopwatch.GetTimestamp();
+                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams, smoothNormals, metrics);
+                    if (metrics is not null)
+                        metrics.AssemblyTriangulateTicks += Stopwatch.GetTimestamp() - tTri;
                 }
             }
             foreach (var fragment in group.Where(f => f.SmoothPatch is not null))
@@ -88,7 +117,10 @@ internal static class SurfaceAssembly
                 RecordBoundary(fragment.Points, fragment.Material);
                 RecordFoliage([fragment.Points], fragment.Material);
                 RecordBiomeField([fragment.Points], fragment.Normal, fragment.Material);
-                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams, smoothNormals);
+                long tTri = metrics is null ? 0 : Stopwatch.GetTimestamp();
+                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams, smoothNormals, metrics);
+                if (metrics is not null)
+                    metrics.AssemblyTriangulateTicks += Stopwatch.GetTimestamp() - tTri;
             }
 
             void RecordBiomeField(Vector3[][] contours, Vector3 normal, SurfaceMaterial material)
@@ -109,7 +141,10 @@ internal static class SurfaceAssembly
                         continue;
                     float y = anchor.Y - (normal.X * (lx - anchor.X) + normal.Z * (lz - anchor.Z)) / normal.Y;
                     var world = new Vector3((float)x, y + origin.Y, (float)z);
-                    if (!biome.ContainsKey((world, material)) && content.SampleBiome(world) is { } blend)
+                    if (biome.ContainsKey((world, material)))
+                        continue;
+                    if (metrics is not null) metrics.BiomeSamples++;
+                    if (content.SampleBiome(world) is { } blend)
                         biome[(world, material)] = new BiomeBlendPoint(world, material, blend);
                 }
             }
@@ -139,6 +174,8 @@ internal static class SurfaceAssembly
                         contours.Select(c => (IReadOnlyList<Vector3>)c.Select(p => p + origin).ToArray()).ToArray()));
             }
         }
+        if (metrics is not null)
+            metrics.AssemblyGroupTicks += Stopwatch.GetTimestamp() - tGroup;
 
         var output = sections.Where(pair => pair.Value.Indices.Count != 0).Select(pair => new SurfaceSection(
             pair.Key.Front, pair.Key.Back, pair.Value.Vertices.ToArray(), pair.Value.Indices.ToArray())).ToArray();
@@ -146,8 +183,7 @@ internal static class SurfaceAssembly
             unresolved, new SurfaceBuildStats(visited, clips, output.Sum(section => section.Indices.Count / 3)));
     }
 
-    private static bool Inside(float x, float z, Vector3[][] contours)
-    {
+    private static bool Inside(float x, float z, Vector3[][] contours)    {
         bool inside = false;
         foreach (var contour in contours)
         for (int i = 0; i < contour.Length; i++)
@@ -203,18 +239,20 @@ internal static class SurfaceAssembly
 
     private static void Triangulate(Vector3[][] contours, Vector3 normal, OctreeFace face,
         OctreeCellGeometry.SurfacePatch? smooth, SectionBuilder section, Vector3 origin, SeamIndex seams,
-        bool smoothNormals)
+        bool smoothNormals, SurfaceMeshMetrics? metrics = null)
     {
         if (contours.Length == 0)
             return;
         if (contours.Length == 1 && IsConvex(contours[0], normal))
         {
+            if (metrics is not null) metrics.ConvexFastPath++;
             var polygon = contours[0];
             for (int i = 1; i + 1 < polygon.Length; i++)
                 Add(polygon[0], polygon[i], polygon[i + 1]);
             return;
         }
 
+        if (metrics is not null) metrics.TessCalls++;
         var tess = new Tess();
         foreach (var contour in contours)
             tess.AddContour(ToContour(contour));
@@ -237,6 +275,7 @@ internal static class SurfaceAssembly
                 (b, c) = (c, b);
             if (seams.HasPoints && (seams.HasConstraints(a, b) || seams.HasConstraints(b, c) || seams.HasConstraints(c, a)))
             {
+                if (metrics is not null) metrics.SeamSnaps++;
                 var boundary = new List<Vector3>(3);
                 Edge(a, b, boundary);
                 Edge(b, c, boundary);
@@ -256,17 +295,28 @@ internal static class SurfaceAssembly
         {
             boundary.Add(a);
             var axis = b - a;
-            var lengths = new SortedSet<float>();
+            float axisLengthSq = axis.LengthSquared();
+            // SortedSet allocated a tree node per seam vertex; a small list plus a sort is the same
+            // ordering with far less churn.
+            var lengths = EdgeScratch;
+            lengths.Clear();
             foreach (var point in seams.Candidates(a, b))
             {
                 var delta = point - a;
-                float dot = Vector3.Dot(delta, axis) / axis.LengthSquared();
+                float dot = Vector3.Dot(delta, axis) / axisLengthSq;
                 if (dot > Epsilon && dot < 1 - Epsilon
                     && Vector3.DistanceSquared(point, a + dot * axis) <= Epsilon * Epsilon)
                     lengths.Add(dot);
             }
+            lengths.Sort();
+            float last = float.NegativeInfinity;
             foreach (float t in lengths)
+            {
+                if (t == last)
+                    continue;
+                last = t;
                 boundary.Add(a + t * axis);
+            }
         }
 
         void Triangle(Vector3 a, Vector3 b, Vector3 c)
@@ -282,8 +332,12 @@ internal static class SurfaceAssembly
             var uv = face switch
             {
                 OctreeFace.Top or OctreeFace.Bottom => new Vector2(world.X, world.Z),
-                OctreeFace.Left or OctreeFace.Right => new Vector2(world.Z, world.Y),
-                _ => new Vector2(world.X, world.Y),
+                // Wall V must decrease as world Y increases: the atlas is uploaded from a Raylib
+                // Image (row 0 = top) and the shader passes UV straight through, so V grows
+                // downward in tile space. Using +Y here rendered every side texture vertically
+                // flipped (grass fringe at the foot of the wall, dirt above it).
+                OctreeFace.Left or OctreeFace.Right => new Vector2(world.Z, -world.Y),
+                _ => new Vector2(world.X, -world.Y),
             };
             section.Add(new SurfaceVertex(point,
                 smooth is { } patch && smoothNormals ? SmoothNormal(patch, point, normal) : normal, uv));

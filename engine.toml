@@ -47,6 +47,14 @@ chunk_gpu_uploads_per_tick = 8      # max non-empty chunk meshes uploaded to GPU
 chunk_gpu_unloads_per_tick = 12     # max unloaded chunk GPU buffers freed per frame (1..64)
 chunk_background_schedules_per_tick = 16  # max worker generation/meshing jobs per frame (1..64)
 max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1..16)
+# Bounded render-product cache and scheduling budgets. The cache never prebuilds: these only cap
+# what the camera actually requested, so raising/lowering them never changes what is rendered.
+terrain_cache_cpu_mb = 192          # retained CPU budget for inactive chunk representations (16..4096)
+terrain_cache_gpu_mb = 192          # retained GPU budget for inactive chunk representations (16..4096)
+terrain_quantized_cache_mb = 96     # shared quantized-surface tree working set (8..2048)
+terrain_max_representations_per_chunk = 4  # cached LOD/seam variants kept per chunk (1..16)
+foliage_builds_per_tick = 2         # foliage products composed per frame (0..16)
+terrain_demand_refresh_ticks = 60   # backstop cadence for a full demand/rank refresh (1..600)
 
 [world]
 seed = 1337
@@ -58,6 +66,8 @@ unload_hysteresis_chunks = 2        # extra chunk margin beyond render_distance 
 biome_region_size = 256             # macro biome scale in world units (64..1024)
 organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
 terrain_quantization_level = 0.5    # default vertical terrain quantum (half block); 0 = full-resolution opt-in
+geometry_cleanup = true
+geometry_cleanup_strength = 1.0    # bounded cleanup tolerance multiplier (0 disables)
 
 [rendering]
 render_distance = 20                # horizontal chunk radius (2..24; 20 = 320 units)

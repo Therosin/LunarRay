@@ -144,6 +144,11 @@ public sealed partial class OctreeChunkStreamer : Node
             OriginX = settings.OriginX,
             OriginY = settings.OriginY,
             OriginZ = settings.OriginZ,
+            // The asynchronous path must generate under the same policy as the synchronous one;
+            // omitting these restored the defaults and silently re-enabled cleanup.
+            TerrainQuantizationLevel = settings.TerrainQuantizationLevel,
+            GeometryCleanup = settings.GeometryCleanup,
+            GeometryCleanupStrength = settings.GeometryCleanupStrength,
         };
 
         var provider = BiomeProvider;

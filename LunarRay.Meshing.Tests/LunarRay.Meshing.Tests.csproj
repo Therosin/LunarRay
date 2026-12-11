@@ -16,7 +16,7 @@
     <Compile Include="../core/Settings/EngineSettingTypes.cs" Link="Settings/%(Filename)%(Extension)" />
     <Compile Include="../core/Renderer/LodManager.cs" Link="Renderer/%(Filename)%(Extension)" />
     <Compile Include="../core/Materials/LayeredMaterialKey.cs" Link="Materials/%(Filename)%(Extension)" />
-    <Compile Include="../core/Renderer/SurfaceDrawBatches.cs;../core/Renderer/SurfaceUpload.cs;../core/Renderer/RaylibSurfaceUploader.cs;../core/Renderer/TerrainReadChunk.cs;../core/Renderer/TerrainRenderWork.cs;../core/Renderer/ShadowAnchorMath.cs" Link="Renderer/%(Filename)%(Extension)" />
+    <Compile Include="../core/Renderer/SurfaceDrawBatches.cs;../core/Renderer/SurfaceUpload.cs;../core/Renderer/RaylibSurfaceUploader.cs;../core/Renderer/TerrainReadChunk.cs;../core/Renderer/TerrainRenderWork.cs;../core/Renderer/TerrainRenderBudgets.cs;../core/Renderer/ShadowAnchorMath.cs" Link="Renderer/%(Filename)%(Extension)" />
     <Compile Include="../Bindings.cs;../core/Materials/CompositeMaterialLuaBindings.cs" Link="Lua/%(Filename)%(Extension)" />
     <None Include="../package/Scripts/Core/Build/Catalog.lua" Link="Catalog.lua" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../package/Scripts/init.lua" Link="BootInit.lua" CopyToOutputDirectory="PreserveNewest" />

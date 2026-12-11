@@ -441,7 +441,8 @@ public sealed partial class OctreeChunkStreamer : Node
                     new OctreeBiomeTerrainGenerator.ColumnSampleCache(
                         originX, originZ, size, seed, provider,
                         biomeCatalog, templateCatalog, stampCatalog,
-                        null, quantization));
+                        null, quantization,
+                        _streamGeometryCleanup, _streamGeometryCleanupStrength));
                 (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
             }
             else
@@ -810,6 +811,8 @@ public sealed partial class OctreeChunkStreamer : Node
                             OriginY = (int)MathF.Round(origin.Y),
                             OriginZ = (int)MathF.Round(origin.Z),
                             TerrainQuantizationLevel = quantization,
+                            GeometryCleanup = _streamGeometryCleanup,
+                            GeometryCleanupStrength = _streamGeometryCleanupStrength,
                         },
                         includeCommands: false,
                         preloadedTemplates: templates,
