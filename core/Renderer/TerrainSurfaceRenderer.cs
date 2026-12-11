@@ -541,8 +541,15 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         // Retained native mesh buffers (positions, normals, UVs, colours, indices) stay allocated
         // until UnloadMesh, so charge them against the CPU cache instead of a constant.
         cpu += graphics.Foliage.Count * 192L;
+        // Even a representation with no geometry retains an Entry, stamp/dependency arrays and
+        // cache/LRU nodes, and empty chunks are numerous across a large streaming radius. Charge a
+        // fixed bookkeeping cost so the byte budgets can evict them; the per-chunk cap alone does
+        // not bound distinct coordinates.
+        cpu += RepresentationBookkeepingBytes;
         return (cpu, gpu);
     }
+
+    private const long RepresentationBookkeepingBytes = 512;
 
     private const int FoliageTriangleVertices = 3;
 

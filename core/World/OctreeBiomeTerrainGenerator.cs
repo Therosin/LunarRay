@@ -326,6 +326,12 @@ public static class OctreeBiomeTerrainGenerator
                     }
                     if (planar)
                     {
+                        // The least-squares plane value at the centre is the window mean. When the
+                        // sample already lies on that plane -- notably the bilerp of a coarse
+                        // generation lattice -- leave it untouched. Snapping it to the full quantum
+                        // would step an already-exact slope and prevent the intended cell collapse.
+                        if (MathF.Abs(mean - stable[i]) <= 1e-3f)
+                            continue;
                         // Stay on the quantization lattice. A fractional mean here is what produced
                         // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
                         // aligned; rounding keeps every shared corner on the same grid as the
