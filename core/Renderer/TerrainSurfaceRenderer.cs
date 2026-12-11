@@ -671,12 +671,10 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             var page = _pages[item.Batch.AtlasPage];
             _shader.SetFluidPass(false, _elapsed);
             _shader.SetAtlasChannels(page.Tiles.NormalTexture, page.Tiles.SpecularTexture, page.Tiles.EmissiveTexture);
-            _shader.SetAtlasBatchTiles(item.Batch.PrimaryTile >= 0 ? item.Batch.PrimaryTile : 0, item.Batch.BlendPalette);
             Raylib.DrawMesh(item.Batch.Mesh, AtlasMaterial(page), RaylibSurfaceBatch.Translate(item.Origin));
             DrawCalls++;
             return;
         }
-        _shader.ClearAtlasBatch();
         var descriptor = item.Batch.Material;
         string key = item.Batch.MaterialKey ?? LayeredMaterialKey.Compose(descriptor);
         var material = _materials.GetOrCreateMaterial(key);

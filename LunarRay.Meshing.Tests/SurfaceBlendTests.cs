@@ -52,11 +52,11 @@ public sealed class SurfaceBlendTests
 
         var metadata = packed[0].AtlasMetadata;
         Assert.IsNotNull(metadata);
-        Assert.AreEqual(0, packed[0].PrimaryTile);
-        Assert.IsNotNull(packed[0].BlendPalette);
-        CollectionAssert.Contains(packed[0].BlendPalette!, 1);
-        Assert.AreEqual(0.5f, metadata![0].X, 0.01f);
-        Assert.AreEqual(0f, metadata[1].X, 0.01f);
+        Assert.AreEqual(0f, metadata![0].X);
+        Assert.AreEqual(1f, metadata[0].Y);
+        Assert.AreEqual(0.5f, metadata[0].Z, 0.01f);
+        Assert.AreEqual(2f, metadata[0].W);
+        Assert.AreEqual(0f, metadata[1].Z);
     }
 
     private static SurfaceMesh Mesh(FeatherBoundary? feather = null, BiomeBlendPoint? biome = null)
