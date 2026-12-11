@@ -319,7 +319,14 @@ public static class OctreeBiomeTerrainGenerator
                         }
                     }
                     if (planar)
-                        cleaned[i] = mean;
+                    {
+                        // Stay on the quantization lattice. A fractional mean here is what produced
+                        // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
+                        // aligned; rounding keeps every shared corner on the same grid as the
+                        // sampler while still consolidating the slope.
+                        float grid = MathF.Max(quantum, 1e-4f);
+                        cleaned[i] = MathF.Round(mean / grid) * grid;
+                    }
                 }
             }
 
