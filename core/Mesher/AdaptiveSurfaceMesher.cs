@@ -435,6 +435,17 @@ public static class AdaptiveSurfaceMesher
             else
             {
                 int segments = patch.Segments(_quality.EffectiveTessellationScale);
+                if (_metrics is not null)
+                {
+                    switch (segments)
+                    {
+                        case <= 1: _metrics.Seg1++; break;
+                        case 2: _metrics.Seg2++; break;
+                        case 4: _metrics.Seg4++; break;
+                        default: _metrics.Seg8++; break;
+                    }
+                    _metrics.WarpErrorMilli += (long)((patch.A - patch.B + patch.C - patch.D).Length() * 250f);
+                }
                 if (_metrics is not null) _metrics.FacesTessellated++;
                 if (_metrics is not null) _metrics.Polygons += segments * segments;
                 float step = 1f / segments;

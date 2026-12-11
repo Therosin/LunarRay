@@ -61,6 +61,13 @@ public sealed class SurfaceMeshMetrics
     public long ClipsPieces;
     public long ClipsOwner;
 
+    // Tessellation population: emitted faces per segment count, and warp error sum (x1000).
+    public long Seg1;
+    public long Seg2;
+    public long Seg4;
+    public long Seg8;
+    public long WarpErrorMilli;
+
     public void Reset() => this.CopyFrom(new SurfaceMeshMetrics());
 
     public void CopyFrom(SurfaceMeshMetrics other)
@@ -107,6 +114,11 @@ public sealed class SurfaceMeshMetrics
         ClipsOpaqueBox = other.ClipsOpaqueBox;
         ClipsPieces = other.ClipsPieces;
         ClipsOwner = other.ClipsOwner;
+        Seg1 = other.Seg1;
+        Seg2 = other.Seg2;
+        Seg4 = other.Seg4;
+        Seg8 = other.Seg8;
+        WarpErrorMilli = other.WarpErrorMilli;
     }
 
     public void Add(SurfaceMeshMetrics other)
@@ -153,5 +165,10 @@ public sealed class SurfaceMeshMetrics
         ClipsOpaqueBox += other.ClipsOpaqueBox;
         ClipsPieces += other.ClipsPieces;
         ClipsOwner += other.ClipsOwner;
+        Seg1 += other.Seg1;
+        Seg2 += other.Seg2;
+        Seg4 += other.Seg4;
+        Seg8 += other.Seg8;
+        WarpErrorMilli += other.WarpErrorMilli;
     }
 }

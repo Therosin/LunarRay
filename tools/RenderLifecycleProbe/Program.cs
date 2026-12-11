@@ -320,6 +320,7 @@ static FoliageMeshData MakeFoliage()
     var converts = new List<double>();
     long allocBytes = 0;
     long triangles = 0;
+    long seg1 = 0, seg2 = 0, seg4 = 0, seg8 = 0, warp = 0;
     for (int pass = 0; pass < 6; pass++)
     for (int i = 0; i < corpus.Count; i++)
     {
@@ -343,6 +344,7 @@ static FoliageMeshData MakeFoliage()
         times.Add((t1 - t0) * 1000.0 / Stopwatch.Frequency);
         converts.Add((t2 - t1) * 1000.0 / Stopwatch.Frequency);
         allocBytes += mesh.Stats.AllocatedBytes + metrics.ConvertAllocatedBytes;
+        seg1 += metrics.Seg1; seg2 += metrics.Seg2; seg4 += metrics.Seg4; seg8 += metrics.Seg8; warp += metrics.WarpErrorMilli;
         triangles += batches.Sum(b => b.Indices.Length / 3);
     }
     times.Sort();
@@ -350,6 +352,7 @@ static FoliageMeshData MakeFoliage()
     Console.WriteLine($"[bench] mesh chunks={corpus.Count} iters={times.Count} " +
         $"avg_ms={times.Average():F2} p95_ms={times[(int)(times.Count * 0.95)]:F2} " +
         $"triangles={triangles / times.Count} alloc_mb={allocBytes / 1048576.0 / times.Count:F2}");
+    Console.WriteLine($"[bench] segs 1/2/4/8={seg1 / times.Count}/{seg2 / times.Count}/{seg4 / times.Count}/{seg8 / times.Count} warpErr={(warp / 1000.0 / times.Count):F3}");
     Console.WriteLine($"[bench] convert avg_ms={converts.Average():F2} p95_ms={converts[(int)(converts.Count * 0.95)]:F2}");
 }
 
