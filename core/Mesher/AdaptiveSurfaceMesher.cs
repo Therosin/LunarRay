@@ -275,10 +275,17 @@ public static class AdaptiveSurfaceMesher
         private bool FaceCovered(OctreeNode node, OctreeFace face)
         {
             var patch = OctreeCellGeometry.Face(UnitCell, node.Min, node.Size, face);
-            var points = new[] { patch.A, patch.B, patch.C, patch.D };
             var normal = Vector3.Normalize(patch.Normal(0, 0));
+            var query = Box.Around([patch.A, patch.B, patch.C, patch.D]);
+            if (TryCoveredByOpaqueCell(node, patch, normal, query))
+            {
+                if (_metrics is not null) _metrics.CoverageFastPath++;
+                return true;
+            }
+            if (_metrics is not null) _metrics.CoverageFallback++;
+
+            var points = new[] { patch.A, patch.B, patch.C, patch.D };
             var fragments = new List<Vector3[]> { points };
-            var query = Box.Around(points);
             foreach (var (root, shift, _) in _roots)
                 Cover(root, shift);
             return fragments.Count == 0;
@@ -300,6 +307,69 @@ public static class AdaptiveSurfaceMesher
                 if (other.Children is { } children)
                     foreach (var child in children)
                         Cover(child, shift);
+            }
+        }
+
+        /// <summary>
+        /// Axis-aligned occupancy test. A full-opaque face is covered when the cell immediately
+        /// outside it is itself opaque and spans the entire face, which is the common interior case
+        /// and matches what the clip solver concludes (it also stops at the first opaque node).
+        /// Anything else falls back to clipping.
+        /// </summary>
+        /// <remarks>
+        /// Only meaningful for grid-aligned, face-adjacent regions (what the render pipeline feeds
+        /// in). A caller passing overlapping or off-grid neighbour regions can see this cull a face
+        /// the general solver would keep, so such callers should not rely on the shortcut.
+        /// </remarks>
+        private bool TryCoveredByOpaqueCell(OctreeNode node, OctreeCellGeometry.SurfacePatch patch, Vector3 normal,
+            Box faceBounds)
+        {
+            // Sample just outside the face plane so the query lands in the neighbour cell rather
+            // than on the shared boundary.
+            var probe = (faceBounds.Min + faceBounds.Max) * 0.5f + normal * (node.Size * 0.01f);
+            for (int i = 0; i < _roots.Count; i++)
+            {
+                var (root, shift, _) = _roots[i];
+                if (!ContainsPoint(root.Nominal.Shift(shift), probe))
+                    continue;
+                if (FindLeaf(root, probe - shift) is not { } cell || !cell.FullOpaque)
+                    continue;
+                var nominal = cell.Nominal.Shift(shift);
+                if (ContainsPoint(nominal, patch.A) && ContainsPoint(nominal, patch.B)
+                    && ContainsPoint(nominal, patch.C) && ContainsPoint(nominal, patch.D))
+                    return true;
+            }
+            return false;
+
+            static bool ContainsPoint(Box box, Vector3 point)
+            {
+                // Strict epsilon: a corner even marginally outside the occluder means a sliver of
+                // face is exposed, which must not be culled.
+                const float tolerance = Epsilon;
+                return point.X >= box.Min.X - tolerance && point.X <= box.Max.X + tolerance
+                    && point.Y >= box.Min.Y - tolerance && point.Y <= box.Max.Y + tolerance
+                    && point.Z >= box.Min.Z - tolerance && point.Z <= box.Max.Z + tolerance;
+            }
+        }
+
+        /// <summary>
+        /// Descends to the first opaque or empty node containing <paramref name="point"/>. It stops
+        /// at an opaque node rather than descending through it, matching the general solver, so a
+        /// refined-but-uniformly-opaque neighbour still yields a covering cell.
+        /// </summary>
+        private static OctreeNode? FindLeaf(OctreeNode node, Vector3 point)
+        {
+            while (true)
+            {
+                if (node.Empty)
+                    return null;
+                if (node.FullOpaque || node.Children is not { } children)
+                    return node;
+                var centre = node.Nominal.Min + new Vector3(node.Size) * 0.5f;
+                int index = (point.X >= centre.X ? 1 : 0)
+                    | (point.Y >= centre.Y ? 2 : 0)
+                    | (point.Z >= centre.Z ? 4 : 0);
+                node = children[index];
             }
         }
 

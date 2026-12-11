@@ -49,6 +49,14 @@ public sealed class SurfaceMeshMetrics
     public long ConvertBiomeCandidates;
     public long ConvertAllocatedBytes;
 
+    // Phase 2: extraction path selection and assembly sub-stages.
+    public long CoverageFastPath;        // face culled by direct opaque-cell containment
+    public long CoverageFallback;        // face needed the general clip solve
+    public long AssemblyGroupTicks;      // fragment grouping into material/plane buckets
+    public long AssemblyUnionTicks;       // coplanar merging (tessellator)
+    public long AssemblyTriangulateTicks;
+    public long AssemblySeamIndexTicks;
+
     public void Reset() => this.CopyFrom(new SurfaceMeshMetrics());
 
     public void CopyFrom(SurfaceMeshMetrics other)
@@ -86,6 +94,12 @@ public sealed class SurfaceMeshMetrics
         ConvertBoundaryChecks = other.ConvertBoundaryChecks;
         ConvertBiomeCandidates = other.ConvertBiomeCandidates;
         ConvertAllocatedBytes = other.ConvertAllocatedBytes;
+        CoverageFastPath = other.CoverageFastPath;
+        CoverageFallback = other.CoverageFallback;
+        AssemblyGroupTicks = other.AssemblyGroupTicks;
+        AssemblyUnionTicks = other.AssemblyUnionTicks;
+        AssemblyTriangulateTicks = other.AssemblyTriangulateTicks;
+        AssemblySeamIndexTicks = other.AssemblySeamIndexTicks;
     }
 
     public void Add(SurfaceMeshMetrics other)
@@ -123,5 +137,11 @@ public sealed class SurfaceMeshMetrics
         ConvertBoundaryChecks += other.ConvertBoundaryChecks;
         ConvertBiomeCandidates += other.ConvertBiomeCandidates;
         ConvertAllocatedBytes += other.ConvertAllocatedBytes;
+        CoverageFastPath += other.CoverageFastPath;
+        CoverageFallback += other.CoverageFallback;
+        AssemblyGroupTicks += other.AssemblyGroupTicks;
+        AssemblyUnionTicks += other.AssemblyUnionTicks;
+        AssemblyTriangulateTicks += other.AssemblyTriangulateTicks;
+        AssemblySeamIndexTicks += other.AssemblySeamIndexTicks;
     }
 }
