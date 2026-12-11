@@ -302,6 +302,114 @@ static FoliageMeshData MakeFoliage()
     Console.WriteLine($"[baseline] memory_pressure rep={work.CachedRepresentations} cpu={work.CachedCpuBytes / 1048576.0:F1}MB gpu={work.CachedGpuBytes / 1048576.0:F1}MB evictions={work.CacheEvictions} active={work.ActiveCpuBytes / 1048576.0:F1}MB pending={work.PendingDisposalCpuBytes / 1048576.0:F1}MB");
 }
 
+// --- Deterministic mesh corpus -------------------------------------------------------------
+// Fixed coordinates and a fixed height/warp function: the same worlds are produced on every run
+// and every machine, so before/after comparisons are controlled rather than scene-dependent.
+{
+    const int span = 3;
+    var corpus = new List<(OctreeChunkCoord Coord, MeshRegion Region, EditableOctreeWorld World)>();
+    for (int cz = 0; cz < span; cz++)
+    for (int cx = 0; cx < span; cx++)
+    {
+        var origin = new Vector3(cx * 16f, 0f, cz * 16f);
+        corpus.Add((new OctreeChunkCoord(cx, 0, cz), new MeshRegion(origin, 16f), BenchWorld(cx, cz)));
+    }
+    var content = new Content();
+    var snaps = corpus.Select(c => new SurfaceOctree(c.World.Root, c.Region, content)).ToArray();
+    var times = new List<double>();
+    var converts = new List<double>();
+    long allocBytes = 0;
+    long triangles = 0;
+    for (int pass = 0; pass < 6; pass++)
+    for (int i = 0; i < corpus.Count; i++)
+    {
+        var neighbors = new List<MeshNeighbor>();
+        int cx = corpus[i].Coord.X, cz = corpus[i].Coord.Z;
+        for (int d = 0; d < span; d++)
+        for (int e = 0; e < span; e++)
+        {
+            if (Math.Abs(d - cx) + Math.Abs(e - cz) != 1)
+                continue;
+            int ni = d * span + e;
+            neighbors.Add(new MeshNeighbor(corpus[ni].Region, snaps[ni]));
+        }
+        var metrics = new SurfaceMeshMetrics();
+        long t0 = Stopwatch.GetTimestamp();
+        var mesh = AdaptiveSurfaceMesher.Build(snaps[i], content, RenderQuality.Default, neighbors,
+            metrics: metrics);
+        long t1 = Stopwatch.GetTimestamp();
+        var batches = SurfaceDrawBatches.Convert(mesh, corpus[i].Region.Origin, metrics: metrics);
+        long t2 = Stopwatch.GetTimestamp();
+        times.Add((t1 - t0) * 1000.0 / Stopwatch.Frequency);
+        converts.Add((t2 - t1) * 1000.0 / Stopwatch.Frequency);
+        allocBytes += mesh.Stats.AllocatedBytes + metrics.ConvertAllocatedBytes;
+        triangles += batches.Sum(b => b.Indices.Length / 3);
+    }
+    times.Sort();
+    converts.Sort();
+    Console.WriteLine($"[bench] mesh chunks={corpus.Count} iters={times.Count} " +
+        $"avg_ms={times.Average():F2} p95_ms={times[(int)(times.Count * 0.95)]:F2} " +
+        $"triangles={triangles / times.Count} alloc_mb={allocBytes / 1048576.0 / times.Count:F2}");
+    Console.WriteLine($"[bench] convert avg_ms={converts.Average():F2} p95_ms={converts[(int)(converts.Count * 0.95)]:F2}");
+}
+
+static int BenchHeight(int wx, int wz)
+{
+    float wobble = MathF.Sin(wx * 0.37f) + MathF.Cos(wz * 0.29f) + MathF.Sin((wx + wz) * 0.11f);
+    return Math.Clamp(8 + (int)MathF.Round(wobble * 2.2f), 1, 15);
+}
+
+static EditableOctreeWorld BenchWorld(int cx, int cz)
+{
+    var world = new EditableOctreeWorld(OctreeCellState.Solid);
+    world.SetWorldBounds(new Vector3(cx * 16f, 0f, cz * 16f), 16f);
+    BenchSubdivide(world.Root, 4);
+    BenchFill(world.Root, 0, 0, 0, 4, cx, cz);
+    return world;
+}
+
+static void BenchSubdivide(EditableOctreeNode node, int depth)
+{
+    if (depth == 0)
+        return;
+    node.Subdivide();
+    for (byte i = 0; i < 8; i++)
+        BenchSubdivide(node.GetChildOrThrow(i), depth - 1);
+}
+
+static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, int cx, int cz)
+{
+    if (depth == 0)
+    {
+        int wx = cx * 16 + x, wz = cz * 16 + z;
+        int height = BenchHeight(wx, wz);
+        bool solid = y < height;
+        node.ForceLeafState(solid ? OctreeCellState.Solid : OctreeCellState.Empty);
+        if (!solid)
+            return;
+        node.SetLayeredState("stone", coverId: "grass");
+        if (y == height - 1)
+        {
+            // A third of the surface cells are warped so the corpus exercises tessellated patches
+            // as well as planar ones.
+            if ((wx * 31 + wz * 17) % 3 == 0)
+                node.AddFaceOffset(OctreeFace.Top, 0.18f);
+            if ((wx * 13 + wz * 7) % 5 == 0)
+                node.AddFaceOffset(OctreeFace.Right, 0.12f);
+        }
+        return;
+    }
+    int half = 1 << (depth - 1);
+    for (byte i = 0; i < 8; i++)
+    {
+        BenchFill(node.GetChildOrThrow(i),
+            x + ((i & 1) != 0 ? half : 0),
+            y + ((i & 2) != 0 ? half : 0),
+            z + ((i & 4) != 0 ? half : 0),
+            depth - 1, cx, cz);
+    }
+}
+
 Console.WriteLine("[baseline] done");
 return 0;
 
