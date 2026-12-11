@@ -56,6 +56,10 @@ public sealed class SurfaceMeshMetrics
     public long AssemblyUnionTicks;       // coplanar merging (tessellator)
     public long AssemblyTriangulateTicks;
     public long AssemblySeamIndexTicks;
+    // Occlusion attribution: which clip form consumed the operations.
+    public long ClipsOpaqueBox;
+    public long ClipsPieces;
+    public long ClipsOwner;
 
     public void Reset() => this.CopyFrom(new SurfaceMeshMetrics());
 
@@ -100,6 +104,9 @@ public sealed class SurfaceMeshMetrics
         AssemblyUnionTicks = other.AssemblyUnionTicks;
         AssemblyTriangulateTicks = other.AssemblyTriangulateTicks;
         AssemblySeamIndexTicks = other.AssemblySeamIndexTicks;
+        ClipsOpaqueBox = other.ClipsOpaqueBox;
+        ClipsPieces = other.ClipsPieces;
+        ClipsOwner = other.ClipsOwner;
     }
 
     public void Add(SurfaceMeshMetrics other)
@@ -143,5 +150,8 @@ public sealed class SurfaceMeshMetrics
         AssemblyUnionTicks += other.AssemblyUnionTicks;
         AssemblyTriangulateTicks += other.AssemblyTriangulateTicks;
         AssemblySeamIndexTicks += other.AssemblySeamIndexTicks;
+        ClipsOpaqueBox += other.ClipsOpaqueBox;
+        ClipsPieces += other.ClipsPieces;
+        ClipsOwner += other.ClipsOwner;
     }
 }

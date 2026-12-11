@@ -493,6 +493,7 @@ public static class AdaptiveSurfaceMesher
                         return;
                     if (other.FullOpaque && !own && (other.Children is null || !other.Nominal.Shift(shift).OverlapsInterior(owner.Nominal)))
                     {
+                        if (_metrics is not null) _metrics.ClipsOpaqueBox++;
                         Clip(remaining, BoxPlanes(other.Nominal.Shift(shift)), normal, keepCoincident);
                         return;
                     }
@@ -506,6 +507,7 @@ public static class AdaptiveSurfaceMesher
                     var leaf = other.Leaf!;
                     if (!leaf.Block.IsFluid && (leaf.Block.Opacity == SurfaceOpacity.Opaque || own))
                     {
+                        if (_metrics is not null) _metrics.ClipsPieces++;
                         ClipVolumes(SolidPieces(other), shift, !own && keepCoincident);
                     }
                     else if (!own && fluid is null && !leaf.Block.IsFluid

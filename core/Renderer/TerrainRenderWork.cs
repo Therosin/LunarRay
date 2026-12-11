@@ -397,6 +397,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             + $" asmGroups={per(m.AssemblyGroupTicks)} asmTri={per(m.AssemblyTriangulateTicks)}"
             + $" asmUnion={per(m.AssemblyUnionTicks)} asmSeams={per(m.AssemblySeamIndexTicks)}"
             + $" coverFast={avg(m.CoverageFastPath)} coverSlow={avg(m.CoverageFallback)}"
+            + $" clipsBox={avg(m.ClipsOpaqueBox)} clipsPieces={avg(m.ClipsPieces)}"
             + $" | conv validate={per(m.ConvertValidateTicks)} blends={per(m.ConvertBlendTicks)}"
             + $" feather={per(m.ConvertFeatherTicks)} biome={per(m.ConvertBiomeTicks)}"
             + $" build={per(m.ConvertBuildTicks)} keys={avg(m.ConvertMaterialKeyCalls)}"
