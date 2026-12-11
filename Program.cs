@@ -1220,7 +1220,7 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 7 + (showSurface ? 1 : 0);
+        int contentRows = 9 + (showSurface ? 1 : 0);
         int ph = 8 + 20 + contentRows * lineH + 8;
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
         Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));

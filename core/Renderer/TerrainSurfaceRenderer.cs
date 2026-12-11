@@ -492,8 +492,6 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     /// </summary>
     private bool ApplyFoliage(TerrainChunkGraphics graphics, IReadOnlyDictionary<string, FoliageMeshData> data)
     {
-        if (data.Count == 0)
-            return false;
         var meshes = new List<FoliageDrawMesh>(data.Count);
         try
         {
@@ -509,7 +507,10 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
                 mesh.Dispose();
             throw;
         }
-        if (meshes.Count == 0)
+        // A successful scatter with no geometry is still a completed density bucket; adopting the
+        // empty set also drops foliage left over from the previous density. Only a non-empty request
+        // that produced nothing is a material-creation failure and stays on the retry path.
+        if (data.Count > 0 && meshes.Count == 0)
             return false;
         graphics.AdoptFoliage(meshes);
         return true;
@@ -521,24 +522,22 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     /// </summary>
     private static (long Cpu, long Gpu) MeasureGraphics(TerrainChunkGraphics graphics)
     {
-        long vertices = 0;
-        long triangles = 0;
-        // Atlas-packed batches also allocate a retained tangent array (16B per vertex); translucent
-        // and oversized batches are passed through without one. Charge each batch what it owns.
         long cpu = 0;
+        // GPU buffers mirror the uploaded attributes: 36 B per vertex for position/normal/UV/colour
+        // plus 2 B per index, and atlas batches also upload the 16 B tangent attribute.
+        long gpu = 0;
         foreach (var batch in graphics.Surface.Batches)
         {
-            vertices += batch.Mesh.VertexCount;
-            triangles += batch.Mesh.TriangleCount;
+            bool atlas = batch.AtlasPage >= 0;
             cpu += TerrainRenderWork<TerrainChunkGraphics>.MeasureMeshBuffers(
-                batch.Mesh.VertexCount, batch.Mesh.TriangleCount, batch.AtlasPage >= 0);
+                batch.Mesh.VertexCount, batch.Mesh.TriangleCount, atlas);
+            gpu += (long)batch.Mesh.VertexCount * (atlas ? 52 : 36)
+                + (long)batch.Mesh.TriangleCount * 6;
         }
         long foliageTriangles = 0;
         foreach (var foliage in graphics.Foliage)
             foliageTriangles += foliage.TriangleCount;
-        // 12B position + 12B normal + 8B UV + 4B colour + 2B per index.
-        long gpu = vertices * 36 + triangles * 6
-            + foliageTriangles * (FoliageTriangleVertices * 36 + 6);
+        gpu += foliageTriangles * (FoliageTriangleVertices * 36 + 6);
         // Retained native mesh buffers (positions, normals, UVs, colours, indices) stay allocated
         // until UnloadMesh, so charge them against the CPU cache instead of a constant.
         cpu += graphics.Foliage.Count * 192L;

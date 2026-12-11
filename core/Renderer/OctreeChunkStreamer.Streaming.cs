@@ -229,7 +229,8 @@ public sealed partial class OctreeChunkStreamer : Node
                 new OctreeBiomeTerrainGenerator.ColumnSampleCache(
                     originX, originZ, size, _streamWorldSeed, BiomeProvider,
                     _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog,
-                    null, _streamTerrainQuantization));
+                    null, _streamTerrainQuantization,
+                    _streamGeometryCleanup, _streamGeometryCleanupStrength));
             (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
         }
         else

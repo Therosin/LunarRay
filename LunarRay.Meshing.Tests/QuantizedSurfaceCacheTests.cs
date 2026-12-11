@@ -98,6 +98,27 @@ public sealed class QuantizedSurfaceCacheTests
     }
 
     [TestMethod]
+    public void LoweredBudgetTrimsExistingEntriesOnDemand()
+    {
+        var (source, _) = BuildSubdividedSolid();
+        var cache = new QuantizedSurfaceCache(Materials, capacity: 1000, memoryBudgetBytes: 100_000_000);
+        for (int i = 0; i < 8; i++)
+            cache.Get(new OctreeChunkCoord(i, 0, 0), 1, Region, source, 1);
+
+        long retained = cache.RetainedBytes;
+        int before = cache.Count;
+        Assert.IsTrue(retained > 0);
+        // Lowering the budget alone is intentionally soft: eviction waits for an insertion...
+        cache.SetMemoryBudget(retained / 2);
+        Assert.AreEqual(before, cache.Count, "SetMemoryBudget must not destroy entries eagerly.");
+        // ...but the owner path can apply it to the settled cache immediately.
+        cache.TrimToBudget();
+        Assert.IsTrue(cache.Count < before, "TrimToBudget must evict down to the lowered budget.");
+        Assert.IsTrue(cache.RetainedBytes <= retained / 2 || cache.Count == 1,
+            "TrimToBudget must respect the budget except possibly one oversized entry.");
+    }
+
+    [TestMethod]
     public void ConcurrentGetAndPruneStress()
     {
         var (source, _) = BuildSubdividedSolid();

@@ -284,6 +284,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         _budgets = budgets;
         _derived.SetMemoryBudget(Math.Max(8L * 1024 * 1024, budgets.QuantizedCacheBytes));
+        // A lowered budget must apply to a settled cache too, not only on the next insertion.
+        _derived.TrimToBudget();
     }
 
     /// <summary>Owner-thread foliage policy for future jobs and eligibility. In-flight jobs keep their capture.</summary>

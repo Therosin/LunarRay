@@ -331,7 +331,11 @@ public static class OctreeBiomeTerrainGenerator
                         // aligned; rounding keeps every shared corner on the same grid as the
                         // sampler while still consolidating the slope.
                         float grid = MathF.Max(quantum, 1e-4f);
-                        cleaned[i] = MathF.Round(mean / grid) * grid;
+                        float candidate = MathF.Round(mean / grid) * grid;
+                        // Opening/closing has already moved this sample; bound the net change against
+                        // the original to keep the whole cleanup within one tolerance.
+                        if (MathF.Abs(candidate - padded[i]) <= tolerance)
+                            cleaned[i] = candidate;
                     }
                 }
             }

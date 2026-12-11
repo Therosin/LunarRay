@@ -468,6 +468,17 @@ public sealed class TerrainRenderWorkTests
         // More chunks than one scan inspects (budget * 4 with a budget of 2 = 8), which is exactly
         // the case a per-refresh cursor reset starves. TickAll requests a demand refresh every frame.
         var chunks = Enumerable.Range(0, 12).Select(GrassChunk).ToArray();
+        // Settle with foliage disabled so publishing cannot seed the activation queue; coverage then
+        // depends on the periodic scan advancing its cursor past the first inspect window.
+        work.SetFoliagePolicy(false, 0f, Vector3.Zero, 0f);
+        for (int i = 0; i < 10; i++)
+        {
+            TickAll(work, chunks);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreEqual(12, work.Drawables.Count(), "Terrain must be settled before foliage is enabled.");
+        Assert.AreEqual(0, applications.Count, "No foliage may compose while the policy is disabled.");
+
         work.SetFoliagePolicy(true, 1f, Vector3.Zero, 64f);
 
         for (int i = 0; i < 60; i++)
@@ -501,22 +512,40 @@ public sealed class TerrainRenderWorkTests
     {
         var uploads = new List<Resource>();
         var quality = new RenderQuality(0, 1f);
-        using var work = Work(uploads, (_, _) => quality);
+        using var work = Work(uploads, (_, _) => quality,
+            budgets: TerrainRenderBudgets.Default with { MaxRepresentationsPerChunk = 1 });
         var chunk = SubdividedChunk(0);
 
-        for (int level = 0; level < 10; level++)
+        async Task Build(RenderQuality next)
         {
-            quality = new RenderQuality(level % 4, 1f);
+            quality = next;
             Tick(work, [chunk]);
             await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Tick(work, [chunk]);
         }
 
-        Assert.IsLessThanOrEqualTo(4, work.CachedRepresentations,
-            "Per-chunk representation cache must respect MaxRepresentationsPerChunk.");
-        Assert.IsLessThanOrEqualTo(
-            TerrainRenderBudgets.Default.MaxRepresentationsPerChunk, work.CachedRepresentations);
-        Assert.IsTrue(work.CacheEvictions >= 0);
+        var q0 = new RenderQuality(0, 1f);
+        var q1 = new RenderQuality(1, 1f);
+        var q2 = new RenderQuality(2, 1f);
+        await Build(q0);
+        await Build(q1);
+        await Build(q2);
+
+        Assert.AreEqual(1, work.CachedRepresentations,
+            "A per-chunk cap of one must keep exactly one inactive variant.");
+        Assert.IsTrue(uploads[0].Disposed,
+            "The variant evicted by the cap must be retired.");
+        Assert.IsFalse(uploads[1].Disposed,
+            "The cached variant that survived the cap must stay alive.");
+
+        int uploadsBeforeRevisit = uploads.Count;
+        quality = q1; // the surviving cached variant
+        Tick(work, [chunk]);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Tick(work, [chunk]);
+
+        Assert.AreEqual(uploadsBeforeRevisit, uploads.Count,
+            "Revisiting the surviving cached variant must be drawable without uploading again.");
     }
 
     [TestMethod]
@@ -579,13 +608,14 @@ public sealed class TerrainRenderWorkTests
         Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null,
         Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliage = null,
         Func<Resource, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
-        float foliageDensity = 0f)
+        float foliageDensity = 0f,
+        TerrainRenderBudgets? budgets = null)
         => new(new Content(foliageDensity), (surface, _, _) =>
         {
             var resource = new Resource(surface.Stats.Triangles);
             uploads.Add(resource);
             return resource;
-        }, error => Assert.Fail(error.ToString()), quality, foliage, applyFoliage);
+        }, error => Assert.Fail(error.ToString()), quality, foliage, applyFoliage, budgets);
 
     private static TerrainReadChunk Chunk(int x) => new(new OctreeChunkCoord(x, 0, 0),
         new MeshRegion(new Vector3(x, 0, 0), 1), new EditableOctreeWorld(OctreeCellState.Solid), 0);

@@ -8,8 +8,8 @@ using LunarRay.Core.World.Streaming;
 static TerrainRenderWork<Resource> Work(List<Resource> uploads, Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null,
     Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliage = null,
     Func<Resource, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
-    TerrainRenderBudgets? budgets = null, Func<Resource, (long Cpu, long Gpu)>? measure = null)
-    => new(new Content(), (surface, _, _) =>
+    TerrainRenderBudgets? budgets = null, Func<Resource, (long Cpu, long Gpu)>? measure = null, float foliageDensity = 0f)
+    => new(new Content(foliageDensity), (surface, _, _) =>
     {
         var resource = new Resource(surface.Stats.Triangles);
         uploads.Add(resource);
@@ -24,7 +24,7 @@ static TerrainReadChunk SubdividedChunk(int x)
     var world = new EditableOctreeWorld(OctreeCellState.Solid);
     world.Root.Subdivide();
     for (byte i = 0; i < 8; i++)
-        world.Root.GetChildOrThrow(i).SetLayeredState("stone");
+        world.Root.GetChildOrThrow(i).SetLayeredState("stone", coverId: "grass");
     return new TerrainReadChunk(new OctreeChunkCoord(x, 0, 0), new MeshRegion(new Vector3(x, 0, 0), 1), world, 0);
 }
 
@@ -139,6 +139,7 @@ static FoliageMeshData MakeFoliage()
         int u0 = uploads.Count;
         long m0 = work.DerivedCache.Misses;
         long h0 = work.DerivedCache.Hits;
+        long p0 = work.PublicationRevision;
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < 30; i++)
         {
@@ -149,7 +150,7 @@ static FoliageMeshData MakeFoliage()
                 break;
         }
         sw.Stop();
-        return (uploads.Count - u0, work.DerivedCache.Misses - m0, work.DerivedCache.Hits - h0, uploads.Count - u0, sw.Elapsed.TotalMilliseconds);
+        return (uploads.Count - u0, work.DerivedCache.Misses - m0, work.DerivedCache.Hits - h0, (int)(work.PublicationRevision - p0), sw.Elapsed.TotalMilliseconds);
     };
     // settle at Q1
     var r1 = await settle(1);
@@ -172,7 +173,7 @@ static FoliageMeshData MakeFoliage()
     using var work = Work(uploads, foliage: (regions, origin, density) =>
     {
         return new Dictionary<string, FoliageMeshData> { ["leaf"] = MakeFoliage() };
-    }, applyFoliage: (resource, data) => data.Count > 0);
+    }, applyFoliage: (resource, data) => data.Count > 0, foliageDensity: 1f);
     Func<Task> settle = async () =>
     {
         for (int i = 0; i < 30; i++)
@@ -331,7 +332,7 @@ static FoliageMeshData MakeFoliage()
         {
             if (Math.Abs(d - cx) + Math.Abs(e - cz) != 1)
                 continue;
-            int ni = d * span + e;
+            int ni = e * span + d;
             neighbors.Add(new MeshNeighbor(corpus[ni].Region, snaps[ni]));
         }
         var metrics = new SurfaceMeshMetrics();
@@ -423,10 +424,10 @@ sealed class Resource(int triangles) : IDisposable
     public void Dispose() => Disposed = true;
 }
 
-sealed class Content : ISurfaceContent
+sealed class Content(float foliageDensity = 0f) : ISurfaceContent
 {
     public BlockSurface Block(string? id) => new(SurfaceOpacity.Opaque, false);
     public SurfaceFeather Feather(string? block, string? resource, string? cover) => SurfaceFeather.None;
     public bool AllowsBiomeBlend(string? block, string? resource, string? cover) => false;
-    public float FoliageDensity(string? cover) => 0;
+    public float FoliageDensity(string? cover) => foliageDensity;
 }

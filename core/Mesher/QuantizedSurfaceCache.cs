@@ -374,6 +374,32 @@ public sealed class QuantizedSurfaceCache
         }
     }
 
+    /// <summary>
+    /// Trims retained entries down to the current soft budget. Used by the owner/reload path so a
+    /// lowered budget applies to an already-settled cache; insertion still trims as before.
+    /// </summary>
+    public void TrimToBudget()
+    {
+        lock (_lock)
+        {
+            while (ShouldEvict())
+            {
+                LinkedListNode<Key>? victim = null;
+                for (var node = _lru.First; node is not null; node = node.Next)
+                {
+                    if (_entries.TryGetValue(node.Value, out var lazy) && lazy.IsValueCreated)
+                    {
+                        victim = node;
+                        break;
+                    }
+                }
+                if (victim is null)
+                    break;
+                RemoveKeyLocked(victim.Value, countEviction: true, revision: false);
+            }
+        }
+    }
+
     public int Count => _entries.Count;
     public long Hits => Interlocked.Read(ref _hits);
     public long Misses => Interlocked.Read(ref _misses);

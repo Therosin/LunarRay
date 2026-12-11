@@ -518,9 +518,17 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         PlayerResidencyRadius = settings.PlayerResidencyRadius;
         _baseTessellationScale = settings.TerrainTessellationScale;
         // Generation-time quantization (intentional pre-collapse terrain quantum), not render LOD.
+        bool generationPolicyChanged =
+            _streamTerrainQuantization != settings.Generation.TerrainQuantizationLevel
+            || _streamGeometryCleanup != settings.Generation.GeometryCleanup
+            || _streamGeometryCleanupStrength != settings.Generation.GeometryCleanupStrength;
         _streamTerrainQuantization = settings.Generation.TerrainQuantizationLevel;
         _streamGeometryCleanup = settings.Generation.GeometryCleanup;
         _streamGeometryCleanupStrength = settings.Generation.GeometryCleanupStrength;
+        // Cached columns already hold heights sampled under the previous policy; force the next
+        // discovery/generation pass to re-sample rather than reusing stale cleaned columns.
+        if (generationPolicyChanged)
+            ResetColumnSurfaceCache();
         var previousLod = _lodManager;
         _lodManager = LodManager.FromSettings(settings);
         _terrainLodEnabled = settings.TerrainLodEnabled;
