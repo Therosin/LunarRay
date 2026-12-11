@@ -10,7 +10,8 @@ namespace LunarRay.Core.Renderer;
 
 internal sealed record SurfaceDrawBatch(SurfaceMaterial Material, SurfaceVertex[] Vertices, ushort[] Indices,
     int AtlasPage = -1, Vector4[]? AtlasMetadata = null, Color[]? VertexColors = null, string? MaterialKey = null,
-    SurfaceMaterial?[]? BlendMaterials = null, float[]? BlendWeights = null);
+    SurfaceMaterial?[]? BlendMaterials = null, float[]? BlendWeights = null,
+    int PrimaryTile = -1, int[]? BlendPalette = null);
 
 internal readonly record struct SurfaceAtlasPlacement(int Page, int Tile, Color Tint);
 
@@ -25,7 +26,7 @@ internal static class SurfaceDrawBatches
         if (vertexLimit is < 3 or > MaxVertices)
             throw new ArgumentOutOfRangeException(nameof(vertexLimit));
         var output = new List<SurfaceDrawBatch>();
-        var groups = new Dictionary<(int Page, SurfaceOpacity Opacity), AtlasGroup>();
+        var groups = new Dictionary<(int Page, SurfaceOpacity Opacity, int Tile), AtlasGroup>();
         var blendTiles = new Dictionary<SurfaceMaterial, int?>();
         foreach (var batch in input)
         {
@@ -35,10 +36,12 @@ internal static class SurfaceDrawBatches
                 output.Add(batch);
                 continue;
             }
-            var key = (placement.Page, batch.Material.Opacity);
+            // The primary tile is uniform per batch now, so materials that resolve to different
+            // tiles must not share a group.
+            var key = (placement.Page, batch.Material.Opacity, placement.Tile);
             if (!groups.TryGetValue(key, out var group))
             {
-                group = new AtlasGroup(batch.Material, placement.Page);
+                group = new AtlasGroup(batch.Material, placement.Page, placement.Tile);
                 groups.Add(key, group);
             }
             if (group.Vertices.Count + batch.Vertices.Length > vertexLimit)
@@ -50,13 +53,14 @@ internal static class SurfaceDrawBatches
             foreach (ushort index in batch.Indices)
                 group.Indices.Add(checked((ushort)(offset + index)));
             int count = batch.Vertices.Length;
-            int metaStart = group.Metadata.Count;
-            group.Metadata.Capacity = Math.Max(group.Metadata.Capacity, metaStart + count);
-            CollectionsMarshal.SetCount(group.Metadata, metaStart + count);
-            var meta = CollectionsMarshal.AsSpan(group.Metadata).Slice(metaStart, count);
+            int secondaryStart = group.SecondaryTiles.Count;
+            group.SecondaryTiles.Capacity = Math.Max(group.SecondaryTiles.Capacity, secondaryStart + count);
+            group.SecondaryWeights.Capacity = Math.Max(group.SecondaryWeights.Capacity, secondaryStart + count);
+            CollectionsMarshal.SetCount(group.SecondaryTiles, secondaryStart + count);
+            CollectionsMarshal.SetCount(group.SecondaryWeights, secondaryStart + count);
             for (int v = 0; v < count; v++)
             {
-                int tileB = placement.Tile;
+                int tileB = -1;
                 float blend = 0f;
                 if (batch.BlendMaterials is { } blendMaterials && batch.BlendWeights is { } blendWeights
                     && v < blendMaterials.Length && v < blendWeights.Length
@@ -75,7 +79,8 @@ internal static class SurfaceDrawBatches
                         blend = MathF.Min(blendWeights[v], 0.55f);
                     }
                 }
-                meta[v] = new Vector4(placement.Tile, tileB, blend, 2);
+                group.SecondaryTiles[secondaryStart + v] = tileB;
+                group.SecondaryWeights[secondaryStart + v] = blend;
             }
             int colorStart = group.Colors.Count;
             group.Colors.Capacity = Math.Max(group.Colors.Capacity, colorStart + count);
@@ -87,21 +92,71 @@ internal static class SurfaceDrawBatches
         return output;
     }
 
-    private sealed class AtlasGroup(SurfaceMaterial material, int page)
+    private sealed class AtlasGroup(SurfaceMaterial material, int page, int primaryTile)
     {
         internal List<SurfaceVertex> Vertices { get; } = [];
         internal List<ushort> Indices { get; } = [];
-        internal List<Vector4> Metadata { get; } = [];
+        internal List<int> SecondaryTiles { get; } = [];
+        internal List<float> SecondaryWeights { get; } = [];
         internal List<Color> Colors { get; } = [];
+        internal int PrimaryTile { get; } = primaryTile;
 
         internal void Flush(List<SurfaceDrawBatch> output)
         {
             if (Indices.Count == 0)
                 return;
-            output.Add(new SurfaceDrawBatch(material, Vertices.ToArray(), Indices.ToArray(), page, Metadata.ToArray(), Colors.ToArray()));
+            int count = Vertices.Count;
+            // Choose up to 4 distinct secondary tiles by highest total blend weight.
+            var totals = new Dictionary<int, float>();
+            for (int i = 0; i < count; i++)
+            {
+                int tile = SecondaryTiles[i];
+                if (tile < 0) continue;
+                float w = SecondaryWeights[i];
+                if (w <= 0.004f) continue;
+                totals[tile] = totals.GetValueOrDefault(tile) + w;
+            }
+            var palette = totals.OrderByDescending(kv => kv.Value)
+                .Take(4)
+                .Select(kv => kv.Key)
+                .ToArray();
+            var paletteSet = new HashSet<int>(palette);
+            // Map tile -> slot index.
+            var slotOf = new Dictionary<int, int>();
+            for (int s = 0; s < palette.Length; s++)
+                slotOf[palette[s]] = s;
+
+            var metadata = new Vector4[count];
+            for (int i = 0; i < count; i++)
+            {
+                int tile = SecondaryTiles[i];
+                float w = SecondaryWeights[i];
+                var vec = new Vector4(0f, 0f, 0f, 0f);
+                if (tile >= 0 && paletteSet.Contains(tile) && w > 0.004f)
+                {
+                    int slot = slotOf[tile];
+                    w = MathF.Min(w, 0.55f);
+                    switch (slot)
+                    {
+                        case 0: vec.X = w; break;
+                        case 1: vec.Y = w; break;
+                        case 2: vec.Z = w; break;
+                        default: vec.W = w; break;
+                    }
+                }
+                metadata[i] = vec;
+            }
+
+            var paletteArray = new int[4];
+            for (int s = 0; s < 4; s++)
+                paletteArray[s] = s < palette.Length ? palette[s] : PrimaryTile;
+
+            output.Add(new SurfaceDrawBatch(material, Vertices.ToArray(), Indices.ToArray(), page,
+                metadata, Colors.ToArray(), null, null, null, PrimaryTile, paletteArray));
             Vertices.Clear();
             Indices.Clear();
-            Metadata.Clear();
+            SecondaryTiles.Clear();
+            SecondaryWeights.Clear();
             Colors.Clear();
         }
     }

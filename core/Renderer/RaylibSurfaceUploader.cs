@@ -13,15 +13,19 @@ internal sealed class RaylibSurfaceBatch : IDisposable
     private bool _disposed;
     internal SurfaceMaterial Material { get; }
     internal int AtlasPage { get; }
+    internal int PrimaryTile { get; }
+    internal int[]? BlendPalette { get; }
     internal BoundingBox Bounds { get; }
     internal string? MaterialKey { get; }
     internal Mesh Mesh => _disposed ? throw new ObjectDisposedException(nameof(RaylibSurfaceBatch)) : _mesh;
 
-    private RaylibSurfaceBatch(Mesh mesh, SurfaceMaterial material, int atlasPage, BoundingBox bounds, int graphicsThreadId, string? materialKey)
+    private RaylibSurfaceBatch(Mesh mesh, SurfaceMaterial material, int atlasPage, int primaryTile, int[]? blendPalette, BoundingBox bounds, int graphicsThreadId, string? materialKey)
     {
         _mesh = mesh;
         Material = material;
         AtlasPage = atlasPage;
+        PrimaryTile = primaryTile;
+        BlendPalette = blendPalette;
         Bounds = bounds;
         _graphicsThreadId = graphicsThreadId;
         MaterialKey = materialKey;
@@ -110,7 +114,7 @@ internal sealed class RaylibSurfaceBatch : IDisposable
             Raylib.UploadMesh(ref mesh, false);
             if (mesh.VboId is null || mesh.VboId[0] == 0)
                 throw new InvalidOperationException("Raylib did not create a vertex buffer for the terrain mesh.");
-            return new RaylibSurfaceBatch(mesh, batch.Material, batch.AtlasPage, new BoundingBox(min, max), graphicsThreadId, batch.MaterialKey);
+            return new RaylibSurfaceBatch(mesh, batch.Material, batch.AtlasPage, batch.PrimaryTile, batch.BlendPalette, new BoundingBox(min, max), graphicsThreadId, batch.MaterialKey);
         }
         catch
         {

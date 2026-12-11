@@ -94,11 +94,14 @@ public sealed class SurfaceDrawBatchTests
         var packed = SurfaceDrawBatches.PackAtlas(inputs, material => new SurfaceAtlasPlacement(0,
             material.BaseId == "rock" ? 61 : 17, Raylib_cs.Color.White));
 
-        Assert.HasCount(3, packed);
-        var opaque = packed.Single(batch => batch.Material.Opacity == SurfaceOpacity.Opaque);
-        CollectionAssert.AreEqual(new ushort[] { 0, 1, 2, 3, 4, 5 }, opaque.Indices);
-        CollectionAssert.AreEqual(new[] { 17f, 17f, 17f, 61f, 61f, 61f },
-            opaque.AtlasMetadata!.Select(vertex => vertex.X).ToArray());
+        Assert.HasCount(4, packed);
+        var opaque = packed.Where(batch => batch.Material.Opacity == SurfaceOpacity.Opaque).ToArray();
+        Assert.HasCount(2, opaque);
+        CollectionAssert.AreEquivalent(new[] { 17, 61 }, opaque.Select(batch => batch.PrimaryTile).ToArray());
+        Assert.AreEqual(17, opaque.Single(batch => batch.Material.BaseId == "grass").PrimaryTile);
+        Assert.AreEqual(61, opaque.Single(batch => batch.Material.BaseId == "rock").PrimaryTile);
+        foreach (var batch in opaque)
+            CollectionAssert.AreEqual(new ushort[] { 0, 1, 2 }, batch.Indices);
         Assert.AreEqual(0, packed.Single(batch => batch.Material.Opacity == SurfaceOpacity.Cutout).AtlasPage);
         Assert.AreEqual(-1, packed.Single(batch => batch.Material.Opacity == SurfaceOpacity.Translucent).AtlasPage);
     }

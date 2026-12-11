@@ -44,7 +44,7 @@ in vec3 vertexPosition;
 in vec2 vertexTexCoord;
 in vec3 vertexNormal;
 in vec4 vertexColor;
-in vec4 vertexTangent; // x = tileA, y = tileB, z = blendWeight [0..0.55], w = 2.0 when atlas-batched
+in vec4 vertexTangent; // x..w = blend weights (w0..w3) for the batch palette slots
 
 #ifdef INSTANCED
 layout(location = 8) in mat4 instanceTransform;
@@ -60,15 +60,13 @@ out vec2 fragTexCoord;
 out vec4 fragColor;
 out vec3 fragPosition;
 out vec3 fragNormal;
-flat out vec2 fragTiles;      // x = tileA, y = tileB (flat: never interpolated across triangles)
-out vec2 fragBlendMeta;       // x = blendWeight [0..0.55], y = 2.0 when atlas-batched
+out vec4 fragBlendWeights;    // interpolated weights for the four palette slots
 
 void main()
 {
     fragTexCoord = vertexTexCoord;
     fragColor = vertexColor;
-    fragTiles = vertexTangent.xy;
-    fragBlendMeta = vertexTangent.zw;
+    fragBlendWeights = vertexTangent;
     #ifdef INSTANCED
     vec4 worldPos = instanceTransform * vec4(vertexPosition, 1.0);
     fragNormal = normalize(mat3(instanceTransform) * vertexNormal);
@@ -89,8 +87,7 @@ in vec2 fragTexCoord;
 in vec4 fragColor;
 in vec3 fragPosition;
 in vec3 fragNormal;
-flat in vec2 fragTiles;
-in vec2 fragBlendMeta;
+in vec4 fragBlendWeights;
 
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
@@ -136,6 +133,9 @@ uniform int uEmissiveMode;
 uniform float uNormalStrength;
 uniform float uSpecularStrength;
 uniform float uEmissiveStrength;
+uniform float uPrimaryTile;
+uniform vec4 uBlendTiles;
+uniform int uAtlasBatched;
 
 uniform float uFluidTime;
 uniform int uFluidPass;
@@ -198,7 +198,7 @@ vec3 applyNormalMap(vec3 N, vec2 uv)
         return N;
 
     vec4 raw = (uNormalMode == 1)
-        ? sampleAtlasChannel(normalAtlas, fragTiles.x, uv)
+        ? sampleAtlasChannel(normalAtlas, uPrimaryTile, uv)
         : texture(normalMap, uv);
     vec3 n = raw.xyz * 2.0 - 1.0;
     n.xy *= uNormalStrength;
@@ -220,7 +220,7 @@ float sampleSpecular(vec2 uv)
     if (uSpecularMode == 0)
         return 1.0;
     return (uSpecularMode == 1)
-        ? sampleAtlasChannel(specularAtlas, fragTiles.x, uv).r
+        ? sampleAtlasChannel(specularAtlas, uPrimaryTile, uv).r
         : texture(specularMap, uv).r;
 }
 
@@ -229,7 +229,7 @@ vec3 sampleEmissive(vec2 uv)
     if (uEmissiveMode == 0)
         return vec3(0.0);
     vec3 c = (uEmissiveMode == 1)
-        ? sampleAtlasChannel(emissiveAtlas, fragTiles.x, uv).rgb
+        ? sampleAtlasChannel(emissiveAtlas, uPrimaryTile, uv).rgb
         : texture(emissiveMap, uv).rgb;
     return c * uEmissiveStrength;
 }
@@ -311,26 +311,28 @@ void main()
     }
 
     vec4 texelColor;
-    if (fragBlendMeta.y > 1.5)
+    if (uAtlasBatched == 1)
     {
-        float tileA = fragTiles.x;
-        float tileB = fragTiles.y;
-        float bw = clamp(fragBlendMeta.x, 0.0, 1.0);
+        float tileA = uPrimaryTile;
+        vec4 weights = fragBlendWeights;
+        // normalise so total <= 1
+        float sumW = weights.x + weights.y + weights.z + weights.w;
+        if (sumW > 1.0)
+        {
+            weights /= sumW;
+            sumW = 1.0;
+        }
+        sumW = clamp(sumW, 0.0, 1.0);
 
         vec4 colA = sampleAtlas(tileA, sampleUv);
-        if (bw > 0.004 && abs(tileA - tileB) > 0.25)
+        if (sumW > 0.004)
         {
-            vec4 colB = sampleAtlas(tileB, sampleUv);
-
-            float n = 0.5;
-            if (terrainMacroVariation != 0)
-                n = valueNoise2D(fragPosition.xz * 0.16) * 0.35
-                    + valueNoise2D(fragPosition.xz * 0.55) * 0.40
-                    + valueNoise2D(fragPosition.xz * 1.85) * 0.25;
-            float nSign = (tileA < tileB) ? 1.0 : -1.0;
-            float perturb = (n - 0.5) * 0.46 * nSign * smoothstep(0.0, 0.22, bw);
-            float blendT = smoothstep(0.08, 0.92, clamp(bw + perturb, 0.0, 1.0));
-            texelColor = mix(colA, colB, blendT);
+            vec4 acc = colA * (1.0 - sumW);
+            if (weights.x > 0.004) acc += sampleAtlas(uBlendTiles.x, sampleUv) * weights.x;
+            if (weights.y > 0.004) acc += sampleAtlas(uBlendTiles.y, sampleUv) * weights.y;
+            if (weights.z > 0.004) acc += sampleAtlas(uBlendTiles.z, sampleUv) * weights.z;
+            if (weights.w > 0.004) acc += sampleAtlas(uBlendTiles.w, sampleUv) * weights.w;
+            texelColor = acc;
         }
         else
         {
@@ -503,6 +505,9 @@ void main()
     private int _locNormalStrength = -1;
     private int _locSpecularStrength = -1;
     private int _locEmissiveStrength = -1;
+    private int _locPrimaryTile = -1;
+    private int _locBlendTiles = -1;
+    private int _locAtlasBatched = -1;
     private int _normalMode;
     private int _specularMode;
     private int _emissiveMode;
@@ -589,12 +594,18 @@ void main()
             _locNormalStrength = Raylib.GetShaderLocation(_shader, "uNormalStrength");
             _locSpecularStrength = Raylib.GetShaderLocation(_shader, "uSpecularStrength");
             _locEmissiveStrength = Raylib.GetShaderLocation(_shader, "uEmissiveStrength");
+            _locPrimaryTile = Raylib.GetShaderLocation(_shader, "uPrimaryTile");
+            _locBlendTiles = Raylib.GetShaderLocation(_shader, "uBlendTiles");
+            _locAtlasBatched = Raylib.GetShaderLocation(_shader, "uAtlasBatched");
 
             _loaded = true;
             SetSurfaceModes(0, 0, 0);
             SetSurfaceStrengths(1f, 1f, 1f);
             UpdateQualityUniforms();
             SetAlphaCutoff(0.0f);
+            if (_locPrimaryTile >= 0) Raylib.SetShaderValue(_shader, _locPrimaryTile, 0f, ShaderUniformDataType.Float);
+            if (_locBlendTiles >= 0) Raylib.SetShaderValue(_shader, _locBlendTiles, new Vector4(0,0,0,0), ShaderUniformDataType.Vec4);
+            if (_locAtlasBatched >= 0) Raylib.SetShaderValue(_shader, _locAtlasBatched, 0, ShaderUniformDataType.Int);
             SetFluidPass(false, 0f);
             return true;
         }
@@ -656,6 +667,29 @@ void main()
         if (!IsReady)
             return;
         SetSurfaceModes(0, 0, 0);
+    }
+
+    public void SetAtlasBatchTiles(int primaryTile, int[]? blendTiles)
+    {
+        if (!IsReady)
+            return;
+        if (_locPrimaryTile >= 0)
+            Raylib.SetShaderValue(_shader, _locPrimaryTile, (float)primaryTile, ShaderUniformDataType.Float);
+        var bt = blendTiles is { Length: >= 4 }
+            ? new Vector4(blendTiles[0], blendTiles[1], blendTiles[2], blendTiles[3])
+            : new Vector4(primaryTile, primaryTile, primaryTile, primaryTile);
+        if (_locBlendTiles >= 0)
+            Raylib.SetShaderValue(_shader, _locBlendTiles, bt, ShaderUniformDataType.Vec4);
+        if (_locAtlasBatched >= 0)
+            Raylib.SetShaderValue(_shader, _locAtlasBatched, 1, ShaderUniformDataType.Int);
+    }
+
+    public void ClearAtlasBatch()
+    {
+        if (!IsReady)
+            return;
+        if (_locAtlasBatched >= 0)
+            Raylib.SetShaderValue(_shader, _locAtlasBatched, 0, ShaderUniformDataType.Int);
     }
 
     private void SetSurfaceModes(int normalMode, int specularMode, int emissiveMode)
