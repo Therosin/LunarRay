@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -196,27 +196,52 @@ public static class OctreeBiomeTerrainGenerator
         }
 
         /// <summary>
-        /// Bounded heightfield cleanup run after sampling and quantization, before octree
-        /// construction. Two cheap, local operations:
+        /// Bounded heightfield cleanup after sampling and generation quantization, before octree
+        /// construction. Three cheap local operations over a 3x3 structuring element:
         /// <list type="number">
-        /// <item>Discrete Laplacian snap: a corner whose height differs from the average of its four
-        /// orthogonal neighbours by no more than the cleanup tolerance is pulled onto that average.
-        /// A plane has zero Laplacian, so genuine slopes, ridges and cliffs are untouched; only
-        /// isolated protrusions, notches and wedges within the tolerance move.</item>
-        /// <item>Centre/corner reconciliation: a cell centre is replaced by the bilinear value of its
-        /// four corners when that agrees within tolerance, so occupancy classification and corner
-        /// shaping describe the same surface.</item>
+        /// <item>Morphological opening removes isolated protrusions: erode then dilate, accepted
+        /// only where the protrusion is no taller than the tolerance.</item>
+        /// <item>Morphological closing fills small notches and depressions: dilate then erode,
+        /// accepted only where the depression is no deeper than the tolerance.</item>
+        /// <item>Local planar fitting consolidates coherent slopes: a 3x3 window is accepted as a
+        /// plane only when every sample lies within tolerance of the fitted plane, in which case the
+        /// centre snaps onto it. A plane is unchanged by either morphological operator, so genuine
+        /// slopes, ridges and cliffs survive.</item>
         /// </list>
-        /// The neighbourhood is padded by one sample taken from the deterministic world-space height
-        /// function, so results match exactly across chunk boundaries. Only one pass is applied and
-        /// every change is bounded by the tolerance, so nothing is averaged away.
+        /// The tolerance scales with the generation quantum (at Q1 it may remove one-unit spikes,
+        /// which is exactly the artefact being targeted). The neighbourhood is padded by one ring
+        /// re-sampled from the deterministic world-space height function, so shared corners agree
+        /// across chunk boundaries. One pass, every change bounded by the tolerance.
         /// </summary>
+        /// <summary>3x3 erosion (minimum) or dilation (maximum); borders are copied unchanged.</summary>
+        private static void Morph(float[] source, float[] target, int stride, bool minimum)
+        {
+            int cells = stride * stride;
+            Array.Copy(source, target, cells);
+            for (int z = 1; z < stride - 1; z++)
+            {
+                for (int x = 1; x < stride - 1; x++)
+                {
+                    int i = (z * stride) + x;
+                    float value = source[i];
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float sample = source[i + (dz * stride) + dx];
+                        value = minimum ? MathF.Min(value, sample) : MathF.Max(value, sample);
+                    }
+                    target[i] = value;
+                }
+            }
+        }
+
         private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
         {
-            float tolerance = 0.35f * strength;
+            float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
             int pad = 1;
             int stride = CornerStride + (pad * 2);
-            var padded = new float[stride * stride];
+            int cells = stride * stride;
+            var padded = new float[cells];
 
             for (int z = 0; z < CornerStride; z++)
                 Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
@@ -233,17 +258,68 @@ public static class OctreeBiomeTerrainGenerator
                 }
             }
 
-            var cleaned = new float[stride * stride];
-            Array.Copy(padded, cleaned, padded.Length);
+            var eroded = new float[cells];
+            var opened = new float[cells];
+            var dilated = new float[cells];
+            var closed = new float[cells];
+            var cleaned = new float[cells];
+            Array.Copy(padded, cleaned, cells);
+
+            Morph(padded, eroded, stride, minimum: true);
+            Morph(eroded, opened, stride, minimum: false);
+            Morph(padded, dilated, stride, minimum: false);
+            Morph(dilated, closed, stride, minimum: true);
+
             for (int z = pad; z < pad + CornerStride; z++)
             {
                 for (int x = pad; x < pad + CornerStride; x++)
                 {
                     int i = (z * stride) + x;
-                    float centre = padded[i];
-                    float average = 0.25f * (padded[i - 1] + padded[i + 1] + padded[i - stride] + padded[i + stride]);
-                    if (MathF.Abs(centre - average) <= tolerance)
-                        cleaned[i] = average;
+                    float raw = padded[i];
+                    // Opening can only lower a protrusion; closing can only raise a notch.
+                    if (raw - opened[i] <= tolerance && opened[i] < raw)
+                        cleaned[i] = opened[i];
+                    if (closed[i] - cleaned[i] <= tolerance && closed[i] > cleaned[i])
+                        cleaned[i] = closed[i];
+                }
+            }
+
+            // Local planar fitting: accept a 3x3 window as a plane only if all nine samples agree
+            // with the least-squares plane, then move the centre onto it. The window is read from a
+            // snapshot so the result cannot depend on iteration order (an in-place pass would make
+            // shared corners differ between chunks).
+            var stable = new float[cells];
+            Array.Copy(cleaned, stable, cells);
+            for (int z = pad; z < pad + CornerStride; z++)
+            {
+                for (int x = pad; x < pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float mean = 0f, gx = 0f, gz = 0f;
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float h = stable[i + (dz * stride) + dx];
+                        mean += h;
+                        gx += h * dx;
+                        gz += h * dz;
+                    }
+                    mean /= 9f;
+                    gx /= 6f;
+                    gz /= 6f;
+                    bool planar = true;
+                    for (int dz = -1; dz <= 1 && planar; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float predicted = mean + (gx * dx) + (gz * dz);
+                        if (MathF.Abs(stable[i + (dz * stride) + dx] - predicted) > tolerance)
+                        {
+                            planar = false;
+                            break;
+                        }
+                    }
+                    if (planar)
+                        cleaned[i] = mean;
                 }
             }
 
