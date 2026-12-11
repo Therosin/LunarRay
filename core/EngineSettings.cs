@@ -116,6 +116,9 @@ public sealed record EngineSettings(
     double OfflineCatchupMaxSeconds = 86400.0,
     // [world] intentional pre-collapse terrain height quantization (0 = full-resolution opt-in)
     float TerrainQuantizationLevel = 0.5f,
+    // [generation] bounded heightfield cleanup before octree construction
+    bool GeometryCleanup = true,
+    float GeometryCleanupStrength = 1.0f,
     // [graphics] distance-based render LOD bands; authoritative data is unaffected
     bool TerrainLodEnabled = false,
     int TerrainLodStartChunks = 6,
@@ -308,7 +311,8 @@ public sealed record EngineSettings(
 
     public WorldSettings World => new(WorldSeed, WorldHeight, PlayerResidencyRadius, UnloadHysteresisChunks);
 
-    public GenerationSettings Generation => new(BiomeRegionSize, OrganicBiomeBlending, TerrainQuantizationLevel);
+    public GenerationSettings Generation => new(BiomeRegionSize, OrganicBiomeBlending, TerrainQuantizationLevel,
+        GeometryCleanup, GeometryCleanupStrength);
 
     public RenderingSettings Rendering => new(
         RenderDistance, FieldOfView, FrustumCulling, TextureFilter, GenerateMipmaps, ShowWater);
@@ -793,6 +797,10 @@ public sealed record EngineSettings(
             Default.OrganicBiomeBlending, generation, world);
         float terrainQuantizationLevel = ReadFloatPrecedence(root, "terrain_quantization_level",
             Default.TerrainQuantizationLevel, 0f, 16f, generation, world);
+        bool geometryCleanup = ReadBoolPrecedence(root, "geometry_cleanup",
+            Default.GeometryCleanup, generation, world);
+        float geometryCleanupStrength = ReadFloatPrecedence(root, "geometry_cleanup_strength",
+            Default.GeometryCleanupStrength, 0f, 4f, generation, world);
         string bootScript = ReadString(root, engine, "boot_script", Default.BootScript);
 
         bool captureCursorOnStart = ReadBool(root, diagnostics, "capture_cursor_on_start", Default.CaptureCursorOnStart);
@@ -1000,6 +1008,8 @@ public sealed record EngineSettings(
             SimulationBudgetMs: simulationBudgetMs,
             OfflineCatchupMaxSeconds: offlineCatchupMaxSeconds,
             TerrainQuantizationLevel: terrainQuantizationLevel,
+            GeometryCleanup: geometryCleanup,
+            GeometryCleanupStrength: geometryCleanupStrength,
             PerformancePreset: performancePreset,
             ConfiguredQualityMultiplier: configuredQualityMultiplier,
             AdaptiveQualityEnabled: adaptiveQuality,

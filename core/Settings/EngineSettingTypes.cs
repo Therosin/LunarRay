@@ -56,7 +56,9 @@ public readonly record struct WorldSettings(
 public readonly record struct GenerationSettings(
     int BiomeRegionSize,
     bool OrganicBiomeBlending,
-    float TerrainQuantizationLevel);
+    float TerrainQuantizationLevel,
+    bool GeometryCleanup = true,
+    float GeometryCleanupStrength = 1.0f);
 
 /// <summary>[rendering] general render properties.</summary>
 public readonly record struct RenderingSettings(

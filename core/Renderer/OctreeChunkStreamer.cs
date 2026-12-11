@@ -95,6 +95,8 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private StampCatalog? _streamStampCatalog;
     private int _streamWorldSeed = 1337;
     private float _streamTerrainQuantization;
+    private bool _streamGeometryCleanup = true;
+    private float _streamGeometryCleanupStrength = 1f;
     private int _streamChunkDepth = 4;
     private bool _multiChunkStreamingEnabled;
 
@@ -517,6 +519,8 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         _baseTessellationScale = settings.TerrainTessellationScale;
         // Generation-time quantization (intentional pre-collapse terrain quantum), not render LOD.
         _streamTerrainQuantization = settings.Generation.TerrainQuantizationLevel;
+        _streamGeometryCleanup = settings.Generation.GeometryCleanup;
+        _streamGeometryCleanupStrength = settings.Generation.GeometryCleanupStrength;
         var previousLod = _lodManager;
         _lodManager = LodManager.FromSettings(settings);
         _terrainLodEnabled = settings.TerrainLodEnabled;

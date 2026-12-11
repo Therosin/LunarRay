@@ -149,6 +149,12 @@ public sealed class OctreeBiomeGenerationSettings
     /// detail for larger representable leaves; this is an explicit world-quality choice.
     /// </summary>
     public float TerrainQuantizationLevel { get; init; }
+
+    /// <summary>Bounded heightfield cleanup before octree construction (see CleanupTerrainGeometry).</summary>
+    public bool GeometryCleanup { get; init; } = true;
+
+    /// <summary>Cleanup tolerance multiplier. 0 disables the pass.</summary>
+    public float GeometryCleanupStrength { get; init; } = 1f;
 }
 
 public sealed record OctreeBiomeGenerationResult(

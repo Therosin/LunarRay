@@ -810,6 +810,8 @@ public sealed partial class OctreeChunkStreamer : Node
                             OriginY = (int)MathF.Round(origin.Y),
                             OriginZ = (int)MathF.Round(origin.Z),
                             TerrainQuantizationLevel = quantization,
+                            GeometryCleanup = _streamGeometryCleanup,
+                            GeometryCleanupStrength = _streamGeometryCleanupStrength,
                         },
                         includeCommands: false,
                         preloadedTemplates: templates,

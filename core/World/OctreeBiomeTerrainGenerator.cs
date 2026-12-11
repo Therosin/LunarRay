@@ -133,7 +133,9 @@ public static class OctreeBiomeTerrainGenerator
             TemplateCatalog templateCatalog,
             StampCatalog? stampCatalog,
             Func<float, float, float>? heightSampler = null,
-            float terrainQuantizationLevel = 0f)
+            float terrainQuantizationLevel = 0f,
+            bool geometryCleanup = true,
+            float geometryCleanupStrength = 1f)
         {
             Func<float, float, float> sampleHeight = heightSampler ?? ((x, z) => BiomeMacroWorld.SampleTerrain(
                 x, z, seed, provider, catalog, templateCatalog, stampCatalog).Height);
@@ -188,6 +190,82 @@ public static class OctreeBiomeTerrainGenerator
 
             if (quantization > 1f && quantization < worldSize)
                 ApplyCoarseTerrainQuantization(worldSize, quantization);
+
+            if (geometryCleanup && geometryCleanupStrength > 0f)
+                CleanupTerrainGeometry(sampleHeight, quantization, geometryCleanupStrength);
+        }
+
+        /// <summary>
+        /// Bounded heightfield cleanup run after sampling and quantization, before octree
+        /// construction. Two cheap, local operations:
+        /// <list type="number">
+        /// <item>Discrete Laplacian snap: a corner whose height differs from the average of its four
+        /// orthogonal neighbours by no more than the cleanup tolerance is pulled onto that average.
+        /// A plane has zero Laplacian, so genuine slopes, ridges and cliffs are untouched; only
+        /// isolated protrusions, notches and wedges within the tolerance move.</item>
+        /// <item>Centre/corner reconciliation: a cell centre is replaced by the bilinear value of its
+        /// four corners when that agrees within tolerance, so occupancy classification and corner
+        /// shaping describe the same surface.</item>
+        /// </list>
+        /// The neighbourhood is padded by one sample taken from the deterministic world-space height
+        /// function, so results match exactly across chunk boundaries. Only one pass is applied and
+        /// every change is bounded by the tolerance, so nothing is averaged away.
+        /// </summary>
+        private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
+        {
+            float tolerance = 0.35f * strength;
+            int pad = 1;
+            int stride = CornerStride + (pad * 2);
+            var padded = new float[stride * stride];
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
+
+            // Deterministic halo: the same world positions a neighbouring chunk samples internally.
+            for (int z = 0; z < stride; z++)
+            {
+                int wz = OriginZ + z - pad;
+                for (int x = 0; x < stride; x++)
+                {
+                    if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
+                        continue;
+                    padded[(z * stride) + x] = QuantizeTerrainHeight(sampleHeight(OriginX + x - pad, wz), quantum);
+                }
+            }
+
+            var cleaned = new float[stride * stride];
+            Array.Copy(padded, cleaned, padded.Length);
+            for (int z = pad; z < pad + CornerStride; z++)
+            {
+                for (int x = pad; x < pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float centre = padded[i];
+                    float average = 0.25f * (padded[i - 1] + padded[i + 1] + padded[i - stride] + padded[i + stride]);
+                    if (MathF.Abs(centre - average) <= tolerance)
+                        cleaned[i] = average;
+                }
+            }
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(cleaned, ((z + pad) * stride) + pad, CornerHeights, z * CornerStride, CornerStride);
+
+            // Centre heights drive occupancy; corners drive the rendered patch. Make the centre the
+            // bilinear value of its corners when the two agree within tolerance, so a cell is never
+            // classified solid against a surface that its own corners do not describe.
+            for (int z = 0; z < WorldSize; z++)
+            {
+                int row = z * WorldSize;
+                int cornerRow = z * CornerStride;
+                for (int x = 0; x < WorldSize; x++)
+                {
+                    float cornerAverage = 0.25f * (
+                        CornerHeights[cornerRow + x] + CornerHeights[cornerRow + x + 1]
+                        + CornerHeights[cornerRow + CornerStride + x] + CornerHeights[cornerRow + CornerStride + x + 1]);
+                    if (MathF.Abs(CenterHeights[row + x] - cornerAverage) <= tolerance)
+                        CenterHeights[row + x] = cornerAverage;
+                }
+            }
         }
 
         private void ApplyCoarseTerrainQuantization(int worldSize, float quantizationLevel)
@@ -381,7 +459,9 @@ public static class OctreeBiomeTerrainGenerator
             templateCatalog,
             stampCatalog,
             heightSampler,
-            settings.TerrainQuantizationLevel);
+            settings.TerrainQuantizationLevel,
+            settings.GeometryCleanup,
+            settings.GeometryCleanupStrength);
         var cache = sharedColumns?.GetOrAdd(settings.OriginX, settings.OriginZ, worldSize, CreateColumn) ?? CreateColumn();
 
         var generated = BuildWorldNodeDirect(
