@@ -182,7 +182,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private int _tick;
     private int _lastRefreshTick = int.MinValue / 2;
     private int _foliageCursor;
-    private bool _foliageRestart = true;
+    // Representations published (or re-activated) that still need foliage. Drained before the
+    // periodic sweep so a newly visible chunk never waits for a full pass over the wanted list.
+    private readonly List<long> _foliageQueue = [];
+    private readonly HashSet<long> _foliageQueued = [];
     private int _lastFoliageScan = int.MinValue / 2;
     private long _epoch = long.MinValue;
     private long _representationSequence;
@@ -406,7 +409,6 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             }
             RebuildDemand(priority);
             _selectionDirty = true;
-            _foliageRestart = true;
             _lastRefreshTick = _tick;
             LastDemandMs = Stopwatch.GetElapsedTime(demandStart).TotalMilliseconds;
         }
@@ -480,7 +482,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _scheduleComplete = false;
         _scheduleCursor = 0;
         _foliageCursor = 0;
-        _foliageRestart = true;
+        _foliageQueue.Clear();
+        _foliageQueued.Clear();
         _selectionDirty = true;
         _drawablesDirty = true;
         _epoch = epoch;
@@ -1043,15 +1046,33 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         if (!refresh && _tick - _lastFoliageScan < FoliageScanTicks)
             return;
         _lastFoliageScan = _tick;
-        if (_foliageRestart || _foliageCursor >= _wanted.Count)
-        {
+        // The cursor advances monotonically and only wraps at the end. It must never be reset by a
+        // demand refresh: refreshes happen every frame while the camera moves, and resetting would
+        // re-inspect the same leading chunks forever, starving everything past the inspect window.
+        if (_foliageCursor >= _wanted.Count)
             _foliageCursor = 0;
-            _foliageRestart = false;
-        }
 
         int bucket = DensityBucket(_foliageDensity);
-        int inspected = 0;
         int scheduled = 0;
+        // Newly published/re-activated chunks first, so the chunk that just appeared on screen gets
+        // its foliage without waiting for the sweep to come around.
+        while (scheduled < budget && _foliageQueue.Count > 0)
+        {
+            int last = _foliageQueue.Count - 1;
+            long id = _foliageQueue[last];
+            _foliageQueue.RemoveAt(last);
+            _foliageQueued.Remove(id);
+            if (!_entriesById.TryGetValue(id, out var queued) || !queued.Active)
+                continue;
+            if (!NeedsFoliage(queued, bucket) || !FoliageEligible(queued.Stamp.Target.Region, queued.Foliage is not null))
+                continue;
+            if (HasFoliageJob(id))
+                continue;
+            ScheduleFoliageJob(queued, bucket);
+            scheduled++;
+        }
+
+        int inspected = 0;
         int maxInspect = Math.Max(8, budget * 4);
         while (_foliageCursor < _wanted.Count && inspected < maxInspect && scheduled < budget)
         {
@@ -1059,9 +1080,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             inspected++;
             if (!_active.TryGetValue(chunk.Coord, out var entry))
                 continue;
-            if (entry.FoliageRegions.Count == 0)
-                continue;
-            if (entry.Foliage is { } existing && existing.DensityBucket == bucket)
+            if (!NeedsFoliage(entry, bucket))
                 continue;
             if (!FoliageEligible(chunk.Region, entry.Foliage is not null))
                 continue;
@@ -1070,8 +1089,26 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             ScheduleFoliageJob(entry, bucket);
             scheduled++;
         }
-        if (_foliageCursor >= _wanted.Count)
-            _foliageRestart = true;
+    }
+
+    private static bool NeedsFoliage(Entry entry, int densityBucket)
+        => entry.FoliageRegions.Count > 0
+            && !(entry.Foliage is { } existing && existing.DensityBucket == densityBucket);
+
+    /// <summary>
+    /// Marks a representation as needing foliage. Cheap and idempotent; the periodic sweep is the
+    /// backstop for chunks that were out of range when they became eligible.
+    /// </summary>
+    private void QueueFoliage(Entry entry)
+    {
+        if (_applyFoliage is null || _foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
+            return;
+        if (entry.FoliageRegions.Count == 0)
+            return;
+        if (!NeedsFoliage(entry, DensityBucket(_foliageDensity)))
+            return;
+        if (_foliageQueued.Add(entry.RepresentationId))
+            _foliageQueue.Add(entry.RepresentationId);
     }
 
     private bool HasFoliageJob(long representationId)
@@ -1243,6 +1280,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _activeGpuBytes += entry.GpuBytes;
         PublicationRevision++;
         _drawablesDirty = true;
+        QueueFoliage(entry);
     }
 
     private void Deactivate(Entry entry)

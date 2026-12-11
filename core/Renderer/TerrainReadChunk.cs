@@ -30,19 +30,33 @@ internal readonly record struct TerrainReadChunk(
     /// Order-independent fingerprint of the resident observation. Callers that already enumerate
     /// their chunk set can compute this once and let the render scheduler skip an extra pass.
     /// </summary>
+    /// <remarks>
+    /// Additive, not XOR. An XOR fold cancels whenever two chunks move by the same delta (two edits
+    /// landing in one frame both bumping revision), leaving a real change undetected; the sum of a
+    /// fully avalanched per-chunk hash cannot cancel that way because each chunk's contribution
+    /// depends on its coord and world, so equal revision deltas still move the total.
+    /// </remarks>
     internal static long Fingerprint(IReadOnlyList<TerrainReadChunk> resident)
     {
-        long hash = 0;
+        ulong sum = 0;
         for (int i = 0; i < resident.Count; i++)
         {
             var chunk = resident[i];
-            long value = (chunk.Revision + 1) * unchecked((long)0x9E3779B97F4A7C15UL);
-            value ^= (long)chunk.Coord.X * 73856093L;
-            value ^= (long)chunk.Coord.Y * 19349663L;
-            value ^= (long)chunk.Coord.Z * 83492791L;
-            value ^= RuntimeHelpers.GetHashCode(chunk.World) * 2654435761L;
-            hash ^= value;
+            ulong value = unchecked((ulong)(uint)chunk.Coord.X * 0x9E3779B97F4A7C15UL);
+            value ^= unchecked((ulong)(uint)chunk.Coord.Y * 0xC2B2AE3D27D4EB4FUL);
+            value ^= unchecked((ulong)(uint)chunk.Coord.Z * 0x165667B19E3779F9UL);
+            value ^= unchecked((ulong)RuntimeHelpers.GetHashCode(chunk.World) * 0xD6E8FEB86659FD93UL);
+            value ^= unchecked((ulong)chunk.Revision * 0xA0761D6478BD642FUL);
+            sum += Mix(value);
         }
-        return hash ^ ((long)resident.Count << 40);
+        return unchecked((long)Mix(sum ^ ((ulong)resident.Count * 0x27D4EB2F165667C5UL)));
+    }
+
+    private static ulong Mix(ulong z)
+    {
+        z += 0x9E3779B97F4A7C15UL;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+        return z ^ (z >> 31);
     }
 }

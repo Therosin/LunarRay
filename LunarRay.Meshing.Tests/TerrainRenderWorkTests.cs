@@ -425,6 +425,65 @@ public sealed class TerrainRenderWorkTests
         Assert.AreEqual(2, work.Drawables.Count());
     }
 
+    [TestMethod]
+    public void RevisionFingerprintDetectsSimultaneousEqualBumps()
+    {
+        var world = new EditableOctreeWorld(OctreeCellState.Solid);
+        TerrainReadChunk At(int x, long revision) => new(new OctreeChunkCoord(x, 0, 0),
+            new MeshRegion(new Vector3(x, 0, 0), 1), world, revision);
+
+        // Two chunks edited in the same frame both move by the same revision delta. An XOR fold
+        // cancels that delta and hides the change; the fingerprint must not.
+        var before = TerrainReadChunk.Fingerprint([At(0, 5), At(1, 5)]);
+        var after = TerrainReadChunk.Fingerprint([At(0, 6), At(1, 6)]);
+        Assert.AreNotEqual(before, after,
+            "Two chunks bumping revision by the same delta must still change the fingerprint.");
+
+        // Order independence is part of the contract: the streamer may enumerate in any order.
+        Assert.AreEqual(TerrainReadChunk.Fingerprint([At(0, 6), At(1, 6)]),
+            TerrainReadChunk.Fingerprint([At(1, 6), At(0, 6)]));
+
+        // A single bump, and a bump on only one chunk, must also register.
+        Assert.AreNotEqual(TerrainReadChunk.Fingerprint([At(0, 6), At(1, 6)]),
+            TerrainReadChunk.Fingerprint([At(0, 7), At(1, 6)]));
+    }
+
+    [TestMethod]
+    public async Task FoliageSchedulingCoversEveryChunkDespiteContinuousDemandRefresh()
+    {
+        var applications = new Dictionary<Resource, int>();
+        var uploads = new List<Resource>();
+        using var work = Work(uploads,
+            foliage: (regions, _, _) => regions.Count == 0
+                ? null
+                : new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() },
+            applyFoliage: (resource, data) =>
+            {
+                if (data.Count == 0) return false;
+                applications[resource] = applications.GetValueOrDefault(resource) + 1;
+                return true;
+            },
+            foliageDensity: 0.5f);
+
+        // More chunks than one scan inspects (budget * 4 with a budget of 2 = 8), which is exactly
+        // the case a per-refresh cursor reset starves. TickAll requests a demand refresh every frame.
+        var chunks = Enumerable.Range(0, 12).Select(GrassChunk).ToArray();
+        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 64f);
+
+        for (int i = 0; i < 60; i++)
+        {
+            TickAll(work, chunks);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.AreEqual(12, applications.Count,
+            $"Frequent demand refreshes must not starve foliage for chunks past the inspect window " +
+            $"(composed {applications.Count}/12).");
+        Assert.IsTrue(applications.Values.All(count => count == 1),
+            "Each representation must compose foliage exactly once.");
+        Assert.AreEqual(12, work.Drawables.Count());
+    }
+
     private static FoliageMeshData MakeFoliage()
     {
         var data = new FoliageMeshData();
