@@ -68,8 +68,26 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     /// visibility and requested rank are intentionally absent; neighbour presence, revision and the
     /// neighbour's displayed quality are present because they change the shared seam geometry.
     /// </summary>
-    private sealed record Stamp(long Epoch, TerrainReadChunk Target, TerrainReadChunk?[] Neighbors,
+    private sealed record Stamp(long Epoch, ChunkStamp Target, ChunkStamp?[] Neighbors,
         RenderQuality Quality, RenderQuality[] NeighborQualities, bool Streamed, bool SmoothNormals);
+
+    /// <summary>
+    /// Detached identity of a chunk observation. Cached entries keep this rather than the
+    /// <see cref="TerrainReadChunk"/> so a departed world and its octree are not retained; the
+    /// world incarnation id preserves the reference-identity check without the reference.
+    /// </summary>
+    private readonly record struct ChunkStamp(OctreeChunkCoord Coord, MeshRegion Region,
+        long Revision, long WorldId)
+    {
+        internal static ChunkStamp Of(TerrainReadChunk chunk, long worldId)
+            => new(chunk.Coord, chunk.Region, chunk.Revision, worldId);
+
+        internal bool Matches(TerrainReadChunk chunk, long worldId)
+            => Coord.Equals(chunk.Coord)
+                && Region.Equals(chunk.Region)
+                && Revision == chunk.Revision
+                && WorldId == worldId;
+    }
 
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
         SurfaceOctree? Source, RenderQuality Quality, EditableOctreeWorld? World = null);
@@ -373,6 +391,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     }
 
     internal long PublicationRevision { get; private set; }
+    // Counts activations (new publications and replacements) without the deactivation half of a
+    // replacement that PublicationRevision also records.
+    internal long Publications { get; private set; }
     internal long IncrementalSnapshotCount { get; private set; }
     internal QuantizedSurfaceCache DerivedCache => _derived;
     internal double LastBuildMs => _lastBuildTicks * 1000.0 / Stopwatch.Frequency;
@@ -679,12 +700,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         if (entry.Stamp.Epoch != _epoch)
             return true;
-        var coord = entry.Stamp.Target.Coord;
-        if (!_resident.TryGetValue(coord, out var current))
+        var target = entry.Stamp.Target;
+        if (!_resident.TryGetValue(target.Coord, out var current))
             return false; // departed; keep while the cache budget allows a return
-        return !ReferenceEquals(current.World, entry.Stamp.Target.World)
-            || current.Revision != entry.Stamp.Target.Revision
-            || !current.Region.Equals(entry.Stamp.Target.Region);
+        return !target.Matches(current, WorldId(current.World));
     }
 
     private bool HasStaleNeighborRevision(Entry entry)
@@ -697,11 +716,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             if (stamp.Neighbors[i] is not { } built)
                 continue;
             var coord = Neighbor(stamp.Target.Coord, i);
-            if (_resident.TryGetValue(coord, out var current))
-            {
-                if (!ReferenceEquals(current.World, built.World) || current.Revision != built.Revision)
-                    return true;
-            }
+            if (_resident.TryGetValue(coord, out var current)
+                && !built.Matches(current, WorldId(current.World)))
+                return true;
             // Presence is not monotonic: a returning neighbour with the same revision can make this
             // product suitable again, so a departure alone never invalidates it.
         }
@@ -782,7 +799,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             if (!invalid)
             {
                 var coord = job.Stamp.Target.Coord;
-                if (_resident.TryGetValue(coord, out var current) && !current.Equals(job.Stamp.Target))
+                if (_resident.TryGetValue(coord, out var current)
+                    && !job.Stamp.Target.Matches(current, WorldId(current.World)))
                     invalid = true; // source revision/world changed: the build's input is gone
             }
             if (!invalid || job.Cancellation.IsCancellationRequested)
@@ -1140,7 +1158,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         }
         if (Matches(active.Stamp, chunk, _streamed, quality))
             return false;
-        bool selfChanged = !active.Stamp.Target.Equals(chunk)
+        bool selfChanged = !active.Stamp.Target.Matches(chunk, WorldId(chunk.World))
             || !SameQuality(active.Stamp.Quality, quality)
             || active.Stamp.SmoothNormals != _smoothNormals
             || active.Stamp.Streamed != _streamed;
@@ -1201,7 +1219,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         var coord = stamp.Target.Coord;
         if (!_rank.ContainsKey(coord))
             return false;
-        if (!_resident.TryGetValue(coord, out var current) || !current.Equals(stamp.Target))
+        if (!_resident.TryGetValue(coord, out var current) || !stamp.Target.Matches(current, WorldId(current.World)))
             return false;
         if (!_requested.TryGetValue(coord, out var quality))
             return false;
@@ -1217,12 +1235,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         if (stamp.Epoch != _epoch || stamp.Streamed != _streamed)
             return true;
-        var coord = stamp.Target.Coord;
-        if (!_resident.TryGetValue(coord, out var current))
+        if (!_resident.TryGetValue(stamp.Target.Coord, out var current))
             return false;
-        return !ReferenceEquals(current.World, stamp.Target.World)
-            || current.Revision != stamp.Target.Revision
-            || !current.Region.Equals(stamp.Target.Region);
+        return !stamp.Target.Matches(current, WorldId(current.World));
     }
 
     private void UpdateRetention(Func<TerrainReadChunk, bool>? retainPublished, bool refresh)
@@ -1400,7 +1415,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         long snapshotStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         var targetSnapshot = GetSnapshot(target);
         int count = _streamed ? NeighborOffsets.Length : 0;
-        var adjacent = _streamed ? new TerrainReadChunk?[count] : [];
+        var adjacent = _streamed ? new ChunkStamp?[count] : [];
         var sources = new NeighborSource[count];
         var neighborQualities = new RenderQuality[count];
         for (int i = 0; i < count; i++)
@@ -1411,7 +1426,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             // nothing, so culling a facing wall against it would leave an uncovered hole.
             if (Participates(neighborCoord, out var chunk))
             {
-                adjacent[i] = chunk;
+                adjacent[i] = ChunkStamp.Of(chunk, WorldId(chunk.World));
                 // Seam geometry must match what the neighbour is currently displaying, not what it
                 // has merely requested. This avoids publishing a new mesh beside an old neighbour.
                 var neighborQuality = SeamQuality(neighborCoord, chunk.Region);
@@ -1437,7 +1452,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             sourceWorldIds[i] = WorldId(sources[i].World);
 
         bool smoothNormals = _smoothNormals;
-        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, _streamed, smoothNormals);
+        var stamp = new Stamp(_epoch, ChunkStamp.Of(target, targetWorldId), adjacent, quality, neighborQualities, _streamed, smoothNormals);
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var regionTarget = target.Region;
@@ -1546,6 +1561,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _activeCpuBytes += entry.CpuBytes;
         _activeGpuBytes += entry.GpuBytes;
         PublicationRevision++;
+        Publications++;
         _drawablesDirty = true;
         _selectionDirty = true;
         QueueFoliage(entry);
@@ -1794,7 +1810,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         if (stamp.Epoch != _epoch || stamp.Streamed != streamed)
             return false;
-        if (!stamp.Target.Equals(target) || !SameQuality(stamp.Quality, quality))
+        if (!stamp.Target.Matches(target, WorldId(target.World)) || !SameQuality(stamp.Quality, quality))
             return false;
         if (stamp.SmoothNormals != _smoothNormals)
             return false;
@@ -1802,12 +1818,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         {
             var neighborCoord = Neighbor(target.Coord, i);
             TerrainReadChunk? neighbor = Participates(neighborCoord, out var source) ? source : null;
-            if (stamp.Neighbors[i] != neighbor)
+            ChunkStamp? expected = neighbor is { } present
+                ? ChunkStamp.Of(present, WorldId(present.World))
+                : null;
+            if (stamp.Neighbors[i] != expected)
                 return false;
             // A participating neighbour's displayed quality (including corner-only neighbours,
             // whose vertices are welded into this mesh) is a baked dependency.
-            if (neighbor is { } present
-                && !SameQuality(SeamQuality(neighborCoord, present.Region), stamp.NeighborQualities[i]))
+            if (neighbor is { } active
+                && !SameQuality(SeamQuality(neighborCoord, active.Region), stamp.NeighborQualities[i]))
                 return false;
         }
         return true;

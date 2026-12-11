@@ -161,15 +161,21 @@ public sealed class QuantizedSurfaceCache
             return replacement.Result;
         }
         built.LastUse = Interlocked.Increment(ref _clock);
-        Register(key, built);
+        Register(key, lazy, built);
         cancellation.ThrowIfCancellationRequested();
         return built.Result;
     }
 
-    private void Register(Key key, Entry entry)
+    private void Register(Key key, Lazy<Entry> lazy, Entry entry)
     {
         lock (_lock)
         {
+            // The entry may have been pruned (or replaced) while this build was resolving. Only
+            // register it if it is still the live mapping for the key; otherwise the result is
+            // already obsolete and must not add LRU/byte accounting for an absent entry.
+            if (!_entries.TryGetValue(key, out var current) || !ReferenceEquals(current, lazy))
+                return;
+
             if (_nodes.ContainsKey(key))
             {
                 TouchLocked(key);
@@ -347,6 +353,16 @@ public sealed class QuantizedSurfaceCache
         List<Key>? victims = null;
         lock (_lock)
         {
+            // Entries whose Get() has inserted a lazy but not yet called Register() are not in
+            // _byCoord. Drop those for departed coordinates here; Register() then observes the
+            // missing mapping and skips registering the finished build.
+            foreach (var key in _entries.Keys)
+            {
+                if (keep(key.Coord) || _nodes.ContainsKey(key))
+                    continue;
+                RemoveKeyLocked(key, countEviction: false, revision: false);
+            }
+
             foreach (var (coord, keys) in _byCoord)
             {
                 if (keep(coord))

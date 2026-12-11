@@ -139,7 +139,7 @@ static FoliageMeshData MakeFoliage()
         int u0 = uploads.Count;
         long m0 = work.DerivedCache.Misses;
         long h0 = work.DerivedCache.Hits;
-        long p0 = work.PublicationRevision;
+        long p0 = work.Publications;
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < 30; i++)
         {
@@ -150,7 +150,7 @@ static FoliageMeshData MakeFoliage()
                 break;
         }
         sw.Stop();
-        return (uploads.Count - u0, work.DerivedCache.Misses - m0, work.DerivedCache.Hits - h0, (int)(work.PublicationRevision - p0), sw.Elapsed.TotalMilliseconds);
+        return (uploads.Count - u0, work.DerivedCache.Misses - m0, work.DerivedCache.Hits - h0, (int)(work.Publications - p0), sw.Elapsed.TotalMilliseconds);
     };
     // settle at Q1
     var r1 = await settle(1);
@@ -180,7 +180,11 @@ static FoliageMeshData MakeFoliage()
         {
             work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
             try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
-            if (work.PendingCount == 0 && work.Drawables.Count() == chunks.Count) break;
+            // WaitForBuildsAsync resolves the jobs; a following tick applies completed foliage and
+            // drains their entries before the boundary phases start moving the camera.
+            work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+            if (work.PendingCount == 0 && work.PendingFoliageCount == 0
+                && work.Drawables.Count() == chunks.Count) break;
         }
     };
     work.SetFoliagePolicy(true, 1f, Vector3.Zero, 64f);
