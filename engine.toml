@@ -65,7 +65,7 @@ unload_hysteresis_chunks = 2        # extra chunk margin beyond render_distance 
 [generation]
 biome_region_size = 256             # macro biome scale in world units (64..1024)
 organic_biome_blending = true       # true = domain-warped organic biomes, false = square grid
-terrain_quantization_level = 0.5
+terrain_quantization_level = 0.5    # default vertical terrain quantum (half block); 0 = full-resolution opt-in
 geometry_cleanup = true
 geometry_cleanup_strength = 1.0    # bounded cleanup tolerance multiplier (0 disables)
 
