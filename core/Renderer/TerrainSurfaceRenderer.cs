@@ -523,10 +523,15 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     {
         long vertices = 0;
         long triangles = 0;
+        // Atlas-packed batches also allocate a retained tangent array (16B per vertex); translucent
+        // and oversized batches are passed through without one. Charge each batch what it owns.
+        long cpu = 0;
         foreach (var batch in graphics.Surface.Batches)
         {
             vertices += batch.Mesh.VertexCount;
             triangles += batch.Mesh.TriangleCount;
+            cpu += TerrainRenderWork<TerrainChunkGraphics>.MeasureMeshBuffers(
+                batch.Mesh.VertexCount, batch.Mesh.TriangleCount, batch.AtlasPage >= 0);
         }
         long foliageTriangles = 0;
         foreach (var foliage in graphics.Foliage)
@@ -536,8 +541,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             + foliageTriangles * (FoliageTriangleVertices * 36 + 6);
         // Retained native mesh buffers (positions, normals, UVs, colours, indices) stay allocated
         // until UnloadMesh, so charge them against the CPU cache instead of a constant.
-        long cpu = TerrainRenderWork<TerrainChunkGraphics>.MeasureMeshBuffers((int)vertices, (int)triangles, false)
-            + graphics.Foliage.Count * 192L;
+        cpu += graphics.Foliage.Count * 192L;
         return (cpu, gpu);
     }
 

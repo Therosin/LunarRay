@@ -209,9 +209,12 @@ public static class OctreeBiomeTerrainGenerator
         /// slopes, ridges and cliffs survive.</item>
         /// </list>
         /// The tolerance scales with the generation quantum (at Q1 it may remove one-unit spikes,
-        /// which is exactly the artefact being targeted). The neighbourhood is padded by two rings
-        /// re-sampled from the deterministic world-space height function, so shared corners agree
-        /// across chunk boundaries. One pass, every change bounded by the tolerance.
+        /// which is exactly the artefact being targeted). The neighbourhood is padded by three rings
+        /// re-sampled from the deterministic world-space height function, and every stage also runs
+        /// one ring past the chunk's own corners: opening + closing need a two-cell radius, the
+        /// planar fit needs one more so the neighbour sharing a corner reads the same cleaned
+        /// values. Otherwise the same world position can be cleaned differently on each side of a
+        /// chunk boundary. One pass, every change bounded by the tolerance.
         /// </summary>
         /// <summary>3x3 erosion (minimum) or dilation (maximum); borders are copied unchanged.</summary>
         private static void Morph(float[] source, float[] target, int stride, bool minimum)
@@ -238,7 +241,7 @@ public static class OctreeBiomeTerrainGenerator
         private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
         {
             float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
-            int pad = 2;
+            int pad = 3;
             int stride = CornerStride + (pad * 2);
             int cells = stride * stride;
             var padded = new float[cells];
@@ -270,9 +273,12 @@ public static class OctreeBiomeTerrainGenerator
             Morph(padded, dilated, stride, minimum: false);
             Morph(dilated, closed, stride, minimum: true);
 
-            for (int z = pad; z < pad + CornerStride; z++)
+            // The planar fit below reads a 3x3 window, so the ring just outside the chunk has to
+            // hold cleaned values too: at a shared corner the neighbour reads those same world
+            // positions as its own interior. Pad = 3 keeps opened/closed valid one ring out.
+            for (int z = pad - 1; z <= pad + CornerStride; z++)
             {
-                for (int x = pad; x < pad + CornerStride; x++)
+                for (int x = pad - 1; x <= pad + CornerStride; x++)
                 {
                     int i = (z * stride) + x;
                     float raw = padded[i];

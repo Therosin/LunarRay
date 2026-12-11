@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using LunarRay.Core.Mesher;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
@@ -202,16 +203,14 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private long _epoch = long.MinValue;
     // Stable per-instance identity for worlds occupying a coordinate; used to keep derived-cache
     // entries from aliasing a previous world that happens to share coord/epoch/revision/level.
-    private readonly Dictionary<EditableOctreeWorld, long> _worldIds =
-        new(ReferenceEqualityComparer.Instance);
+    // Weak keys: a departed world is not kept alive by its identity (the entry disappears with it),
+    // and the owner thread is the only caller, so ids are assigned deterministically.
+    private readonly ConditionalWeakTable<EditableOctreeWorld, StrongBox<long>> _worldIds = new();
     private long _nextWorldId = 1;
     private long WorldId(EditableOctreeWorld? world)
     {
         if (world is null) return 0;
-        if (_worldIds.TryGetValue(world, out var id)) return id;
-        id = _nextWorldId++;
-        _worldIds[world] = id;
-        return id;
+        return _worldIds.GetValue(world, _ => new StrongBox<long>(_nextWorldId++)).Value;
     }
     private long _representationSequence;
     private long _useClock;
@@ -530,14 +529,14 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         LastUploadMs = Stopwatch.GetElapsedTime(uploadStart).TotalMilliseconds;
         if (_selectionDirty)
         {
-            Select();
             _selectionDirty = false;
+            Select();
         }
         UpdateRetention(retainPublished, refresh);
         if (_selectionDirty)
         {
-            Select();
             _selectionDirty = false;
+            Select();
         }
         ScheduleBudget(workerLimit);
         ScheduleFoliage(refresh);
@@ -1428,6 +1427,13 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         }
         long snapshotTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() - snapshotStart : 0;
 
+        // World incarnation ids are resolved on the owner thread: workers must not touch the
+        // identity map, and a job keeps the ids of the worlds it was scheduled against.
+        long targetWorldId = WorldId(target.World);
+        var sourceWorldIds = new long[sources.Length];
+        for (int i = 0; i < sources.Length; i++)
+            sourceWorldIds[i] = WorldId(sources[i].World);
+
         bool smoothNormals = _smoothNormals;
         var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, _streamed, smoothNormals);
         var cancellation = new CancellationTokenSource();
@@ -1454,7 +1460,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             long quantizeBefore = MeshDiagnostics.Enabled ? derived.Quantizations : 0;
             long quantizeStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             var targetSurface = derived.Get(coord, generation, revisionTarget, regionTarget, targetSnapshot,
-                quality.EffectiveQuantizationLevel, WorldId(target.World), token);
+                quality.EffectiveQuantizationLevel, targetWorldId, token);
             var neighbors = new MeshNeighbor[sources.Length];
             for (int i = 0; i < sources.Length; i++)
             {
@@ -1462,7 +1468,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 var snapshot = source.Source is null
                     ? null
                     : derived.Get(source.Coord, generation, source.Revision, source.Region, source.Source,
-                        source.Quality.EffectiveQuantizationLevel, WorldId(source.World), token);
+                        source.Quality.EffectiveQuantizationLevel, sourceWorldIds[i], token);
                 neighbors[i] = new MeshNeighbor(source.Region, snapshot,
                     TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
             }
