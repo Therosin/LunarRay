@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    Repo-wide compiler guard.
+
+    CS7022 ("The entry point of the program is global code; ignoring 'Program.Main' entry point")
+    happens whenever a second source file with top-level statements is compiled into the game
+    assembly, which is exactly what an unglobbed helper/tool under tools/ does. The result is a
+    silently wrong entry point: the exe starts and runs the tool instead of the game. That is not
+    a warning worth dismissing, so it is promoted to an error everywhere.
+  -->
+  <PropertyGroup>
+    <WarningsAsErrors>$(WarningsAsErrors);CS7022</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
