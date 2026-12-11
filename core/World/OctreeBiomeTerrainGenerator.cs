@@ -209,7 +209,7 @@ public static class OctreeBiomeTerrainGenerator
         /// slopes, ridges and cliffs survive.</item>
         /// </list>
         /// The tolerance scales with the generation quantum (at Q1 it may remove one-unit spikes,
-        /// which is exactly the artefact being targeted). The neighbourhood is padded by one ring
+        /// which is exactly the artefact being targeted). The neighbourhood is padded by two rings
         /// re-sampled from the deterministic world-space height function, so shared corners agree
         /// across chunk boundaries. One pass, every change bounded by the tolerance.
         /// </summary>
@@ -238,7 +238,7 @@ public static class OctreeBiomeTerrainGenerator
         private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
         {
             float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
-            int pad = 1;
+            int pad = 2;
             int stride = CornerStride + (pad * 2);
             int cells = stride * stride;
             var padded = new float[cells];

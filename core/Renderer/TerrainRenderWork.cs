@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using LunarRay.Core.Mesher;
+using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
 
 namespace LunarRay.Core.Renderer;
@@ -70,7 +71,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         RenderQuality Quality, RenderQuality[] NeighborQualities, bool Streamed, bool SmoothNormals);
 
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
-        SurfaceOctree? Source, RenderQuality Quality);
+        SurfaceOctree? Source, RenderQuality Quality, EditableOctreeWorld? World = null);
 
     private sealed record SurfaceReady(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches,
         long BuildTicks, long QuantizeTicks, long QuantizeMisses, long ConvertTicks, SurfaceMeshMetrics? Metrics);
@@ -199,6 +200,19 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private readonly HashSet<long> _foliageQueued = [];
     private int _lastFoliageScan = int.MinValue / 2;
     private long _epoch = long.MinValue;
+    // Stable per-instance identity for worlds occupying a coordinate; used to keep derived-cache
+    // entries from aliasing a previous world that happens to share coord/epoch/revision/level.
+    private readonly Dictionary<EditableOctreeWorld, long> _worldIds =
+        new(ReferenceEqualityComparer.Instance);
+    private long _nextWorldId = 1;
+    private long WorldId(EditableOctreeWorld? world)
+    {
+        if (world is null) return 0;
+        if (_worldIds.TryGetValue(world, out var id)) return id;
+        id = _nextWorldId++;
+        _worldIds[world] = id;
+        return id;
+    }
     private long _representationSequence;
     private long _useClock;
     private long _cacheCpuBytes;
@@ -512,14 +526,19 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         ReconcileJobs();
         long uploadStart = Stopwatch.GetTimestamp();
         ProcessSurfaceCompletions(uploadLimit);
+        ProcessFoliageCompletions(uploadLimit);
         LastUploadMs = Stopwatch.GetElapsedTime(uploadStart).TotalMilliseconds;
-        ProcessFoliageCompletions();
         if (_selectionDirty)
         {
             Select();
             _selectionDirty = false;
         }
         UpdateRetention(retainPublished, refresh);
+        if (_selectionDirty)
+        {
+            Select();
+            _selectionDirty = false;
+        }
         ScheduleBudget(workerLimit);
         ScheduleFoliage(refresh);
         TrimCache();
@@ -866,6 +885,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 FoliageRegions = result.Surface.Foliage,
             };
             (entry.CpuBytes, entry.GpuBytes) = Measure(graphics);
+            entry.CpuBytes += MeasureFoliageRegions(entry.FoliageRegions);
             entry.View = new Published(coord, stamp.Target.Region, graphics, entry.Stats, stamp.Quality,
                 entry.RepresentationId);
             _entriesById[entry.RepresentationId] = entry;
@@ -875,8 +895,11 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             else
                 AddToCache(entry);
 
-            _pendingBuild[coord] = false;
-            _staleSince.Remove(coord);
+            if (wanted)
+            {
+                _pendingBuild[coord] = false;
+                _staleSince.Remove(coord);
+            }
             // A completion frees a worker slot, but restarting the scan from 0 on every completion
             // is O(n^2) under sustained load. Resume from the completed chunk's rank instead.
             _scheduleComplete = false;
@@ -885,12 +908,14 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         }
     }
 
-    private void ProcessFoliageCompletions()
+    private void ProcessFoliageCompletions(int uploadLimit)
     {
         for (int i = 0; i < _jobs.Count; i++)
         {
             var job = _jobs[i];
             if (!job.IsFoliage || job.FoliageTask is not { IsCompleted: true })
+                continue;
+            if (UploadCount >= Math.Max(0, uploadLimit))
                 continue;
             RemoveJobAt(i);
             i--;
@@ -918,6 +943,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             bool applied;
             try
             {
+                UploadCount++;
                 applied = _applyFoliage(entry.Graphics, result.Data);
             }
             catch (Exception error)
@@ -934,6 +960,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
             entry.Foliage = new FoliageStamp(job.DensityBucket);
             var (cpu, gpu) = Measure(entry.Graphics);
+            cpu += MeasureFoliageRegions(entry.FoliageRegions);
             AdjustBytes(entry, cpu - beforeCpu, gpu - beforeGpu);
             entry.CpuBytes = cpu;
             entry.GpuBytes = gpu;
@@ -992,10 +1019,22 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
     private void ScheduleBudget(int workerLimit)
     {
+        // Backoff deadlines and settle/cooldown deferrals outlive the scan that encountered them.
+        // Reopen only their ranks, even when a previous pass reached the end.
+        foreach (var (coord, until) in _retry)
+        {
+            if (until <= DateTime.UtcNow && _rank.TryGetValue(coord, out int rank))
+            {
+                _pendingBuild[coord] = true;
+                _scheduleCursor = Math.Min(_scheduleCursor, rank);
+                _scheduleComplete = false;
+            }
+        }
         int limit = Math.Max(0, workerLimit);
         if (_scheduleComplete || limit == 0)
             return;
         _scheduledThisPass.Clear();
+        int deferredRank = _wanted.Count;
         int running = PendingCount;
         while (running < limit && _scheduleCursor < _wanted.Count)
         {
@@ -1013,10 +1052,14 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             if (_retry.TryGetValue(coord, out var retryUntil) && retryUntil > DateTime.UtcNow)
                 continue;
             if (!ShouldBuildNow(chunk, quality, out int reason))
+            {
+                deferredRank = Math.Min(deferredRank, _scheduleCursor - 1);
                 continue;
+            }
             try
             {
                 Schedule(chunk, quality);
+                _retry.Remove(coord);
                 running++;
                 _scheduledBuilds++;
                 if (reason == 1) _qualityRebuilds++;
@@ -1031,6 +1074,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 Fail(coord, error);
             }
         }
+        _scheduleCursor = Math.Min(_scheduleCursor, deferredRank);
         // A deferred first build must be retried without waiting for a completion or a demand
         // refresh: rewind the scan to the earliest deferred rank and keep the pass open.
         if (_firstBuildDeferredSince.Count > 0)
@@ -1132,7 +1176,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         {
             if (stamp.Neighbors[i] is null || IsCornerOnly(i))
                 continue;
-            if (!_resident.ContainsKey(Neighbor(target.Coord, i)))
+            if (!Participates(Neighbor(target.Coord, i), out _))
                 return true;
         }
         return false;
@@ -1372,7 +1416,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 var neighborQuality = SeamQuality(neighborCoord, chunk.Region);
                 neighborQualities[i] = neighborQuality;
                 sources[i] = new NeighborSource(chunk.Region, neighborCoord, chunk.Revision, GetSnapshot(chunk),
-                    neighborQuality);
+                    neighborQuality, chunk.World);
             }
             else
             {
@@ -1410,7 +1454,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             long quantizeBefore = MeshDiagnostics.Enabled ? derived.Quantizations : 0;
             long quantizeStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             var targetSurface = derived.Get(coord, generation, revisionTarget, regionTarget, targetSnapshot,
-                quality.EffectiveQuantizationLevel, token);
+                quality.EffectiveQuantizationLevel, WorldId(target.World), token);
             var neighbors = new MeshNeighbor[sources.Length];
             for (int i = 0; i < sources.Length; i++)
             {
@@ -1418,7 +1462,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 var snapshot = source.Source is null
                     ? null
                     : derived.Get(source.Coord, generation, source.Revision, source.Region, source.Source,
-                        source.Quality.EffectiveQuantizationLevel, token);
+                        source.Quality.EffectiveQuantizationLevel, WorldId(source.World), token);
                 neighbors[i] = new MeshNeighbor(source.Region, snapshot,
                     TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
             }
@@ -1484,10 +1528,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             else
                 _newPublications++;
         }
-        if (replacing)
-            Deactivate(previous!);
         if (entry.LruNode is not null)
             RemoveFromCache(entry);
+        if (replacing)
+            Deactivate(previous!);
         entry.Active = true;
         entry.LastUse = ++_useClock;
         _active[coord] = entry;
@@ -1495,6 +1539,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _activeGpuBytes += entry.GpuBytes;
         PublicationRevision++;
         _drawablesDirty = true;
+        _selectionDirty = true;
         QueueFoliage(entry);
     }
 
@@ -1507,6 +1552,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             _activeCpuBytes = Math.Max(0, _activeCpuBytes - entry.CpuBytes);
             _activeGpuBytes = Math.Max(0, _activeGpuBytes - entry.GpuBytes);
             _drawablesDirty = true;
+            _selectionDirty = true;
         }
         entry.Active = false;
         PublicationRevision++;
@@ -1580,6 +1626,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
     private void Retire(Entry entry)
     {
+        _foliageQueued.Remove(entry.RepresentationId);
+        _foliageQueue.Remove(entry.RepresentationId);
         _entriesById.Remove(entry.RepresentationId);
         Retire(entry.Graphics, entry.CpuBytes, entry.GpuBytes);
     }
@@ -1603,6 +1651,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
     private void TrimCache()
     {
+        // Reloaded per-coordinate limits also apply to settled caches, without another insertion.
+        foreach (var list in _cached.Values.ToArray())
+        {
+            while (list.Count > Math.Max(1, _budgets.MaxRepresentationsPerChunk))
+            {
+                RemoveCached(list.MinBy(entry => entry.LastUse)!, retire: true);
+                CacheEvictions++;
+            }
+        }
         while (_cacheCpuBytes > _budgets.CacheCpuBytes || _cacheGpuBytes > _budgets.CacheGpuBytes)
         {
             var node = _lru.First;
@@ -1640,6 +1697,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private void Fail(OctreeChunkCoord coord, Exception error)
     {
         _retry[coord] = DateTime.UtcNow.AddSeconds(1);
+        _pendingBuild[coord] = true;
         _onError(error);
     }
 
@@ -1649,6 +1707,21 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             return (0, 0);
         var (cpu, gpu) = _measure(graphics);
         return (Math.Max(0, cpu), Math.Max(0, gpu));
+    }
+
+    internal static long MeasureMeshBuffers(int vertices, int triangles, bool atlas)
+        => (long)vertices * (atlas ? 52 : 36) + (long)triangles * 6;
+
+    internal static long MeasureFoliageRegions(IReadOnlyList<FoliageRegion> regions)
+    {
+        long bytes = regions.Count == 0 ? 0 : 24 + regions.Count * 8L;
+        foreach (var region in regions)
+        {
+            bytes += 48 + 24 + region.WorldContours.Count * 8L;
+            foreach (var contour in region.WorldContours)
+                bytes += 24 + contour.Count * 12L;
+        }
+        return bytes;
     }
 
     private SurfaceOctree GetSnapshot(TerrainReadChunk chunk)
@@ -1687,17 +1760,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     }
 
     /// <summary>
-    /// Quality a neighbour's boundary geometry is built against. Selection uses the neighbour's
-    /// <em>desired</em> quality so a coherent LOD switch reselects cached representations instead of
-    /// rebuilding beside neighbours that are merely mid-transition; undemanded neighbours fall back
-    /// to what they are displaying.
+    /// Quality a neighbour's boundary geometry is built against: displayed quality first, then
+    /// requested quality for a neighbour that has not published yet.
     /// </summary>
     private RenderQuality SeamQuality(OctreeChunkCoord coord, MeshRegion region)
     {
-        if (_requested.TryGetValue(coord, out var requested))
-            return Normalize(requested);
         if (_active.TryGetValue(coord, out var entry))
             return Normalize(entry.Stamp.Quality);
+        if (_requested.TryGetValue(coord, out var requested))
+            return Normalize(requested);
         return Quality(coord, region);
     }
 

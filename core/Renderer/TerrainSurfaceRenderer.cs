@@ -534,7 +534,10 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         // 12B position + 12B normal + 8B UV + 4B colour + 2B per index.
         long gpu = vertices * 36 + triangles * 6
             + foliageTriangles * (FoliageTriangleVertices * 36 + 6);
-        long cpu = 512 + graphics.Foliage.Count * 192L;
+        // Retained native mesh buffers (positions, normals, UVs, colours, indices) stay allocated
+        // until UnloadMesh, so charge them against the CPU cache instead of a constant.
+        long cpu = TerrainRenderWork<TerrainChunkGraphics>.MeasureMeshBuffers((int)vertices, (int)triangles, false)
+            + graphics.Foliage.Count * 192L;
         return (cpu, gpu);
     }
 

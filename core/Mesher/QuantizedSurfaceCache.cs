@@ -12,8 +12,9 @@ namespace LunarRay.Core.Mesher;
 /// The render pipeline consumes a coherent <see cref="SurfaceOctree"/> captured on the owner thread.
 /// Quantization is a pure octree operation, so a derived snapshot depends only on that source, the
 /// requested level and the quantization policy. Caching it by
-/// <c>(coord, source revision, level)</c> lets every job for a chunk -- including neighbour lookups
-/// from adjacent jobs -- reuse the same derived tree instead of re-quantizing it.
+/// <c>(coord, epoch, world incarnation, source revision, level)</c> lets every job for a chunk --
+/// including neighbour lookups from adjacent jobs -- reuse the same derived tree instead of
+/// re-quantizing it.
 /// </para>
 ///
 /// <para>
@@ -34,9 +35,11 @@ namespace LunarRay.Core.Mesher;
 /// </summary>
 public sealed class QuantizedSurfaceCache
 {
-    // Generation is the world/epoch identity. A new world restarts revisions at 0, so
-    // (coord, revision, level) alone would alias one world's derived tree onto another's.
-    private readonly record struct Key(OctreeChunkCoord Coord, long Generation, long Revision, int Level);
+    // Generation is the stream epoch and World is the incarnation of the world occupying that
+    // coordinate: replacing a chunk's world preserves its revision, so (coord, revision, level)
+    // alone would alias the previous world's derived tree onto the new one.
+    private readonly record struct Key(OctreeChunkCoord Coord, long Generation, long World, long Revision,
+        int Level);
 
     private sealed class Entry(SurfaceOctree source, SurfaceOctree result, long lastUse, long bytes)
     {
@@ -112,15 +115,16 @@ public sealed class QuantizedSurfaceCache
 
     public SurfaceOctree Get(OctreeChunkCoord coord, long revision, MeshRegion region,
         SurfaceOctree source, int level, CancellationToken cancellation = default)
-        => Get(coord, 0, revision, region, source, level, cancellation);
+        => Get(coord, 0, revision, region, source, level, 0, cancellation);
 
     /// <summary>
     /// Same as the generation-less overload, but keyed additionally by <paramref name="generation"/>
-    /// (world/epoch identity). Within one generation a revision uniquely identifies content, so an
-    /// equivalent source hits; across generations a restarted revision can never alias.
+    /// (stream epoch) and <paramref name="world"/> (incarnation of the world at that coordinate).
+    /// Within one generation and world a revision uniquely identifies content, so an equivalent
+    /// source hits; a replaced world or a restarted epoch can never alias an older derived tree.
     /// </summary>
     public SurfaceOctree Get(OctreeChunkCoord coord, long generation, long revision, MeshRegion region,
-        SurfaceOctree source, int level, CancellationToken cancellation = default)
+        SurfaceOctree source, int level, long world = 0, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         level = OctreeQuantizer.ClampLevel(level);
@@ -130,7 +134,7 @@ public sealed class QuantizedSurfaceCache
             return source;
         }
 
-        var key = new Key(coord, generation, revision, level);
+        var key = new Key(coord, generation, world, revision, level);
         if (_entries.TryGetValue(key, out var existing))
         {
             Entry? entry = TryResolve(existing, key);
@@ -177,9 +181,10 @@ public sealed class QuantizedSurfaceCache
                 _registerVictims.Clear();
                 foreach (var oldKey in coordSet)
                 {
-                    // Drop a previous generation's tree, or an older revision of this generation.
-                    // Never drop a newer revision that a faster worker already registered.
-                    if (oldKey.Generation != key.Generation || oldKey.Revision < key.Revision)
+                    // Drop a previous world's tree, a previous epoch's, or an older revision of this
+                    // one. Never drop a newer revision that a faster worker already registered.
+                    if (oldKey.World != key.World || oldKey.Generation != key.Generation
+                        || oldKey.Revision < key.Revision)
                         _registerVictims.Add(oldKey);
                 }
                 for (int i = 0; i < _registerVictims.Count; i++)
