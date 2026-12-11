@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using LunarRay.Core.World;
 using static LunarRay.Core.Mesher.SurfaceOctree;
@@ -11,8 +12,9 @@ public static class AdaptiveSurfaceMesher
 {
     public static SurfaceMesh Build(SurfaceOctree target, ISurfaceContent content,
         IReadOnlyList<MeshNeighbor>? neighbors = null, SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-        CancellationToken cancellation = default, bool smoothNormals = true)
-        => Build(target, content, RenderQuality.Default, neighbors, textureSpace, cancellation, smoothNormals);
+        CancellationToken cancellation = default, bool smoothNormals = true,
+        SurfaceMeshMetrics? metrics = null)
+        => Build(target, content, RenderQuality.Default, neighbors, textureSpace, cancellation, smoothNormals, metrics);
 
     /// <summary>
     /// Builds a surface snapshot using an explicit, immutable per-operation quality. The
@@ -20,12 +22,14 @@ public static class AdaptiveSurfaceMesher
     /// </summary>
     public static SurfaceMesh Build(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
         IReadOnlyList<MeshNeighbor>? neighbors = null, SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-        CancellationToken cancellation = default, bool smoothNormals = true)
+        CancellationToken cancellation = default, bool smoothNormals = true,
+        SurfaceMeshMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(content);
         long start = GC.GetAllocatedBytesForCurrentThread();
-        var mesh = new BuildContext(target, content, quality, neighbors ?? [], textureSpace, cancellation, smoothNormals).Run();
+        var mesh = new BuildContext(target, content, quality, neighbors ?? [], textureSpace, cancellation,
+            smoothNormals, metrics).Run();
         return mesh with { Stats = mesh.Stats with { AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - start } };
     }
 
@@ -43,6 +47,7 @@ public static class AdaptiveSurfaceMesher
         private readonly CancellationToken _cancellation;
         private readonly SurfaceTextureSpace _textureSpace;
         private readonly bool _smoothNormals;
+        private readonly SurfaceMeshMetrics? _metrics;
         private readonly List<(OctreeNode Root, Vector3 Shift, float Tessellation)> _roots = [];
         private readonly List<Fragment> _fragments = [];
         private readonly Dictionary<(OctreeNode OctreeNode, Vector3 Shift, string Id), OctreeCellGeometry.SurfacePatch[]> _fluidPatches = [];
@@ -57,7 +62,7 @@ public static class AdaptiveSurfaceMesher
 
         public BuildContext(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
             IReadOnlyList<MeshNeighbor> neighbors, SurfaceTextureSpace textureSpace,
-            CancellationToken cancellation, bool smoothNormals)
+            CancellationToken cancellation, bool smoothNormals, SurfaceMeshMetrics? metrics = null)
         {
             _target = target;
             _content = content;
@@ -66,6 +71,7 @@ public static class AdaptiveSurfaceMesher
             _textureSpace = textureSpace;
             _smoothNormals = smoothNormals;
             _cancellation = cancellation;
+            _metrics = metrics;
             _roots.Add((target.Root, Vector3.Zero, quality.EffectiveTessellationScale));
             foreach (var neighbor in neighbors.OrderBy(n => n.Region.Origin.X).ThenBy(n => n.Region.Origin.Y)
                 .ThenBy(n => n.Region.Origin.Z).ThenBy(n => n.Region.Size))
@@ -80,11 +86,25 @@ public static class AdaptiveSurfaceMesher
 
         public SurfaceMesh Run()
         {
+            long tVisit = _metrics is null ? 0 : Stopwatch.GetTimestamp();
             Visit(_target.Root, 63);
-            return SurfaceAssembly.Build(_fragments, _target.Region.Origin, _content,
+            if (_metrics is not null)
+            {
+                _metrics.TraversalTicks += Stopwatch.GetTimestamp() - tVisit;
+                _metrics.Branches = _branches;
+            }
+            long tSeam = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+            var seamPoints = CollectSeamPoints();
+            if (_metrics is not null)
+                _metrics.SeamTicks += Stopwatch.GetTimestamp() - tSeam;
+            long tAssembly = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+            var mesh = SurfaceAssembly.Build(_fragments, _target.Region.Origin, _content,
                 _neighbors.Where(n => n.Snapshot is null && !n.IsOutsideWorld).Select(n => n.Region).Distinct().ToArray(),
-                CollectSeamPoints(), _target.Region.Size, _quality.EffectiveTessellationScale,
-                _textureSpace, _branches, _clips, _smoothNormals, _cancellation);
+                seamPoints, _target.Region.Size, _quality.EffectiveTessellationScale,
+                _textureSpace, _branches, _clips, _smoothNormals, _cancellation, _metrics);
+            if (_metrics is not null)
+                _metrics.AssemblyTicks += Stopwatch.GetTimestamp() - tAssembly;
+            return mesh;
         }
 
         private Vector3[] CollectSeamPoints()
@@ -182,8 +202,15 @@ public static class AdaptiveSurfaceMesher
             {
                 for (int face = 0; face < 6; face++)
                 {
-                    if ((faces & (1 << face)) != 0 && FaceCovered(node, (OctreeFace)face))
+                    if ((faces & (1 << face)) == 0)
+                        continue;
+                    if (_metrics is not null) _metrics.FacesConsidered++;
+                    bool covered = FaceCovered(node, (OctreeFace)face);
+                    if (covered)
+                    {
+                        if (_metrics is not null) _metrics.FacesCoveredCulled++;
                         faces &= ~(1 << face);
+                    }
                 }
                 if (faces == 0)
                     return;
@@ -196,22 +223,40 @@ public static class AdaptiveSurfaceMesher
             }
 
             var leaf = node.Leaf!;
+            if (_metrics is not null) _metrics.Leaves++;
             if (!leaf.Block.IsFluid)
             {
+                long tCandidates = _metrics is null ? 0 : Stopwatch.GetTimestamp();
                 var solidCandidates = CollectCandidates(node, true);
+                if (_metrics is not null)
+                {
+                    _metrics.CandidateTicks += Stopwatch.GetTimestamp() - tCandidates;
+                    _metrics.Candidates += solidCandidates.Count;
+                }
                 for (int f = 0; f < 6; f++)
                 {
                     if ((faces & (1 << f)) != 0)
                     {
                         var octreeFace = (OctreeFace)f;
+                        if (_metrics is not null) _metrics.FacesConsidered++;
                         var patch = SolidPatch(node, octreeFace);
-                        EmitPatch(node, octreeFace, patch, Material(leaf.Data, octreeFace, leaf.Block), null, solidCandidates);
+                        long tMaterial = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+                        var material = Material(leaf.Data, octreeFace, leaf.Block);
+                        if (_metrics is not null)
+                            _metrics.MaterialTicks += Stopwatch.GetTimestamp() - tMaterial;
+                        EmitPatch(node, octreeFace, patch, material, null, solidCandidates);
                     }
                 }
             }
             if (FluidId(node) is { } fluid)
             {
+                long tCandidates = _metrics is null ? 0 : Stopwatch.GetTimestamp();
                 var fluidCandidates = CollectCandidates(node, false);
+                if (_metrics is not null)
+                {
+                    _metrics.CandidateTicks += Stopwatch.GetTimestamp() - tCandidates;
+                    _metrics.Candidates += fluidCandidates.Count;
+                }
                 var patches = FluidPatches(node, Vector3.Zero, fluid);
                 for (int f = 0; f < 6; f++)
                 {
@@ -281,10 +326,16 @@ public static class AdaptiveSurfaceMesher
             }
             else
             {
+                long tCandidates = _metrics is null ? 0 : Stopwatch.GetTimestamp();
                 candidates = new List<(OctreeNode Node, Vector3 Shift)>();
                 var patchBounds = Box.Around([patch.A, patch.B, patch.C, patch.D]);
                 foreach (var (root, shift, _) in _roots)
                     Collect(root, shift);
+                if (_metrics is not null)
+                {
+                    _metrics.CandidateTicks += Stopwatch.GetTimestamp() - tCandidates;
+                    _metrics.Candidates += candidates.Count;
+                }
 
                 void Collect(OctreeNode node, Vector3 shift)
                 {
@@ -304,11 +355,18 @@ public static class AdaptiveSurfaceMesher
                     candidates.Add((node, shift));
                 }
             }
+            long tEmit = _metrics is null ? 0 : Stopwatch.GetTimestamp();
             if (IsPlanar(patch))
+            {
+                if (_metrics is not null) _metrics.FacesPlanar++;
+                if (_metrics is not null) _metrics.Polygons++;
                 EmitPolygon([patch.A, patch.B, patch.C, patch.D], null);
+            }
             else
             {
                 int segments = patch.Segments(_quality.EffectiveTessellationScale);
+                if (_metrics is not null) _metrics.FacesTessellated++;
+                if (_metrics is not null) _metrics.Polygons += segments * segments;
                 float step = 1f / segments;
                 for (int u = 0; u < segments; u++)
                 {
@@ -326,6 +384,8 @@ public static class AdaptiveSurfaceMesher
                     }
                 }
             }
+            if (_metrics is not null)
+                _metrics.EmissionTicks += Stopwatch.GetTimestamp() - tEmit;
 
             void EmitPolygon(Vector3[] polygon, OctreeCellGeometry.SurfacePatch? smooth)
             {
@@ -338,8 +398,15 @@ public static class AdaptiveSurfaceMesher
                 remaining.Add(polygon);
                 var interfaces = _polygonInterfaces;
                 interfaces.Clear();
+                long tOcclude = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+                int clipsBefore = _clips;
                 foreach (var (candidate, shift) in candidates)
                     Occlude(candidate, shift);
+                if (_metrics is not null)
+                {
+                    _metrics.OcclusionTicks += Stopwatch.GetTimestamp() - tOcclude;
+                    _metrics.Clips += _clips - clipsBefore;
+                }
                 foreach (var part in remaining)
                     _fragments.Add(new Fragment(part, normal, material, SmoothPatch: smooth));
                 foreach (var (part, back) in interfaces)

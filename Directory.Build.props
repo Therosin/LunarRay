@@ -13,4 +13,21 @@
     <WarningsAsErrors>$(WarningsAsErrors);CS7022</WarningsAsErrors>
   </PropertyGroup>
 
+  <!--
+    Render/mesh instrumentation (timers and path counters used to attribute per-chunk cost).
+
+    Compiled in for Debug, and for Release only when explicitly requested:
+      dotnet build -c Release -p:LunarRayDiagnostics=true
+    Shipping builds therefore contain no measurement code at all. Even when compiled in, the
+    instrumentation stays inert unless LUNARRAY_MESH_DIAG=1 is set at run time (see MeshDiagnostics).
+  -->
+  <PropertyGroup Condition="'$(LunarRayDiagnostics)' == ''">
+    <LunarRayDiagnostics Condition="'$(Configuration)' == 'Debug'">true</LunarRayDiagnostics>
+    <LunarRayDiagnostics Condition="'$(Configuration)' != 'Debug'">false</LunarRayDiagnostics>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(LunarRayDiagnostics)' == 'true'">
+    <DefineConstants>$(DefineConstants);LUNARRAY_DIAGNOSTICS</DefineConstants>
+  </PropertyGroup>
+
 </Project>

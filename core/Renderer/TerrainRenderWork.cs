@@ -72,7 +72,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
         SurfaceOctree? Source, RenderQuality Quality);
 
-    private sealed record SurfaceReady(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches, long BuildTicks);
+    private sealed record SurfaceReady(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches,
+        long BuildTicks, long QuantizeTicks, long QuantizeMisses, long ConvertTicks, SurfaceMeshMetrics? Metrics);
 
     private sealed record FoliageReady(IReadOnlyDictionary<string, FoliageMeshData>? Data);
 
@@ -91,6 +92,13 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         internal float Density;
         internal int DensityBucket;
         internal bool IsFoliage => Stamp is null;
+
+        // Diagnostic timestamps (only meaningful while MeshDiagnostics.Enabled).
+        internal long QueuedTicks;
+        internal long StartTicks;
+        internal long EndTicks;
+        internal long SnapshotTicks;
+        internal long DrainedTicks;
     }
 
     /// <summary>A constructed representation. Exactly one owner: either active publication or the cache.</summary>
@@ -199,6 +207,29 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private long _lastBuildTicks;
     private long _totalBuildTicks;
     private long _buildSamples;
+    // Diagnostic-only accumulators (MeshDiagnostics.Enabled). Never read by scheduling.
+    private readonly SurfaceMeshMetrics _meshTotals = new();
+    private readonly SurfaceMeshMetrics _meshLast = new();
+    private long _jobSamples;
+    private long _sumQueueTicks;
+    private long _sumSnapshotTicks;
+    private long _sumQuantizeTicks;
+    private long _sumConvertTicks;
+    private long _sumMeshTicks;
+    private long _sumJobTicks;
+    private long _sumPublishWaitTicks;
+    private long _newPublications;
+    private long _replacementPublications;
+    private long _cachedCompletions;
+    private long _deferredCompletions;
+    private long _completedBuilds;
+    // Recent per-build durations (ticks) for P95. Fixed ring, diagnostic only.
+    private const int DurationWindow = 2048;
+    private readonly long[] _jobDurations = new long[DurationWindow];
+    private readonly long[] _meshDurations = new long[DurationWindow];
+    private readonly long[] _convertDurations = new long[DurationWindow];
+    private int _durationCount;
+    private int _durationCursor;
     private long _scheduledBuilds;
     private long _qualityRebuilds;
     private long _departureRebuilds;
@@ -333,6 +364,58 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     internal long QualityRebuilds => _qualityRebuilds;
     internal long DepartureRebuilds => _departureRebuilds;
     internal long SettleRebuilds => _settleRebuilds;
+
+    /// <summary>
+    /// Diagnostic attribution for completed builds. Empty unless the mesh diagnostics are compiled
+    /// in and enabled, so nothing is ever formatted on the normal game path.
+    /// </summary>
+    internal string DescribeBuild()
+    {
+        if (!MeshDiagnostics.Enabled)
+            return string.Empty;
+        double ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+        long samples = Math.Max(1, _jobSamples);
+        string per(long ticks) => $"{ms(ticks / samples):0.0}";
+        string p95(long[] ring) => $"{ms(Percentile95(ring)):0.0}";
+        var m = _meshTotals;
+        string avg(long value) => $"{value / (double)samples:0.#}";
+        // Nested timers: Visit() encloses candidate/material/emission, and emission encloses the
+        // occlusion solve. Report disjoint shares so the buckets add up to the mesh total.
+        long occl = m.OcclusionTicks;
+        long emit = Math.Max(0, m.EmissionTicks - occl);
+        long traverse = Math.Max(0, m.TraversalTicks - m.CandidateTicks - m.MaterialTicks - m.EmissionTicks);
+        return $"builds={_completedBuilds} new={_newPublications} repl={_replacementPublications}"
+            + $" cached={_cachedCompletions} deferred={_deferredCompletions}"
+            + $" cancelled={CancelledBuilds} superseded={SupersededBuilds}"
+            + $" | ms queue={per(_sumQueueTicks)} snap={per(_sumSnapshotTicks)}"
+            + $" quant={per(_sumQuantizeTicks)} mesh={per(_sumMeshTicks)}"
+            + $" conv={per(_sumConvertTicks)} wait={per(_sumPublishWaitTicks)} job={per(_sumJobTicks)}"
+            + $" | p95 job={p95(_jobDurations)} mesh={p95(_meshDurations)} conv={p95(_convertDurations)}"
+            + $" | mesh traverse={per(traverse)} cand={per(m.CandidateTicks)}"
+            + $" mat={per(m.MaterialTicks)} emit={per(emit)} occl={per(occl)}"
+            + $" seam={per(m.SeamTicks)} asm={per(m.AssemblyTicks)}"
+            + $" | conv validate={per(m.ConvertValidateTicks)} blends={per(m.ConvertBlendTicks)}"
+            + $" feather={per(m.ConvertFeatherTicks)} biome={per(m.ConvertBiomeTicks)}"
+            + $" build={per(m.ConvertBuildTicks)} keys={avg(m.ConvertMaterialKeyCalls)}"
+            + $" bchecks={avg(m.ConvertBoundaryChecks)} biomeCand={avg(m.ConvertBiomeCandidates)}"
+            + $" batches={avg(m.ConvertBatches)} allocKB={m.ConvertAllocatedBytes / (double)samples / 1024:0}"
+            + $" | paths leaves={avg(m.Leaves)} faces={avg(m.FacesConsidered)} culled={avg(m.FacesCoveredCulled)}"
+            + $" planar={avg(m.FacesPlanar)} tess={avg(m.FacesTessellated)} polys={avg(m.Polygons)}"
+            + $" cands={avg(m.Candidates)} clips={avg(m.Clips)} convex={avg(m.ConvexFastPath)}"
+            + $" tessCalls={avg(m.TessCalls)} unions={avg(m.UnionCalls)} seamSnaps={avg(m.SeamSnaps)}"
+            + $" biome={avg(m.BiomeSamples)}";
+    }
+
+    private long Percentile95(long[] ring)
+    {
+        int count = _durationCount;
+        if (count == 0)
+            return 0;
+        var copy = new long[count];
+        Array.Copy(ring, copy, count);
+        Array.Sort(copy);
+        return copy[Math.Min(count - 1, (int)(count * 0.95))];
+    }
     internal long CacheHits { get; private set; }
     internal long CacheMisses { get; private set; }
     internal long CacheEvictions { get; private set; }
@@ -685,7 +768,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             bool wanted = !cancelled && IsWanted(stamp);
             bool cacheable = !cancelled && !IsSourceStaleJob(stamp);
             if ((wanted || cacheable) && UploadCount >= limit)
+            {
+                _deferredCompletions++;
                 continue;
+            }
 
             RemoveJobAt(i);
             i--;
@@ -705,6 +791,34 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             {
                 Fail(coord, error);
                 continue;
+            }
+
+            if (MeshDiagnostics.Enabled)
+            {
+                long drainedTicks = Stopwatch.GetTimestamp();
+                _completedBuilds++;
+                _jobSamples++;
+                _sumJobTicks += drainedTicks - job.StartTicks;
+                _sumQueueTicks += job.StartTicks - job.QueuedTicks;
+                _sumSnapshotTicks += job.SnapshotTicks;
+                _sumQuantizeTicks += result.QuantizeTicks;
+                _sumMeshTicks += result.BuildTicks;
+                _sumConvertTicks += result.ConvertTicks;
+                _sumPublishWaitTicks += drainedTicks - job.EndTicks;
+                _jobDurations[_durationCursor] = drainedTicks - job.StartTicks;
+                _meshDurations[_durationCursor] = result.BuildTicks;
+                _convertDurations[_durationCursor] = result.ConvertTicks;
+                if (++_durationCursor >= DurationWindow)
+                    _durationCursor = 0;
+                if (_durationCount < DurationWindow)
+                    _durationCount++;
+                if (!wanted)
+                    _cachedCompletions++;
+                if (result.Metrics is { } metrics)
+                {
+                    _meshTotals.Add(metrics);
+                    _meshLast.CopyFrom(metrics);
+                }
             }
 
             UploadCount++;
@@ -1167,6 +1281,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             }
         }
 
+        long snapshotStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         var targetSnapshot = GetSnapshot(target);
         int count = _streamed ? NeighborOffsets.Length : 0;
         var adjacent = _streamed ? new TerrainReadChunk?[count] : [];
@@ -1196,6 +1311,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 sources[i] = new NeighborSource(new MeshRegion(origin, size), neighborCoord, -1, null, default);
             }
         }
+        long snapshotTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() - snapshotStart : 0;
 
         bool smoothNormals = _smoothNormals;
         var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, _streamed, smoothNormals);
@@ -1206,8 +1322,22 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         var derived = _derived;
         var content = _content;
         long generation = _epoch;
-        var task = Task.Run(() =>
+        var metrics = MeshDiagnostics.Enabled ? new SurfaceMeshMetrics() : null;
+        long queuedTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        var job = new Job
         {
+            Stamp = stamp,
+            Cancellation = cancellation,
+            QueuedTicks = queuedTicks,
+            SnapshotTicks = snapshotTicks,
+        };
+        job.SurfaceTask = Task.Run(() =>
+        {
+            long startTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+            if (MeshDiagnostics.Enabled)
+                job.StartTicks = startTicks;
+            long quantizeBefore = MeshDiagnostics.Enabled ? derived.Quantizations : 0;
+            long quantizeStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             var targetSurface = derived.Get(coord, generation, revisionTarget, regionTarget, targetSnapshot,
                 quality.EffectiveQuantizationLevel, token);
             var neighbors = new MeshNeighbor[sources.Length];
@@ -1221,15 +1351,21 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 neighbors[i] = new MeshNeighbor(source.Region, snapshot,
                     TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
             }
+            long quantizeTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() - quantizeStart : 0;
+            long quantizeMisses = MeshDiagnostics.Enabled ? derived.Quantizations - quantizeBefore : 0;
             long meshStart = Stopwatch.GetTimestamp();
             var surface = AdaptiveSurfaceMesher.Build(targetSurface, content, quality, neighbors,
-                cancellation: token, smoothNormals: smoothNormals);
+                cancellation: token, smoothNormals: smoothNormals, metrics: metrics);
             long meshTicks = Stopwatch.GetTimestamp() - meshStart;
             token.ThrowIfCancellationRequested();
-            return new SurfaceReady(surface, SurfaceDrawBatches.Convert(surface, regionTarget.Origin), meshTicks);
-        }, token);
+            long convertStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+            var batches = SurfaceDrawBatches.Convert(surface, regionTarget.Origin, metrics: metrics);
+            long convertTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() - convertStart : 0;
+            if (MeshDiagnostics.Enabled)
+                job.EndTicks = Stopwatch.GetTimestamp();
+            return new SurfaceReady(surface, batches, meshTicks, quantizeTicks, quantizeMisses, convertTicks, metrics);
+        });
 
-        var job = new Job { Stamp = stamp, Cancellation = cancellation, SurfaceTask = task };
         _jobs.Add(job);
         if (!_surfaceJobsByCoord.TryGetValue(coord, out var list))
         {
@@ -1269,8 +1405,16 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private void Activate(Entry entry)
     {
         var coord = entry.Stamp.Target.Coord;
-        if (_active.TryGetValue(coord, out var previous) && !ReferenceEquals(previous, entry))
-            Deactivate(previous);
+        bool replacing = _active.TryGetValue(coord, out var previous) && !ReferenceEquals(previous, entry);
+        if (MeshDiagnostics.Enabled)
+        {
+            if (replacing)
+                _replacementPublications++;
+            else
+                _newPublications++;
+        }
+        if (replacing)
+            Deactivate(previous!);
         if (entry.LruNode is not null)
             RemoveFromCache(entry);
         entry.Active = true;

@@ -40,7 +40,8 @@ internal static class SurfaceAssembly
 
     internal static SurfaceMesh Build(List<Fragment> fragments, Vector3 origin, ISurfaceContent content,
         MeshRegion[] unresolved, IReadOnlyList<Vector3> seamPoints, float size, float tessellationScale,
-        SurfaceTextureSpace textureSpace, int visited, int clips, bool smoothNormals, CancellationToken cancellation)
+        SurfaceTextureSpace textureSpace, int visited, int clips, bool smoothNormals, CancellationToken cancellation,
+        SurfaceMeshMetrics? metrics = null)
     {
         var sections = new Dictionary<(SurfaceMaterial Front, SurfaceMaterial? Back), SectionBuilder>();
         var foliage = new List<FoliageRegion>();
@@ -74,12 +75,22 @@ internal static class SurfaceAssembly
                 {
                     cancellation.ThrowIfCancellationRequested();
                     var normal = set[0].Normal;
-                    var contours = set.Count == 1 ? new[] { Clean(set[0].Points) } : Union(set, normal);
+                    Vector3[][] contours;
+                    if (set.Count == 1)
+                    {
+                        contours = new[] { Clean(set[0].Points) };
+                    }
+                    else
+                    {
+                        if (metrics is not null) metrics.UnionCalls++;
+                        if (metrics is not null) metrics.TessCalls++;
+                        contours = Union(set, normal);
+                    }
                     foreach (var contour in contours)
                         RecordBoundary(contour, group.Key.Material);
                     RecordFoliage(contours, group.Key.Material);
                     RecordBiomeField(contours, normal, group.Key.Material);
-                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams, smoothNormals);
+                    Triangulate(contours, normal, group.Key.Material.Face, null, section, uvOrigin, seams, smoothNormals, metrics);
                 }
             }
             foreach (var fragment in group.Where(f => f.SmoothPatch is not null))
@@ -88,7 +99,7 @@ internal static class SurfaceAssembly
                 RecordBoundary(fragment.Points, fragment.Material);
                 RecordFoliage([fragment.Points], fragment.Material);
                 RecordBiomeField([fragment.Points], fragment.Normal, fragment.Material);
-                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams, smoothNormals);
+                Triangulate([fragment.Points], fragment.Normal, fragment.Material.Face, fragment.SmoothPatch, section, uvOrigin, seams, smoothNormals, metrics);
             }
 
             void RecordBiomeField(Vector3[][] contours, Vector3 normal, SurfaceMaterial material)
@@ -109,7 +120,10 @@ internal static class SurfaceAssembly
                         continue;
                     float y = anchor.Y - (normal.X * (lx - anchor.X) + normal.Z * (lz - anchor.Z)) / normal.Y;
                     var world = new Vector3((float)x, y + origin.Y, (float)z);
-                    if (!biome.ContainsKey((world, material)) && content.SampleBiome(world) is { } blend)
+                    if (biome.ContainsKey((world, material)))
+                        continue;
+                    if (metrics is not null) metrics.BiomeSamples++;
+                    if (content.SampleBiome(world) is { } blend)
                         biome[(world, material)] = new BiomeBlendPoint(world, material, blend);
                 }
             }
@@ -203,18 +217,20 @@ internal static class SurfaceAssembly
 
     private static void Triangulate(Vector3[][] contours, Vector3 normal, OctreeFace face,
         OctreeCellGeometry.SurfacePatch? smooth, SectionBuilder section, Vector3 origin, SeamIndex seams,
-        bool smoothNormals)
+        bool smoothNormals, SurfaceMeshMetrics? metrics = null)
     {
         if (contours.Length == 0)
             return;
         if (contours.Length == 1 && IsConvex(contours[0], normal))
         {
+            if (metrics is not null) metrics.ConvexFastPath++;
             var polygon = contours[0];
             for (int i = 1; i + 1 < polygon.Length; i++)
                 Add(polygon[0], polygon[i], polygon[i + 1]);
             return;
         }
 
+        if (metrics is not null) metrics.TessCalls++;
         var tess = new Tess();
         foreach (var contour in contours)
             tess.AddContour(ToContour(contour));
@@ -237,6 +253,7 @@ internal static class SurfaceAssembly
                 (b, c) = (c, b);
             if (seams.HasPoints && (seams.HasConstraints(a, b) || seams.HasConstraints(b, c) || seams.HasConstraints(c, a)))
             {
+                if (metrics is not null) metrics.SeamSnaps++;
                 var boundary = new List<Vector3>(3);
                 Edge(a, b, boundary);
                 Edge(b, c, boundary);

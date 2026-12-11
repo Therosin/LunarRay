@@ -993,6 +993,9 @@ internal static class Program
                         $"prepareMs={frameProf.PrepareMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
                     float diagnosticAspect = (float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight());
                     _logger.LogInfo($"STREAMCOVERAGE wanted/resident/published {diagStreamer.DescribeTerrainCoverage(camera, diagnosticAspect)}");
+                    var buildSummary = diagStreamer.BuildSummary;
+                    if (!string.IsNullOrEmpty(buildSummary))
+                        _logger.LogInfo($"STREAMBUILD {buildSummary}");
                 }
                 long tEntStart = Stopwatch.GetTimestamp();
                 worldMs = Stopwatch.GetElapsedTime(tWorldStart, tEntStart).TotalMilliseconds;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using LunarRay.Core.Materials;
@@ -106,21 +107,41 @@ internal static class SurfaceDrawBatches
     }
 
     internal static IReadOnlyList<SurfaceDrawBatch> Convert(SurfaceMesh mesh, Vector3 origin = default,
-        int vertexLimit = MaxVertices)
+        int vertexLimit = MaxVertices, SurfaceMeshMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(mesh);
         if (vertexLimit is < 3 or > MaxVertices)
             throw new ArgumentOutOfRangeException(nameof(vertexLimit));
+        long allocStart = metrics is null ? 0 : GC.GetAllocatedBytesForCurrentThread();
         var result = new List<SurfaceDrawBatch>();
-        var biomeIndex = mesh.BiomeBlends.Count > 0 ? BuildBiomeIndex(mesh.BiomeBlends) : null;
+        var ids = new MaterialIdResolver();
+        var biomeIndex = mesh.BiomeBlends.Count > 0 ? BuildBiomeIndex(mesh.BiomeBlends, ids) : null;
         foreach (var section in mesh.Sections)
         {
+            long tValidate = metrics is null ? 0 : Stopwatch.GetTimestamp();
             Validate(section);
-            var (blendMaterials, blendWeights) = ResolveBlends(mesh, section, section.Material, origin, biomeIndex);
+            if (metrics is not null)
+                metrics.ConvertValidateTicks += Stopwatch.GetTimestamp() - tValidate;
+
+            long tBlend = metrics is null ? 0 : Stopwatch.GetTimestamp();
+            var (blendMaterials, blendWeights) = ResolveBlends(mesh, section, section.Material, origin, biomeIndex, ids, metrics);
+            if (metrics is not null)
+                metrics.ConvertBlendTicks += Stopwatch.GetTimestamp() - tBlend;
+
+            long tBuild = metrics is null ? 0 : Stopwatch.GetTimestamp();
+            if (metrics is not null)
+            {
+                metrics.ConvertSections++;
+                metrics.ConvertVertices += section.Vertices.Count;
+            }
             Build(section, section.Material, reverse: false, blendMaterials, blendWeights);
             if (section.BackMaterial is { } back)
                 Build(section, back, reverse: true, null, null);
+            if (metrics is not null)
+                metrics.ConvertBuildTicks += Stopwatch.GetTimestamp() - tBuild;
         }
+        if (metrics is not null)
+            metrics.ConvertAllocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocStart;
         return result;
 
         void Build(SurfaceSection source, SurfaceMaterial material, bool reverse,
@@ -182,6 +203,7 @@ internal static class SurfaceDrawBatches
                 }
                 result.Add(new SurfaceDrawBatch(material, vertices.ToArray(), indices.ToArray(), -1, null, null, key,
                     hasBlend ? batchMaterials.ToArray() : null, hasBlend ? batchWeights.ToArray() : null));
+                if (metrics is not null) metrics.ConvertBatches++;
                 indices.Clear();
                 vertices.Clear();
                 batchMaterials.Clear();
@@ -197,7 +219,8 @@ internal static class SurfaceDrawBatches
     /// </summary>
     private static (SurfaceMaterial?[]? Materials, float[]? Weights) ResolveBlends(
         SurfaceMesh mesh, SurfaceSection section, SurfaceMaterial material, Vector3 origin,
-        Dictionary<(int X, int Z), List<BiomeBlendPoint>>? biomeIndex)
+        Dictionary<(int X, int Z), List<(BiomeBlendPoint Point, int PrimaryId)>>? biomeIndex,
+        MaterialIdResolver ids, SurfaceMeshMetrics? metrics = null)
     {
         int count = section.Vertices.Count;
         if (count == 0 || material.Face != OctreeFace.Top)
@@ -211,17 +234,33 @@ internal static class SurfaceDrawBatches
         var materials = new SurfaceMaterial?[count];
         var weights = new float[count];
 
-        var relevantBoundaries = new List<FeatherBoundary>();
+        long tFeather = metrics is null ? 0 : Stopwatch.GetTimestamp();
+        int selfId = ids.Id(material);
+        float selfFeatherWidth = FeatherWidth(material.Feather);
+
+        // Hoist everything that depends only on the section material: the original code resolved the
+        // same boundary materials and widths once per vertex, 269k string key compositions a build.
+        var relevantBoundaries = new List<PreparedBoundary>();
         if (feather)
         {
             foreach (var boundary in mesh.FeatherBoundaries)
             {
-                if (SameMaterialKey(boundary.First, material) || SameMaterialKey(boundary.Second, material))
-                    relevantBoundaries.Add(boundary);
+                if (metrics is not null) metrics.ConvertMaterialKeyCalls += 2;
+                int firstId = ids.Id(boundary.First);
+                int secondId = ids.Id(boundary.Second);
+                if (firstId != selfId && secondId != selfId)
+                    continue;
+                var other = firstId == selfId ? boundary.Second : boundary.First;
+                int otherId = firstId == selfId ? secondId : firstId;
+                if (otherId == selfId)
+                    continue;
+                float width = MathF.Min(selfFeatherWidth, FeatherWidth(other.Feather));
+                if (width <= 0.01f)
+                    continue;
+                relevantBoundaries.Add(new PreparedBoundary(boundary.A, boundary.B, other, width));
             }
         }
 
-        float selfFeatherWidth = FeatherWidth(material.Feather);
         for (int i = 0; i < count; i++)
         {
             var world = section.Vertices[i].Position + origin;
@@ -230,6 +269,7 @@ internal static class SurfaceDrawBatches
 
             if (biome)
             {
+                long tBiome = metrics is null ? 0 : Stopwatch.GetTimestamp();
                 float bestDistanceSq = float.MaxValue;
                 int cellX = (int)MathF.Floor(world.X / BiomeIndexCellSize);
                 int cellZ = (int)MathF.Floor(world.Z / BiomeIndexCellSize);
@@ -238,9 +278,10 @@ internal static class SurfaceDrawBatches
                 {
                     if (!biomeIndex!.TryGetValue((cx, cz), out var points))
                         continue;
-                    foreach (var point in points)
+                    foreach (var (point, primaryId) in points)
                     {
-                        if (!SameMaterialKey(point.Primary, material) || point.Blend.Weight <= 0.004f)
+                        if (metrics is not null) metrics.ConvertBiomeCandidates++;
+                        if (primaryId != selfId)
                             continue;
                         float dx = point.Position.X - world.X;
                         float dz = point.Position.Z - world.Z;
@@ -253,27 +294,19 @@ internal static class SurfaceDrawBatches
                         }
                     }
                 }
+                if (metrics is not null)
+                    metrics.ConvertBiomeTicks += Stopwatch.GetTimestamp() - tBiome;
             }
 
             foreach (var boundary in relevantBoundaries)
             {
-                SurfaceMaterial other;
-                if (SameMaterialKey(boundary.First, material))
-                    other = boundary.Second;
-                else
-                    other = boundary.First;
-                if (SameMaterialKey(other, material))
-                    continue;
-
-                float width = MathF.Min(selfFeatherWidth, FeatherWidth(other.Feather));
-                if (width <= 0.01f)
-                    continue;
+                if (metrics is not null) metrics.ConvertBoundaryChecks++;
                 float distance = DistanceToSegment(world, boundary.A, boundary.B);
-                float weight = 0.5f * MathF.Max(0f, 1f - (distance / width));
+                float weight = 0.5f * MathF.Max(0f, 1f - (distance / boundary.Width));
                 if (weight > bestWeight)
                 {
                     bestWeight = weight;
-                    bestMaterial = other;
+                    bestMaterial = boundary.Material;
                 }
             }
 
@@ -283,29 +316,69 @@ internal static class SurfaceDrawBatches
                 weights[i] = MathF.Min(bestWeight, 0.55f);
             }
         }
+        if (metrics is not null)
+            metrics.ConvertFeatherTicks += Stopwatch.GetTimestamp() - tFeather;
         return (materials, weights);
+    }
+
+    private readonly record struct PreparedBoundary(Vector3 A, Vector3 B, SurfaceMaterial Material, float Width);
+
+    /// <summary>
+    /// Section-local identity for a surface material. Equivalent to
+    /// <see cref="LayeredMaterialKey.Compose(SurfaceMaterial)"/> equality, but resolved to an int
+    /// once per distinct material instead of rebuilding strings per comparison.
+    /// </summary>
+    private readonly record struct MaterialIdentity(string BaseId, string? ResourceId, string? CoverId,
+        string? EffectId, int FaceGroup)
+    {
+        internal static MaterialIdentity From(SurfaceMaterial material) => new(
+            (material.BaseId ?? string.Empty).Trim(),
+            material.ResourceId?.Trim(),
+            material.CoverId?.Trim(),
+            material.EffectId?.Trim(),
+            material.Face switch
+            {
+                OctreeFace.Top => 0,
+                OctreeFace.Bottom => 1,
+                _ => 2,
+            });
+    }
+
+    private sealed class MaterialIdResolver
+    {
+        private readonly Dictionary<MaterialIdentity, int> _ids = new();
+
+        internal int Id(SurfaceMaterial material)
+        {
+            var identity = MaterialIdentity.From(material);
+            if (_ids.TryGetValue(identity, out int id))
+                return id;
+            id = _ids.Count;
+            _ids[identity] = id;
+            return id;
+        }
     }
 
     private const float BiomeIndexCellSize = 2f;
     private const float BiomeIndexMaxDistanceSq = 9f;
 
-    private static Dictionary<(int X, int Z), List<BiomeBlendPoint>> BuildBiomeIndex(
-        IReadOnlyList<BiomeBlendPoint> points)
+    private static Dictionary<(int X, int Z), List<(BiomeBlendPoint Point, int PrimaryId)>> BuildBiomeIndex(
+        IReadOnlyList<BiomeBlendPoint> points, MaterialIdResolver ids)
     {
-        var index = new Dictionary<(int X, int Z), List<BiomeBlendPoint>>();
+        var index = new Dictionary<(int X, int Z), List<(BiomeBlendPoint, int)>>();
         foreach (var point in points)
         {
+            // A point whose weight cannot beat the 0.004 threshold can never be selected.
+            if (point.Blend.Weight <= 0.004f)
+                continue;
             var key = ((int)MathF.Floor(point.Position.X / BiomeIndexCellSize),
                 (int)MathF.Floor(point.Position.Z / BiomeIndexCellSize));
             if (!index.TryGetValue(key, out var bucket))
                 index[key] = bucket = [];
-            bucket.Add(point);
+            bucket.Add((point, ids.Id(point.Primary)));
         }
         return index;
     }
-
-    private static bool SameMaterialKey(SurfaceMaterial a, SurfaceMaterial b)
-        => string.Equals(LayeredMaterialKey.Compose(a), LayeredMaterialKey.Compose(b), StringComparison.Ordinal);
 
     private static float FeatherWidth(SurfaceFeather feather) => feather switch
     {

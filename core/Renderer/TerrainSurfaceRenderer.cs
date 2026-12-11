@@ -245,6 +245,9 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             + $" | fol {_work.FoliageBuilds} skip {_work.FoliageSkips}";
     }
 
+    /// <summary>Per-build attribution; empty unless mesh diagnostics are compiled in and enabled.</summary>
+    internal string DescribeBuild() => _work.DescribeBuild();
+
     private static string FormatLevels(Dictionary<int, int> map, bool triangles)
     {
         if (map.Count == 0)

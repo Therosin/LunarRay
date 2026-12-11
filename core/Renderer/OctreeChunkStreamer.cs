@@ -184,6 +184,8 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public string PipelineSummary => _surfaceRenderer?.DescribePipeline() ?? "-";
     /// <summary>Render-product cache counters (representations, hits, evictions, bytes).</summary>
     public string CacheSummary => _surfaceRenderer?.DescribeCache() ?? "-";
+    /// <summary>Per-build attribution; empty unless mesh diagnostics are compiled in and enabled.</summary>
+    public string BuildSummary => _surfaceRenderer?.DescribeBuild() ?? "-";
 
     public int ChunkResolution { get; set; } = 16;
     public float CellSize { get; set; } = 1f;
