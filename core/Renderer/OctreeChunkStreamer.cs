@@ -175,7 +175,15 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public double LastStreamEnqueueMs { get; private set; }
     public double LastGpuUploadMs { get; private set; }
     public double LastGpuUnloadMs { get; private set; }
+    public double LastReadChunksMs { get; private set; }
+    public double LastPrepareMs { get; private set; }
     public int LastGpuUploadCount { get; private set; }
+    /// <summary>Bounded terrain render-product budgets (owner-thread, applied to the 3D pipeline).</summary>
+    internal TerrainRenderBudgets RenderBudgets { get; private set; } = TerrainRenderBudgets.Default;
+    /// <summary>Owner-thread preparation attribution (prep/lod/vis/stats/atlas/upload/disposal).</summary>
+    public string PipelineSummary => _surfaceRenderer?.DescribePipeline() ?? "-";
+    /// <summary>Render-product cache counters (representations, hits, evictions, bytes).</summary>
+    public string CacheSummary => _surfaceRenderer?.DescribeCache() ?? "-";
 
     public int ChunkResolution { get; set; } = 16;
     public float CellSize { get; set; } = 1f;
@@ -561,6 +569,15 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         MaxBackgroundUnloadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
         UnloadHysteresisChunks = settings.UnloadHysteresisChunks;
         MaxDirtyRemeshesPerFrame = settings.MaxDirtyRemeshesPerFrame;
+        var budget = settings.TerrainBudget;
+        RenderBudgets = new TerrainRenderBudgets(
+            QuantizedCacheBytes: budget.QuantizedCacheBytes,
+            CacheCpuBytes: budget.CacheCpuBytes,
+            CacheGpuBytes: budget.CacheGpuBytes,
+            MaxRepresentationsPerChunk: budget.MaxRepresentationsPerChunk,
+            FoliageBuildsPerTick: budget.FoliageBuildsPerTick,
+            DemandRefreshTicks: budget.DemandRefreshTicks);
+        _surfaceRenderer?.SetBudgets(RenderBudgets);
         // Bounded stage dispatch and retention remain public properties; defaults leave one
         // background worker for non-terrain engine systems.
     }

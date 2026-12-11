@@ -5,20 +5,110 @@ using LunarRay.Core.World.Streaming;
 
 namespace LunarRay.Core.Renderer;
 
-/// <summary>Render interest and publication. The owner thread supplies resident world observations.</summary>
+/// <summary>
+/// Render interest, representation selection and publication for terrain chunks.
+///
+/// <para>
+/// Lifecycles are deliberately separate: residency, demand/ranking, requested quality, mesh
+/// validity, the constructed-product cache, visibility and GPU ownership each change on their own
+/// signal. Visibility and a requested-LOD change never invalidate a valid representation; they only
+/// change which cached representation is selected. Only a real dependency change (source revision,
+/// world/epoch, streamed mode, smooth normals) makes a product permanently invalid. A neighbour
+/// change makes an incompatible seam representation temporarily unsuitable, not unusable: if the
+/// previous neighbour configuration returns, the cached product is selected again.
+/// </para>
+///
+/// <para>
+/// Foliage is a separate product keyed to the representation it was built from. Foliage distance and
+/// eligibility are scheduling/visibility concerns only; they never invalidate terrain geometry.
+/// </para>
+///
+/// <para>
+/// Owner-thread only. Workers receive immutable captures and may only touch the shared
+/// <see cref="QuantizedSurfaceCache"/>; all publication, caching, eviction and GPU work happens in
+/// <see cref="Tick"/> on the owner thread.
+/// </para>
+/// </summary>
 internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 {
-    internal sealed record Published(OctreeChunkCoord Coord, MeshRegion Region, T Graphics, SurfaceBuildStats Stats,
-        RenderQuality Quality, long Sequence);
+    /// <summary>One active representation as seen by draw/shadow consumers.</summary>
+    internal sealed class Published
+    {
+        internal Published(OctreeChunkCoord coord, MeshRegion region, T graphics, SurfaceBuildStats stats,
+            RenderQuality quality, long representationId)
+        {
+            Coord = coord;
+            Region = region;
+            Graphics = graphics;
+            Stats = stats;
+            Quality = quality;
+            RepresentationId = representationId;
+        }
+
+        internal OctreeChunkCoord Coord { get; }
+        internal MeshRegion Region { get; }
+        internal T Graphics { get; }
+        internal SurfaceBuildStats Stats { get; }
+        internal RenderQuality Quality { get; }
+        internal long RepresentationId { get; }
+
+        /// <summary>
+        /// Stable identity of the constructed surface. A foliage-only update does not change it, so
+        /// consumers that hash representation identity (shadow maps) are not invalidated needlessly.
+        /// </summary>
+        internal long Sequence => RepresentationId;
+    }
+
     private sealed record Snapshot(TerrainReadChunk Source, SurfaceOctree Octree);
+
+    /// <summary>
+    /// Exact geometry dependency of one constructed representation. Foliage eligibility, camera,
+    /// visibility and requested rank are intentionally absent; neighbour presence, revision and the
+    /// neighbour's displayed quality are present because they change the shared seam geometry.
+    /// </summary>
     private sealed record Stamp(long Epoch, TerrainReadChunk Target, TerrainReadChunk?[] Neighbors,
-        RenderQuality Quality, RenderQuality[] NeighborQualities, bool FoliageEligible, bool SmoothNormals);
+        RenderQuality Quality, RenderQuality[] NeighborQualities, bool Streamed, bool SmoothNormals);
+
     private sealed record NeighborSource(MeshRegion Region, OctreeChunkCoord Coord, long Revision,
         SurfaceOctree? Source, RenderQuality Quality);
-    private sealed record Ready(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches,
-        IReadOnlyDictionary<string, FoliageMeshData>? Foliage, long BuildTicks);
-    private sealed record Job(Stamp Stamp, CancellationTokenSource Cancellation, Task<Ready> Task);
-    private sealed record Publication(Stamp Stamp, Published Value);
+
+    private sealed record SurfaceReady(SurfaceMesh Surface, IReadOnlyList<SurfaceDrawBatch> Batches, long BuildTicks);
+
+    private sealed record FoliageReady(IReadOnlyDictionary<string, FoliageMeshData>? Data);
+
+    /// <summary>Density bucketed so a continuously dragged slider does not rebuild every frame.</summary>
+    private sealed record FoliageStamp(int DensityBucket);
+
+    private sealed class Job
+    {
+        internal Stamp? Stamp;
+        internal CancellationTokenSource Cancellation = null!;
+        internal Task<SurfaceReady>? SurfaceTask;
+        internal Task<FoliageReady>? FoliageTask;
+        internal long RepresentationId;
+        internal IReadOnlyList<FoliageRegion>? Regions;
+        internal Vector3 Origin;
+        internal float Density;
+        internal int DensityBucket;
+        internal bool IsFoliage => Stamp is null;
+    }
+
+    /// <summary>A constructed representation. Exactly one owner: either active publication or the cache.</summary>
+    private sealed class Entry
+    {
+        internal Stamp Stamp = null!;
+        internal T Graphics = default!;
+        internal Published View = null!;
+        internal SurfaceBuildStats Stats;
+        internal long RepresentationId;
+        internal FoliageStamp? Foliage;
+        internal IReadOnlyList<FoliageRegion> FoliageRegions = Array.Empty<FoliageRegion>();
+        internal long CpuBytes;
+        internal long GpuBytes;
+        internal long LastUse;
+        internal bool Active;
+        internal LinkedListNode<Entry>? LruNode;
+    }
 
     private static readonly OctreeChunkCoord[] NeighborOffsets = (
         from x in Enumerable.Range(-1, 3)
@@ -30,6 +120,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private const int SettleTicks = 2;
     private const int RebuildCooldownTicks = 4;
     private const int BoundaryRetentionTicks = 12;
+    private const int FoliageScanTicks = 8;
     // Foliage eligibility uses a widened exit threshold so a chunk that is already foliaged does
     // not rebuild every time the camera jitters across the range boundary.
     private const float FoliageHysteresisFraction = 0.15f;
@@ -47,39 +138,61 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     };
 
     private readonly Dictionary<OctreeChunkCoord, TerrainReadChunk> _resident = [];
+    private readonly Dictionary<OctreeChunkCoord, TerrainReadChunk> _nextResident = [];
     private readonly Dictionary<OctreeChunkCoord, Snapshot> _snapshots = [];
-    private readonly Dictionary<OctreeChunkCoord, Job> _jobs = [];
-    private readonly Dictionary<OctreeChunkCoord, Publication> _published = [];
+    private readonly List<Job> _jobs = [];
+    private readonly Dictionary<OctreeChunkCoord, List<Job>> _surfaceJobsByCoord = [];
+    private readonly Dictionary<OctreeChunkCoord, Entry> _active = [];
+    private readonly Dictionary<OctreeChunkCoord, List<Entry>> _cached = [];
+    private readonly Dictionary<long, Entry> _entriesById = [];
+    private readonly LinkedList<Entry> _lru = new();
     private readonly Dictionary<OctreeChunkCoord, DateTime> _retry = [];
-    private readonly Queue<T> _retired = new();
+    private readonly Queue<(T Graphics, long CpuBytes, long GpuBytes)> _retired = new();
+    private readonly List<Published> _drawables = [];
     private readonly ISurfaceContent _content;
     private readonly Func<SurfaceMesh, IReadOnlyList<SurfaceDrawBatch>, IReadOnlyDictionary<string, FoliageMeshData>?, T> _upload;
+    private readonly Func<T, IReadOnlyDictionary<string, FoliageMeshData>, bool>? _applyFoliage;
     private readonly Action<Exception> _onError;
     private readonly Func<OctreeChunkCoord, MeshRegion, RenderQuality> _qualityFor;
-    private readonly Func<SurfaceMesh, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? _foliageBuilder;
+    private readonly Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? _foliageBuilder;
+    private readonly Func<T, (long Cpu, long Gpu)>? _measure;
     private readonly QuantizedSurfaceCache _derived;
+    private TerrainRenderBudgets _budgets;
     private bool _foliageEnabled;
     private float _foliageDensity;
     private Vector3 _foliageCamera;
     private float _foliageRange;
     private bool _smoothNormals = true;
+    private bool _streamed = true;
     private readonly Dictionary<OctreeChunkCoord, int> _rank = [];
     private readonly List<(TerrainReadChunk Chunk, float Score)> _wanted = [];
-    private readonly List<OctreeChunkCoord> _publishedCoords = [];
-    private readonly List<OctreeChunkCoord> _snapshotCoords = [];
-    private readonly List<OctreeChunkCoord> _retryCoords = [];
-    private readonly List<OctreeChunkCoord> _jobCoords = [];
-    private readonly List<OctreeChunkCoord> _completedCoords = [];
-    private readonly List<OctreeChunkCoord> _staleCoords = [];
+    private readonly Dictionary<OctreeChunkCoord, bool> _pendingBuild = [];
+    private readonly List<OctreeChunkCoord> _changedCoords = [];
+    private readonly List<OctreeChunkCoord> _scanCoords = [];
     private readonly Dictionary<OctreeChunkCoord, int> _staleSince = [];
     private readonly Dictionary<OctreeChunkCoord, int> _lastScheduled = [];
-    private readonly List<OctreeChunkCoord> _cooldownCoords = [];
     private readonly Dictionary<OctreeChunkCoord, RenderQuality> _requested = [];
+    // Per-refresh memo of the LOD provider so a chunk is not re-evaluated for every neighbour
+    // comparison during a scheduling pass. Cleared whenever demand is rebuilt.
+    private readonly Dictionary<OctreeChunkCoord, RenderQuality> _qualityMemo = [];
     private readonly Dictionary<OctreeChunkCoord, int> _boundaryRetention = [];
+    private long _residentFingerprint = long.MinValue;
+    private bool _scheduleComplete;
+    private int _scheduleCursor;
     private int _tick;
-    private readonly Comparison<OctreeChunkCoord> _byRank;
+    private int _lastRefreshTick = int.MinValue / 2;
+    private int _foliageCursor;
+    private bool _foliageRestart = true;
+    private int _lastFoliageScan = int.MinValue / 2;
     private long _epoch = long.MinValue;
-private long _publishSequence;
+    private long _representationSequence;
+    private long _useClock;
+    private long _cacheCpuBytes;
+    private long _cacheGpuBytes;
+    private long _activeCpuBytes;
+    private long _activeGpuBytes;
+    private long _pendingDisposalCpuBytes;
+    private long _pendingDisposalGpuBytes;
     private long _lastBuildTicks;
     private long _totalBuildTicks;
     private long _buildSamples;
@@ -87,25 +200,43 @@ private long _publishSequence;
     private long _qualityRebuilds;
     private long _departureRebuilds;
     private long _settleRebuilds;
+    private bool _selectionDirty = true;
+    private bool _drawablesDirty = true;
     private bool _disposed;
 
     internal TerrainRenderWork(ISurfaceContent content,
         Func<SurfaceMesh, IReadOnlyList<SurfaceDrawBatch>, IReadOnlyDictionary<string, FoliageMeshData>?, T> upload,
         Action<Exception> onError, Func<OctreeChunkCoord, MeshRegion, RenderQuality>? qualityFor = null,
-        Func<SurfaceMesh, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliageBuilder = null)
+        Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliageBuilder = null,
+        Func<T, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
+        TerrainRenderBudgets? budgets = null,
+        Func<T, (long Cpu, long Gpu)>? measure = null)
     {
         _content = content;
         _upload = upload;
         _onError = onError;
         _qualityFor = qualityFor ?? ((_, _) => RenderQuality.Default);
         _foliageBuilder = foliageBuilder;
-        _derived = new QuantizedSurfaceCache(content);
-        _byRank = (a, b) => _rank.GetValueOrDefault(a, int.MaxValue).CompareTo(_rank.GetValueOrDefault(b, int.MaxValue));
+        _applyFoliage = applyFoliage;
+        _measure = measure;
+        _budgets = budgets ?? TerrainRenderBudgets.Default;
+        _derived = new QuantizedSurfaceCache(content,
+            memoryBudgetBytes: Math.Max(8L * 1024 * 1024, _budgets.QuantizedCacheBytes));
     }
 
-    internal IEnumerable<Published> Drawables => _published.Values.Select(item => item.Value);
+    internal IReadOnlyList<Published> Drawables => _drawables;
 
-    /// <summary>Owner-thread foliage build policy for future jobs. In-flight jobs keep their capture.</summary>
+    /// <summary>
+    /// Owner-thread budget refresh for a settings reload. Existing cached products are trimmed by
+    /// the next tick; nothing active is destroyed, so coverage never drops on a settings change.
+    /// </summary>
+    internal void SetBudgets(TerrainRenderBudgets budgets)
+    {
+        _budgets = budgets;
+        _derived.SetMemoryBudget(Math.Max(8L * 1024 * 1024, budgets.QuantizedCacheBytes));
+    }
+
+    /// <summary>Owner-thread foliage policy for future jobs and eligibility. In-flight jobs keep their capture.</summary>
     internal void SetFoliagePolicy(bool enabled, float density, Vector3 camera, float maxDistance)
     {
         _foliageEnabled = enabled;
@@ -117,13 +248,13 @@ private long _publishSequence;
     internal void SetSmoothNormals(bool smoothNormals) => _smoothNormals = smoothNormals;
 
     /// <summary>
-    /// Whether a chunk's published graphics should contain foliage. A chunk that already has foliage
-    /// keeps it until it is clearly out of range (hysteresis), so boundary jitter does not rebuild it
-    /// every frame; one that has none starts only once it is within range.
+    /// Scheduling/visibility-only foliage eligibility. It never participates in mesh validity: a
+    /// chunk that leaves range keeps its valid foliage and the draw path simply stops drawing it.
+    /// A chunk that already has foliage keeps it until it is clearly out of range (hysteresis).
     /// </summary>
     private bool FoliageEligible(MeshRegion region, bool currentlyEligible)
     {
-        if (_foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
+        if (_applyFoliage is null || _foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
             return false;
         if (_foliageRange <= 0f)
             return true;
@@ -132,37 +263,63 @@ private long _publishSequence;
             + (currentlyEligible ? MathF.Max(FoliageHysteresisMin, _foliageRange * FoliageHysteresisFraction) : 0f);
         return distance <= threshold;
     }
+
     internal bool IsNeighborhoodPublished(OctreeChunkCoord center)
     {
-        if (!_published.ContainsKey(center))
+        if (!_active.ContainsKey(center))
             return false;
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
         {
             var coord = new OctreeChunkCoord(center.X + x, center.Y, center.Z + z);
-            if (_resident.ContainsKey(coord) && !_published.ContainsKey(coord))
+            if (_resident.ContainsKey(coord) && !_active.ContainsKey(coord))
                 return false;
         }
         return true;
     }
-    internal int PendingCount => _jobs.Count;
+
+    internal int PendingCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _jobs.Count; i++)
+                if (!_jobs[i].IsFoliage) count++;
+            return count;
+        }
+    }
+
+    internal int PendingFoliageCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _jobs.Count; i++)
+                if (_jobs[i].IsFoliage) count++;
+            return count;
+        }
+    }
+
     internal int SelectedCount { get; private set; }
     internal int UploadCount { get; private set; }
     internal long CancelledBuilds { get; private set; }
-    internal bool IsPublished(OctreeChunkCoord coord) => _published.ContainsKey(coord);
+    internal long SupersededBuilds { get; private set; }
+    internal bool IsPublished(OctreeChunkCoord coord) => _active.ContainsKey(coord);
     internal bool IsDemanded(OctreeChunkCoord coord) => _rank.ContainsKey(coord);
-    internal bool HasPendingBuild(OctreeChunkCoord coord) => _jobs.ContainsKey(coord);
+    internal bool HasPendingBuild(OctreeChunkCoord coord) => _surfaceJobsByCoord.ContainsKey(coord);
     internal bool HasSnapshot(OctreeChunkCoord coord) => _snapshots.ContainsKey(coord);
+
     internal bool TryGetPublishedStats(OctreeChunkCoord coord, out SurfaceBuildStats stats)
     {
-        if (_published.TryGetValue(coord, out var publication))
+        if (_active.TryGetValue(coord, out var entry))
         {
-            stats = publication.Value.Stats;
+            stats = entry.Stats;
             return true;
         }
         stats = default;
         return false;
     }
+
     internal long PublicationRevision { get; private set; }
     internal long IncrementalSnapshotCount { get; private set; }
     internal QuantizedSurfaceCache DerivedCache => _derived;
@@ -173,41 +330,271 @@ private long _publishSequence;
     internal long QualityRebuilds => _qualityRebuilds;
     internal long DepartureRebuilds => _departureRebuilds;
     internal long SettleRebuilds => _settleRebuilds;
+    internal long CacheHits { get; private set; }
+    internal long CacheMisses { get; private set; }
+    internal long CacheEvictions { get; private set; }
+    internal long RevisionInvalidations { get; private set; }
+    internal long FoliageBuilds { get; private set; }
+    internal long FoliageSkips { get; private set; }
+    internal int CachedRepresentations => _lru.Count;
+    internal long CachedCpuBytes => _cacheCpuBytes;
+    internal long CachedGpuBytes => _cacheGpuBytes;
+    internal long ActiveCpuBytes => _activeCpuBytes;
+    internal long ActiveGpuBytes => _activeGpuBytes;
+    internal long PendingDisposalCpuBytes => _pendingDisposalCpuBytes;
+    internal long PendingDisposalGpuBytes => _pendingDisposalGpuBytes;
+    internal long RetainedCpuBytes => _cacheCpuBytes + _activeCpuBytes + _pendingDisposalCpuBytes;
+    internal long RetainedGpuBytes => _cacheGpuBytes + _activeGpuBytes + _pendingDisposalGpuBytes;
+    // Source snapshots are meshing inputs, not render products, so they are excluded from the
+    // product budget; they are bounded to the resident set (pruned in RefreshResident). Exposed only
+    // for diagnostics so the working set is visible rather than silently unbounded.
+    internal int SnapshotCount => _snapshots.Count;
+    internal long RepresentationsBuilt => _representationSequence;
+    internal double LastDemandMs { get; private set; }
+    internal double LastUploadMs { get; private set; }
+    internal double LastDisposalMs { get; private set; }
     internal bool TryGetRequestedQuality(OctreeChunkCoord coord, out RenderQuality quality)
         => _requested.TryGetValue(coord, out quality);
-    internal Task WaitForBuildsAsync() => Task.WhenAll(_jobs.Values.Select(job => job.Task));
 
+    internal Task WaitForBuildsAsync()
+    {
+        var tasks = new List<Task>(_jobs.Count);
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            var job = _jobs[i];
+            var task = (Task?)job.SurfaceTask ?? job.FoliageTask;
+            if (task is not null)
+                tasks.Add(task);
+        }
+        return Task.WhenAll(tasks);
+    }
+
+    /// <summary>
+    /// One owner-thread frame. <paramref name="demandRefreshRequested"/> is supplied by the caller
+    /// when the camera moved past its threshold, rotated significantly or the LOD policy changed;
+    /// otherwise this method does only per-frame reconciliation (completions, budgeted GPU work,
+    /// retention) and no global scans.
+    /// </summary>
     internal void Tick(long epoch, IReadOnlyList<TerrainReadChunk> resident, Func<TerrainReadChunk, float?> priority,
         int workerLimit, int uploadLimit, int releaseLimit, bool streamed = true,
-        Func<TerrainReadChunk, bool>? retainPublished = null)
+        Func<TerrainReadChunk, bool>? retainPublished = null, bool demandRefreshRequested = true,
+        long residencyFingerprint = long.MinValue)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _tick++;
+        UploadCount = 0;
+        _streamed = streamed;
         if (epoch != _epoch)
+            ResetForEpoch(epoch);
+
+        // The caller may have computed the fingerprint while it was already enumerating residency,
+        // which keeps the steady-state tick free of an extra global scan.
+        long fingerprint = residencyFingerprint != long.MinValue
+            ? residencyFingerprint
+            : Fingerprint(resident);
+        bool residencyChanged = fingerprint != _residentFingerprint;
+        bool refresh = demandRefreshRequested
+            || residencyChanged
+            || _tick - _lastRefreshTick >= Math.Max(1, _budgets.DemandRefreshTicks);
+        if (refresh)
         {
-            foreach (var job in _jobs.Values)
-                job.Cancellation.Cancel();
-            foreach (var item in _published.Values)
-                _retired.Enqueue(item.Value.Graphics);
-            if (_published.Count != 0)
-                PublicationRevision++;
-            _published.Clear();
-            _snapshots.Clear();
-            _derived.Prune(static _ => false);
-            _retry.Clear();
-            _staleSince.Clear();
-            _lastScheduled.Clear();
-            _requested.Clear();
-            _boundaryRetention.Clear();
-            _epoch = epoch;
+            long demandStart = Stopwatch.GetTimestamp();
+            if (residencyChanged)
+            {
+                _residentFingerprint = fingerprint;
+                RefreshResident(resident);
+            }
+            RebuildDemand(priority);
+            _selectionDirty = true;
+            _foliageRestart = true;
+            _lastRefreshTick = _tick;
+            LastDemandMs = Stopwatch.GetElapsedTime(demandStart).TotalMilliseconds;
+        }
+        else
+        {
+            LastDemandMs = 0;
+        }
+
+        ReconcileJobs();
+        long uploadStart = Stopwatch.GetTimestamp();
+        ProcessSurfaceCompletions(uploadLimit);
+        LastUploadMs = Stopwatch.GetElapsedTime(uploadStart).TotalMilliseconds;
+        ProcessFoliageCompletions();
+        if (_selectionDirty)
+        {
+            Select();
+            _selectionDirty = false;
+        }
+        UpdateRetention(retainPublished, refresh);
+        ScheduleBudget(workerLimit);
+        ScheduleFoliage(refresh);
+        TrimCache();
+        long disposalStart = Stopwatch.GetTimestamp();
+        ReleaseRetired(releaseLimit);
+        LastDisposalMs = Stopwatch.GetElapsedTime(disposalStart).TotalMilliseconds;
+        RebuildDrawablesIfDirty();
+    }
+
+    private static long Fingerprint(IReadOnlyList<TerrainReadChunk> resident)
+        => TerrainReadChunk.Fingerprint(resident);
+
+    private void ResetForEpoch(long epoch)
+    {
+        foreach (var job in _jobs)
+        {
+            job.Cancellation.Cancel();
+            DisposeWhenComplete(job);
+        }
+        _jobs.Clear();
+        _surfaceJobsByCoord.Clear();
+        foreach (var entry in _active.Values)
+            entry.Graphics.Dispose();
+        _active.Clear();
+        foreach (var list in _cached.Values)
+        foreach (var entry in list)
+            entry.Graphics.Dispose();
+        _cached.Clear();
+        _lru.Clear();
+        _entriesById.Clear();
+        while (_retired.TryDequeue(out var item))
+            item.Graphics.Dispose();
+        _cacheCpuBytes = 0;
+        _cacheGpuBytes = 0;
+        _activeCpuBytes = 0;
+        _activeGpuBytes = 0;
+        _pendingDisposalCpuBytes = 0;
+        _pendingDisposalGpuBytes = 0;
+        _snapshots.Clear();
+        _derived.Prune(static _ => false);
+        _retry.Clear();
+        _staleSince.Clear();
+        _lastScheduled.Clear();
+        _requested.Clear();
+        _qualityMemo.Clear();
+        _boundaryRetention.Clear();
+        _resident.Clear();
+        _pendingBuild.Clear();
+        _wanted.Clear();
+        _rank.Clear();
+        _residentFingerprint = long.MinValue;
+        _scheduleComplete = false;
+        _scheduleCursor = 0;
+        _foliageCursor = 0;
+        _foliageRestart = true;
+        _selectionDirty = true;
+        _drawablesDirty = true;
+        _epoch = epoch;
+    }
+
+    /// <summary>Rebuilds the resident observation only when it actually changed, and invalidates
+    /// cached products whose source revision (or a participating neighbour's revision) is stale.</summary>
+    private void RefreshResident(IReadOnlyList<TerrainReadChunk> resident)
+    {
+        _nextResident.Clear();
+        foreach (var chunk in resident)
+            _nextResident[chunk.Coord] = chunk;
+
+        _changedCoords.Clear();
+        foreach (var (coord, chunk) in _nextResident)
+        {
+            if (!_resident.TryGetValue(coord, out var previous) || previous != chunk)
+                _changedCoords.Add(coord);
+        }
+        foreach (var coord in _resident.Keys)
+        {
+            if (!_nextResident.ContainsKey(coord))
+                _changedCoords.Add(coord);
         }
 
         _resident.Clear();
-        foreach (var chunk in resident)
-            _resident.Add(chunk.Coord, chunk);
+        foreach (var (coord, chunk) in _nextResident)
+            _resident[coord] = chunk;
 
+        for (int i = 0; i < _changedCoords.Count; i++)
+            InvalidateChanged(_changedCoords[i]);
+
+        // Snapshots and derived trees only need pruning when residency changed, not every frame.
+        _scanCoords.Clear();
+        foreach (var coord in _snapshots.Keys)
+        {
+            if (!_resident.ContainsKey(coord))
+                _scanCoords.Add(coord);
+        }
+        for (int i = 0; i < _scanCoords.Count; i++)
+            _snapshots.Remove(_scanCoords[i]);
+        _derived.Prune(_resident.ContainsKey);
+
+        _scanCoords.Clear();
+        foreach (var coord in _retry.Keys)
+        {
+            if (!_rank.ContainsKey(coord) && !_resident.ContainsKey(coord))
+                _scanCoords.Add(coord);
+        }
+        for (int i = 0; i < _scanCoords.Count; i++)
+            _retry.Remove(_scanCoords[i]);
+    }
+
+    private void InvalidateChanged(OctreeChunkCoord changed)
+    {
+        InvalidateCachedAt(changed);
+        for (int i = 0; i < NeighborOffsets.Length; i++)
+            InvalidateCachedAt(Neighbor(changed, i));
+    }
+
+    private void InvalidateCachedAt(OctreeChunkCoord coord)
+    {
+        if (!_cached.TryGetValue(coord, out var list))
+            return;
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            var entry = list[i];
+            if (IsSourceStale(entry) || HasStaleNeighborRevision(entry))
+            {
+                RemoveCached(entry, retire: true);
+                RevisionInvalidations++;
+            }
+        }
+    }
+
+    /// <summary>A cached product can never match again once its own source revision moved on.
+    /// Neighbour presence/quality mismatches are kept: the previous configuration may return.</summary>
+    private bool IsSourceStale(Entry entry)
+    {
+        if (entry.Stamp.Epoch != _epoch)
+            return true;
+        var coord = entry.Stamp.Target.Coord;
+        if (!_resident.TryGetValue(coord, out var current))
+            return false; // departed; keep while the cache budget allows a return
+        return !ReferenceEquals(current.World, entry.Stamp.Target.World)
+            || current.Revision != entry.Stamp.Target.Revision
+            || !current.Region.Equals(entry.Stamp.Target.Region);
+    }
+
+    private bool HasStaleNeighborRevision(Entry entry)
+    {
+        var stamp = entry.Stamp;
+        if (stamp.Streamed != _streamed)
+            return true;
+        for (int i = 0; i < stamp.Neighbors.Length; i++)
+        {
+            if (stamp.Neighbors[i] is not { } built)
+                continue;
+            var coord = Neighbor(stamp.Target.Coord, i);
+            if (_resident.TryGetValue(coord, out var current))
+            {
+                if (!ReferenceEquals(current.World, built.World) || current.Revision != built.Revision)
+                    return true;
+            }
+            // Presence is not monotonic: a returning neighbour with the same revision can make this
+            // product suitable again, so a departure alone never invalidates it.
+        }
+        return false;
+    }
+
+    private void RebuildDemand(Func<TerrainReadChunk, float?> priority)
+    {
         _wanted.Clear();
-        foreach (var chunk in resident)
+        foreach (var chunk in _resident.Values)
         {
             var score = priority(chunk);
             if (score.HasValue)
@@ -216,26 +603,420 @@ private long _publishSequence;
         _wanted.Sort(WantedComparison);
         _rank.Clear();
         for (int i = 0; i < _wanted.Count; i++)
-            _rank.Add(_wanted[i].Chunk.Coord, i);
+            _rank[_wanted[i].Chunk.Coord] = i;
         SelectedCount = _rank.Count;
-        UploadCount = 0;
 
-        _publishedCoords.Clear();
-        foreach (var coord in _published.Keys)
-            _publishedCoords.Add(coord);
-        for (int i = 0; i < _publishedCoords.Count; i++)
+        _qualityMemo.Clear();
+        _requested.Clear();
+        for (int i = 0; i < _wanted.Count; i++)
         {
-            var coord = _publishedCoords[i];
-            if (_rank.ContainsKey(coord) || retainPublished is not null
-                && _resident.TryGetValue(coord, out var chunk) && retainPublished(chunk))
+            var chunk = _wanted[i].Chunk;
+            _requested[chunk.Coord] = Quality(chunk.Coord, chunk.Region);
+        }
+
+        _scanCoords.Clear();
+        foreach (var coord in _staleSince.Keys)
+        {
+            if (!_rank.ContainsKey(coord))
+                _scanCoords.Add(coord);
+        }
+        for (int i = 0; i < _scanCoords.Count; i++)
+            _staleSince.Remove(_scanCoords[i]);
+
+        _scanCoords.Clear();
+        foreach (var coord in _lastScheduled.Keys)
+        {
+            if (!_resident.ContainsKey(coord))
+                _scanCoords.Add(coord);
+        }
+        for (int i = 0; i < _scanCoords.Count; i++)
+            _lastScheduled.Remove(_scanCoords[i]);
+
+        _scheduleComplete = false;
+        _scheduleCursor = 0;
+    }
+
+    private void ReconcileJobs()
+    {
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            var job = _jobs[i];
+            if (job.IsFoliage)
+            {
+                if (!job.Cancellation.IsCancellationRequested && _entriesById.ContainsKey(job.RepresentationId))
+                    continue;
+                if (!job.Cancellation.IsCancellationRequested)
+                    job.Cancellation.Cancel();
+                RemoveJobAt(i);
+                i--;
+                continue;
+            }
+
+            bool invalid = job.Stamp!.Epoch != _epoch || job.Stamp.Streamed != _streamed;
+            if (!invalid)
+            {
+                var coord = job.Stamp.Target.Coord;
+                if (_resident.TryGetValue(coord, out var current) && !current.Equals(job.Stamp.Target))
+                    invalid = true; // source revision/world changed: the build's input is gone
+            }
+            if (!invalid || job.Cancellation.IsCancellationRequested)
+                continue;
+            // Do not cancel for priority, visibility or rank changes: a completed valid
+            // representation is still useful to the cache. Only invalid dependencies cancel.
+            job.Cancellation.Cancel();
+            CancelledBuilds++;
+        }
+    }
+
+    private void ProcessSurfaceCompletions(int uploadLimit)
+    {
+        int limit = Math.Max(0, uploadLimit);
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            var job = _jobs[i];
+            if (job.IsFoliage || job.SurfaceTask is not { IsCompleted: true })
+                continue;
+            var stamp = job.Stamp!;
+            var coord = stamp.Target.Coord;
+            bool cancelled = job.Cancellation.IsCancellationRequested || stamp.Epoch != _epoch;
+            bool wanted = !cancelled && IsWanted(stamp);
+            bool cacheable = !cancelled && !IsSourceStaleJob(stamp);
+            if ((wanted || cacheable) && UploadCount >= limit)
+                continue;
+
+            RemoveJobAt(i);
+            i--;
+            if (!wanted && !cacheable)
+                continue;
+
+            SurfaceReady result;
+            try
+            {
+                result = job.SurfaceTask.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                continue;
+            }
+            catch (Exception error)
+            {
+                Fail(coord, error);
+                continue;
+            }
+
+            UploadCount++;
+            _lastBuildTicks = result.BuildTicks;
+            _totalBuildTicks += result.BuildTicks;
+            _buildSamples++;
+
+            T graphics;
+            try
+            {
+                graphics = _upload(result.Surface, result.Batches, null);
+            }
+            catch (Exception error)
+            {
+                Fail(coord, error);
+                continue;
+            }
+
+            var entry = new Entry
+            {
+                Stamp = stamp,
+                Graphics = graphics,
+                Stats = result.Surface.Stats,
+                RepresentationId = ++_representationSequence,
+                FoliageRegions = result.Surface.Foliage,
+            };
+            (entry.CpuBytes, entry.GpuBytes) = Measure(graphics);
+            entry.View = new Published(coord, stamp.Target.Region, graphics, entry.Stats, stamp.Quality,
+                entry.RepresentationId);
+            _entriesById[entry.RepresentationId] = entry;
+
+            if (wanted)
+                Activate(entry);
+            else
+                AddToCache(entry);
+
+            _pendingBuild[coord] = false;
+            _staleSince.Remove(coord);
+            // A completion frees a worker slot, but restarting the scan from 0 on every completion
+            // is O(n^2) under sustained load. Resume from the completed chunk's rank instead.
+            _scheduleComplete = false;
+            if (_rank.TryGetValue(coord, out int completedRank))
+                _scheduleCursor = Math.Min(_scheduleCursor, completedRank);
+        }
+    }
+
+    private void ProcessFoliageCompletions()
+    {
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            var job = _jobs[i];
+            if (!job.IsFoliage || job.FoliageTask is not { IsCompleted: true })
+                continue;
+            RemoveJobAt(i);
+            i--;
+            if (!_entriesById.TryGetValue(job.RepresentationId, out var entry) || _applyFoliage is null)
+                continue;
+
+            FoliageReady result;
+            try
+            {
+                result = job.FoliageTask.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                continue;
+            }
+            catch (Exception error)
+            {
+                _onError(error);
+                continue;
+            }
+            if (result.Data is null)
+                continue;
+
+            long beforeCpu = entry.CpuBytes, beforeGpu = entry.GpuBytes;
+            bool applied;
+            try
+            {
+                applied = _applyFoliage(entry.Graphics, result.Data);
+            }
+            catch (Exception error)
+            {
+                _onError(error);
+                continue;
+            }
+            FoliageBuilds++;
+            if (!applied)
+            {
+                FoliageSkips++;
+                continue;
+            }
+
+            entry.Foliage = new FoliageStamp(job.DensityBucket);
+            var (cpu, gpu) = Measure(entry.Graphics);
+            AdjustBytes(entry, cpu - beforeCpu, gpu - beforeGpu);
+            entry.CpuBytes = cpu;
+            entry.GpuBytes = gpu;
+        }
+    }
+
+    private void Select()
+    {
+        _pendingBuild.Clear();
+        for (int i = 0; i < _wanted.Count; i++)
+        {
+            var chunk = _wanted[i].Chunk;
+            if (!_requested.TryGetValue(chunk.Coord, out var quality))
+            {
+                _pendingBuild[chunk.Coord] = false;
+                continue;
+            }
+            if (_active.TryGetValue(chunk.Coord, out var active)
+                && Matches(active.Stamp, chunk, _streamed, quality))
+            {
+                _pendingBuild[chunk.Coord] = false;
+                continue;
+            }
+            if (TryActivateCached(chunk, quality))
+            {
+                _pendingBuild[chunk.Coord] = false;
+                continue;
+            }
+            // The old active representation keeps drawing until its replacement publishes; this is
+            // coverage preservation, not validity.
+            _pendingBuild[chunk.Coord] = true;
+        }
+        _scheduleComplete = false;
+        _scheduleCursor = 0;
+    }
+
+    private bool TryActivateCached(TerrainReadChunk chunk, RenderQuality quality)
+    {
+        if (!_cached.TryGetValue(chunk.Coord, out var list))
+        {
+            CacheMisses++;
+            return false;
+        }
+        for (int i = 0; i < list.Count; i++)
+        {
+            var entry = list[i];
+            if (!Matches(entry.Stamp, chunk, _streamed, quality))
+                continue;
+            CacheHits++;
+            Activate(entry);
+            return true;
+        }
+        CacheMisses++;
+        return false;
+    }
+
+    private void ScheduleBudget(int workerLimit)
+    {
+        int limit = Math.Max(0, workerLimit);
+        if (_scheduleComplete || limit == 0)
+            return;
+        int running = PendingCount;
+        while (running < limit && _scheduleCursor < _wanted.Count)
+        {
+            var chunk = _wanted[_scheduleCursor++].Chunk;
+            var coord = chunk.Coord;
+            if (!_pendingBuild.TryGetValue(coord, out bool pending) || !pending)
+                continue;
+            if (!_requested.TryGetValue(coord, out var quality))
+                continue;
+            if (HasMatchingJob(chunk, quality))
+            {
+                _pendingBuild[coord] = false;
+                continue;
+            }
+            if (_retry.TryGetValue(coord, out var retryUntil) && retryUntil > DateTime.UtcNow)
+                continue;
+            if (!ShouldBuildNow(chunk, quality, out int reason))
+                continue;
+            try
+            {
+                Schedule(chunk, quality);
+                running++;
+                _scheduledBuilds++;
+                if (reason == 1) _qualityRebuilds++;
+                else if (reason == 2) _departureRebuilds++;
+                else if (reason == 3) _settleRebuilds++;
+                _lastScheduled[coord] = _tick;
+                _staleSince.Remove(coord);
+            }
+            catch (Exception error)
+            {
+                Fail(coord, error);
+            }
+        }
+        if (_scheduleCursor >= _wanted.Count)
+            _scheduleComplete = true;
+    }
+
+    private bool ShouldBuildNow(TerrainReadChunk chunk, RenderQuality quality, out int reason)
+    {
+        reason = 0;
+        var coord = chunk.Coord;
+        if (!_active.TryGetValue(coord, out var active))
+        {
+            _staleSince.Remove(coord);
+            return true;
+        }
+        if (Matches(active.Stamp, chunk, _streamed, quality))
+            return false;
+        bool selfChanged = !active.Stamp.Target.Equals(chunk)
+            || !SameQuality(active.Stamp.Quality, quality)
+            || active.Stamp.SmoothNormals != _smoothNormals
+            || active.Stamp.Streamed != _streamed;
+        if (selfChanged)
+        {
+            reason = 1;
+            _staleSince.Remove(coord);
+            return true;
+        }
+        // Neighbour-only changes are rate-limited so continuous presence churn cannot rebuild once
+        // per tick; losing a participating neighbour leaves a real hole, so it is prioritised.
+        if (_lastScheduled.TryGetValue(coord, out int last) && _tick - last < RebuildCooldownTicks)
+            return false;
+        if (LostNeighbour(active.Stamp, chunk))
+        {
+            reason = 2;
+            _staleSince.Remove(coord);
+            return true;
+        }
+        if (!_staleSince.TryGetValue(coord, out var since))
+        {
+            _staleSince[coord] = _tick;
+            return false;
+        }
+        if (_tick - since < SettleTicks)
+            return false;
+        reason = 3;
+        return true;
+    }
+
+    private bool LostNeighbour(Stamp stamp, TerrainReadChunk target)
+    {
+        for (int i = 0; i < stamp.Neighbors.Length; i++)
+        {
+            if (stamp.Neighbors[i] is null || IsCornerOnly(i))
+                continue;
+            if (!_resident.ContainsKey(Neighbor(target.Coord, i)))
+                return true;
+        }
+        return false;
+    }
+
+    private bool HasMatchingJob(TerrainReadChunk chunk, RenderQuality quality)
+    {
+        if (!_surfaceJobsByCoord.TryGetValue(chunk.Coord, out var jobs))
+            return false;
+        for (int i = 0; i < jobs.Count; i++)
+        {
+            if (!jobs[i].Cancellation.IsCancellationRequested
+                && Matches(jobs[i].Stamp!, chunk, _streamed, quality))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsWanted(Stamp stamp)
+    {
+        var coord = stamp.Target.Coord;
+        if (!_rank.ContainsKey(coord))
+            return false;
+        if (!_resident.TryGetValue(coord, out var current) || !current.Equals(stamp.Target))
+            return false;
+        if (!_requested.TryGetValue(coord, out var quality))
+            return false;
+        return Matches(stamp, current, _streamed, quality);
+    }
+
+    // A completed build stays useful to the cache even if its chunk is no longer resident when the
+    // completion is drained: the same chunk routinely streams back in (local movement, leave/return),
+    // and its representation is still valid. Mirror IsSourceStale: only a changed source is stale.
+    // "Not resident" is not staleness -- discarding here throws away finished work and forces a
+    // redundant rebuild on return.
+    private bool IsSourceStaleJob(Stamp stamp)
+    {
+        if (stamp.Epoch != _epoch || stamp.Streamed != _streamed)
+            return true;
+        var coord = stamp.Target.Coord;
+        if (!_resident.TryGetValue(coord, out var current))
+            return false;
+        return !ReferenceEquals(current.World, stamp.Target.World)
+            || current.Revision != stamp.Target.Revision
+            || !current.Region.Equals(stamp.Target.Region);
+    }
+
+    private void UpdateRetention(Func<TerrainReadChunk, bool>? retainPublished, bool refresh)
+    {
+        // Retention is a bounded-cadence concern: active coverage only changes when a chunk departs,
+        // and a departed mesh deliberately lingers while its boundary is replaced.
+        if (_active.Count == 0 || (!refresh && _tick % 15 != 0))
+            return;
+        _scanCoords.Clear();
+        foreach (var coord in _active.Keys)
+            _scanCoords.Add(coord);
+        for (int i = 0; i < _scanCoords.Count; i++)
+        {
+            var coord = _scanCoords[i];
+            if (_rank.ContainsKey(coord))
+            {
+                _boundaryRetention.Remove(coord);
+                continue;
+            }
+            if (retainPublished is not null && _resident.TryGetValue(coord, out var chunk) && retainPublished(chunk))
             {
                 _boundaryRetention.Remove(coord);
                 continue;
             }
             // A departing chunk's mesh is still the only geometry covering its side of shared
-            // boundaries. Keep it alive briefly while adjacent chunks rebuild; retire it only
-            // after a bounded window, so a missing boundary is never exposed without a
-            // replacement already in flight.
+            // boundaries. Keep it published briefly while adjacent chunks rebuild; it then moves
+            // into the cache rather than being destroyed, so a return is a cache hit.
             if (_boundaryRetention.TryGetValue(coord, out int retainUntil))
             {
                 if (_tick < retainUntil)
@@ -247,226 +1028,360 @@ private long _publishSequence;
                 _boundaryRetention[coord] = _tick + BoundaryRetentionTicks;
                 continue;
             }
-            _retired.Enqueue(_published[coord].Value.Graphics);
-            _published.Remove(coord);
-            PublicationRevision++;
+            if (_active.TryGetValue(coord, out var entry))
+                Deactivate(entry);
         }
-        _snapshotCoords.Clear();
-        foreach (var coord in _snapshots.Keys)
-            _snapshotCoords.Add(coord);
-        for (int i = 0; i < _snapshotCoords.Count; i++)
+    }
+
+    private void ScheduleFoliage(bool refresh)
+    {
+        if (_applyFoliage is null || _foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
+            return;
+        int budget = Math.Max(0, _budgets.FoliageBuildsPerTick);
+        if (budget == 0)
+            return;
+        if (!refresh && _tick - _lastFoliageScan < FoliageScanTicks)
+            return;
+        _lastFoliageScan = _tick;
+        if (_foliageRestart || _foliageCursor >= _wanted.Count)
         {
-            var coord = _snapshotCoords[i];
-            if (!_resident.ContainsKey(coord))
-                _snapshots.Remove(coord);
-        }
-        _derived.Prune(_resident.ContainsKey);
-        _retryCoords.Clear();
-        foreach (var coord in _retry.Keys)
-            _retryCoords.Add(coord);
-        for (int i = 0; i < _retryCoords.Count; i++)
-        {
-            var coord = _retryCoords[i];
-            if (!_rank.ContainsKey(coord))
-                _retry.Remove(coord);
+            _foliageCursor = 0;
+            _foliageRestart = false;
         }
 
-        _jobCoords.Clear();
-        foreach (var coord in _jobs.Keys)
-            _jobCoords.Add(coord);
-        for (int i = 0; i < _jobCoords.Count; i++)
+        int bucket = DensityBucket(_foliageDensity);
+        int inspected = 0;
+        int scheduled = 0;
+        int maxInspect = Math.Max(8, budget * 4);
+        while (_foliageCursor < _wanted.Count && inspected < maxInspect && scheduled < budget)
         {
-            var coord = _jobCoords[i];
-            var job = _jobs[coord];
-            bool cancel = job.Stamp.Epoch != _epoch
-                || streamed != (job.Stamp.Neighbors.Length != 0)
-                || !_rank.ContainsKey(coord)
-                || !_resident.TryGetValue(coord, out var residentChunk)
-                || !residentChunk.Equals(job.Stamp.Target)
-                || !SameQuality(job.Stamp.Quality, Quality(coord, job.Stamp.Target.Region))
-                || !NeighborQualitiesCurrent(job.Stamp);
-            if (!cancel)
+            var chunk = _wanted[_foliageCursor++].Chunk;
+            inspected++;
+            if (!_active.TryGetValue(chunk.Coord, out var entry))
                 continue;
-            if (!job.Cancellation.IsCancellationRequested)
-            {
-                job.Cancellation.Cancel();
-                CancelledBuilds++;
-            }
+            if (entry.FoliageRegions.Count == 0)
+                continue;
+            if (entry.Foliage is { } existing && existing.DensityBucket == bucket)
+                continue;
+            if (!FoliageEligible(chunk.Region, entry.Foliage is not null))
+                continue;
+            if (HasFoliageJob(entry.RepresentationId))
+                continue;
+            ScheduleFoliageJob(entry, bucket);
+            scheduled++;
         }
+        if (_foliageCursor >= _wanted.Count)
+            _foliageRestart = true;
+    }
 
-        _completedCoords.Clear();
-        foreach (var (coord, job) in _jobs)
+    private bool HasFoliageJob(long representationId)
+    {
+        for (int i = 0; i < _jobs.Count; i++)
         {
-            if (job.Task.IsCompleted)
-                _completedCoords.Add(coord);
+            var job = _jobs[i];
+            if (job.IsFoliage && job.RepresentationId == representationId)
+                return true;
         }
-        _completedCoords.Sort(_byRank);
-        for (int i = 0; i < _completedCoords.Count; i++)
+        return false;
+    }
+
+    private static int DensityBucket(float density) => (int)MathF.Round(Math.Clamp(density, 0.05f, 3f) * 20f);
+
+    private void ScheduleFoliageJob(Entry entry, int densityBucket)
+    {
+        var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var regions = entry.FoliageRegions;
+        var origin = entry.Stamp.Target.Region.Origin;
+        float density = densityBucket / 20f;
+        var job = new Job
         {
-            var coord = _completedCoords[i];
-            var job = _jobs[coord];
-            bool publish = _rank.ContainsKey(coord) && !job.Cancellation.IsCancellationRequested && job.Stamp.Epoch == _epoch;
-            if (publish && UploadCount >= Math.Max(0, uploadLimit))
-                continue;
-            _jobs.Remove(coord);
-            job.Cancellation.Dispose();
-            try
+            Cancellation = cancellation,
+            RepresentationId = entry.RepresentationId,
+            Regions = regions,
+            Origin = origin,
+            Density = density,
+            DensityBucket = densityBucket,
+        };
+        var builder = _foliageBuilder!;
+        job.FoliageTask = Task.Run(() =>
+        {
+            var data = builder(regions, origin, density);
+            token.ThrowIfCancellationRequested();
+            return new FoliageReady(data);
+        }, token);
+        _jobs.Add(job);
+    }
+
+    private void Schedule(TerrainReadChunk target, RenderQuality quality)
+    {
+        var coord = target.Coord;
+        if (_surfaceJobsByCoord.TryGetValue(coord, out var existing) && existing.Count >= 2)
+        {
+            // Cancel the oldest still-live job (not a fixed slot that may already be cancelled), so
+            // obsolete builds cannot accumulate and hold worker slots.
+            for (int i = 0; i < existing.Count; i++)
             {
-                var result = job.Task.GetAwaiter().GetResult();
-                if (!publish)
+                if (existing[i].Cancellation.IsCancellationRequested)
                     continue;
-                UploadCount++;
-                var replacement = new Published(job.Stamp.Target.Coord, job.Stamp.Target.Region,
-                    _upload(result.Surface, result.Batches, result.Foliage), result.Surface.Stats, job.Stamp.Quality, ++_publishSequence);
-                _lastBuildTicks = result.BuildTicks;
-                _totalBuildTicks += result.BuildTicks;
-                _buildSamples++;
-                if (_published.TryGetValue(coord, out var previous))
-                    _retired.Enqueue(previous.Value.Graphics);
-                _published[coord] = new Publication(job.Stamp, replacement);
-                PublicationRevision++;
-                _retry.Remove(coord);
-            }
-            catch (OperationCanceledException) when (!publish)
-            {
-            }
-            catch (Exception error)
-            {
-                if (publish)
-                    Fail(coord, error);
-            }
-        }
-
-        for (int i = 0; i < Math.Max(0, releaseLimit) && _retired.TryDequeue(out var graphics); i++)
-            graphics.Dispose();
-
-        foreach (var (chunk, _) in _wanted)
-        {
-            if (_jobs.Count >= Math.Max(0, workerLimit))
+                existing[i].Cancellation.Cancel();
+                SupersededBuilds++;
                 break;
-            if (_jobs.ContainsKey(chunk.Coord) || _retry.TryGetValue(chunk.Coord, out var retry) && retry > DateTime.UtcNow)
-                continue;
-            var quality = Quality(chunk.Coord, chunk.Region);
-            _requested[chunk.Coord] = quality;
-            int rebuildReason = 0;
-            if (_published.TryGetValue(chunk.Coord, out var previous))
+            }
+        }
+
+        var targetSnapshot = GetSnapshot(target);
+        int count = _streamed ? NeighborOffsets.Length : 0;
+        var adjacent = _streamed ? new TerrainReadChunk?[count] : [];
+        var sources = new NeighborSource[count];
+        var neighborQualities = new RenderQuality[count];
+        for (int i = 0; i < count; i++)
+        {
+            var neighborCoord = Neighbor(coord, i);
+            // A neighbour only participates in this chunk's seam if it will actually be drawn:
+            // demanded (ranked) or already published. A resident-but-undemanded chunk draws
+            // nothing, so culling a facing wall against it would leave an uncovered hole.
+            if (Participates(neighborCoord, out var chunk))
             {
-                if (IsCurrent(previous.Stamp, streamed))
-                {
-                    _staleSince.Remove(chunk.Coord);
+                adjacent[i] = chunk;
+                // Seam geometry must match what the neighbour is currently displaying, not what it
+                // has merely requested. This avoids publishing a new mesh beside an old neighbour.
+                var neighborQuality = SeamQuality(neighborCoord, chunk.Region);
+                neighborQualities[i] = neighborQuality;
+                sources[i] = new NeighborSource(chunk.Region, neighborCoord, chunk.Revision, GetSnapshot(chunk),
+                    neighborQuality);
+            }
+            else
+            {
+                float size = target.Region.Size;
+                var offset = NeighborOffsets[i];
+                var origin = target.Region.Origin + size * new Vector3(offset.X, offset.Y, offset.Z);
+                sources[i] = new NeighborSource(new MeshRegion(origin, size), neighborCoord, -1, null, default);
+            }
+        }
+
+        bool smoothNormals = _smoothNormals;
+        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities, _streamed, smoothNormals);
+        var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var regionTarget = target.Region;
+        long revisionTarget = target.Revision;
+        var derived = _derived;
+        var content = _content;
+        long generation = _epoch;
+        var task = Task.Run(() =>
+        {
+            var targetSurface = derived.Get(coord, generation, revisionTarget, regionTarget, targetSnapshot,
+                quality.EffectiveQuantizationLevel, token);
+            var neighbors = new MeshNeighbor[sources.Length];
+            for (int i = 0; i < sources.Length; i++)
+            {
+                var source = sources[i];
+                var snapshot = source.Source is null
+                    ? null
+                    : derived.Get(source.Coord, generation, source.Revision, source.Region, source.Source,
+                        source.Quality.EffectiveQuantizationLevel, token);
+                neighbors[i] = new MeshNeighbor(source.Region, snapshot,
+                    TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
+            }
+            long meshStart = Stopwatch.GetTimestamp();
+            var surface = AdaptiveSurfaceMesher.Build(targetSurface, content, quality, neighbors,
+                cancellation: token, smoothNormals: smoothNormals);
+            long meshTicks = Stopwatch.GetTimestamp() - meshStart;
+            token.ThrowIfCancellationRequested();
+            return new SurfaceReady(surface, SurfaceDrawBatches.Convert(surface, regionTarget.Origin), meshTicks);
+        }, token);
+
+        var job = new Job { Stamp = stamp, Cancellation = cancellation, SurfaceTask = task };
+        _jobs.Add(job);
+        if (!_surfaceJobsByCoord.TryGetValue(coord, out var list))
+        {
+            list = [];
+            _surfaceJobsByCoord[coord] = list;
+        }
+        list.Add(job);
+    }
+
+    private void RemoveJobAt(int index)
+    {
+        var job = _jobs[index];
+        _jobs.RemoveAt(index);
+        if (job.Stamp is { } stamp && _surfaceJobsByCoord.TryGetValue(stamp.Target.Coord, out var list))
+        {
+            list.Remove(job);
+            if (list.Count == 0)
+                _surfaceJobsByCoord.Remove(stamp.Target.Coord);
+        }
+        DisposeWhenComplete(job);
+    }
+
+    private static void DisposeWhenComplete(Job job)
+    {
+        var cancellation = job.Cancellation;
+        var task = (Task?)job.SurfaceTask ?? job.FoliageTask;
+        if (task is null || task.IsCompleted)
+        {
+            cancellation.Dispose();
+            return;
+        }
+        _ = task.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+            cancellation, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void Activate(Entry entry)
+    {
+        var coord = entry.Stamp.Target.Coord;
+        if (_active.TryGetValue(coord, out var previous) && !ReferenceEquals(previous, entry))
+            Deactivate(previous);
+        if (entry.LruNode is not null)
+            RemoveFromCache(entry);
+        entry.Active = true;
+        entry.LastUse = ++_useClock;
+        _active[coord] = entry;
+        _activeCpuBytes += entry.CpuBytes;
+        _activeGpuBytes += entry.GpuBytes;
+        PublicationRevision++;
+        _drawablesDirty = true;
+    }
+
+    private void Deactivate(Entry entry)
+    {
+        var coord = entry.Stamp.Target.Coord;
+        if (_active.TryGetValue(coord, out var current) && ReferenceEquals(current, entry))
+        {
+            _active.Remove(coord);
+            _activeCpuBytes = Math.Max(0, _activeCpuBytes - entry.CpuBytes);
+            _activeGpuBytes = Math.Max(0, _activeGpuBytes - entry.GpuBytes);
+            _drawablesDirty = true;
+        }
+        entry.Active = false;
+        PublicationRevision++;
+        if (IsSourceStale(entry))
+        {
+            Retire(entry);
+            return;
+        }
+        AddToCache(entry);
+    }
+
+    private void AddToCache(Entry entry)
+    {
+        var coord = entry.Stamp.Target.Coord;
+        if (!_cached.TryGetValue(coord, out var list))
+        {
+            list = [];
+            _cached[coord] = list;
+        }
+        else if (list.Contains(entry))
+        {
+            return;
+        }
+        list.Add(entry);
+        entry.LastUse = ++_useClock;
+        entry.LruNode = _lru.AddLast(entry);
+        _entriesById[entry.RepresentationId] = entry;
+        _cacheCpuBytes += entry.CpuBytes;
+        _cacheGpuBytes += entry.GpuBytes;
+        while (list.Count > Math.Max(1, _budgets.MaxRepresentationsPerChunk))
+        {
+            Entry? victim = null;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i], entry))
                     continue;
-                }
-                bool targetChanged = !_resident.TryGetValue(chunk.Coord, out var residentChunk)
-                    || !residentChunk.Equals(previous.Stamp.Target);
-                // A quality change is a requested-representation change: rebuild promptly rather
-                // than waiting for the neighbour settle window. Hysteresis already debounces the
-                // band boundary, so this does not thrash on small movement.
-                bool qualityChanged = !SameQuality(previous.Stamp.Quality, quality)
-                    || !NeighborQualitiesCurrent(previous.Stamp);
-                // Foliage eligibility changes when the camera enters range or the policy toggles.
-                // Treat it like a requested-representation change so bare chunks fill in promptly.
-                bool foliageChanged = previous.Stamp.FoliageEligible
-                    != FoliageEligible(chunk.Region, previous.Stamp.FoliageEligible);
-                bool smoothNormalsChanged = previous.Stamp.SmoothNormals != _smoothNormals;
-                // Losing a participating neighbour is not symmetric with gaining one: the published
-                // mesh culled its shared wall, so retaining it leaves a real hole. Rebuild now.
-                bool lostNeighbour = false;
-                for (int i = 0; i < previous.Stamp.Neighbors.Length; i++)
-                {
-                    if (previous.Stamp.Neighbors[i] is null || IsCornerOnly(i))
-                        continue;
-                    if (!_resident.ContainsKey(Neighbor(chunk.Coord, i)))
-                    {
-                        lostNeighbour = true;
-                        break;
-                    }
-                }
-                bool selfChanged = targetChanged || qualityChanged || foliageChanged || smoothNormalsChanged;
-                if (selfChanged)
-                {
-                    rebuildReason = 1;
-                    _staleSince.Remove(chunk.Coord);
-                }
-                else
-                {
-                    // Neighbour-only changes (arrival, departure, revision) are rate-limited. A
-                    // departure is still scheduled ahead of a settle-only refinement, but cannot
-                    // rebuild once per tick under continuous presence churn.
-                    if (_lastScheduled.TryGetValue(chunk.Coord, out int lastScheduled)
-                        && _tick - lastScheduled < RebuildCooldownTicks)
-                        continue;
-                    if (lostNeighbour)
-                    {
-                        rebuildReason = 2;
-                        _staleSince.Remove(chunk.Coord);
-                    }
-                    else
-                    {
-                        // Coalesce neighbour-only refinements: start a settle episode the first
-                        // time we notice the chunk is stale and keep it while it stays stale. Do
-                        // NOT reset on every neighbour change -- a chunk whose neighbour set
-                        // churns each tick would otherwise never reach the settle window.
-                        if (!_staleSince.TryGetValue(chunk.Coord, out var since))
-                        {
-                            since = _tick;
-                            _staleSince[chunk.Coord] = since;
-                        }
-                        if (_tick - since < SettleTicks)
-                            continue;
-                        rebuildReason = 3;
-                    }
-                }
+                if (victim is null || list[i].LastUse < victim.LastUse)
+                    victim = list[i];
             }
-            try
-            {
-                Schedule(chunk, streamed, quality);
-                _scheduledBuilds++;
-                if (rebuildReason == 1) _qualityRebuilds++;
-                else if (rebuildReason == 2) _departureRebuilds++;
-                else if (rebuildReason == 3) _settleRebuilds++;
-                _staleSince.Remove(chunk.Coord);
-                _lastScheduled[chunk.Coord] = _tick;
-            }
-            catch (Exception error)
-            {
-                Fail(chunk.Coord, error);
-            }
+            if (victim is null)
+                break;
+            RemoveCached(victim, retire: true);
         }
+    }
 
-        _staleCoords.Clear();
-        foreach (var coord in _staleSince.Keys)
-            _staleCoords.Add(coord);
-        for (int i = 0; i < _staleCoords.Count; i++)
+    private void RemoveFromCache(Entry entry)
+    {
+        var coord = entry.Stamp.Target.Coord;
+        if (_cached.TryGetValue(coord, out var list))
         {
-            var coord = _staleCoords[i];
-            if (!_rank.ContainsKey(coord))
-            {
-                _staleSince.Remove(coord);
-                continue;
-            }
-            if (_published.TryGetValue(coord, out var current) && IsCurrent(current.Stamp, streamed))
-            {
-                _staleSince.Remove(coord);
-            }
+            list.Remove(entry);
+            if (list.Count == 0)
+                _cached.Remove(coord);
         }
+        if (entry.LruNode is not null)
+        {
+            _lru.Remove(entry.LruNode);
+            entry.LruNode = null;
+        }
+        _cacheCpuBytes = Math.Max(0, _cacheCpuBytes - entry.CpuBytes);
+        _cacheGpuBytes = Math.Max(0, _cacheGpuBytes - entry.GpuBytes);
+    }
 
-        _cooldownCoords.Clear();
-        foreach (var coord in _lastScheduled.Keys)
-            _cooldownCoords.Add(coord);
-        for (int i = 0; i < _cooldownCoords.Count; i++)
-        {
-            if (!_resident.ContainsKey(_cooldownCoords[i]))
-                _lastScheduled.Remove(_cooldownCoords[i]);
-        }
+    private void RemoveCached(Entry entry, bool retire)
+    {
+        RemoveFromCache(entry);
+        _entriesById.Remove(entry.RepresentationId);
+        if (retire)
+            Retire(entry);
+    }
 
-        _cooldownCoords.Clear();
-        foreach (var coord in _requested.Keys)
-            _cooldownCoords.Add(coord);
-        for (int i = 0; i < _cooldownCoords.Count; i++)
+    private void Retire(Entry entry)
+    {
+        _entriesById.Remove(entry.RepresentationId);
+        Retire(entry.Graphics, entry.CpuBytes, entry.GpuBytes);
+    }
+
+    private void Retire(T graphics, long cpuBytes, long gpuBytes)
+    {
+        _retired.Enqueue((graphics, cpuBytes, gpuBytes));
+        _pendingDisposalCpuBytes += cpuBytes;
+        _pendingDisposalGpuBytes += gpuBytes;
+    }
+
+    private void ReleaseRetired(int releaseLimit)
+    {
+        for (int i = 0; i < Math.Max(0, releaseLimit) && _retired.TryDequeue(out var item); i++)
         {
-            if (!_rank.ContainsKey(_cooldownCoords[i]))
-                _requested.Remove(_cooldownCoords[i]);
+            item.Graphics.Dispose();
+            _pendingDisposalCpuBytes = Math.Max(0, _pendingDisposalCpuBytes - item.CpuBytes);
+            _pendingDisposalGpuBytes = Math.Max(0, _pendingDisposalGpuBytes - item.GpuBytes);
         }
+    }
+
+    private void TrimCache()
+    {
+        while (_cacheCpuBytes > _budgets.CacheCpuBytes || _cacheGpuBytes > _budgets.CacheGpuBytes)
+        {
+            var node = _lru.First;
+            if (node is null)
+                break;
+            RemoveCached(node.Value, retire: true);
+            CacheEvictions++;
+        }
+    }
+
+    private void AdjustBytes(Entry entry, long cpuDelta, long gpuDelta)
+    {
+        if (entry.Active)
+        {
+            _activeCpuBytes = Math.Max(0, _activeCpuBytes + cpuDelta);
+            _activeGpuBytes = Math.Max(0, _activeGpuBytes + gpuDelta);
+        }
+        else
+        {
+            _cacheCpuBytes = Math.Max(0, _cacheCpuBytes + cpuDelta);
+            _cacheGpuBytes = Math.Max(0, _cacheGpuBytes + gpuDelta);
+        }
+    }
+
+    private void RebuildDrawablesIfDirty()
+    {
+        if (!_drawablesDirty)
+            return;
+        _drawablesDirty = false;
+        _drawables.Clear();
+        foreach (var entry in _active.Values)
+            _drawables.Add(entry.View);
     }
 
     private void Fail(OctreeChunkCoord coord, Exception error)
@@ -475,119 +1390,12 @@ private long _publishSequence;
         _onError(error);
     }
 
-    private void Schedule(TerrainReadChunk target, bool streamed, RenderQuality quality)
+    private (long Cpu, long Gpu) Measure(T graphics)
     {
-        var targetSnapshot = GetSnapshot(target);
-        int count = streamed ? NeighborOffsets.Length : 0;
-        var adjacent = streamed ? new TerrainReadChunk?[count] : [];
-        var sources = new NeighborSource[count];
-        var neighborQualities = new RenderQuality[count];
-        for (int i = 0; i < count; i++)
-        {
-            var coord = Neighbor(target.Coord, i);
-            if (_resident.TryGetValue(coord, out var chunk))
-            {
-                adjacent[i] = chunk;
-                // Seam geometry must match what the neighbour is currently displaying, not what it
-                // has merely requested. This avoids publishing a new mesh beside an old neighbour.
-                var neighborQuality = SeamQuality(coord, chunk.Region);
-                neighborQualities[i] = neighborQuality;
-                sources[i] = new NeighborSource(chunk.Region, coord, chunk.Revision, GetSnapshot(chunk),
-                    neighborQuality);
-            }
-            else
-            {
-                float size = target.Region.Size;
-                var offset = NeighborOffsets[i];
-                var origin = target.Region.Origin + size * new Vector3(offset.X, offset.Y, offset.Z);
-                sources[i] = new NeighborSource(new MeshRegion(origin, size), coord, -1, null, default);
-            }
-        }
-
-        bool foliageWasEligible = _published.TryGetValue(target.Coord, out var previousPublication)
-            && previousPublication.Stamp.FoliageEligible;
-        bool smoothNormals = _smoothNormals;
-        var stamp = new Stamp(_epoch, target, adjacent, quality, neighborQualities,
-            FoliageEligible(target.Region, foliageWasEligible), smoothNormals);
-        var cancellation = new CancellationTokenSource();
-        var token = cancellation.Token;
-        var coordTarget = target.Coord;
-        var regionTarget = target.Region;
-        long revisionTarget = target.Revision;
-        bool buildFoliage = stamp.FoliageEligible;
-        float foliageDensity = _foliageDensity;
-        // Quality and the coherent source revision are captured here; every worker owns them.
-        var task = Task.Run(() =>
-        {
-            var targetSurface = Resolve(targetSnapshot, coordTarget, revisionTarget, regionTarget, quality, token);
-            var neighbors = new MeshNeighbor[sources.Length];
-            for (int i = 0; i < sources.Length; i++)
-            {
-                var source = sources[i];
-                var snapshot = source.Source is null
-                    ? null
-                    : Resolve(source.Source, source.Coord, source.Revision, source.Region, source.Quality, token);
-                neighbors[i] = new MeshNeighbor(source.Region, snapshot,
-                    TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
-            }
-            long meshStart = Stopwatch.GetTimestamp();
-            var surface = AdaptiveSurfaceMesher.Build(targetSurface, _content, quality, neighbors,
-                cancellation: token, smoothNormals: smoothNormals);
-            long meshTicks = Stopwatch.GetTimestamp() - meshStart;
-            IReadOnlyDictionary<string, FoliageMeshData>? foliage = null;
-            if (buildFoliage)
-                foliage = _foliageBuilder!(surface, regionTarget.Origin, foliageDensity);
-            token.ThrowIfCancellationRequested();
-            return new Ready(surface, SurfaceDrawBatches.Convert(surface, regionTarget.Origin), foliage, meshTicks);
-        }, token);
-        _jobs.Add(target.Coord, new Job(stamp, cancellation, task));
-    }
-
-    private SurfaceOctree Resolve(SurfaceOctree source, OctreeChunkCoord coord, long revision, MeshRegion region,
-        RenderQuality quality, CancellationToken token)
-        => _derived.Get(coord, revision, region, source, quality.EffectiveQuantizationLevel, token);
-
-    private RenderQuality Quality(OctreeChunkCoord coord, MeshRegion region) => Normalize(_qualityFor(coord, region));
-
-    /// <summary>
-    /// Quality whose boundary geometry the neighbour is currently displaying. Requested quality is
-    /// used only until the neighbour has published once.
-    /// </summary>
-    private RenderQuality SeamQuality(OctreeChunkCoord coord, MeshRegion region)
-        => _published.TryGetValue(coord, out var publication)
-            ? Normalize(publication.Value.Quality)
-            : Quality(coord, region);
-
-    private static RenderQuality Normalize(RenderQuality quality)
-        => new(quality.EffectiveQuantizationLevel, quality.EffectiveTessellationScale);
-
-    private static bool SameQuality(RenderQuality a, RenderQuality b)
-        => a.EffectiveQuantizationLevel == b.EffectiveQuantizationLevel
-           && MathF.Abs(a.EffectiveTessellationScale - b.EffectiveTessellationScale) <= 1e-4f;
-
-    private bool NeighborQualitiesCurrent(Stamp stamp)
-    {
-        for (int i = 0; i < stamp.NeighborQualities.Length; i++)
-        {
-            // Only neighbours that were part of the build and are still resident are a quality
-            // dependency. Presence churn is coalesced by the settle logic instead of cancelling
-            // every in-flight build; a neighbour's LOD change is not. Corner-only neighbours do
-            // not share a face or edge, so their representation cannot alter seam geometry.
-            if (stamp.Neighbors[i] is null || IsCornerOnly(i))
-                continue;
-            var coord = Neighbor(stamp.Target.Coord, i);
-            if (!_resident.TryGetValue(coord, out var chunk))
-                continue;
-            if (!SameQuality(SeamQuality(coord, chunk.Region), stamp.NeighborQualities[i]))
-                return false;
-        }
-        return true;
-    }
-
-    private static bool IsCornerOnly(int neighborIndex)
-    {
-        var offset = NeighborOffsets[neighborIndex];
-        return offset.X != 0 && offset.Y != 0 && offset.Z != 0;
+        if (_measure is null)
+            return (0, 0);
+        var (cpu, gpu) = _measure(graphics);
+        return (Math.Max(0, cpu), Math.Max(0, gpu));
     }
 
     private SurfaceOctree GetSnapshot(TerrainReadChunk chunk)
@@ -616,32 +1424,82 @@ private long _publishSequence;
         return copied;
     }
 
-    private bool IsCurrent(Stamp stamp, bool streamed)
+    private RenderQuality Quality(OctreeChunkCoord coord, MeshRegion region)
     {
-        if (stamp.Epoch != _epoch || streamed != (stamp.Neighbors.Length != 0)
-            || !_resident.TryGetValue(stamp.Target.Coord, out var target) || target != stamp.Target)
+        if (_qualityMemo.TryGetValue(coord, out var memo))
+            return memo;
+        var quality = Normalize(_qualityFor(coord, region));
+        _qualityMemo[coord] = quality;
+        return quality;
+    }
+
+    /// <summary>
+    /// Quality a neighbour's boundary geometry is built against. Selection uses the neighbour's
+    /// <em>desired</em> quality so a coherent LOD switch reselects cached representations instead of
+    /// rebuilding beside neighbours that are merely mid-transition; undemanded neighbours fall back
+    /// to what they are displaying.
+    /// </summary>
+    private RenderQuality SeamQuality(OctreeChunkCoord coord, MeshRegion region)
+    {
+        if (_requested.TryGetValue(coord, out var requested))
+            return Normalize(requested);
+        if (_active.TryGetValue(coord, out var entry))
+            return Normalize(entry.Stamp.Quality);
+        return Quality(coord, region);
+    }
+
+    private static RenderQuality Normalize(RenderQuality quality)
+        => new(quality.EffectiveQuantizationLevel, quality.EffectiveTessellationScale);
+
+    private static bool SameQuality(RenderQuality a, RenderQuality b)
+        => a.EffectiveQuantizationLevel == b.EffectiveQuantizationLevel
+           && MathF.Abs(a.EffectiveTessellationScale - b.EffectiveTessellationScale) <= 1e-4f;
+
+    /// <summary>Exact dependency comparison: source revision/world, requested quality, smooth
+    /// normals, streamed mode and every participating neighbour's presence, revision and displayed
+    /// quality. A mismatch means "not suitable now"; it does not invalidate a cached product.</summary>
+    private bool Matches(Stamp stamp, TerrainReadChunk target, bool streamed, RenderQuality quality)
+    {
+        if (stamp.Epoch != _epoch || stamp.Streamed != streamed)
             return false;
-        // The published representation must still match the requested quality; otherwise the
-        // chunk is awaiting an LOD replacement even though its source is unchanged.
-        if (!SameQuality(Quality(target.Coord, target.Region), stamp.Quality))
-            return false;
-        if (stamp.FoliageEligible != FoliageEligible(target.Region, stamp.FoliageEligible))
+        if (!stamp.Target.Equals(target) || !SameQuality(stamp.Quality, quality))
             return false;
         if (stamp.SmoothNormals != _smoothNormals)
             return false;
         for (int i = 0; i < stamp.Neighbors.Length; i++)
         {
-            var coord = Neighbor(target.Coord, i);
-            TerrainReadChunk? neighbor = _resident.TryGetValue(coord, out var source) ? source : null;
+            var neighborCoord = Neighbor(target.Coord, i);
+            TerrainReadChunk? neighbor = Participates(neighborCoord, out var source) ? source : null;
             if (stamp.Neighbors[i] != neighbor)
                 return false;
-            // Shared boundary geometry depends on the neighbour's render representation when that
-            // neighbour was part of the build and is still resident.
-            if (neighbor is { } present && stamp.Neighbors[i] is not null && !IsCornerOnly(i)
-                && !SameQuality(SeamQuality(coord, present.Region), stamp.NeighborQualities[i]))
+            // A participating neighbour's displayed quality (including corner-only neighbours,
+            // whose vertices are welded into this mesh) is a baked dependency.
+            if (neighbor is { } present
+                && !SameQuality(SeamQuality(neighborCoord, present.Region), stamp.NeighborQualities[i]))
                 return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Whether a neighbour participates in this chunk's boundary. Only a neighbour that will be
+    /// drawn participates: it is demanded this generation (<c>_rank</c>) or already published
+    /// (<c>_active</c>). A resident-but-undemanded chunk draws nothing, so treating it as present
+    /// would cull a shared face that nothing fills.
+    /// </summary>
+    private bool Participates(OctreeChunkCoord coord, out TerrainReadChunk chunk)
+    {
+        if (_resident.TryGetValue(coord, out chunk)
+            && (_rank.ContainsKey(coord) || _active.ContainsKey(coord)))
+            return true;
+        chunk = default;
+        return false;
+    }
+
+    private static bool IsCornerOnly(int neighborIndex)
+    {
+        var offset = NeighborOffsets[neighborIndex];
+        return offset.X != 0 && offset.Y != 0 && offset.Z != 0;
     }
 
     private static OctreeChunkCoord Neighbor(OctreeChunkCoord coord, int i)
@@ -655,21 +1513,25 @@ private long _publishSequence;
         if (_disposed)
             return;
         _disposed = true;
-        foreach (var job in _jobs.Values)
+        foreach (var job in _jobs)
         {
             job.Cancellation.Cancel();
-            _ = job.Task.ContinueWith(completed =>
-            {
-                _ = completed.Exception;
-                job.Cancellation.Dispose();
-            }, TaskScheduler.Default);
+            DisposeWhenComplete(job);
         }
         _jobs.Clear();
-        foreach (var item in _published.Values)
-            item.Value.Graphics.Dispose();
-        _published.Clear();
-        while (_retired.TryDequeue(out var graphics))
-            graphics.Dispose();
+        foreach (var entry in _active.Values)
+            entry.Graphics.Dispose();
+        _active.Clear();
+        foreach (var list in _cached.Values)
+        foreach (var entry in list)
+            entry.Graphics.Dispose();
+        _cached.Clear();
+        _lru.Clear();
+        _entriesById.Clear();
+        while (_retired.TryDequeue(out var item))
+            item.Graphics.Dispose();
+        _drawables.Clear();
         _snapshots.Clear();
+        _derived.Prune(static _ => false);
     }
 }

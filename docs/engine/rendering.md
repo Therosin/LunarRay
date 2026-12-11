@@ -86,11 +86,14 @@ the preset and `base_tessellation_scale` (Q0/base at the defaults).
 
 `QuantizedSurfaceCache` derives and caches lower-detail `SurfaceOctree` snapshots:
 
-- Key: `(chunk coord, source revision, level)`.
+- Key: `(chunk coord, source revision, level)`, additionally validated by region equality.
 - Q0 returns the coherent source snapshot directly — no quantization work.
 - Higher levels run `OctreeQuantizer.Quantize` on a worker and build the snapshot without a
   second leaf copy (`SurfaceOctree.Adopt`).
-- Bounded capacity, revision pruning and resident pruning.
+- Bounded by a configurable retained-byte budget (`terrain_quantized_cache_mb`) and a hard entry
+  safety cap. Eviction walks an intrusive per-entry LRU; revision and resident pruning use a
+  per-coordinate index, so they never scan every entry.
+- A chunk that is edited evicts only its own older-revision entries.
 - Concurrent jobs share one derived tree. A consumer's cancellation does not cancel or poison
   the shared build; it is observed after resolution. Build failures are evicted and retried.
 
@@ -99,22 +102,39 @@ and topology/materials/fluids are retained where they cannot be represented safe
 
 ## Job lifetimes and publication
 
-`TerrainRenderWork` keeps one scheduler and one published representation per chunk:
+`TerrainRenderWork` separates lifecycles that used to be coupled:
 
-- A job captures requested quality, source revision, and the **published seam quality** of
-  each participating face/edge neighbour.
-- A result is discarded if the target revision/quality or a participating neighbour's
-  displayed quality changed.
-- Q0 jobs bypass quantization. All jobs mesh only their target representation; the full
-  detail mesh is never built first for a lower-detail job.
-- Old graphics stay published until the replacement is uploaded; replacement is atomic.
+| Lifecycle | Changes on | Never changes on |
+| --- | --- | --- |
+| Residency | chunk enter/leave, edit revision | camera motion |
+| Demand / rank | camera motion, LOD policy, residency | visibility |
+| Requested quality | LOD policy | rotation |
+| Mesh validity | source revision, world/epoch, streamed mode, smooth normals | visibility, rank, requested LOD |
+| Product cache | pressure/recency/usefulness | visibility |
+| Publication | selection of a valid product | mesh rebuild |
+| GPU lifetime | budgeted upload/disposal | scheduling |
+
+- A job captures the target's source revision, requested quality, and the **desired** seam
+  quality (presence included) of each participating neighbour.
+- A completed representation is published atomically if it is still wanted, and otherwise enters
+  the bounded product cache if its source is still valid. It is discarded only when a real
+  dependency changed.
+- In-flight work is not cancelled for priority, rank or visibility changes; a completed valid
+  representation is still useful to the cache.
+- Only a real dependency change makes a product permanently invalid. A neighbour change makes an
+  incompatible seam representation *temporarily unsuitable*, not unusable — if the previous
+  neighbour configuration returns, the cached product is selected again.
+- Multiple representations per chunk are cached while memory allows (`terrain_max_representations_per_chunk`),
+  so a repeated LOD round-trip and a neighbour flip-and-return are cache hits, not rebuilds.
+- Old graphics stay published until the replacement is uploaded; coverage never drops.
 - Neighbour-presence/revision churn is coalesced by a settle window and a per-chunk rebuild
   cooldown. Departure is prioritized, and a departed chunk's graphics are retained for a
-  bounded window so a shared wall is not exposed before adjacent replacements publish.
+  bounded window before moving into the cache.
 
 Requested quality, published quality and seam compatibility are distinct. A neighbour's
-requested change alone does not rebuild dependants; its published representation does. That
-prevents cyclic invalidation between adjacent chunks.
+requested change alone does not rebuild dependants; the seam key follows the neighbour's
+desired quality so a coherent LOD switch reselects cached representations instead of rebuilding
+beside a neighbour that is merely mid-transition.
 
 ## Seam continuity
 
@@ -126,8 +146,8 @@ readonly record struct MeshNeighbor(
     bool IsOutsideWorld = false, float TessellationScale = 1f);
 ```
 
-The render job supplies each neighbour's snapshot at that neighbour's currently published
-quality and its tessellation scale. The mesher:
+The render job supplies each neighbour's snapshot at that neighbour's desired quality (falling
+back to what an undemanded neighbour displays) and its tessellation scale. The mesher:
 
 - clips exposed faces against neighbouring solid geometry,
 - clips fluids against neighbouring fluids,
@@ -190,12 +210,20 @@ renders the sun depth pass, `PointLightManager` supplies the nearest local light
 
 ## Foliage and props
 
-The mesher emits `FoliageRegion` contours for exposed covered top surfaces. For chunks within
-the foliage distance, `TerrainRenderWork` builds deterministic crossed-quad billboards on a
-worker (`ChunkFoliageBuilder`), uploads a GPU batch per foliage texture (split at the 16-bit
-index limit), and `TerrainSurfaceRenderer` draws them in the cutout pass with `FoliageShader`
-(wind sway, distance fade, shadows/lights). `[rendering.foliage]` gates
-enabled/distance/density.
+The mesher emits `FoliageRegion` contours for exposed covered top surfaces. Foliage is a product
+of a specific terrain representation, but its own lifecycle is decoupled from terrain geometry:
+
+- Eligibility (distance/range/density) is a scheduling and visibility concern only. Leaving the
+  foliage range never invalidates terrain and never destroys existing valid foliage geometry.
+- `TerrainRenderWork` builds deterministic crossed-quad billboards on a worker
+  (`ChunkFoliageBuilder`) for eligible, already-published representations, budgeted by
+  `foliage_builds_per_tick`, and composes them onto that representation in place
+  (`TerrainChunkGraphics.AdoptFoliage`), disposing only the previous foliage meshes.
+- A representation swap never carries foliage across: the new surface starts without foliage and
+  is refreshed for its own regions.
+- `FoliageShader` adds wind sway, distance fade, shadows and lights; `[rendering.foliage]` gates
+  enabled/distance/density. Density is bucketed so dragging the slider does not rebuild every
+  frame, and hysteresis prevents range-boundary jitter from churning foliage.
 
 Deterministic trees, boulders and other world props are a separate system
 (`BiomePropManager`) and are not derived from the terrain mesh.
@@ -207,16 +235,25 @@ Deterministic trees, boulders and other world props are a separate system
   triangles and draw calls, and keeps hidden resident chunks published within hysteresis.
 - `ShowWater`, `FoliageEnabled` and distance checks gate their respective systems.
 - Chunk residency is independent of visibility; camera rotation affects scheduling priority,
-  not LOD selection. LOD uses distance to bounds only.
+  not LOD selection or mesh validity. Rotating the camera never reconstructs geometry; demand is
+  refreshed only when a quantized camera/view signature changes or a policy flag is set.
+- The scheduler asks for a full demand/rank refresh only on residency changes, camera motion past
+  a threshold, a quality/foliage policy change, or the `terrain_demand_refresh_ticks` backstop.
+  Every other frame does completions, budgeted GPU upload/disposal and rendering only.
 
 ## Diagnostics and tuning
 
 The developer HUD reports:
 
 - requested/published chunks by level and pending LOD replacements,
-- derived-cache hits/misses/count,
+- derived-cache hits/misses/bypasses/count and quantized retained bytes,
+- product-cache representations, hits/misses/evictions and invalidations,
 - rebuild amplification (`quality`/`settle`/`departure`),
-- last quantization ms/allocation and mesh build ms,
+- last/average quantization ms/allocation and mesh build ms,
+- retained CPU/GPU bytes split into active / cached / pending-disposal,
+- foliage builds and skips,
+- owner-thread preparation attribution (`prep`, `lod`, `vis`, `stats`, `atlas`, budgeted
+  `up`/`rel`) so upload cost is no longer folded into the whole prepare,
 - visible triangles by level, visible chunks, draw calls and extraction stats,
 - frame/sim/stream/GPU/shadow timings and GC counts.
 

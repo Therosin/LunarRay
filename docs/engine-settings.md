@@ -15,7 +15,9 @@ document; the packaged runtime copy is `package/engine.toml`.
 ## Hierarchy
 
 ```
-[performance]              preset, quality_multiplier, adaptive, execution budgets
+[performance]              preset, quality_multiplier, adaptive, execution budgets,
+                           terrain cache/quantized budgets, representation cap,
+                           foliage_builds_per_tick, terrain_demand_refresh_ticks
 [world]                    seed, world_height, player_residency_radius, unload_hysteresis_chunks
 [generation]               biome_region_size, organic_biome_blending, terrain_quantization_level
 [rendering]                render_distance, fov, frustum_culling, texture_filter, mipmaps, show_water
@@ -44,6 +46,7 @@ settings.Foliage / Props / Shadows / Lighting
 settings.RenderFog         // FogSettings (render-distance fog)
 settings.Atmosphere        // AtmosphereSettings (environmental fog/time)
 settings.Lod               // LodSettings (bands + legacy chunk fields)
+settings.TerrainBudget     // TerrainBudgetSettings (bounded product cache/scheduling)
 settings.ResolveQualityProfile()
 ```
 
@@ -62,6 +65,18 @@ the single source of truth; the typed sections are projections of them.
 | LOD enabled | `rendering.lod.enabled` | **Consumed now** by `LodManager`. Disabled uses a uniform configured quality (minimum + preset; Q0/base at defaults). |
 | LOD hysteresis | `rendering.lod.hysteresis` | World units; **consumed now** by `LodManager` (per-chunk hysteresis). |
 | LOD bands | `[[rendering.lod.levels]]` | Parsed/validated/normalized; **consumed now** by `LodManager`. |
+| Terrain CPU cache budget | `performance.terrain_cache_cpu_mb` | **Consumed now** by `TerrainRenderWork` as a retained-byte budget for inactive representations (LRU eviction). |
+| Terrain GPU cache budget | `performance.terrain_cache_gpu_mb` | **Consumed now** by `TerrainRenderWork`; same policy, independent GPU-byte accounting. |
+| Quantized cache budget | `performance.terrain_quantized_cache_mb` | **Consumed now** by `QuantizedSurfaceCache` as a soft retained-byte budget. |
+| Representations per chunk | `performance.terrain_max_representations_per_chunk` | **Consumed now**; caps cached LOD/seam variants per chunk (default 4). |
+| Foliage builds per tick | `performance.foliage_builds_per_tick` | **Consumed now**; bounds foliage composition work (0 disables). |
+| Demand refresh cadence | `performance.terrain_demand_refresh_ticks` | **Consumed now**; backstop for a full demand/rank refresh when nothing else changes. |
+
+Budget defaults (192 MB CPU, 192 MB GPU, 96 MB quantized, 4 representations/chunk) come from
+the measured settled working set. They only bound what the camera actually requested; the cache
+never prebuilds, so changing a budget never changes what is rendered and never drops active
+coverage. A settings reload applies new budgets live by trimming cached products on the next
+tick.
 
 Everything else retains its existing consumer. Generation quantization
 (`generation.terrain_quantization_level`, default `0.5` world unit) is **not** render

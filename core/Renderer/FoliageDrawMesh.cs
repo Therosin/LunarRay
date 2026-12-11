@@ -7,21 +7,38 @@ namespace LunarRay.Core.Renderer;
 /// <summary>One published chunk's terrain surface and its optional foliage billboards.</summary>
 internal sealed class TerrainChunkGraphics : IDisposable
 {
+    private IReadOnlyList<FoliageDrawMesh> _foliage;
+
     internal TerrainChunkGraphics(SurfaceUpload<RaylibSurfaceBatch> surface,
         IReadOnlyList<FoliageDrawMesh> foliage)
     {
         Surface = surface;
-        Foliage = foliage;
+        _foliage = foliage;
     }
 
     internal SurfaceUpload<RaylibSurfaceBatch> Surface { get; }
-    internal IReadOnlyList<FoliageDrawMesh> Foliage { get; }
+    internal IReadOnlyList<FoliageDrawMesh> Foliage => _foliage;
+
+    /// <summary>
+    /// Replaces the foliage meshes of this representation, disposing the previous set. Foliage is
+    /// keyed to the terrain representation it was built from, so replacing it never touches the
+    /// terrain upload. Graphics-thread only.
+    /// </summary>
+    internal void AdoptFoliage(IReadOnlyList<FoliageDrawMesh> foliage)
+    {
+        var previous = _foliage;
+        _foliage = foliage;
+        for (int i = previous.Count - 1; i >= 0; i--)
+            previous[i].Dispose();
+    }
 
     public void Dispose()
     {
         Surface.Dispose();
-        for (int i = Foliage.Count - 1; i >= 0; i--)
-            Foliage[i].Dispose();
+        var foliage = _foliage;
+        _foliage = Array.Empty<FoliageDrawMesh>();
+        for (int i = foliage.Count - 1; i >= 0; i--)
+            foliage[i].Dispose();
     }
 }
 
@@ -125,25 +142,39 @@ internal sealed class FoliageDrawMesh : IDisposable
             return mapped;
         }
 
-        for (int i = 0; i + 2 < data.Indices.Count; i += 3)
+        try
         {
-            int a = data.Indices[i];
-            int b = data.Indices[i + 1];
-            int c = data.Indices[i + 2];
-            int needed = (remap.ContainsKey(a) ? 0 : 1) + (remap.ContainsKey(b) ? 0 : 1)
-                + (remap.ContainsKey(c) ? 0 : 1);
-            if (vertices.Count > 0 && vertices.Count + needed > ushort.MaxValue)
-                Commit();
-            indices.Add(Map(a));
-            indices.Add(Map(b));
-            indices.Add(Map(c));
-            triangles++;
-        }
-        Commit();
+            for (int i = 0; i + 2 < data.Indices.Count; i += 3)
+            {
+                int a = data.Indices[i];
+                int b = data.Indices[i + 1];
+                int c = data.Indices[i + 2];
+                int needed = (remap.ContainsKey(a) ? 0 : 1) + (remap.ContainsKey(b) ? 0 : 1)
+                    + (remap.ContainsKey(c) ? 0 : 1);
+                if (vertices.Count > 0 && vertices.Count + needed > ushort.MaxValue)
+                    Commit();
+                indices.Add(Map(a));
+                indices.Add(Map(b));
+                indices.Add(Map(c));
+                triangles++;
+            }
+            Commit();
 
-        return meshes.Count == 0
-            ? null
-            : new FoliageDrawMesh(meshes, material, triangles, min, max);
+            return meshes.Count == 0
+                ? null
+                : new FoliageDrawMesh(meshes, material, triangles, min, max);
+        }
+        catch
+        {
+            // A partially built mesh group must not leak GPU meshes when an upload throws.
+            if (Raylib.IsWindowReady())
+            {
+                for (int i = 0; i < meshes.Count; i++)
+                    Raylib.UnloadMesh(meshes[i]);
+            }
+            meshes.Clear();
+            throw;
+        }
     }
 
     public void Dispose()

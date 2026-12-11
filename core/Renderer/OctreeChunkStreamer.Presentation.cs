@@ -317,15 +317,17 @@ public sealed partial class OctreeChunkStreamer
         {
             _surfaceRenderer?.Dispose();
             _surfaceRendererRegistry = registry;
-            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry);
+            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry, RenderBudgets);
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
             _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var chunks = ReadTerrainChunks();
+        LastReadChunksMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (_lodManager is { } lodPolicy && ++_lodPruneTick % 120 == 0)
             lodPolicy.Prune(chunks.Select(chunk => chunk.Coord));
+        long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _surfaceRenderer.Prepare(StreamEpoch, chunks, camera.Position, EntityRenderFrustum,
             MathF.Max(1, LoadRadius) * ChunkWorldSize, workers: Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
             MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>
@@ -334,12 +336,40 @@ public sealed partial class OctreeChunkStreamer
                     && chunk.Coord.Y >= surfaceExt.MinChunkY && chunk.Coord.Y <= surfaceExt.MaxChunkY;
                 int waterY = (int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunk.Region.Size);
                 return terrain || ShowWater && chunk.Coord.Y == waterY;
-            });
+            }, DemandSignature(camera), ResidencyFingerprint);
+        LastPrepareMs = System.Diagnostics.Stopwatch.GetElapsedTime(prepareStart).TotalMilliseconds;
         LastGpuUploadCount = _surfaceRenderer.UploadedThisFrame;
-        LastGpuUploadMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        LastGpuUploadMs = _surfaceRenderer.LastUploadMs;
+        LastGpuUnloadMs = _surfaceRenderer.LastDisposalMs;
         VisibleChunkCount = _surfaceRenderer.VisibleChunks;
         VisibleTriangleCount = _surfaceRenderer.VisibleTriangles;
         ShadowGeometryRevision = _surfaceRenderer.ShadowRevision;
+    }
+
+    /// <summary>
+    /// Quantized camera/view signature. Demand, ranking and LOD selection refresh only when the
+    /// position moves past a few world units or the view rotates by a fraction of a degree, so an
+    /// unchanged frame never re-ranks the resident set.
+    /// </summary>
+    private static long DemandSignature(Camera3D camera)
+    {
+        const float positionQuantum = 4f;
+        const float directionQuantum = 128f;
+        var forward = camera.Target - camera.Position;
+        float length = forward.Length();
+        if (length > 1e-6f)
+            forward /= length;
+        long hash = (long)MathF.Round(camera.Position.X / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Position.Y / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Position.Z / positionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.X * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.Y * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(forward.Z * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.X * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.Y * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.Up.Z * directionQuantum);
+        hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.FovY * 16f);
+        return hash;
     }
 
     public void UpdateAtmosphere(Vector3 position, in AtmosphereSnapshot atmo, ShadowMapRenderer? shadows, PointLightManager? lights)

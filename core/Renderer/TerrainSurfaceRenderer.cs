@@ -94,10 +94,21 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     private bool _atlasDirty;
     private Vector3 _cameraPosition;
     private float _elapsed;
+    private long _lastDemandSignature = long.MinValue;
+    private bool _demandDirty = true;
+
+    /// <summary>Owner-thread preparation time for scheduling/publication work only.</summary>
+    internal double LastSchedulerMs { get; private set; }
+    /// <summary>Owner-thread time spent walking published chunks for draw lists.</summary>
+    internal double LastVisibilityMs { get; private set; }
+    /// <summary>Owner-thread time spent rebuilding cached published stats.</summary>
+    internal double LastStatsMs { get; private set; }
+    /// <summary>Owner-thread time spent flushing deferred atlas uploads.</summary>
+    internal double LastAtlasMs { get; private set; }
 
     internal TerrainSurfaceRenderer(ISurfaceContent content, TerrainMaterialCache materials, TerrainLightingShader shader,
         LayeredTextureCompositor compositor, RenderQuality? baseQuality = null, int worldSeed = 1337,
-        WorldContentRegistry? registry = null)
+        WorldContentRegistry? registry = null, TerrainRenderBudgets? budgets = null)
     {
         _materials = materials;
         _shader = shader;
@@ -107,8 +118,11 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _foliageContent = registry is null ? null : new RegistryFoliageContent(registry);
         _work = new(content, Upload,
             error => _logger.LogError($"Terrain render work failed: {error.Message}"), ResolveQuality,
-            BuildFoliage);
+            BuildFoliage, ApplyFoliage, budgets, MeasureGraphics);
     }
+
+    /// <summary>Applies a settings reload to the bounded render-product budgets.</summary>
+    internal void SetBudgets(TerrainRenderBudgets budgets) => _work.SetBudgets(budgets);
 
     /// <summary>Owner-thread foliage policy for future jobs and drawing.</summary>
     internal void SetFoliageOptions(bool enabled, float density, float maxDistance)
@@ -116,15 +130,32 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _foliageEnabled = enabled;
         _foliageDensity = MathF.Max(0f, density);
         _foliageDistance = MathF.Max(0f, maxDistance);
+        _demandDirty = true;
     }
 
-    internal void SetSmoothNormals(bool smoothNormals) => _smoothNormals = smoothNormals;
+    internal void SetSmoothNormals(bool smoothNormals)
+    {
+        if (_smoothNormals == smoothNormals)
+            return;
+        _smoothNormals = smoothNormals;
+        _demandDirty = true;
+    }
 
     /// <summary>Updates the baseline quality for future jobs; in-flight jobs keep their capture.</summary>
-    internal void SetBaseRenderQuality(RenderQuality quality) => _baseQuality = quality;
+    internal void SetBaseRenderQuality(RenderQuality quality)
+    {
+        if (SameQuality(_baseQuality, quality))
+            return;
+        _baseQuality = quality;
+        _demandDirty = true;
+    }
 
     /// <summary>Installs the per-chunk LOD policy. Null restores the baseline quality.</summary>
-    internal void SetQualityProvider(Func<OctreeChunkCoord, MeshRegion, RenderQuality>? provider) => _qualityProvider = provider;
+    internal void SetQualityProvider(Func<OctreeChunkCoord, MeshRegion, RenderQuality>? provider)
+    {
+        _qualityProvider = provider;
+        _demandDirty = true;
+    }
 
     private RenderQuality ResolveQuality(OctreeChunkCoord coord, MeshRegion region)
         => _qualityProvider?.Invoke(coord, region) ?? _baseQuality;
@@ -172,6 +203,11 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         => _work.TryGetPublishedStats(coord, out stats);
     internal bool TryGetRequestedQuality(OctreeChunkCoord coord, out RenderQuality quality)
         => _work.TryGetRequestedQuality(coord, out quality);
+
+    /// <summary>Owner-thread GPU upload cost of the last preparation (milliseconds).</summary>
+    internal double LastUploadMs => _work.LastUploadMs;
+    /// <summary>Owner-thread GPU disposal cost of the last preparation (milliseconds).</summary>
+    internal double LastDisposalMs => _work.LastDisposalMs;
     internal bool WasDrawn(OctreeChunkCoord coord) => _drawnThisFrame.Contains(coord);
 
     /// <summary>Compact LOD/pipeline metrics for the debug HUD.</summary>
@@ -187,6 +223,26 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             + $" | quant {cache.LastQuantizationMs:0.00}ms {cache.LastQuantizationAllocatedBytes / 1024}KB"
             + $" | mesh {_work.LastBuildMs:0.0}/{_work.AverageBuildMs:0.0}ms"
             + $" | vis {visible}";
+    }
+
+    /// <summary>Owner-thread cost attribution for the debug HUD, in milliseconds.</summary>
+    internal string DescribePipeline()
+        => $"prep {LastSchedulerMs:0.00} lod {_work.LastDemandMs:0.00} vis {LastVisibilityMs:0.00}"
+         + $" stats {LastStatsMs:0.00} atlas {LastAtlasMs:0.00}"
+         + $" | up {_work.LastUploadMs:0.00} rel {_work.LastDisposalMs:0.00}";
+
+    /// <summary>Cache/product counters for the debug HUD.</summary>
+    internal string DescribeCache()
+    {
+        var quant = _work.DerivedCache;
+        string mb(long bytes) => $"{bytes / 1048576.0:0.0}MB";
+        return $"rep {_work.CachedRepresentations} hit {_work.CacheHits} miss {_work.CacheMisses}"
+            + $" ev {_work.CacheEvictions} inv {_work.RevisionInvalidations}"
+            + $" | cpu {mb(_work.RetainedCpuBytes)} gpu {mb(_work.RetainedGpuBytes)}"
+            + $" (act {mb(_work.ActiveGpuBytes)} cache {mb(_work.CachedGpuBytes)} rel {mb(_work.PendingDisposalGpuBytes)})"
+            + $" | quant {quant.Quantizations} {mb(quant.RetainedBytes)}"
+            + $" | snap {_work.SnapshotCount}"
+            + $" | fol {_work.FoliageBuilds} skip {_work.FoliageSkips}";
     }
 
     private static string FormatLevels(Dictionary<int, int> map, bool triangles)
@@ -210,15 +266,28 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
 
     internal void Prepare(long epoch, IReadOnlyList<TerrainReadChunk> chunks, Vector3 cameraPosition,
         ViewFrustum? frustum, float distance, int workers, int uploadBudget, int releaseBudget, bool streamed,
-        Func<TerrainReadChunk, bool> surfaceBand)
+        Func<TerrainReadChunk, bool> surfaceBand, long demandSignature, long residencyFingerprint = long.MinValue)
     {
+        long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _cameraPosition = cameraPosition;
         _drawnThisFrame.Clear();
         _work.SetFoliagePolicy(_foliageEnabled && _foliageDistance > 0f, _foliageDensity,
             cameraPosition, _foliageDistance);
         _work.SetSmoothNormals(_smoothNormals);
-        _work.Tick(epoch, chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain);
+        // Demand/rank/LOD selection only needs to change with residency, camera motion, significant
+        // rotation or a policy change; visibility, drawing and completions stay per-frame.
+        bool demandRefresh = _demandDirty || demandSignature != _lastDemandSignature;
+        _demandDirty = false;
+        _lastDemandSignature = demandSignature;
+        _work.Tick(epoch, chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain,
+            demandRefreshRequested: demandRefresh, residencyFingerprint: residencyFingerprint);
+        LastSchedulerMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStart).TotalMilliseconds;
+
+        long tAtlas = System.Diagnostics.Stopwatch.GetTimestamp();
         FlushAtlas();
+        LastAtlasMs = System.Diagnostics.Stopwatch.GetElapsedTime(tAtlas).TotalMilliseconds;
+
+        long tStats = System.Diagnostics.Stopwatch.GetTimestamp();
         if (epoch != _cachedStatsEpoch || _work.PublicationRevision != _cachedStatsRevision)
         {
             int publishedChunks = 0;
@@ -251,6 +320,9 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             _cachedStatsEpoch = epoch;
             _cachedStatsRevision = _work.PublicationRevision;
         }
+        LastStatsMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStats).TotalMilliseconds;
+
+        long tVisibility = System.Diagnostics.Stopwatch.GetTimestamp();
         _opaque.Clear();
         _cutout.Clear();
         _translucent.Clear();
@@ -322,6 +394,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             for (int i = 0; i < translucentCount; i++)
                 _translucent.Add(_translucentSort[i].Item);
         }
+        LastVisibilityMs = System.Diagnostics.Stopwatch.GetElapsedTime(tVisibility).TotalMilliseconds;
 
         float? Score(TerrainReadChunk chunk)
         {
@@ -381,25 +454,88 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         var terrain = SurfaceUpload<RaylibSurfaceBatch>.Create(batches,
             batch => RaylibSurfaceBatch.Upload(batch, _graphicsThread));
         var foliageMeshes = new List<FoliageDrawMesh>();
-        if (foliage is { Count: > 0 })
+        try
         {
-            foreach (var (texture, data) in foliage)
+            if (foliage is { Count: > 0 })
             {
-                if (FoliageDrawMesh.Create(texture, data, _materials) is { } mesh)
-                    foliageMeshes.Add(mesh);
+                foreach (var (texture, data) in foliage)
+                {
+                    if (FoliageDrawMesh.Create(texture, data, _materials) is { } mesh)
+                        foliageMeshes.Add(mesh);
+                }
             }
+            return new TerrainChunkGraphics(terrain, foliageMeshes);
         }
-        return new TerrainChunkGraphics(terrain, foliageMeshes);
+        catch
+        {
+            foreach (var mesh in foliageMeshes)
+                mesh.Dispose();
+            terrain.Dispose();
+            throw;
+        }
     }
 
-    private IReadOnlyDictionary<string, FoliageMeshData>? BuildFoliage(SurfaceMesh surface, Vector3 origin,
-        float density)
+    private IReadOnlyDictionary<string, FoliageMeshData>? BuildFoliage(IReadOnlyList<FoliageRegion> regions,
+        Vector3 origin, float density)
     {
-        if (!_foliageEnabled || density <= 0.01f || surface.Foliage.Count == 0
-            || _foliageContent is null)
+        if (_foliageContent is null || regions.Count == 0 || density <= 0.01f)
             return null;
-        return ChunkFoliageBuilder.BuildFromRegions(surface.Foliage, _foliageContent, _worldSeed, origin, density);
+        return ChunkFoliageBuilder.BuildFromRegions(regions, _foliageContent, _worldSeed, origin, density);
     }
+
+    /// <summary>
+    /// Composes foliage onto the representation it was built from. Foliage never replaces terrain
+    /// geometry, so this updates only the foliage meshes of the existing published product.
+    /// </summary>
+    private bool ApplyFoliage(TerrainChunkGraphics graphics, IReadOnlyDictionary<string, FoliageMeshData> data)
+    {
+        if (data.Count == 0)
+            return false;
+        var meshes = new List<FoliageDrawMesh>(data.Count);
+        try
+        {
+            foreach (var (texture, meshData) in data)
+            {
+                if (FoliageDrawMesh.Create(texture, meshData, _materials) is { } mesh)
+                    meshes.Add(mesh);
+            }
+        }
+        catch
+        {
+            foreach (var mesh in meshes)
+                mesh.Dispose();
+            throw;
+        }
+        if (meshes.Count == 0)
+            return false;
+        graphics.AdoptFoliage(meshes);
+        return true;
+    }
+
+    /// <summary>
+    /// Byte accounting for the product cache. Uploaded Raylib meshes are the retained GPU footprint;
+    /// the retained CPU footprint is bookkeeping plus the foliage region used to refresh foliage.
+    /// </summary>
+    private static (long Cpu, long Gpu) MeasureGraphics(TerrainChunkGraphics graphics)
+    {
+        long vertices = 0;
+        long triangles = 0;
+        foreach (var batch in graphics.Surface.Batches)
+        {
+            vertices += batch.Mesh.VertexCount;
+            triangles += batch.Mesh.TriangleCount;
+        }
+        long foliageTriangles = 0;
+        foreach (var foliage in graphics.Foliage)
+            foliageTriangles += foliage.TriangleCount;
+        // 12B position + 12B normal + 8B UV + 4B colour + 2B per index.
+        long gpu = vertices * 36 + triangles * 6
+            + foliageTriangles * (FoliageTriangleVertices * 36 + 6);
+        long cpu = 512 + graphics.Foliage.Count * 192L;
+        return (cpu, gpu);
+    }
+
+    private const int FoliageTriangleVertices = 3;
 
     private void FlushAtlas()
     {

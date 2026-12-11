@@ -25,4 +25,24 @@ internal readonly record struct TerrainReadChunk(
 
     public override int GetHashCode()
         => HashCode.Combine(Coord, Region, RuntimeHelpers.GetHashCode(World), Revision);
+
+    /// <summary>
+    /// Order-independent fingerprint of the resident observation. Callers that already enumerate
+    /// their chunk set can compute this once and let the render scheduler skip an extra pass.
+    /// </summary>
+    internal static long Fingerprint(IReadOnlyList<TerrainReadChunk> resident)
+    {
+        long hash = 0;
+        for (int i = 0; i < resident.Count; i++)
+        {
+            var chunk = resident[i];
+            long value = (chunk.Revision + 1) * unchecked((long)0x9E3779B97F4A7C15UL);
+            value ^= (long)chunk.Coord.X * 73856093L;
+            value ^= (long)chunk.Coord.Y * 19349663L;
+            value ^= (long)chunk.Coord.Z * 83492791L;
+            value ^= RuntimeHelpers.GetHashCode(chunk.World) * 2654435761L;
+            hash ^= value;
+        }
+        return hash ^ ((long)resident.Count << 40);
+    }
 }

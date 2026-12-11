@@ -20,16 +20,31 @@ namespace LunarRay.Core.Mesher;
 /// Level 0 is an exact representation, so it bypasses quantization entirely and returns the source
 /// snapshot. Nothing here is authoritative, mutates the source, or publishes anything.
 /// </para>
+///
+/// <para>
+/// <b>Budget semantics.</b> Two independent bounds apply: <c>capacity</c> is a hard safety cap on the
+/// number of retained entries, and <c>memoryBudgetBytes</c> (0 = disabled, capacity-only mode) is a
+/// soft byte budget on the retained working set. Entries are evicted least-recently-used while either
+/// bound is exceeded. Retained bytes are taken from <c>quantized.Stats.AllocatedBytes</c>, falling
+/// back to a 32 KB estimate plus a small per-entry overhead when that is unavailable. An entry whose
+/// <see cref="Lazy{T}"/> has not yet been created (in-flight build) is never evicted by an LRU scan.
+/// A single entry larger than the budget is retained until the next insert, at which point it becomes
+/// evictable. Capacity remains a hard safety cap regardless of the budget.
+/// </para>
 /// </summary>
 public sealed class QuantizedSurfaceCache
 {
-    private readonly record struct Key(OctreeChunkCoord Coord, long Revision, int Level);
+    // Generation is the world/epoch identity. A new world restarts revisions at 0, so
+    // (coord, revision, level) alone would alias one world's derived tree onto another's.
+    private readonly record struct Key(OctreeChunkCoord Coord, long Generation, long Revision, int Level);
 
-    private sealed class Entry(SurfaceOctree source, SurfaceOctree result, long lastUse)
+    private sealed class Entry(SurfaceOctree source, SurfaceOctree result, long lastUse, long bytes)
     {
         public readonly SurfaceOctree Source = source;
         public readonly SurfaceOctree Result = result;
         public long LastUse = lastUse;
+        public readonly long Bytes = bytes;
+        public LinkedListNode<Key>? LruNode;
     }
 
     private sealed class SurfaceQuantizationContent(ISurfaceContent content) : IQuantizationContent
@@ -37,28 +52,44 @@ public sealed class QuantizedSurfaceCache
         public bool IsFluid(string? blockId) => content.Block(blockId).IsFluid;
     }
 
+    private const long FallbackEntryBytes = 32 * 1024;
+    private const long EntryOverheadBytes = 256;
+
     private readonly ConcurrentDictionary<Key, Lazy<Entry>> _entries = new();
     private readonly ISurfaceContent _content;
     private readonly IQuantizationContent _quantizationContent;
     private readonly OctreeQuantizationOptions _options;
-    private readonly int _capacity;
+    private int _capacity;
+    private readonly int _baseCapacity;
+    private long _memoryBudgetBytes;
+    private readonly object _lock = new();
+
+    private readonly LinkedList<Key> _lru = new();
+    private readonly Dictionary<Key, LinkedListNode<Key>> _nodes = new();
+    private readonly Dictionary<OctreeChunkCoord, HashSet<Key>> _byCoord = new();
+    // Reused under _lock so a revision change does not allocate a snapshot of the coord's keys.
+    private readonly List<Key> _registerVictims = new();
+
     private long _clock;
     private long _hits;
     private long _misses;
     private long _bypass;
     private long _evictions;
+    private long _revisionEvictions;
+    private long _retainedBytes;
+    private long _peakRetainedBytes;
     private long _lastQuantizationTicks;
     private long _lastQuantizationBytes;
     private long _totalQuantizationTicks;
     private long _quantizationCount;
 
-    public QuantizedSurfaceCache(ISurfaceContent content, int capacity = 128)
-        : this(content, new SurfaceQuantizationContent(content), new OctreeQuantizationOptions(), capacity)
+    public QuantizedSurfaceCache(ISurfaceContent content, int capacity = 128, long memoryBudgetBytes = 0)
+        : this(content, new SurfaceQuantizationContent(content), new OctreeQuantizationOptions(), capacity, memoryBudgetBytes)
     {
     }
 
     public QuantizedSurfaceCache(ISurfaceContent content, IQuantizationContent quantizationContent,
-        OctreeQuantizationOptions options, int capacity = 128)
+        OctreeQuantizationOptions options, int capacity = 128, long memoryBudgetBytes = 0)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(quantizationContent);
@@ -66,18 +97,29 @@ public sealed class QuantizedSurfaceCache
         _content = content;
         _quantizationContent = quantizationContent;
         _options = options;
-        _capacity = Math.Max(8, capacity);
+        _baseCapacity = Math.Max(8, capacity);
+        _memoryBudgetBytes = memoryBudgetBytes < 0 ? 0 : memoryBudgetBytes;
+        _capacity = EffectiveCapacity(_baseCapacity, _memoryBudgetBytes);
     }
 
-    /// <summary>
-    /// Returns the snapshot for <paramref name="level"/>. Level 0 returns <paramref name="source"/>
-    /// unchanged (no quantization work). Higher levels return a cached derived snapshot or build it.
-    /// </summary>
-    /// <remarks>
-    /// <paramref name="source"/> must be an immutable, owner-thread-captured snapshot. The method is
-    /// safe to call concurrently from mesh workers; a single derived tree is shared read-only.
-    /// </remarks>
+    // The entry cap exists only as a hard safety net; when a byte budget is configured it must not
+    // bind before the budget, otherwise a small default (128) reintroduces the redundant
+    // quantization the budget is meant to bound. Keep it well above the budget/entry estimate.
+    private const long SafetyEntryBytes = 16 * 1024;
+    private static int EffectiveCapacity(int baseCapacity, long bytes)
+        => bytes <= 0 ? baseCapacity
+            : Math.Max(baseCapacity, (int)Math.Min(int.MaxValue, Math.Max(256, bytes / SafetyEntryBytes)));
+
     public SurfaceOctree Get(OctreeChunkCoord coord, long revision, MeshRegion region,
+        SurfaceOctree source, int level, CancellationToken cancellation = default)
+        => Get(coord, 0, revision, region, source, level, cancellation);
+
+    /// <summary>
+    /// Same as the generation-less overload, but keyed additionally by <paramref name="generation"/>
+    /// (world/epoch identity). Within one generation a revision uniquely identifies content, so an
+    /// equivalent source hits; across generations a restarted revision can never alias.
+    /// </summary>
+    public SurfaceOctree Get(OctreeChunkCoord coord, long generation, long revision, MeshRegion region,
         SurfaceOctree source, int level, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -88,49 +130,133 @@ public sealed class QuantizedSurfaceCache
             return source;
         }
 
-        var key = new Key(coord, revision, level);
+        var key = new Key(coord, generation, revision, level);
         if (_entries.TryGetValue(key, out var existing))
         {
             Entry? entry = TryResolve(existing, key);
-            if (entry is not null && ReferenceEquals(entry.Source, source))
+            if (entry is not null && entry.Source.Region.Equals(region))
             {
                 entry.LastUse = Interlocked.Increment(ref _clock);
+                Touch(key);
                 Interlocked.Increment(ref _hits);
                 return entry.Result;
             }
-            _entries.TryRemove(key, out _);
+            RemoveKey(key, countEviction: false);
         }
 
         Interlocked.Increment(ref _misses);
-        // The cached build deliberately ignores the caller's token: the derived tree is shared by
-        // up to 27 jobs, and one job's cancellation must not poison every other waiter through the
-        // cached Lazy. Cancellation is honoured after resolution instead.
         var lazy = _entries.GetOrAdd(key, _ => new Lazy<Entry>(
             () => Build(key, region, source, level, CancellationToken.None),
             LazyThreadSafetyMode.ExecutionAndPublication));
         var built = TryResolve(lazy, key);
-        if (built is null || !ReferenceEquals(built.Source, source))
+        if (built is null || !built.Source.Region.Equals(region))
         {
-            // A stale entry from a reused coordinate/revision pair (world replacement) lost the race.
-            _entries.TryRemove(key, out _);
+            RemoveKey(key, countEviction: false);
             var replacement = Build(key, region, source, level, CancellationToken.None);
             cancellation.ThrowIfCancellationRequested();
             return replacement.Result;
         }
         built.LastUse = Interlocked.Increment(ref _clock);
-        Trim();
-        RemoveOlderRevisions(key);
+        Register(key, built);
         cancellation.ThrowIfCancellationRequested();
         return built.Result;
     }
 
-    private void RemoveOlderRevisions(Key current)
+    private void Register(Key key, Entry entry)
     {
-        foreach (var key in _entries.Keys)
+        lock (_lock)
         {
-            if (key.Coord == current.Coord && key.Revision != current.Revision)
-                _entries.TryRemove(key, out _);
+            if (_nodes.ContainsKey(key))
+            {
+                TouchLocked(key);
+                return;
+            }
+
+            if (_byCoord.TryGetValue(key.Coord, out var coordSet))
+            {
+                _registerVictims.Clear();
+                foreach (var oldKey in coordSet)
+                {
+                    // Drop a previous generation's tree, or an older revision of this generation.
+                    // Never drop a newer revision that a faster worker already registered.
+                    if (oldKey.Generation != key.Generation || oldKey.Revision < key.Revision)
+                        _registerVictims.Add(oldKey);
+                }
+                for (int i = 0; i < _registerVictims.Count; i++)
+                    RemoveKeyLocked(_registerVictims[i], countEviction: true, revision: true);
+            }
+
+            var node = _lru.AddLast(key);
+            _nodes[key] = node;
+            entry.LruNode = node;
+
+            if (!_byCoord.TryGetValue(key.Coord, out var set))
+            {
+                set = new HashSet<Key>();
+                _byCoord[key.Coord] = set;
+            }
+            set.Add(key);
+
+            _retainedBytes += entry.Bytes;
+            if (_retainedBytes > _peakRetainedBytes)
+                _peakRetainedBytes = _retainedBytes;
+
+            EvictLocked(key);
         }
+    }
+
+    private void Touch(Key key)
+    {
+        lock (_lock)
+        {
+            TouchLocked(key);
+        }
+    }
+
+    private void TouchLocked(Key key)
+    {
+        if (_nodes.TryGetValue(key, out var node))
+        {
+            _lru.Remove(node);
+            node = _lru.AddLast(key);
+            _nodes[key] = node;
+        }
+    }
+
+    private void EvictLocked(Key current)
+    {
+        while (ShouldEvict())
+        {
+            var node = _lru.First;
+            LinkedListNode<Key>? victimNode = null;
+            while (node != null)
+            {
+                var candidate = node.Value;
+                if (candidate.Equals(current))
+                {
+                    node = node.Next;
+                    continue;
+                }
+                if (_entries.TryGetValue(candidate, out var lazy) && lazy.IsValueCreated)
+                {
+                    victimNode = node;
+                    break;
+                }
+                node = node.Next;
+            }
+            if (victimNode is null)
+                break;
+            RemoveKeyLocked(victimNode.Value, countEviction: true, revision: false);
+        }
+    }
+
+    private bool ShouldEvict()
+    {
+        if (_nodes.Count > _capacity)
+            return true;
+        if (_memoryBudgetBytes > 0 && _retainedBytes > _memoryBudgetBytes)
+            return true;
+        return false;
     }
 
     private Entry? TryResolve(Lazy<Entry> lazy, Key key)
@@ -141,7 +267,7 @@ public sealed class QuantizedSurfaceCache
         }
         catch
         {
-            _entries.TryRemove(key, out _);
+            RemoveKey(key, countEviction: false);
             throw;
         }
     }
@@ -159,42 +285,87 @@ public sealed class QuantizedSurfaceCache
         Interlocked.Exchange(ref _lastQuantizationBytes, quantized.Stats.AllocatedBytes);
         Interlocked.Add(ref _totalQuantizationTicks, ticks);
         Interlocked.Increment(ref _quantizationCount);
-        return new Entry(source, result, Interlocked.Increment(ref _clock));
+
+        long allocated = quantized.Stats.AllocatedBytes;
+        long entryBytes = allocated > 0 ? allocated : FallbackEntryBytes;
+        entryBytes += EntryOverheadBytes;
+
+        return new Entry(source, result, Interlocked.Increment(ref _clock), entryBytes);
     }
 
-    private void Trim()
+    private void RemoveKey(Key key, bool countEviction)
     {
-        while (_entries.Count > _capacity)
+        lock (_lock)
         {
-            Key? oldest = null;
-            long oldestUse = long.MaxValue;
-            foreach (var (key, lazy) in _entries)
-            {
-                if (!lazy.IsValueCreated)
-                    continue;
-                long use = lazy.Value.LastUse;
-                if (use < oldestUse)
-                {
-                    oldestUse = use;
-                    oldest = key;
-                }
-            }
-            if (oldest is not { } victim || !_entries.TryRemove(victim, out _))
-                break;
-            Interlocked.Increment(ref _evictions);
+            RemoveKeyLocked(key, countEviction, revision: false);
         }
     }
 
-    /// <summary>Drops entries for chunks that are no longer resident. Call from the owner thread.</summary>
+    private void RemoveKeyLocked(Key key, bool countEviction, bool revision)
+    {
+        _entries.TryRemove(key, out var lazy);
+        if (_nodes.TryGetValue(key, out var node))
+        {
+            _lru.Remove(node);
+            _nodes.Remove(key);
+
+            long bytes = 0;
+            if (lazy is not null && lazy.IsValueCreated)
+                bytes = lazy.Value.Bytes;
+
+            _retainedBytes -= bytes;
+            if (_retainedBytes < 0) _retainedBytes = 0;
+
+            if (_byCoord.TryGetValue(key.Coord, out var set))
+            {
+                set.Remove(key);
+                if (set.Count == 0)
+                    _byCoord.Remove(key.Coord);
+            }
+        }
+        if (countEviction)
+        {
+            Interlocked.Increment(ref _evictions);
+            if (revision)
+                Interlocked.Increment(ref _revisionEvictions);
+        }
+    }
+
+    /// <summary>
+    /// Drops every derived snapshot whose chunk is no longer resident. Iterates the per-coordinate
+    /// index instead of all entries, so a chunk with several levels/revisions is removed as one
+    /// unit and unaffected working sets are never touched.
+    /// </summary>
     public void Prune(Func<OctreeChunkCoord, bool> keep)
     {
         ArgumentNullException.ThrowIfNull(keep);
-        if (_entries.IsEmpty)
-            return;
-        foreach (var key in _entries.Keys)
+        List<Key>? victims = null;
+        lock (_lock)
         {
-            if (!keep(key.Coord))
-                _entries.TryRemove(key, out _);
+            foreach (var (coord, keys) in _byCoord)
+            {
+                if (keep(coord))
+                    continue;
+                (victims ??= []).AddRange(keys);
+            }
+            if (victims is not null)
+            {
+                foreach (var key in victims)
+                    RemoveKeyLocked(key, countEviction: false, revision: false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Updates the soft retained-byte budget (0 = capacity-only). Existing entries are trimmed by
+    /// the next insertion; nothing is destroyed eagerly, so a live working set stays resident.
+    /// </summary>
+    public void SetMemoryBudget(long memoryBudgetBytes)
+    {
+        lock (_lock)
+        {
+            _memoryBudgetBytes = memoryBudgetBytes < 0 ? 0 : memoryBudgetBytes;
+            _capacity = EffectiveCapacity(_baseCapacity, _memoryBudgetBytes);
         }
     }
 
@@ -203,6 +374,10 @@ public sealed class QuantizedSurfaceCache
     public long Misses => Interlocked.Read(ref _misses);
     public long BypassCount => Interlocked.Read(ref _bypass);
     public long Evictions => Interlocked.Read(ref _evictions);
+    public long RevisionEvictions => Interlocked.Read(ref _revisionEvictions);
+    public long RetainedBytes => Interlocked.Read(ref _retainedBytes);
+    public long PeakRetainedBytes => Interlocked.Read(ref _peakRetainedBytes);
+    public long Quantizations => Interlocked.Read(ref _quantizationCount);
 
     public double LastQuantizationMs =>
         Interlocked.Read(ref _lastQuantizationTicks) * 1000.0 / Stopwatch.Frequency;

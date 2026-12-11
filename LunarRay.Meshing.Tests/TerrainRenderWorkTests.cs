@@ -35,24 +35,35 @@ public sealed class TerrainRenderWorkTests
         using var renderer = Work(uploads);
         var first = Chunk(0);
         var neighbor = Chunk(1);
-        Tick(renderer, [first]);
+        // Both chunks are demanded whenever they are resident: a resident-but-undemanded neighbour
+        // draws nothing and therefore does not cull a shared wall.
+        renderer.Tick(1, [first], _ => 0f, workerLimit: 1, uploadLimit: 1, releaseLimit: 1);
         await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Tick(renderer, [first]);
-        var provisional = renderer.Drawables.Single().Graphics;
-        Assert.AreEqual(12, provisional.Triangles);
+        renderer.Tick(1, [first], _ => 0f, workerLimit: 1, uploadLimit: 1, releaseLimit: 1);
+        var provisional = GraphicsOf(renderer, first.Coord);
+        Assert.AreEqual(12, provisional!.Triangles);
 
-        Tick(renderer, [first, neighbor]);
-        Assert.AreSame(provisional, renderer.Drawables.Single().Graphics);
-        await Settle(renderer, [first, neighbor]);
-        var joined = renderer.Drawables.Single().Graphics;
-        Assert.AreEqual(10, joined.Triangles);
-        Assert.IsTrue(provisional.Disposed);
+        renderer.Tick(1, [first, neighbor], _ => 0f, workerLimit: 1, uploadLimit: 1, releaseLimit: 1);
+        Assert.AreSame(provisional, GraphicsOf(renderer, first.Coord));
+        await SettleAll(renderer, [first, neighbor]);
+        var joined = GraphicsOf(renderer, first.Coord);
+        Assert.AreEqual(10, joined!.Triangles);
+        // The representation built for the previous neighbour configuration stays valid: a later
+        // neighbour change only selects a different representation, it does not destroy this one.
+        Assert.IsFalse(provisional.Disposed,
+            "A neighbour arrival must not destroy the previous chunk representation.");
+        Assert.IsTrue(renderer.CachedRepresentations >= 1);
 
-        Tick(renderer, [first]);
-        Assert.AreSame(joined, renderer.Drawables.Single().Graphics);
-        await Settle(renderer, [first]);
-        Assert.AreEqual(12, renderer.Drawables.Single().Graphics.Triangles);
-        Assert.IsTrue(joined.Disposed);
+        int uploadsBeforeDeparture = uploads.Count;
+        renderer.Tick(1, [first], _ => 0f, workerLimit: 1, uploadLimit: 1, releaseLimit: 1);
+        Assert.AreSame(provisional, GraphicsOf(renderer, first.Coord),
+            "Returning to the previous neighbour configuration must reuse the cached representation.");
+        Assert.IsFalse(joined.Disposed);
+        await SettleAll(renderer, [first]);
+        Assert.AreSame(provisional, GraphicsOf(renderer, first.Coord));
+        Assert.AreEqual(12, GraphicsOf(renderer, first.Coord)!.Triangles);
+        Assert.AreEqual(uploadsBeforeDeparture, uploads.Count,
+            "A cache hit must not rebuild terrain that is already valid.");
     }
 
     [TestMethod]
@@ -62,17 +73,32 @@ public sealed class TerrainRenderWorkTests
         using var renderer = Work(uploads);
         var first = Chunk(0);
         var neighbor = Chunk(1);
-        Tick(renderer, [first]);
-        await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Tick(renderer, [first]);
-        Assert.AreEqual(1, uploads.Count);
+        var demand = new HashSet<OctreeChunkCoord> { first.Coord };
+        void Frame(IReadOnlyList<TerrainReadChunk> chunks)
+            => renderer.Tick(1, chunks, c => demand.Contains(c.Coord) ? 0f : null, 2, 2, 2);
 
-        Tick(renderer, [first, neighbor]);
-        Assert.AreEqual(1, uploads.Count);
-        Tick(renderer, [first, neighbor]);
-        Assert.AreEqual(1, uploads.Count);
-        await Settle(renderer, [first, neighbor]);
-        Assert.AreEqual(2, uploads.Count);
+        for (int i = 0; i < 4; i++)
+        {
+            Frame([first]);
+            await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var before = GraphicsOf(renderer, first.Coord);
+        Assert.IsNotNull(before);
+
+        // A drawn neighbour arrives. The dependent chunk must not rebuild on the arrival frame; it
+        // rebuilds once after the settle window coalesces the change.
+        demand.Add(neighbor.Coord);
+        Frame([first, neighbor]);
+        Assert.AreSame(before, GraphicsOf(renderer, first.Coord),
+            "Neighbour arrival must be coalesced, not rebuilt the same frame.");
+
+        for (int i = 0; i < 10 && ReferenceEquals(before, GraphicsOf(renderer, first.Coord)); i++)
+        {
+            Frame([first, neighbor]);
+            await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreNotSame(before, GraphicsOf(renderer, first.Coord),
+            "The dependent chunk must rebuild after the settle window elapses.");
     }
 
     [TestMethod]
@@ -145,20 +171,28 @@ public sealed class TerrainRenderWorkTests
         var first = Chunk(0);
         var east = Chunk(1);
         var west = Chunk(-1);
-        Tick(renderer, [first]);
-        await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Tick(renderer, [first]);
-        Assert.AreEqual(1, uploads.Count);
+        var demand = new HashSet<OctreeChunkCoord> { first.Coord, east.Coord, west.Coord };
+        void Frame(IReadOnlyList<TerrainReadChunk> chunks)
+            => renderer.Tick(1, chunks, c => demand.Contains(c.Coord) ? 0f : null, 2, 2, 2);
 
-        // Neighbour presence flips every tick, so the resident set never matches the published
-        // stamp and the old "reset the settle timer on every change" logic would never rebuild.
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < 4; i++)
         {
-            Tick(renderer, i % 2 == 0 ? [first, east] : [first, west]);
+            Frame([first]);
+            await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var before = GraphicsOf(renderer, first.Coord);
+        Assert.IsNotNull(before);
+
+        // Drawn neighbour presence flips every tick, so the resident set never matches the published
+        // stamp; departure is prioritized so the dependent chunk must still eventually republish.
+        for (int i = 0; i < 10; i++)
+        {
+            Frame(i % 2 == 0 ? [first, east] : [first, west]);
             await renderer.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        Assert.IsGreaterThanOrEqualTo(2, uploads.Count);
+        Assert.AreNotSame(before, GraphicsOf(renderer, first.Coord),
+            "A churning drawn-neighbour set must eventually republish the dependent chunk.");
     }
 
     [TestMethod]
@@ -250,22 +284,27 @@ public sealed class TerrainRenderWorkTests
         var first = Chunk(0);
         var east = Chunk(1);
         var west = Chunk(-1);
-        Tick(work, [first]);
-        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Tick(work, [first]);
-        Assert.AreEqual(1, uploads.Count);
+        var demand = new HashSet<OctreeChunkCoord> { first.Coord, east.Coord, west.Coord };
+        void Frame(IReadOnlyList<TerrainReadChunk> chunks)
+            => work.Tick(1, chunks, c => demand.Contains(c.Coord) ? 0f : null, 2, 2, 2);
+
+        for (int i = 0; i < 4; i++)
+        {
+            Frame([first]);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var before = GraphicsOf(work, first.Coord);
+        long schedBefore = work.ScheduledBuilds;
 
         for (int i = 0; i < 40; i++)
         {
-            Tick(work, i % 2 == 0 ? [first, east] : [first, west]);
+            Frame(i % 2 == 0 ? [first, east] : [first, west]);
             await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        Assert.IsGreaterThanOrEqualTo(2, uploads.Count);
-        Assert.IsTrue(uploads.Count <= 14,
-            $"Cooldown + settle window must cap rebuild amplification under continuous churn. uploads={uploads.Count} scheduled={work.ScheduledBuilds} settle={work.SettleRebuilds} quality={work.QualityRebuilds} departure={work.DepartureRebuilds}");
-        Assert.IsTrue(work.ScheduledBuilds <= 14,
-            "Scheduling itself must stay bounded, not just successful uploads.");
+        Assert.AreNotSame(before, GraphicsOf(work, first.Coord), "Continuous churn must still republish.");
+        Assert.IsTrue(work.ScheduledBuilds - schedBefore <= 18,
+            $"Cooldown + settle window must cap rebuild amplification under continuous churn. delta={work.ScheduledBuilds - schedBefore} total={work.ScheduledBuilds} quality={work.QualityRebuilds} departure={work.DepartureRebuilds} settle={work.SettleRebuilds} hits={work.CacheHits} misses={work.CacheMisses} cached={work.CachedRepresentations}");
     }
 
     [TestMethod]
@@ -292,8 +331,146 @@ public sealed class TerrainRenderWorkTests
 
     private const int RebuildCooldown = 5;
 
+    [TestMethod]
+    public async Task ReturningToAPreviousLodQualityReusesTheCachedRepresentation()
+    {
+        var uploads = new List<Resource>();
+        var quality = new RenderQuality(0, 1f);
+        using var work = Work(uploads, (_, _) => quality);
+        var chunk = SubdividedChunk(0);
+
+        Tick(work, [chunk]);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Tick(work, [chunk]);
+        var original = work.Drawables.Single().Graphics;
+
+        quality = new RenderQuality(2, 1f);
+        Tick(work, [chunk]);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Tick(work, [chunk]);
+        var quantized = work.Drawables.Single().Graphics;
+        Assert.AreNotSame(original, quantized);
+        int afterQuantized = uploads.Count;
+
+        quality = new RenderQuality(0, 1f);
+        Tick(work, [chunk]);
+        Assert.AreSame(original, work.Drawables.Single().Graphics,
+            "Returning to a previously built LOD must reselect the cached representation.");
+        Assert.IsTrue(work.CacheHits > 0);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Tick(work, [chunk]);
+        Assert.AreSame(original, work.Drawables.Single().Graphics);
+        Assert.AreEqual(afterQuantized, uploads.Count,
+            "A cached LOD round-trip must not rebuild terrain.");
+        Assert.IsFalse(original.Disposed);
+        Assert.IsFalse(quantized.Disposed);
+    }
+
+    [TestMethod]
+    public async Task FoliageBoundaryChangesNeverRebuildTerrain()
+    {
+        var uploads = new List<Resource>();
+        var applications = new Dictionary<Resource, int>();
+        using var work = Work(uploads,
+            foliage: (regions, _, _) => regions.Count == 0
+                ? null
+                : new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() },
+            applyFoliage: (resource, data) =>
+            {
+                if (data.Count == 0) return false;
+                applications[resource] = applications.GetValueOrDefault(resource) + 1;
+                return true;
+            },
+            foliageDensity: 0.5f);
+        var first = GrassChunk(0);
+        var second = GrassChunk(1);
+
+        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 16f);
+        for (int i = 0; i < 8; i++)
+        {
+            TickAll(work, [first, second]);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        int settledUploads = uploads.Count;
+        var settledGraphics = work.Drawables.Select(d => d.Graphics).ToHashSet();
+        Assert.AreEqual(2, applications.Count, "The fixture must compose foliage onto each representation.");
+        Assert.AreEqual(2, settledGraphics.Count);
+        Assert.IsTrue(applications.Values.All(count => count == 1),
+            "Each representation composes its foliage exactly once.");
+        Assert.AreEqual(2, work.Drawables.Count());
+
+        // Move the foliage range away and back. Eligibility is a scheduling concern only: terrain
+        // geometry must never be rebuilt, no representation may be replaced, and existing foliage
+        // must stay attached without being re-applied.
+        work.SetFoliagePolicy(true, 1f, new Vector3(10000, 0, 0), 16f);
+        for (int i = 0; i < 4; i++)
+        {
+            TickAll(work, [first, second]);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreEqual(settledUploads, uploads.Count, "Leaving foliage range must not rebuild terrain.");
+        Assert.IsTrue(settledGraphics.SetEquals(work.Drawables.Select(d => d.Graphics)),
+            "Leaving foliage range must not replace the representation or its attached foliage.");
+
+        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 16f);
+        for (int i = 0; i < 4; i++)
+        {
+            TickAll(work, [first, second]);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreEqual(settledUploads, uploads.Count, "Returning to foliage range must not rebuild terrain.");
+        Assert.IsTrue(settledGraphics.SetEquals(work.Drawables.Select(d => d.Graphics)));
+        Assert.IsTrue(applications.Values.All(count => count == 1),
+            "Foliage must not be re-composed for a representation that already carries it.");
+        Assert.AreEqual(2, work.Drawables.Count());
+    }
+
+    private static FoliageMeshData MakeFoliage()
+    {
+        var data = new FoliageMeshData();
+        data.Vertices.Add(Vector3.Zero);
+        data.Vertices.Add(new Vector3(1, 0, 0));
+        data.Vertices.Add(new Vector3(0, 1, 0));
+        data.Indices.Add(0);
+        data.Indices.Add(1);
+        data.Indices.Add(2);
+        return data;
+    }
+
+    [TestMethod]
+    public async Task CachedRepresentationsPerChunkStayBoundedUnderLodChurn()
+    {
+        var uploads = new List<Resource>();
+        var quality = new RenderQuality(0, 1f);
+        using var work = Work(uploads, (_, _) => quality);
+        var chunk = SubdividedChunk(0);
+
+        for (int level = 0; level < 10; level++)
+        {
+            quality = new RenderQuality(level % 4, 1f);
+            Tick(work, [chunk]);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Tick(work, [chunk]);
+        }
+
+        Assert.IsLessThanOrEqualTo(4, work.CachedRepresentations,
+            "Per-chunk representation cache must respect MaxRepresentationsPerChunk.");
+        Assert.IsLessThanOrEqualTo(
+            TerrainRenderBudgets.Default.MaxRepresentationsPerChunk, work.CachedRepresentations);
+        Assert.IsTrue(work.CacheEvictions >= 0);
+    }
+
     private static void TickAll(TerrainRenderWork<Resource> work, IReadOnlyList<TerrainReadChunk> chunks)
         => work.Tick(1, chunks, _ => 0f, workerLimit: 2, uploadLimit: 2, releaseLimit: 2);
+
+    private static Resource? GraphicsOf(TerrainRenderWork<Resource> work, OctreeChunkCoord coord)
+    {
+        Resource? result = null;
+        foreach (var drawable in work.Drawables)
+            if (drawable.Coord.Equals(coord))
+                result = drawable.Graphics;
+        return result;
+    }
 
     private static void Tick(TerrainRenderWork<Resource> work, IReadOnlyList<TerrainReadChunk> chunks)
         => work.Tick(1, chunks, c => c.Coord.X == 0 ? 0f : null, workerLimit: 1, uploadLimit: 1, releaseLimit: 1);
@@ -307,17 +484,39 @@ public sealed class TerrainRenderWorkTests
         }
     }
 
+    private static async Task SettleAll(TerrainRenderWork<Resource> work, IReadOnlyList<TerrainReadChunk> chunks)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            work.Tick(1, chunks, _ => 0f, workerLimit: 2, uploadLimit: 2, releaseLimit: 2);
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static TerrainRenderWork<Resource> Work(List<Resource> uploads,
-        Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null)
-        => new(new Content(), (surface, _, _) =>
+        Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null,
+        Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliage = null,
+        Func<Resource, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
+        float foliageDensity = 0f)
+        => new(new Content(foliageDensity), (surface, _, _) =>
         {
             var resource = new Resource(surface.Stats.Triangles);
             uploads.Add(resource);
             return resource;
-        }, error => Assert.Fail(error.ToString()), quality);
+        }, error => Assert.Fail(error.ToString()), quality, foliage, applyFoliage);
 
     private static TerrainReadChunk Chunk(int x) => new(new OctreeChunkCoord(x, 0, 0),
         new MeshRegion(new Vector3(x, 0, 0), 1), new EditableOctreeWorld(OctreeCellState.Solid), 0);
+
+    private static TerrainReadChunk GrassChunk(int x)
+    {
+        var world = new EditableOctreeWorld(OctreeCellState.Solid);
+        world.Root.Subdivide();
+        for (byte i = 0; i < 8; i++)
+            world.Root.GetChildOrThrow(i).SetLayeredState("stone", coverId: "grass");
+        return new TerrainReadChunk(new OctreeChunkCoord(x, 0, 0),
+            new MeshRegion(new Vector3(x, 0, 0), 1), world, 0);
+    }
 
     private static TerrainReadChunk SubdividedChunk(int x)
     {
@@ -336,11 +535,11 @@ public sealed class TerrainRenderWorkTests
         public void Dispose() => Disposed = true;
     }
 
-    private sealed class Content : ISurfaceContent
+    private sealed class Content(float foliageDensity = 0f) : ISurfaceContent
     {
         public BlockSurface Block(string? id) => new(SurfaceOpacity.Opaque, false);
         public SurfaceFeather Feather(string? block, string? resource, string? cover) => SurfaceFeather.None;
         public bool AllowsBiomeBlend(string? block, string? resource, string? cover) => false;
-        public float FoliageDensity(string? cover) => 0;
+        public float FoliageDensity(string? cover) => foliageDensity;
     }
 }
