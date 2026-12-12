@@ -159,6 +159,64 @@ public sealed class LocalPlayerPredictionRegressionTests
     }
 
     [TestMethod]
+    public void Reconcile_ExhaustedHistoryStillResyncsControllerFlightIntent()
+    {
+        const string controller = """
+            local fly = false
+            function on_init(player) end
+            function on_update(player, input, dt)
+                if input.fly_toggle_pressed then fly = not fly end
+                player.vx = fly and 100 or 1
+            end
+            function on_capture_state(player) return { fly = fly } end
+            function on_restore_state(player, snapshot)
+                fly = player.is_flying == true
+            end
+            """;
+        var (lua, predicted, _, predictor) = CreatePredictor(controller);
+        using (lua)
+        {
+            // The client toggles flight on, so the controller's intent diverges from authority.
+            predictor.Advance(StepDt, new PlayerInputSnapshot { captured = true, fly_toggle_pressed = true }, null);
+            Assert.AreEqual(100f, predicted.Velocity.X, 0.001f);
+
+            // The server acknowledges that step but reports grounded, non-flying authority. This
+            // empties the replay history, which must still re-run the restore hook so the
+            // controller's flight intent follows authoritative IsFlying.
+            Assert.IsTrue(predictor.Reconcile(
+                1, 1, predicted.Position, predicted.Velocity, predicted.Yaw, predicted.Pitch, movementFlags: 0));
+            Assert.AreEqual(0, predictor.PendingStepCount);
+
+            predictor.Advance(StepDt, new PlayerInputSnapshot { captured = true }, null);
+            Assert.AreEqual(1f, predicted.Velocity.X, 0.001f,
+                "An exhausted replay must still resynchronise controller flight intent to authority.");
+        }
+    }
+
+    [TestMethod]
+    public void Reconcile_AppliesAuthoritativeBodyDimensions()
+    {
+        var (lua, predicted, _, predictor) = CreatePredictor(MomentumController);
+        using (lua)
+        {
+            predictor.Advance(StepDt, new PlayerInputSnapshot(), null);
+
+            // Stale client prediction sizes that must not survive reconciliation.
+            predicted.Height = 3.0f;
+            predicted.TargetEyeHeight = 2.5f;
+
+            Assert.IsTrue(predictor.Reconcile(
+                1, 1, predicted.Position, predicted.Velocity, predicted.Yaw, predicted.Pitch, movementFlags: 0,
+                authoritativeHeight: 1.1f, authoritativeEyeHeight: 0.9f));
+
+            Assert.AreEqual(1.1f, predicted.Height, 0.0001f,
+                "The collider height must come from the authoritative snapshot, not client prediction.");
+            Assert.AreEqual(0.9f, predicted.TargetEyeHeight, 0.0001f,
+                "The eye height must come from the authoritative snapshot, not client prediction.");
+        }
+    }
+
+    [TestMethod]
     public void Reset_PreservesNetworkSequenceAndRejectsOldServerSteps()
     {
         var (lua, player, _, predictor) = CreatePredictor(MomentumController);

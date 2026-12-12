@@ -37,7 +37,7 @@ Every incoming packet routes through `NetEnvelopeCodec` onto `(Channel, EventNam
 
 ### 2. High-rate binary transform sync (`BinarySyncStream.cs`)
 
-Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`, `Vx`/`Vy`/`Vz`, and an `AckSequence` + monotonic `ServerStep` pair) using a per-entity 8-bit change mask (`FullFieldMask = 0xFF`, `FrameVersion = 3`, `MaxFrameBytes = 256 KiB`). Velocity components are transmitted together as 32-bit floats; the ack pair identifies the last processed input and the authoritative movement step the state was sampled at.
+Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`, `Vx`/`Vy`/`Vz`, controller-defined `Height`/`EyeHeight`, and an `AckSequence` + monotonic `ServerStep` pair) using a per-entity 16-bit change mask (`FullFieldMask = 0x03FF`, `FrameVersion = 4`, `MaxFrameBytes = 256 KiB`). Velocity components are transmitted together as 32-bit floats; collider dimensions travel as verbatim floats so custom scripted controllers never have to assume standing/crouching values; the ack pair identifies the last processed input and the authoritative movement step the state was sampled at.
 
 ### 3. CryEngine-style Lua RPCs & properties (`NetExpose.cs`)
 
@@ -88,9 +88,10 @@ continues the last held input (neutral input once stale). The client predicts on
 step dt and reconciles against the latest authoritative state plus the last processed
 input sequence, replaying pending inputs through the same controller.
 The join response includes authoritative movement settings, applied before the remote
-controller initializes; missing or invalid tuning rejects the join. Protocol v3 carries
-velocity components as full 32-bit floats so high-speed movement is not saturated.
-The default UDP connection key is `LunarRay:v3`; a custom key must match on both ends,
+controller initializes; missing or invalid tuning rejects the join. Protocol v4 carries
+velocity components as full 32-bit floats so high-speed movement is not saturated, and
+replicates controller-defined collider dimensions for accurate fluid probing.
+The default UDP connection key is `LunarRay:v4`; a custom key must match on both ends,
 and protocol versions are still checked during the join handshake.
 
 ### Key classes

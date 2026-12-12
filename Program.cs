@@ -1066,7 +1066,9 @@ internal static class Program
                             new Vector3(authState.Vx ?? 0f, authState.Vy ?? 0f, authState.Vz ?? 0f),
                             authState.Yaw ?? player.Yaw,
                             authState.Pitch ?? player.Pitch,
-                            authState.Flags ?? 0);
+                            authState.Flags ?? 0,
+                            authState.Height,
+                            authState.EyeHeight);
                         correctedThisFrame = reconciled;
                         // Only a real correction may rewrite the visual offset; duplicate/outdated
                         // server steps must not reset the smoothing already in flight.

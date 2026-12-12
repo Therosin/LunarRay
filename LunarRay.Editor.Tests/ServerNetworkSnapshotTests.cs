@@ -236,16 +236,38 @@ public sealed class ServerNetworkSnapshotTests
     private static SyncEntityState State(
         float x = 0f, float y = 0f, float z = 0f, float yaw = 0f, float pitch = 0f,
         byte flags = 0, float vx = 0f, float vy = 0f, float vz = 0f,
-        uint ack = 1u, uint step = 1u)
+        uint ack = 1u, uint step = 1u,
+        float height = 1.75f, float eyeHeight = 1.56f)
         => new()
         {
             NetId = 7,
             X = x, Y = y, Z = z, Yaw = yaw, Pitch = pitch,
             Flags = flags,
             Vx = vx, Vy = vy, Vz = vz,
+            Height = height, EyeHeight = eyeHeight,
             AckSequence = ack,
             ServerStep = step,
         };
+
+    [TestMethod]
+    public void Diff_ReplicatesControllerDefinedBodyDimensions()
+    {
+        var baseline = State();
+        var crouched = State(height: 0.9f, eyeHeight: 0.72f);
+
+        var delta = BinarySyncStream.Diff(baseline, crouched, step: 0.005f);
+        Assert.IsNotNull(delta);
+        Assert.AreEqual(0.9f, delta!.Height!.Value);
+        Assert.AreEqual(0.72f, delta.EyeHeight!.Value);
+
+        var merged = BinarySyncStream.MergeEmitted(baseline, delta);
+        Assert.AreEqual(0.9f, merged.Height!.Value);
+        Assert.AreEqual(0.72f, merged.EyeHeight!.Value);
+
+        var decoded = BinarySyncStream.Decode(BinarySyncStream.Encode([delta]))[0];
+        Assert.AreEqual(0.9f, decoded.Height!.Value);
+        Assert.AreEqual(0.72f, decoded.EyeHeight!.Value);
+    }
 
     [TestMethod]
     public void Diff_ComparesExactWireVelocityAcrossBroadcasts()
@@ -462,6 +484,8 @@ public sealed class ServerNetworkSnapshotTests
         Assert.IsTrue(state.Flags.HasValue, "Owner snapshot must contain movement flags.");
         Assert.IsTrue(state.Vx.HasValue && state.Vy.HasValue && state.Vz.HasValue,
             "Owner snapshot must contain the complete velocity.");
+        Assert.IsTrue(state.Height.HasValue && state.EyeHeight.HasValue,
+            "Owner snapshot must contain the authoritative collider dimensions.");
         Assert.IsTrue(state.AckSequence.HasValue && state.ServerStep.HasValue,
             "Owner snapshot must contain the acknowledgement timeline.");
     }

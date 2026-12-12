@@ -693,9 +693,12 @@ are dropped oldest-first. Privileged modes are gated by server authority
 (`[controls] allow_client_flight`), not by client-side flags.
 
 Reconciliation is sequence-numbered. The server publishes position, velocity,
-grounded state and the last processed input sequence. The client restores that
-engine state plus the controller's internal snapshot, then replays every
-unacknowledged input through the controller. Controllers expose
+movement flags, controller-defined collider height and eye height, and the last
+processed input sequence. The client restores that engine state plus the
+controller's internal snapshot, then replays every unacknowledged input through
+the controller. The published dimensions are applied verbatim rather than
+inferred from standing/crouching, because custom controllers may use arbitrary
+values. Controllers expose
 `on_capture_state` / `on_restore_state` for this replay. If a controller does not
 implement them, the client snaps to authority without replaying and logs the
 limitation rather than silently pretending to reconcile. Visual smoothing is a

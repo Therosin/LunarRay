@@ -266,12 +266,25 @@ public sealed class PlayerNode : Node
     /// Applies authoritative movement state before replaying unacknowledged inputs.
     /// Engine state only; controller state is restored separately by the script.
     /// </summary>
-    public void ApplyAuthoritativeMovementState(Vector3 position, Vector3 velocity, float yaw, float pitch, byte movementFlags)
+    public void ApplyAuthoritativeMovementState(
+        Vector3 position,
+        Vector3 velocity,
+        float yaw,
+        float pitch,
+        byte movementFlags,
+        float? height = null,
+        float? eyeHeight = null)
     {
         Position = position;
         Velocity = velocity;
         Yaw = float.IsFinite(yaw) ? yaw : Yaw;
         Pitch = float.IsFinite(pitch) ? Math.Clamp(pitch, -1.52f, 1.52f) : Pitch;
+        // Collider dimensions are controller-defined (custom scripts may not use the bundled
+        // standing/crouching values), so prefer the authoritative snapshot when it carries them.
+        if (height is float h && float.IsFinite(h) && h > 0f)
+            Height = h;
+        if (eyeHeight is float eh && float.IsFinite(eh) && eh > 0f)
+            TargetEyeHeight = eh;
         IsGrounded = (movementFlags & 1) != 0;
         IsFlying = (movementFlags & 2) != 0;
         IsCrouching = (movementFlags & 4) != 0;

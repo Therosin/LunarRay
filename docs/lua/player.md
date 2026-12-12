@@ -161,6 +161,10 @@ Return a fresh table of plain values. Without both hooks the client still snaps 
 authoritative state, but pending inputs cannot be replayed and the engine logs that
 limitation once.
 
+Authoritative collider height and eye height are part of the replicated state and are
+applied before replay. The restore hook also runs once when no inputs are pending, so
+controller intent such as a flight toggle resynchronises to authoritative flags.
+
 ## Binding a controller
 
 The engine resolves the player script in this order:

@@ -283,6 +283,8 @@ public sealed partial class MultiplayerClientSession : IDisposable
             Vx = incoming.Vx ?? previous.Vx,
             Vy = incoming.Vy ?? previous.Vy,
             Vz = incoming.Vz ?? previous.Vz,
+            Height = incoming.Height ?? previous.Height,
+            EyeHeight = incoming.EyeHeight ?? previous.EyeHeight,
             AckSequence = incoming.AckSequence ?? previous.AckSequence,
             ServerStep = incoming.ServerStep ?? previous.ServerStep,
         };

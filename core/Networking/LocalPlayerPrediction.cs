@@ -231,6 +231,9 @@ public sealed class LocalPlayerPrediction
     /// <summary>
     /// Applies an authoritative movement state and replays every unacknowledged input through the
     /// shared controller. Returns true when the local state was rewritten.
+    /// <paramref name="authoritativeHeight"/> / <paramref name="authoritativeEyeHeight"/> carry the
+    /// server's collider dimensions; scripted controllers may use arbitrary values, so they are
+    /// applied verbatim rather than derived from a standing/crouching assumption.
     /// </summary>
     public bool Reconcile(
         uint ackSequence,
@@ -239,7 +242,9 @@ public sealed class LocalPlayerPrediction
         Vector3 velocity,
         float yaw,
         float pitch,
-        byte movementFlags)
+        byte movementFlags,
+        float? authoritativeHeight = null,
+        float? authoritativeEyeHeight = null)
     {
         if (serverStep == 0)
             return false;
@@ -339,11 +344,20 @@ public sealed class LocalPlayerPrediction
             Player.Height = _history[0].HeightBefore;
             Player.TargetEyeHeight = _history[0].EyeHeightBefore;
         }
-        Player.ApplyAuthoritativeMovementState(position, velocity, yaw, pitch, movementFlags);
+        Player.ApplyAuthoritativeMovementState(
+            position, velocity, yaw, pitch, movementFlags, authoritativeHeight, authoritativeEyeHeight);
         _previousPosition = Player.Position;
 
         if (_history.Count == 0)
+        {
+            // No unacknowledged inputs remain, but the controller can still hold intent that the
+            // server disagrees with (for example a flight toggle it rejected). Run the restore hook
+            // once against the authoritative engine state so controllers that reconcile their
+            // internal flags there (such as state.user_fly against player.is_flying) stay in sync.
+            if (Player.SupportsStateSnapshot)
+                Player.RestoreControllerState(Player.CaptureControllerState());
             return true;
+        }
 
         if (!Player.SupportsStateSnapshot)
         {

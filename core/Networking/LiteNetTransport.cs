@@ -70,7 +70,7 @@ public sealed class LiteNetTransport : INetTransport
     public event Action<long>? OnPeerConnected;
     public event Action<long>? OnPeerDisconnected;
 
-    public const string DefaultConnectionKey = "LunarRay:v3";
+    public const string DefaultConnectionKey = "LunarRay:v4";
 
     public static LiteNetTransport StartServer(int port = 27015, string connectionKey = DefaultConnectionKey, int maxPeers = 16)
     {

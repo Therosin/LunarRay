@@ -1352,6 +1352,10 @@ public sealed partial class ServerWorldHost : IDisposable
         Vx = s.Node.Velocity.X,
         Vy = s.Node.Velocity.Y,
         Vz = s.Node.Velocity.Z,
+        // Collider dimensions are controller-defined; send them verbatim so clients never have to
+        // assume bundled standing/crouching values for scripted controllers.
+        Height = s.Node.Height,
+        EyeHeight = s.Node.TargetEyeHeight,
         AckSequence = s.LastProcessedSequence,
         ServerStep = _movementStepIndex,
     };

@@ -62,6 +62,11 @@ Return a fresh table of plain values. If your controller does not implement
 both hooks, multiplayer reconciliation still snaps to authority but cannot
 replay pending inputs; the engine logs that limitation once.
 
+Authoritative collider height and eye height are replicated and applied before
+replay, so custom controllers never have to match the bundled standing/crouching
+dimensions. The restore hook also runs once when no inputs are left to replay,
+so toggles such as flight intent resynchronise to the authoritative flags.
+
 Reconciliation restores authoritative engine state and your controller snapshot,
 then replays inputs the server has not acknowledged. Server steps that ran while
 no input was available are already baked into the authoritative state; the client

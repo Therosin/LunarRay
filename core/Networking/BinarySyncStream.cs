@@ -28,6 +28,10 @@ public sealed class SyncEntityState
     public float? Vx { get; set; }
     public float? Vy { get; set; }
     public float? Vz { get; set; }
+    /// <summary>Authoritative collider height (controller-defined; not a standing/crouch assumption).</summary>
+    public float? Height { get; set; }
+    /// <summary>Authoritative eye height relative to the feet.</summary>
+    public float? EyeHeight { get; set; }
     /// <summary>Last authoritatively processed movement-input sequence (local player reconciliation).</summary>
     public uint? AckSequence { get; set; }
     /// <summary>Monotonic authoritative movement step the state was sampled at; advances even without input.</summary>
@@ -41,10 +45,10 @@ public sealed class SyncEntityState
 public sealed class BinarySyncStream : IDisposable
 {
     /// <summary>Shared wire protocol version for join negotiation and binary movement frames.</summary>
-    public const int ProtocolVersion = 3;
+    public const int ProtocolVersion = 4;
     public const byte FrameVersion = ProtocolVersion;
     public const int MaxFrameBytes = 256 * 1024;
-    private const byte FullFieldMask = 0xFF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityPair
+    private const ushort FullFieldMask = 0x03FF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityTriple|Height|EyeHeight
 
     private readonly INetTransport _transport;
     private readonly HashSet<BinarySyncScope> _scopes = [];
@@ -76,7 +80,7 @@ public sealed class BinarySyncStream : IDisposable
             Validate(e);
             if (!seen.Add(e.NetId))
                 throw new ArgumentException($"Duplicate sync entity NetId {e.NetId}.", nameof(entities));
-            size += 5 // uint NetId (4) + mask (1)
+            size += 6 // uint NetId (4) + ushort mask (2)
                 + (e.X.HasValue ? 4 : 0)
                 + (e.Y.HasValue ? 4 : 0)
                 + (e.Z.HasValue ? 4 : 0)
@@ -84,7 +88,9 @@ public sealed class BinarySyncStream : IDisposable
                 + (e.Pitch.HasValue ? 4 : 0)
                 + (e.Flags.HasValue ? 1 : 0)
                 + (e.AckSequence.HasValue && e.ServerStep.HasValue ? 8 : 0)
-                + (HasVelocity(e) ? 12 : 0);
+                + (HasVelocity(e) ? 12 : 0)
+                + (e.Height.HasValue ? 4 : 0)
+                + (e.EyeHeight.HasValue ? 4 : 0);
         }
         if (size > MaxFrameBytes)
             throw new InvalidOperationException($"Binary sync frame exceeds {MaxFrameBytes} bytes.");
@@ -98,7 +104,7 @@ public sealed class BinarySyncStream : IDisposable
         {
             BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(offset), e.NetId);
             offset += 4;
-            frame[offset++] = (byte)(
+            ushort mask = (ushort)(
                 (e.X.HasValue ? 1 : 0) |
                 (e.Y.HasValue ? 2 : 0) |
                 (e.Z.HasValue ? 4 : 0) |
@@ -106,7 +112,11 @@ public sealed class BinarySyncStream : IDisposable
                 (e.Pitch.HasValue ? 16 : 0) |
                 (e.Flags.HasValue ? 32 : 0) |
                 (e.AckSequence.HasValue && e.ServerStep.HasValue ? 64 : 0) |
-                (HasVelocity(e) ? 128 : 0));
+                (HasVelocity(e) ? 128 : 0) |
+                (e.Height.HasValue ? 256 : 0) |
+                (e.EyeHeight.HasValue ? 512 : 0));
+            BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(offset), mask);
+            offset += 2;
             WriteSingle(e.X);
             WriteSingle(e.Y);
             WriteSingle(e.Z);
@@ -127,6 +137,8 @@ public sealed class BinarySyncStream : IDisposable
                 WriteSingle(e.Vy);
                 WriteSingle(e.Vz);
             }
+            WriteSingle(e.Height);
+            WriteSingle(e.EyeHeight);
         }
         return frame;
 
@@ -144,7 +156,7 @@ public sealed class BinarySyncStream : IDisposable
             throw new InvalidDataException("Unsupported or oversized binary sync frame.");
 
         ushort count = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(1, 2));
-        if (count * 5 > frame.Length - 3)
+        if (count * 6 > frame.Length - 3)
             throw new InvalidDataException("Truncated binary sync frame.");
 
         var result = new SyncEntityState[count];
@@ -153,15 +165,16 @@ public sealed class BinarySyncStream : IDisposable
 
         for (int i = 0; i < count; i++)
         {
-            Need(5, frame.Length);
+            Need(6, frame.Length);
             uint netId = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(offset, 4));
             offset += 4;
             if (!seen.Add(netId))
                 throw new InvalidDataException($"Duplicate sync entity NetId {netId}.");
 
-            byte mask = frame[offset++];
+            ushort mask = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(offset, 2));
+            offset += 2;
             if ((mask & ~FullFieldMask) != 0)
-                throw new InvalidDataException($"Invalid sync field mask 0x{mask:X2}.");
+                throw new InvalidDataException($"Invalid sync field mask 0x{mask:X4}.");
 
             var state = new SyncEntityState { NetId = netId };
             if ((mask & 1) != 0) state.X = ReadSingle(frame);
@@ -189,6 +202,8 @@ public sealed class BinarySyncStream : IDisposable
                 state.Vy = ReadSingle(frame);
                 state.Vz = ReadSingle(frame);
             }
+            if ((mask & 256) != 0) state.Height = ReadSingle(frame);
+            if ((mask & 512) != 0) state.EyeHeight = ReadSingle(frame);
             result[i] = state;
         }
 
@@ -234,9 +249,9 @@ public sealed class BinarySyncStream : IDisposable
         // Compare the values that will actually go on the wire, not the raw simulation values.
         // Otherwise a sequence of sub-quantum changes can be hidden forever by a baseline that
         // moved farther than the client ever received.
-        float? vx = VelocityField(previous.Vx, next.Vx);
-        float? vy = VelocityField(previous.Vy, next.Vy);
-        float? vz = VelocityField(previous.Vz, next.Vz);
+        float? vx = RawField(previous.Vx, next.Vx);
+        float? vy = RawField(previous.Vy, next.Vy);
+        float? vz = RawField(previous.Vz, next.Vz);
         bool velocityChanged = vx.HasValue || vy.HasValue || vz.HasValue;
         if (velocityChanged && next.Vx.HasValue && next.Vy.HasValue && next.Vz.HasValue)
         {
@@ -266,10 +281,13 @@ public sealed class BinarySyncStream : IDisposable
             Vx = vx,
             Vy = vy,
             Vz = vz,
+            Height = RawField(previous.Height, next.Height),
+            EyeHeight = RawField(previous.EyeHeight, next.EyeHeight),
         };
         return (delta.X.HasValue || delta.Y.HasValue || delta.Z.HasValue || delta.Yaw.HasValue || delta.Pitch.HasValue
             || delta.Flags.HasValue || delta.AckSequence.HasValue || delta.ServerStep.HasValue
-            || delta.Vx.HasValue || delta.Vy.HasValue || delta.Vz.HasValue)
+            || delta.Vx.HasValue || delta.Vy.HasValue || delta.Vz.HasValue
+            || delta.Height.HasValue || delta.EyeHeight.HasValue)
             ? delta
             : null;
 
@@ -285,7 +303,7 @@ public sealed class BinarySyncStream : IDisposable
             return wireAfter != Quantise(before.Value, step) ? wireAfter : null;
         }
 
-        static float? VelocityField(float? before, float? after)
+        static float? RawField(float? before, float? after)
         {
             if (!after.HasValue)
                 return null;
@@ -325,6 +343,8 @@ public sealed class BinarySyncStream : IDisposable
             Vx = emittedVelocity ? emitted.Vx : baseline.Vx,
             Vy = emittedVelocity ? emitted.Vy : baseline.Vy,
             Vz = emittedVelocity ? emitted.Vz : baseline.Vz,
+            Height = emitted.Height ?? baseline.Height,
+            EyeHeight = emitted.EyeHeight ?? baseline.EyeHeight,
             AckSequence = emitted.AckSequence ?? baseline.AckSequence,
             ServerStep = emitted.ServerStep ?? baseline.ServerStep,
         };
@@ -343,6 +363,8 @@ public sealed class BinarySyncStream : IDisposable
         CheckFinite(state.Vx);
         CheckFinite(state.Vy);
         CheckFinite(state.Vz);
+        CheckFinite(state.Height);
+        CheckFinite(state.EyeHeight);
 
         static void CheckFinite(float? v)
         {
