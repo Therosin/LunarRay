@@ -1424,6 +1424,46 @@ public class PersistenceStoreTests
     }
 
     [TestMethod]
+    public async Task FailedReplacementReloadReleasesItsHandlesForReopen()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        BinaryProductStore? store = null;
+        try
+        {
+            store = new BinaryProductStore(path, 1024, faultInjection: boundary =>
+            {
+                if (boundary != "before-replacement-reload") return;
+                var field = typeof(BinaryProductStore).GetField("file",
+                    BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var stream = (FileStream)field.GetValue(store!)!;
+                stream.SetLength(20);
+                stream.Flush(true);
+            });
+
+            Assert.IsTrue(store.TryPut(Bytes("old"), new byte[100], out var first));
+            Assert.IsTrue(await first);
+            Assert.IsTrue(store.TryPut(Bytes("new"), new byte[110], out var failed));
+            Assert.IsFalse(await failed, "A replacement that fails to reload must fail closed.");
+            await store.DisposeAsync();
+            store = null;
+
+            // A leaked replacement handle would keep the file locked or make disposal reopen hang;
+            // the recovered store must open and fail closed cleanly instead.
+            await using var reopened = new BinaryProductStore(path, 4096);
+            Assert.IsTrue(reopened.TryGet(Bytes("old"), out var read));
+            Assert.IsNull(await read, "A cache whose replacement failed to reload must not serve products.");
+            Assert.IsTrue(reopened.Metrics.Corruptions > 0, "The reopen must report the invalid generation.");
+            Assert.IsFalse(reopened.IsReady, "An invalid generation must not advertise itself as ready.");
+        }
+        finally
+        {
+            if (store is not null) await store.DisposeAsync();
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [TestMethod]
     public async Task UnknownStagingFileIsNeverDeletedOrOverwritten()
     {
         string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
