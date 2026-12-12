@@ -301,8 +301,34 @@ public sealed partial class OctreeChunkStreamer
         _logger.LogInfo(sb.ToString());
     }
 
-    private bool IsAwaitingGeneration(OctreeChunkCoord coord) =>
-        _chunkDemand.TryGetValue(coord, out var entry) && entry.WorldDemand && !_chunkWorlds.ContainsKey(coord);
+    private bool IsAwaitingGeneration(OctreeChunkCoord coord)
+    {
+        if (_chunkWorlds.ContainsKey(coord))
+            return false;
+        // A generation that failed (or was cancelled) will not produce the neighbour this
+        // chunk is waiting for; do not let it defer the rest of the ring.
+        if (_streamingState.TryGetChunk(coord, out var record) && record.State == ChunkLifecycleState.Failed)
+            return false;
+        if (_chunkDemand.TryGetValue(coord, out var entry))
+            return entry.WorldDemand;
+
+        // A column whose surface extent has not been scanned yet has no demand entry at all,
+        // yet the provisional player band beside it is already demanded during warmup. Treat
+        // that coordinate as pending while discovery is in flight, bounded to the demand ring
+        // so an out-of-range neighbour never defers a boundary chunk. Once discovery settles,
+        // an absent coordinate is genuinely empty and no longer pending.
+        if (!DemandDiscoveryPending)
+            return false;
+        var focus = OctreeChunkCoord.FromWorldPosition(FocusPosition, ChunkWorldSize);
+        long dx = (long)coord.X - focus.X;
+        long dz = (long)coord.Z - focus.Z;
+        int radius = Math.Max(1, LoadRadius);
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focus.Y - radius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focus.Y + radius;
+        return coord.Y >= minY && coord.Y <= maxY
+            && Math.Abs(dx) <= radius && Math.Abs(dz) <= radius
+            && ((dx * dx) + (dz * dz)) <= ((long)radius * radius) + 1;
+    }
 
     internal bool IsSpawnTerrainPresented(Vector3 eye)
     {
@@ -426,9 +452,9 @@ public sealed partial class OctreeChunkStreamer
         hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.FovY * 16f);
         // Projection and culling policy bound which chunks are creditable, so a window resize or
         // clip change must re-rank even when the camera has not moved.
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(aspect * 4096f);
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(nearClip * 4096f);
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(farClip * 16f);
+        hash = hash * 0x100000001B3L ^ aspect.GetHashCode();
+        hash = hash * 0x100000001B3L ^ nearClip.GetHashCode();
+        hash = hash * 0x100000001B3L ^ farClip.GetHashCode();
         hash = hash * 0x100000001B3L ^ (EnableFrustumCulling ? 1L : 0L);
         // F7/F8 and fixed-quality mutations happen outside the camera; this counter makes them
         // visible to the demand refresh without rebuilding every tick.

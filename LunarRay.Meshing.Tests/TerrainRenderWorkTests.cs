@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Reflection;
 using LunarRay.Core.Mesher;
 using LunarRay.Core.Renderer;
 using LunarRay.Core.World;
@@ -71,6 +72,45 @@ public sealed class TerrainRenderWorkTests
         work.Tick(1, [], c => c.Coord.X, 2, 2, 2, departures: []);
         Assert.AreEqual(3, work.Drawables.Count);
         Assert.AreEqual(3L, work.ScheduledBuilds);
+    }
+
+    [TestMethod]
+    public async Task StuckWarmupNeighbourCannotHoldItsRingPastTheDeferWindow()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        var chunks = new[] { Chunk(0), Chunk(1) };
+        work.WaitForNeighbor = _ => true; // generation never arrives for any neighbour
+        work.Tick(1, chunks, _ => 0f, 2, 2, 2);
+        Assert.AreEqual(0L, work.ScheduledBuilds, "Warmup gate must defer while a neighbour is pending.");
+
+        for (int i = 0; i < 130; i++)
+            work.Tick(1, [], _ => 0f, 2, 2, 2, departures: []);
+
+        Assert.IsTrue(work.ScheduledBuilds >= 2,
+            "A permanently stuck neighbour must not hold healthy chunks until the global warmup timeout.");
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task StalePublishedGeometryIsNotWarmupFresh()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        var chunk = Chunk(0);
+        work.Tick(1, [chunk], _ => 0f, 1, 1, 1);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        work.Tick(1, [], _ => 0f, 1, 1, 1, departures: []);
+        Assert.IsTrue(work.IsPublished(chunk.Coord));
+        Assert.IsTrue(work.IsPublishedFresh(chunk.Coord));
+
+        // A neighbour-only change marks published geometry stale while its rebuild settles.
+        var stale = (Dictionary<OctreeChunkCoord, int>)typeof(TerrainRenderWork<Resource>)
+            .GetField("_staleSince", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(work)!;
+        stale[chunk.Coord] = 1;
+        Assert.IsTrue(work.IsPublished(chunk.Coord), "Stale geometry is still published.");
+        Assert.IsFalse(work.IsPublishedFresh(chunk.Coord),
+            "Warmup must not count geometry that is awaiting a rebuild as prepared.");
     }
 
     [TestMethod]

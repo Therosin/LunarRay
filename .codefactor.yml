@@ -1,0 +1,5 @@
+# CodeFactor treats a C# top-level program as a single method. The streaming
+# probe is a scenario script whose sequential setup and branching are intentional,
+# not production complexity, so keep tools/ out of the quality gate.
+exclude_paths:
+  - "tools/**"

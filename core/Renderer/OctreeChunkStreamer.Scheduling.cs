@@ -419,6 +419,8 @@ public sealed partial class OctreeChunkStreamer : Node
         var stampCatalog = _streamStampCatalog;
         var seed = _streamWorldSeed;
         var quantization = _streamTerrainQuantization;
+        var geometryCleanup = _streamGeometryCleanup;
+        var geometryCleanupStrength = _streamGeometryCleanupStrength;
         var provider = BiomeProvider;
         int degree = Math.Clamp(Environment.ProcessorCount - 1, 2, 8);
         var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree };
@@ -445,7 +447,7 @@ public sealed partial class OctreeChunkStreamer : Node
                         originX, originZ, size, seed, provider,
                         biomeCatalog, templateCatalog, stampCatalog,
                         null, quantization,
-                        _streamGeometryCleanup, _streamGeometryCleanupStrength));
+                        geometryCleanup, geometryCleanupStrength));
                 (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
             }
             else
@@ -482,6 +484,7 @@ public sealed partial class OctreeChunkStreamer : Node
             _columnSurfaceChunkYCache.Clear();
             _columnSurfaceRequests.Clear();
             Interlocked.Increment(ref _columnScanVersion);
+            _demandRefreshForced = true;
         }
     }
 

@@ -50,6 +50,12 @@ static FoliageMeshData MakeFoliage()
     return d;
 }
 
+static void Require(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException("Probe assertion failed: " + message);
+}
+
 // A) prep_tick_us
 {
     int[] Ns = [512, 1024, 2048, 4096];
@@ -151,14 +157,17 @@ static FoliageMeshData MakeFoliage()
         long h0 = work.DerivedCache.Hits;
         long p0 = work.Publications;
         var sw = Stopwatch.StartNew();
-        for (int i = 0; i < 30; i++)
+        for (int i = 0; i < 300; i++)
         {
             work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
-            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10));
             if (work.PendingCount == 0 && work.Drawables.Count() == chunks.Count &&
                 work.Drawables.All(d => d.Quality.EffectiveQuantizationLevel == level))
                 break;
         }
+        Require(work.PendingCount == 0 && work.Drawables.Count == chunks.Count
+            && work.Drawables.All(d => d.Quality.EffectiveQuantizationLevel == level),
+            $"LOD Q{level} did not settle: pending={work.PendingCount} drawn={work.Drawables.Count} matching={work.Drawables.Count(d => d.Quality.EffectiveQuantizationLevel == level)}");
         sw.Stop();
         return (uploads.Count - u0, work.DerivedCache.Misses - m0, work.DerivedCache.Hits - h0, (int)(work.Publications - p0), sw.Elapsed.TotalMilliseconds);
     };
@@ -172,6 +181,7 @@ static FoliageMeshData MakeFoliage()
     // back to Q1
     quality = new RenderQuality(1, 1f);
     var r3 = await settle(1);
+    Require(r3.publishes >= chunks.Count, "Q1 return must count cached activations as publications");
     Console.WriteLine($"[baseline] lod_roundtrip phase=Q1back uploadsDelta={r3.uploadsDelta} quantMissesDelta={r3.missesDelta} quantHitsDelta={r3.hitsDelta} publishes={r3.publishes} ms={r3.ms:F1}");
 }
 
@@ -180,27 +190,37 @@ static FoliageMeshData MakeFoliage()
     var chunks = new List<TerrainReadChunk>(32);
     for (int i = 0; i < 32; i++) chunks.Add(SubdividedChunk(i));
     var uploads = new List<Resource>();
+    var foliageApplied = new HashSet<Resource>();
     using var work = Work(uploads, foliage: (regions, origin, density) =>
     {
         return new Dictionary<string, FoliageMeshData> { ["leaf"] = MakeFoliage() };
-    }, applyFoliage: (resource, data) => data.Count > 0, foliageDensity: 1f);
+    }, applyFoliage: (resource, data) =>
+    {
+        Require(data.Count > 0, "foliage scenario must produce geometry");
+        foliageApplied.Add(resource);
+        return true;
+    }, foliageDensity: 1f);
     Func<Task> settle = async () =>
     {
         for (int i = 0; i < 30; i++)
         {
             work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
-            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10));
             // WaitForBuildsAsync resolves the jobs; a following tick applies completed foliage and
             // drains their entries before the boundary phases start moving the camera.
             work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
             if (work.PendingCount == 0 && work.PendingFoliageCount == 0
-                && work.Drawables.Count() == chunks.Count) break;
+                && work.Drawables.Count() == chunks.Count
+                && work.Drawables.All(d => foliageApplied.Contains(d.Graphics))) return;
         }
+        throw new InvalidOperationException("Foliage scenario did not settle");
     };
     work.SetFoliagePolicy(true, 1f, Vector3.Zero, 64f);
     await settle();
     int u1 = uploads.Count;
     long s0 = work.ScheduledBuilds;
+    long f0 = work.FoliageBuilds;
+    Require(f0 > 0 && foliageApplied.Count >= chunks.Count, "initial foliage must build and apply");
     // out
     work.SetFoliagePolicy(true, 1f, new Vector3(10000, 0, 0), 64f);
     await settle();
@@ -209,7 +229,7 @@ static FoliageMeshData MakeFoliage()
     work.SetFoliagePolicy(true, 1f, Vector3.Zero, 64f);
     await settle();
     int uBack = uploads.Count - (u1 + uOut);
-    Console.WriteLine($"[baseline] foliage_boundary uploads_U1={u1} out_delta={uOut} back_delta={uBack} scheduledBuildsDelta={work.ScheduledBuilds - s0}");
+    Console.WriteLine($"[baseline] foliage_boundary uploads_U1={u1} out_delta={uOut} back_delta={uBack} scheduledBuildsDelta={work.ScheduledBuilds - s0} foliageBuilds={f0} foliageBuildsDelta={work.FoliageBuilds - f0} applied={foliageApplied.Count} pendingFoliage={work.PendingFoliageCount}");
 }
 
 // E) quant_sweep
@@ -252,12 +272,20 @@ static FoliageMeshData MakeFoliage()
     for (int i = 0; i < 64; i++) chunks.Add(SubdividedChunk(i));
     var uploads = new List<Resource>();
     using var work = Work(uploads, (_, _) => new RenderQuality(1, 1f));
+    // Model a horizontal view cone plus a small always-demanded background radius.
+    float? ViewPriority(TerrainReadChunk chunk, Vector3 position, Vector3 forward)
+    {
+        var offset = chunk.Region.Origin + new Vector3(chunk.Region.Size * 0.5f) - position;
+        float distanceSquared = offset.LengthSquared();
+        return distanceSquared <= 4f || Vector3.Dot(Vector3.Normalize(offset), forward) >= 0.5f
+            ? -distanceSquared : null;
+    }
     Func<Vector3, Vector3, int> settle = (position, forward) =>
     {
         int ticks = 0;
         for (; ticks < 40; ticks++)
         {
-            work.Tick(1, chunks, chunk => -Vector3.DistanceSquared(position, chunk.Region.Origin),
+            work.Tick(1, chunks, chunk => ViewPriority(chunk, position, forward),
                 workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
             try { work.WaitForBuildsAsync().Wait(TimeSpan.FromSeconds(10)); } catch { }
             if (work.PendingCount == 0 && uploads.Count > 0) break;
@@ -267,18 +295,22 @@ static FoliageMeshData MakeFoliage()
     settle(Vector3.Zero, Vector3.UnitZ);
     int uploads0 = uploads.Count;
     long sched0 = work.ScheduledBuilds;
+    var demandSets = new HashSet<string>();
     // Rotate through a full turn at the same position, then walk a few world units back and forth.
     for (int i = 0; i < 36; i++)
     {
         float angle = i * MathF.PI / 18f;
         var forward = new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle));
-        work.Tick(1, chunks, chunk => -Vector3.DistanceSquared(Vector3.Zero, chunk.Region.Origin),
+        work.Tick(1, chunks, chunk => ViewPriority(chunk, Vector3.Zero, forward),
             workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+        demandSets.Add(string.Join(",", chunks.Where(c => work.IsDemanded(c.Coord)).Select(c => c.Coord.X)));
     }
+    Require(demandSets.Count > 1, "rotation must change actual demanded coordinates");
+    Console.WriteLine($"[baseline] rotation demand_sets={demandSets.Count}");
     for (int i = 0; i < 40; i++)
     {
         var position = new Vector3(i % 8, 0, i % 4);
-        work.Tick(1, chunks, chunk => -Vector3.DistanceSquared(position, chunk.Region.Origin),
+        work.Tick(1, chunks, chunk => ViewPriority(chunk, position, Vector3.UnitX),
             workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
         try { work.WaitForBuildsAsync().Wait(TimeSpan.FromSeconds(10)); } catch { }
     }
@@ -347,6 +379,8 @@ static FoliageMeshData MakeFoliage()
             if (Math.Abs(d - cx) + Math.Abs(e - cz) != 1)
                 continue;
             int ni = (e * span) + d;
+            Require(corpus[ni].Coord == new OctreeChunkCoord(d, 0, e),
+                "corpus neighbor lookup must follow insertion order");
             neighbors.Add(new MeshNeighbor(corpus[ni].Region, snaps[ni]));
         }
         var metrics = new SurfaceMeshMetrics();
@@ -364,6 +398,7 @@ static FoliageMeshData MakeFoliage()
     }
     times.Sort();
     converts.Sort();
+    Require(seg2 + seg4 + seg8 > 0, "warped corpus must emit tessellated patches");
     Console.WriteLine($"[bench] mesh chunks={corpus.Count} iters={times.Count} " +
         $"avg_ms={times.Average():F2} p95_ms={times[(int)(times.Count * 0.95)]:F2} " +
         $"triangles={triangles / times.Count} alloc_mb={allocBytes / 1048576.0 / times.Count:F2}");
@@ -411,9 +446,13 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             // A third of the surface cells are warped so the corpus exercises tessellated patches
             // as well as planar ones.
             if (((wx * 31) + (wz * 17)) % 3 == 0)
-                node.AddFaceOffset(OctreeFace.Top, 0.18f);
+            {
+                node.AddCornerDisplacement(OctreeCorner.TopLeftFront, new Vector3(0, 0.18f, 0));
+                Require(OctreeCellGeometry.Face(node, Vector3.Zero, 1f, OctreeFace.Top).Segments() > 1,
+                    "warped top patch must be noncoplanar and subdivided");
+            }
             if (((wx * 13) + (wz * 7)) % 5 == 0)
-                node.AddFaceOffset(OctreeFace.Right, 0.12f);
+                node.AddCornerDisplacement(OctreeCorner.TopRightBack, new Vector3(0.12f, 0, 0));
         }
         return;
     }

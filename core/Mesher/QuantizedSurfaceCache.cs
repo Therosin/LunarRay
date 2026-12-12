@@ -86,6 +86,7 @@ public sealed class QuantizedSurfaceCache
     private readonly List<Key> _registerVictims = new();
 
     private long _clock;
+    private long _latestGeneration = long.MinValue;
     private long _hits;
     private long _misses;
     private long _bypass;
@@ -141,6 +142,8 @@ public sealed class QuantizedSurfaceCache
     /// (stream epoch) and <paramref name="world"/> (incarnation of the world at that coordinate).
     /// Within one generation and world a revision uniquely identifies content, so an equivalent
     /// source hits; a replaced world or a restarted epoch can never alias an older derived tree.
+    /// Generation and world IDs must increase for new epochs/incarnations; world IDs must be
+    /// assigned by reference identity, not by a possibly colliding object hash.
     /// </summary>
     public SurfaceOctree Get(OctreeChunkCoord coord, long generation, long revision, MeshRegion region,
         SurfaceOctree source, int level, long world = 0, CancellationToken cancellation = default,
@@ -155,6 +158,8 @@ public sealed class QuantizedSurfaceCache
         }
 
         var key = new Key(coord, generation, world, revision, level);
+        lock (_lock)
+            _latestGeneration = Math.Max(_latestGeneration, generation);
         if (_entries.TryGetValue(key, out var existing))
         {
             Entry? entry = TryResolve(existing, key);
@@ -265,6 +270,12 @@ public sealed class QuantizedSurfaceCache
             if (!_entries.TryGetValue(key, out var current) || !ReferenceEquals(current, lazy))
                 return;
 
+            if (key.Generation < _latestGeneration)
+            {
+                RemoveKeyLocked(key, countEviction: false, revision: false);
+                return;
+            }
+
             if (_nodes.ContainsKey(key))
             {
                 TouchLocked(key);
@@ -276,6 +287,15 @@ public sealed class QuantizedSurfaceCache
                 _registerVictims.Clear();
                 foreach (var oldKey in coordSet)
                 {
+                    // World IDs are monotonic incarnation IDs assigned by the owner. A worker
+                    // completing late must never displace a newer world's or revision's data.
+                    if (oldKey.Generation > key.Generation
+                        || oldKey.Generation == key.Generation && (oldKey.World > key.World
+                            || oldKey.World == key.World && oldKey.Revision > key.Revision))
+                    {
+                        RemoveKeyLocked(key, countEviction: false, revision: false);
+                        return;
+                    }
                     // Drop a previous world's tree, a previous epoch's, or an older revision of this
                     // one. Never drop a newer revision that a faster worker already registered.
                     if (oldKey.World != key.World || oldKey.Generation != key.Generation
@@ -467,8 +487,8 @@ public sealed class QuantizedSurfaceCache
     }
 
     /// <summary>
-    /// Updates the soft retained-byte budget (0 = capacity-only). Existing entries are trimmed by
-    /// the next insertion; nothing is destroyed eagerly, so a live working set stays resident.
+    /// Updates the soft retained-byte budget (0 = capacity-only) and trims existing entries,
+    /// preserving the newest entry's documented oversized-entry exception.
     /// </summary>
     public void SetMemoryBudget(long memoryBudgetBytes)
     {
@@ -476,6 +496,7 @@ public sealed class QuantizedSurfaceCache
         {
             _memoryBudgetBytes = memoryBudgetBytes < 0 ? 0 : memoryBudgetBytes;
             _capacity = EffectiveCapacity(_baseCapacity, _memoryBudgetBytes);
+            TrimToBudget();
         }
     }
 
@@ -487,21 +508,8 @@ public sealed class QuantizedSurfaceCache
     {
         lock (_lock)
         {
-            while (ShouldEvict())
-            {
-                LinkedListNode<Key>? victim = null;
-                for (var node = _lru.First; node is not null; node = node.Next)
-                {
-                    if (_entries.TryGetValue(node.Value, out var lazy) && lazy.IsValueCreated)
-                    {
-                        victim = node;
-                        break;
-                    }
-                }
-                if (victim is null)
-                    break;
-                RemoveKeyLocked(victim.Value, countEviction: true, revision: false);
-            }
+            if (_lru.Last is { } newest)
+                EvictLocked(newest.Value);
         }
     }
 

@@ -656,13 +656,15 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         {
             long dx = (long)coord.X - focus.X;
             long dz = (long)coord.Z - focus.Z;
-            if (!entry.WorldDemand || Math.Abs(dx) > radius || Math.Abs(dz) > radius || dx * dx + dz * dz > radiusSq)
+            if (!entry.WorldDemand || Math.Abs(dx) > radius || Math.Abs(dz) > radius || ((dx * dx) + (dz * dz)) > radiusSq)
                 continue;
             target++;
             if (!_chunkWorlds.ContainsKey(coord))
                 continue;
             loaded++;
-            if (_surfaceRenderer?.IsPublished(coord) == true)
+            // Warmup must count geometry that is actually current: a published entry that is
+            // stale or awaiting rebuild still shows the old seams and cannot gate play.
+            if (_surfaceRenderer?.IsPublishedFresh(coord) == true)
                 published++;
         }
         bool discovering = DemandDiscoveryPending || _demandRefreshForced || target == 0;

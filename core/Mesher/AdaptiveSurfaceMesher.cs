@@ -332,9 +332,12 @@ public static class AdaptiveSurfaceMesher
                 var (root, shift, _) = _roots[i];
                 if (!ContainsPoint(root.Nominal.Shift(shift), probe))
                     continue;
-                if (FindLeaf(root, probe - shift) is not { } cell || !cell.FullOpaque)
+                if (FindLeaf(root, probe - shift) is not { } cell || ReferenceEquals(cell, node) || !cell.FullOpaque)
                     continue;
                 var nominal = cell.Nominal.Shift(shift);
+                var center = (nominal.Min + nominal.Max) * 0.5f;
+                if (Vector3.Dot(center - patch.A, normal) <= 0)
+                    continue;
                 if (ContainsPoint(nominal, patch.A) && ContainsPoint(nominal, patch.B)
                     && ContainsPoint(nominal, patch.C) && ContainsPoint(nominal, patch.D))
                     return true;

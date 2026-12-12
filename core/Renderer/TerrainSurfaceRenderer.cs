@@ -259,6 +259,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     internal int UploadedThisFrame => _work.UploadCount;
     internal long CancelledBuilds => _work.CancelledBuilds;
     internal bool IsPublished(LunarRay.Core.World.Streaming.OctreeChunkCoord coord) => _work.IsPublished(coord);
+    internal bool IsPublishedFresh(LunarRay.Core.World.Streaming.OctreeChunkCoord coord) => _work.IsPublishedFresh(coord);
     internal int PublishedChunks => _cachedPublishedChunks;
     internal bool IsNeighborhoodPublished(LunarRay.Core.World.Streaming.OctreeChunkCoord center) =>
         _work.IsNeighborhoodPublished(center);
@@ -457,10 +458,10 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
                 // the eye. Camera turns change urgency without dropping the ring behind the player.
                 long dx = (long)chunk.Coord.X - focus.X;
                 long dz = (long)chunk.Coord.Z - focus.Z;
-                long horizontalLimit = (long)loadRadius * loadRadius + 1;
+                long horizontalLimit = ((long)loadRadius * loadRadius) + 1;
                 bool outsideHorizontalRing = Math.Abs(dx) > loadRadius + 1
                     || Math.Abs(dz) > loadRadius + 1
-                    || dx * dx + dz * dz > horizontalLimit;
+                    || ((dx * dx) + (dz * dz)) > horizontalLimit;
                 if (outsideHorizontalRing && squared > distance * distance)
                     return null;
                 return (distance * distance * 3) + squared;

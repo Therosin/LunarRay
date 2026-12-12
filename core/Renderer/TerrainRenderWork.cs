@@ -149,6 +149,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
     private const int SettleTicks = 2;
     private const int FirstBuildDeferTicks = 8;
+    // ~2s at 60Hz during warmup: long enough for column discovery to settle, but far
+    // short of the global warmup timeout so one stuck neighbour cannot hold its ring.
+    private const int WarmupNeighborWaitTicks = 120;
     private const int RebuildCooldownTicks = 4;
     private const int BoundaryRetentionTicks = 12;
     private const int FoliageScanTicks = 8;
@@ -414,6 +417,18 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     internal long CancelledBuilds { get; private set; }
     internal long SupersededBuilds { get; private set; }
     internal bool IsPublished(OctreeChunkCoord coord) => _active.ContainsKey(coord);
+
+    /// <summary>
+    /// Warmup-ready geometry: published, not stale, not awaiting a rebuild, and not kept
+    /// only as boundary retention. IsPublished alone counts all of those as prepared.
+    /// </summary>
+    internal bool IsPublishedFresh(OctreeChunkCoord coord) =>
+        _active.ContainsKey(coord)
+        && !_staleSince.ContainsKey(coord)
+        && !_pendingBuild.Contains(coord)
+        && !_surfaceJobsByCoord.ContainsKey(coord)
+        && !_retained.Contains(coord);
+
     internal bool IsDemanded(OctreeChunkCoord coord) => _demand.ContainsKey(coord);
     internal bool HasPendingBuild(OctreeChunkCoord coord) => _surfaceJobsByCoord.ContainsKey(coord);
     internal bool HasSnapshot(OctreeChunkCoord coord) => _snapshots.ContainsKey(coord);
@@ -1161,31 +1176,42 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         {
             // During loading the streamer knows which missing inputs are already requested.
             // Wait for their source data so the first build uses the final persistent cache key.
-            if (WaitForNeighbor is { } waiting)
+            // Without that gate, defer only on evidence of an imminent arrival: a merely
+            // absent neighbour never defers.
+            var waiting = WaitForNeighbor;
+            bool defer = false;
+            if (waiting is not null)
             {
                 for (int i = 0; i < NeighborOffsets.Length; i++)
                     if (waiting(Neighbor(coord, i)))
-                        return false;
-                return true;
+                    {
+                        defer = true;
+                        break;
+                    }
             }
-            // First build: avoid constructing a provisional representation when a neighbour that
-            // would participate in the mesh is already on its way (in flight / about to publish).
-            // Only defer on evidence of arrival; a merely absent neighbour never defers.
-            bool defer = false;
-            for (int i = 0; i < NeighborOffsets.Length; i++)
+            else
             {
-                var ncoord = Neighbor(coord, i);
-                if (!Participates(ncoord, out _))
-                    continue;
-                if (_active.ContainsKey(ncoord))
-                    continue;
-                // Evidence the neighbour will publish imminently: a surface job that was already in
-                // flight before this scheduling pass (not one scheduled earlier this same pass).
-                if (!(HasPendingBuild(ncoord) && !_scheduledThisPass.Contains(ncoord)))
-                    continue;
-                defer = true;
-                break;
+                for (int i = 0; i < NeighborOffsets.Length; i++)
+                {
+                    var ncoord = Neighbor(coord, i);
+                    if (!Participates(ncoord, out _))
+                        continue;
+                    if (_active.ContainsKey(ncoord))
+                        continue;
+                    // Evidence the neighbour will publish imminently: a surface job that was
+                    // already in flight before this scheduling pass (not one scheduled earlier
+                    // this same pass).
+                    if (!(HasPendingBuild(ncoord) && !_scheduledThisPass.Contains(ncoord)))
+                        continue;
+                    defer = true;
+                    break;
+                }
             }
+
+            // Bounded deferral: a neighbour that never arrives (a failed generation or an
+            // undiscoverable column) must not hold a healthy chunk unmeshed until the global
+            // warmup timeout expires.
+            int waitTicks = waiting is null ? FirstBuildDeferTicks : WarmupNeighborWaitTicks;
             if (defer)
             {
                 if (!_firstBuildDeferredSince.TryGetValue(coord, out int deferredSince))
@@ -1194,7 +1220,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                     _staleSince.Remove(coord);
                     return false;
                 }
-                if (_tick - deferredSince < FirstBuildDeferTicks)
+                if (_tick - deferredSince < waitTicks)
                 {
                     _staleSince.Remove(coord);
                     return false;
@@ -1203,9 +1229,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 _firstBuildDeferredSince.Remove(coord);
             }
             else
-            {
                 _firstBuildDeferredSince.Remove(coord);
-            }
             _staleSince.Remove(coord);
             return true;
         }
