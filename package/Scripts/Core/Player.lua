@@ -730,7 +730,10 @@ function on_restore_state(player, snapshot)
         return
     end
 
-    state.user_fly = snapshot.user_fly == true
+    -- Authoritative flight state wins at the reconciliation boundary: replay must
+    -- start from the server's IsFlying rather than the stale pre-acknowledgement
+    -- client toggle intent captured in the snapshot.
+    state.user_fly = player.is_flying == true
     state.coyote_timer = tonumber(snapshot.coyote_timer) or 0.0
     state.jump_buffer = tonumber(snapshot.jump_buffer) or 0.0
     state.was_jump_held = snapshot.was_jump_held == true

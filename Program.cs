@@ -1009,9 +1009,46 @@ internal static class Program
                     predictor = new LocalPlayerPrediction(player, movementStepDt);
                 }
 
+                void AdvanceBounded(float frameDt, PlayerInputSnapshot live, Action<PlayerInputCommand>? send)
+                {
+                    if (predictor is null)
+                        return;
+
+                    var edgelessInput = new PlayerInputSnapshot
+                    {
+                        forward = live.forward,
+                        strafe = live.strafe,
+                        jump_down = live.jump_down,
+                        jump_pressed = false,
+                        crouch_down = live.crouch_down,
+                        sprint_down = live.sprint_down,
+                        fly_toggle_pressed = false,
+                        mouse_dx = 0f,
+                        mouse_dy = 0f,
+                        mouse_sensitivity = live.mouse_sensitivity,
+                        invert_y = live.invert_y,
+                        captured = live.captured,
+                        edit_mode = live.edit_mode,
+                    };
+
+                    float remaining = Math.Clamp(frameDt, 0f, 0.25f);
+                    bool firstChunk = true;
+                    int guard = 0;
+                    while (remaining > 1e-6f && guard < 8)
+                    {
+                        float chunk = Math.Min(remaining, predictor.StepDt * 5f);
+                        predictor.Advance(chunk, firstChunk ? live : edgelessInput, send);
+                        remaining -= chunk;
+                        firstChunk = false;
+                        guard++;
+                        if (chunk < predictor.StepDt)
+                            break;
+                    }
+                }
+                bool correctedThisFrame = false;
                 if (session.ClientSession is { } netClient)
                 {
-                    predictor.Advance(dt, playerInput, cmd => netClient.SendCommand(cmd));
+                    AdvanceBounded(dt, playerInput, cmd => netClient.SendCommand(cmd));
 
                     if (netClient.LocalJoinInfo is { } joinInfo
                         && netClient.PlayerStates.TryGetValue(joinInfo.NetId, out var authState)
@@ -1020,8 +1057,9 @@ internal static class Program
                         && authState.Z is { } az
                         && authState.AckSequence is { } ack)
                     {
-                        var predictedEye = player.GetVisualEyePosition();
-                        predictor.Reconcile(
+                        var presentedFeetBefore = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                        var predictedEye = player.GetVisualEyePosition(presentedFeetBefore);
+                        bool reconciled = predictor.Reconcile(
                             ack,
                             authState.ServerStep ?? 0,
                             new Vector3(ax, ay, az),
@@ -1029,18 +1067,32 @@ internal static class Program
                             authState.Yaw ?? player.Yaw,
                             authState.Pitch ?? player.Pitch,
                             authState.Flags ?? 0);
-                        var correctedEye = player.GetVisualEyePosition();
-                        predictionVisualOffset = Vector3.Clamp(predictedEye - correctedEye, new Vector3(-2f), new Vector3(2f));
+                        correctedThisFrame = reconciled;
+                        // Only a real correction may rewrite the visual offset; duplicate/outdated
+                        // server steps must not reset the smoothing already in flight.
+                        if (reconciled)
+                        {
+                            var presentedFeetAfter = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                            var correctedEye = player.GetVisualEyePosition(presentedFeetAfter);
+                            predictionVisualOffset = Vector3.Clamp(
+                                predictionVisualOffset + (predictedEye - correctedEye),
+                                new Vector3(-2f), new Vector3(2f));
+                        }
                     }
                 }
                 else
                 {
-                    predictor.Advance(dt, playerInput, send: null);
+                    AdvanceBounded(dt, playerInput, send: null);
                 }
 
-                predictionVisualOffset *= MathF.Exp(-14f * dt);
-                if (predictionVisualOffset.LengthSquared() < 1e-6f)
-                    predictionVisualOffset = Vector3.Zero;
+                // Decay the visual smoothing only on frames without a correction, so successive
+                // corrections can accumulate continuity instead of being immediately damped.
+                if (!correctedThisFrame)
+                {
+                    predictionVisualOffset *= MathF.Exp(-14f * dt);
+                    if (predictionVisualOffset.LengthSquared() < 1e-6f)
+                        predictionVisualOffset = Vector3.Zero;
+                }
 
                 var presentedFeet = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
                 var eyePos = player.GetVisualEyePosition(presentedFeet) + predictionVisualOffset;
@@ -1986,12 +2038,17 @@ internal static class Program
             streamerNode?.ApplyEngineSettings(engineSettings);
 
             var player = sceneTree.Player01 ?? new PlayerNode("Player01");
+            // A remote client predicts with the server's authoritative controller path; JoinAsync
+            // already verified that this local VFS hashes to the server's controller content.
+            string playerScriptPath = remoteJoin?.ControllerPath is { Length: > 0 } serverControllerPath
+                ? serverControllerPath
+                : bootConfig.PlayerScript;
             if (remoteJoin is not null)
             {
                 player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
                 player.Yaw = remoteJoin.Yaw;
                 player.Pitch = remoteJoin.Pitch;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+                player.BindWorld(streamerNode, lua, engineSettings, playerScriptPath);
             }
             else
             {
@@ -2000,7 +2057,7 @@ internal static class Program
                 player.Position = new Vector3(spawnX, streamerNode?.SampleTerrainHeightAt(spawnX, spawnZ) ?? (bootConfig.SeaLevel + 6f), spawnZ);
                 player.Yaw = -0.65f;
                 player.Pitch = -0.14f;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+                player.BindWorld(streamerNode, lua, engineSettings, playerScriptPath);
                 player.SnapToGround();
             }
             if (streamerNode is not null)
