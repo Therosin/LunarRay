@@ -1326,8 +1326,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             deadline.Cancel();
             return await task.ConfigureAwait(false);
         }
-        token.ThrowIfCancellationRequested();
+        // Observe the orphaned read before the cancellation throw: a cancelled job can still leave
+        // this task to fault later, and an unobserved exception must not escape.
         ObserveOrphanedProduct(task);
+        token.ThrowIfCancellationRequested();
         return null;
     }
 
