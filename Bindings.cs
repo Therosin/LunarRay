@@ -1,7 +1,6 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using MoonSharp.Interpreter;
 
 namespace LunarRay;
@@ -40,7 +39,7 @@ internal sealed class LuaMemberAttribute(string description) : Attribute
 }
 
 /// <summary>Declares a reusable, named structured Lua table independent of CLR userdata.</summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = false)]
 internal sealed class LuaTableSchemaAttribute(string name, string? description = null) : Attribute
 {
     public string Name { get; } = name;
@@ -49,7 +48,7 @@ internal sealed class LuaTableSchemaAttribute(string name, string? description =
 }
 
 /// <summary>Declares one field of a named Lua table schema using LuaLS type syntax.</summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = false)]
 internal sealed class LuaTableFieldAttribute(string name, string type) : Attribute
 {
     public string Name { get; } = name;
@@ -76,6 +75,7 @@ internal static class Bindings
     internal static Catalog Collect(Assembly assembly, string scope)
     {
         var groups = new List<Group>();
+        var declaredMemberReferences = new List<string>();
         foreach (var type in assembly.GetTypes())
         {
             var members = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly).Cast<MethodBase>()
@@ -88,7 +88,7 @@ internal static class Bindings
                     .Select(a => new Entry(a.Name, a.Description, ParseParameters(a.Parameters), a.Returns))
                     .OrderBy(e => e.Name, StringComparer.Ordinal).ToArray();
                 var types = member.GetCustomAttributes<LuaBindingTypeAttribute>()
-                    .Select(a => DescribeType(a.Type)).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+                    .Select(a => DescribeType(a.Type, declaredMemberReferences)).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
                 groups.Add(new Group(group.Title, group.Scope, $"{type.FullName}.{member.Name}", entries, types));
             }
         }
@@ -96,12 +96,11 @@ internal static class Bindings
         var schemas = new List<TableSchema>();
         foreach (var type in assembly.GetTypes())
         {
-            var schema = type.GetCustomAttribute<LuaTableSchemaAttribute>();
+            var schema = type.GetCustomAttribute<LuaTableSchemaAttribute>(inherit: false);
             if (schema is null || (scope != "all" && schema.Scope != scope)) continue;
-            var fields = type.GetCustomAttributes<LuaTableFieldAttribute>()
+            var fields = type.GetCustomAttributes<LuaTableFieldAttribute>(inherit: false)
                 .OrderBy(f => f.Name, StringComparer.Ordinal)
-                .Select(f => new SchemaField(f.Name,
-                    f.Nullable && !f.Type.Contains("|nil", StringComparison.Ordinal) ? f.Type + "|nil" : f.Type,
+                .Select(f => new SchemaField(f.Name, ApplyNullable(f.Type, f.Nullable),
                     f.Description ?? "", f.Optional)).ToArray();
             schemas.Add(new TableSchema(schema.Name, schema.Description ?? "", fields));
         }
@@ -109,12 +108,12 @@ internal static class Bindings
         var orderedGroups = groups.OrderBy(g => g.Title, StringComparer.Ordinal)
             .ThenBy(g => g.Owner, StringComparer.Ordinal).ToArray();
         var orderedSchemas = schemas.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray();
-        var diagnostics = Diagnose(orderedGroups, orderedSchemas);
+        var diagnostics = Diagnose(orderedGroups, orderedSchemas, declaredMemberReferences);
         return new Catalog(2, assembly.GetName().Version?.ToString() ?? "unknown",
             orderedGroups, orderedSchemas, diagnostics);
     }
 
-    private static string[] Diagnose(Group[] groups, TableSchema[] schemas)
+    private static string[] Diagnose(Group[] groups, TableSchema[] schemas, IEnumerable<string> declaredMemberReferences)
     {
         var diagnostics = new List<string>();
         foreach (var duplicate in schemas.GroupBy(s => s.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
@@ -129,23 +128,100 @@ internal static class Bindings
                 diagnostics.Add($"Field in Lua table schema '{schema.Name}' has an empty name or type.");
         }
 
+        var userdataNames = new HashSet<string>(groups.SelectMany(g => g.Types).Select(t => t.Name), StringComparer.Ordinal);
+        foreach (var schema in schemas.Where(s => s.Name.Length > 0 && userdataNames.Contains(s.Name)))
+            diagnostics.Add($"Lua table schema '{schema.Name}' conflicts with an exported userdata type name.");
+
         var known = new HashSet<string>(schemas.Select(s => s.Name), StringComparer.Ordinal);
-        foreach (var type in groups.SelectMany(g => g.Types)) known.Add(type.Name);
+        known.UnionWith(userdataNames);
         var referenced = schemas.SelectMany(s => s.Fields.SelectMany(f => TypeReferences(f.Type)))
             .Concat(groups.SelectMany(g => g.Functions.SelectMany(e =>
-                TypeReferences(e.Returns).Concat(e.Parameters.SelectMany(p => TypeReferences(p.Type))))));
+                TypeReferences(e.Returns).Concat(e.Parameters.SelectMany(p => TypeReferences(p.Type))))))
+            .Concat(declaredMemberReferences);
         foreach (var reference in referenced.Where(r => !known.Contains(r)).Distinct(StringComparer.Ordinal)
                      .OrderBy(r => r, StringComparer.Ordinal))
             diagnostics.Add($"Unresolved Lua type reference '{reference}'.");
         return diagnostics.OrderBy(d => d, StringComparer.Ordinal).ToArray();
     }
 
+    private static readonly HashSet<string> LuaBuiltInTypes = new(StringComparer.Ordinal)
+    {
+        "any", "boolean", "number", "integer", "string", "table", "function", "fun", "nil", "true", "false",
+        "void", "unknown", "never", "self",
+    };
+
     private static IEnumerable<string> TypeReferences(string type)
     {
-        // Quoted string-literal unions such as 'Top'|'Bottom' are values, not type names.
-        string unquoted = Regex.Replace(type, @"'[^']*'|""[^""]*""", "");
-        foreach (Match match in Regex.Matches(unquoted, @"\b[A-Z][A-Za-z0-9_]*\b"))
-            yield return match.Value;
+        for (int i = 0; i < type.Length;)
+        {
+            char c = type[i];
+            if (c is '\'' or '"')
+            {
+                // Quoted string-literal unions such as 'Top'|'Bottom' are values, not type names.
+                char quote = c;
+                i++;
+                while (i < type.Length && type[i] != quote)
+                    i += type[i] == '\\' ? 2 : 1;
+                i++;
+                continue;
+            }
+            if (!char.IsLetter(c) && c != '_')
+            {
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < type.Length && (char.IsLetterOrDigit(type[i]) || type[i] == '_')) i++;
+            string token = type[start..i];
+            if (LuaBuiltInTypes.Contains(token)) continue;
+            // In `fun(a: number): number` the names before a colon are parameters, not types.
+            int next = i;
+            while (next < type.Length && char.IsWhiteSpace(type[next])) next++;
+            if (next < type.Length && type[next] == ':') continue;
+            yield return token;
+        }
+    }
+
+    private static string ApplyNullable(string type, bool nullable)
+    {
+        if (!nullable || string.IsNullOrWhiteSpace(type)) return type;
+        return HasNilMember(type) ? type : type + "|nil";
+    }
+
+    private static bool HasNilMember(string type) => SplitTopLevelUnion(type).Any(m => m.Trim() == "nil");
+
+    private static IEnumerable<string> SplitTopLevelUnion(string type)
+    {
+        var current = new StringBuilder();
+        int depth = 0;
+        for (int i = 0; i < type.Length; i++)
+        {
+            char c = type[i];
+            if (c is '\'' or '"')
+            {
+                char quote = c;
+                current.Append(c);
+                i++;
+                while (i < type.Length)
+                {
+                    current.Append(type[i]);
+                    if (type[i] == '\\' && i + 1 < type.Length) current.Append(type[++i]);
+                    else if (type[i] == quote) break;
+                    i++;
+                }
+                continue;
+            }
+            if (c is '(' or '[' or '{' or '<') depth++;
+            else if (c is ')' or ']' or '}' or '>') depth = Math.Max(0, depth - 1);
+            if (c == '|' && depth == 0)
+            {
+                yield return current.ToString();
+                current.Clear();
+                continue;
+            }
+            current.Append(c);
+        }
+        yield return current.ToString();
     }
 
     private static Parameter[] ParseParameters(string spec) => spec.Split(';', StringSplitOptions.RemoveEmptyEntries)
@@ -157,13 +233,14 @@ internal static class Bindings
             return new Parameter(name.TrimEnd('?'), pair.Length == 2 ? pair[1] : "any", optional);
         }).ToArray();
 
-    private static UserType DescribeType(Type type)
+    private static UserType DescribeType(Type type, List<string> declaredMemberReferences)
     {
         var members = new List<Member>();
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
         {
             if (property.GetCustomAttribute<MoonSharpHiddenAttribute>() != null || property.GetIndexParameters().Length != 0) continue;
             var metadata = property.GetCustomAttribute<LuaMemberAttribute>();
+            if (metadata?.Returns is not null) declaredMemberReferences.AddRange(TypeReferences(metadata.Returns));
             members.Add(new Member(property.Name, "property", metadata?.Returns ?? LuaType(property.PropertyType), [], property.SetMethod?.IsPublic == true, metadata?.Description ?? $"{type.Name} {property.Name}."));
         }
         foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
@@ -178,6 +255,7 @@ internal static class Bindings
             if (type.Name == "LuaLeaseToken" && method.Name == "Use")
                 pars = [new Parameter("fn", "function", false), new Parameter("...", "any", false)];
             var metadata = method.GetCustomAttribute<LuaMemberAttribute>();
+            if (metadata?.Returns is not null) declaredMemberReferences.AddRange(TypeReferences(metadata.Returns));
             members.Add(new Member(method.Name, "method", metadata?.Returns ?? LuaType(method.ReturnType), pars, false, metadata?.Description ?? $"{method.Name} on {type.Name}."));
         }
         return new UserType(type.Name, type.FullName ?? type.Name, members.OrderBy(m => m.Name, StringComparer.Ordinal).ToArray());

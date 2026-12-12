@@ -66,10 +66,15 @@ Reference a schema from a binding by name, adding `|nil` for a nullable result:
 Both exporters include the declarations: JSON gains a `schemas` array and LuaLS gains
 `---@class` / `---@field` blocks. `Optional = true` adds `?` to the field name,
 `Nullable = true` appends `|nil` to the type, and descriptions appear on the field.
-Duplicate schema or field names and unresolved type references fail the export with a
-diagnostic instead of silently emitting a broken stub. Schemas follow the same
+Duplicate schema or field names, names that shadow an exported userdata type, and
+unresolved type references fail the export with a diagnostic instead of silently
+emitting a broken stub. References are checked in schema fields, `LuaBinding` parameters
+and returns, and explicit `LuaMember(Returns = ...)` overrides; quoted literals such as
+`'terrain'|'entity'` are treated as values, not type names. Schemas follow the same
 `--binding-scope` filter as functions; set `Scope = "sandbox"` on `[LuaTableSchema]`
-for restricted-VM tables. Keep `any` for values whose shape is genuinely dynamic.
+for restricted-VM tables. The attributes are not inherited, so subclassing a marker
+class does not declare the schema twice. Keep `any` for values whose shape is
+genuinely dynamic.
 
 LunarRay uses a single **main-thread Lua VM** (`LuaState`) with **per-script /
 per-system environments** (`LuaScriptContainer`, exposed as namespaces).
