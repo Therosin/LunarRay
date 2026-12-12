@@ -690,7 +690,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                 var pending = new List<Task<bool>>(16);
                 for (int i = 0; i < 16; i++)
                 {
-                    int id = wave * 16 + i;
+                    int id = (wave * 16) + i;
                     if (!store.TryPut(Key("mix/" + id), Payload(id, 8 * 1024), out var put))
                         throw new InvalidOperationException("preload write rejected");
                     pending.Add(put);
@@ -766,7 +766,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                         var pending = new List<Task<bool>>(16);
                         for (int i = 0; i < 16; i++)
                         {
-                            int id = wave * 16 + i;
+                            int id = (wave * 16) + i;
                             if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
                                 throw new InvalidOperationException("background write rejected");
                             if (!signalled)

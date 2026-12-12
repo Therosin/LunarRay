@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -1255,7 +1255,7 @@ internal static class Program
         int screenW = Raylib.GetScreenWidth();
         int px = 8, py = 8, pw = screenW - 16;
         int colW = Math.Max(200, pw / 4);
-        int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
+        int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + (2 * colW), tx3 = tx0 + (3 * colW);
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
         int ph = DevHudPanelHeight(showSurface);
@@ -1355,7 +1355,7 @@ internal static class Program
     {
         const int lineH = 15;
         int contentRows = 13 + (showSurface ? 1 : 0);
-        return 8 + 20 + contentRows * lineH + 8;
+        return 8 + 20 + (contentRows * lineH) + 8;
     }
 
     // Per-chunk lifecycle diagnostic: walks chunk cells along the camera ray (including cells with
@@ -1440,7 +1440,7 @@ internal static class Program
             }
         }
 
-        int height = padding * 2 + lines.Sum(l => lineH + l.GapAfter);
+        int height = (padding * 2) + lines.Sum(l => lineH + l.GapAfter);
         Raylib.DrawRectangle(x, startY, width, height, new Color(10, 26, 20, 210));
         Raylib.DrawRectangleLines(x, startY, width, height, new Color(90, 220, 160, 210));
         int ty = startY + padding;
@@ -1759,7 +1759,7 @@ internal static class Program
         public double GpuUnMs { get; private set; }
 
         private static double Smooth(double prev, double sample, bool init)
-            => init ? (prev + (sample - prev) * Alpha) : sample;
+            => init ? (prev + ((sample - prev) * Alpha)) : sample;
 
         public void SampleFrustum(double frustumMs)
             => FrustumMs = Smooth(FrustumMs, frustumMs, _initialized);

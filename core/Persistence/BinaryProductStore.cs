@@ -261,8 +261,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (diskBudgetBytes < HeaderSize + 2 * (RecordHeaderSize + 1 + 32)) throw new ArgumentOutOfRangeException(nameof(diskBudgetBytes));
-        if (queueCapacity <= 0) throw new ArgumentOutOfRangeException(nameof(queueCapacity));
+        ArgumentOutOfRangeException.ThrowIfLessThan(diskBudgetBytes, HeaderSize + (2 * (RecordHeaderSize + 1 + 32)));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queueCapacity);
         this.path = Path.GetFullPath(path);
         string ownerPath = OperatingSystem.IsWindows() ? this.path.ToUpperInvariant() : this.path;
         stagingOwner = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(ownerPath));
@@ -376,7 +376,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
     /// <summary>Queues a resize; completion is false if safe compaction cannot fit within the new budget.</summary>
     public bool TrySetDiskBudget(long newBudget, out Task<bool> result)
     {
-        if (newBudget < HeaderSize + 2 * (RecordHeaderSize + 1 + 32) || disposed)
+        if (newBudget < HeaderSize + (2 * (RecordHeaderSize + 1 + 32)) || disposed)
         {
             var rejected = NewCompletion<bool>();
             result = rejected.Task;
@@ -636,7 +636,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 try { foreach (var entry in entries.Values) live += RecordSize(entry.KeyLength, entry.StoredLength); }
                 finally { indexLock.ExitReadLock(); }
                 var gen = Volatile.Read(ref generation)!;
-                if (gen.Writer.Length <= live + live / 2) ok = true;
+                if (gen.Writer.Length <= live + (live / 2)) ok = true;
                 else
                 {
                     Compact(null, null, 0, Volatile.Read(ref diskBudgetBytes) / 2);
@@ -821,7 +821,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
         int slot = 1 - commitSlot;
         try
         {
-            gen.Writer.Position = SlotOffset + slot * SlotSize;
+            gen.Writer.Position = SlotOffset + (slot * SlotSize);
             gen.Writer.Write(MakeSlot(serial, pos), 0, SlotSize);
             InjectFault("after-commit-slot-write");
             gen.Writer.Flush(true);
@@ -927,7 +927,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
     /// </summary>
     private void EnsureOpen()
     {
-        if (Volatile.Read(ref generation) is not null || openValidationFailed || unusable && disposed)
+        if (Volatile.Read(ref generation) is not null || openValidationFailed || (unusable && disposed))
             return;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var gen = AcquireGeneration(FileMode.OpenOrCreate);
@@ -1026,7 +1026,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
         int bestSlot = -1;
         for (int i = 0; i < 2; i++)
         {
-            var slot = header.Slice(SlotOffset + i * SlotSize, SlotSize);
+            var slot = header.Slice(SlotOffset + (i * SlotSize), SlotSize);
             long candidateSerial = BinaryPrimitives.ReadInt64LittleEndian(slot[..8]);
             long candidateEnd = BinaryPrimitives.ReadInt64LittleEndian(slot.Slice(8, 8));
             if (candidateSerial <= bestSerial || candidateEnd < HeaderSize || candidateEnd > fileLength)

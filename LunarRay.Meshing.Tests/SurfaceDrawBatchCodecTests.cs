@@ -81,7 +81,7 @@ public sealed class SurfaceDrawBatchCodecTests
         bytes.AsSpan(0, 12).CopyTo(truncatedPayload);
         SHA256.HashData(truncatedPayload.AsSpan(0, 12), truncatedPayload.AsSpan(12));
         Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Deserialize(truncatedPayload));
-        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Deserialize(new byte[64 * 1024 * 1024 + 1]));
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Deserialize(new byte[(64 * 1024 * 1024) + 1]));
     }
 
     [TestMethod]

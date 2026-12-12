@@ -14,8 +14,7 @@ public static class FoliagePersistentIdentity
         ArgumentNullException.ThrowIfNull(regions);
         ArgumentException.ThrowIfNullOrWhiteSpace(foliageContentFingerprint);
         ArgumentException.ThrowIfNullOrWhiteSpace(algorithmVersion);
-        if (densityBucket < 0)
-            throw new ArgumentOutOfRangeException(nameof(densityBucket));
+        ArgumentOutOfRangeException.ThrowIfNegative(densityBucket);
 
         return Hash(writer =>
         {

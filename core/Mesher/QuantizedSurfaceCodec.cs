@@ -53,7 +53,7 @@ public static class QuantizedSurfaceCodec
     public static SurfaceOctree Deserialize(ReadOnlySpan<byte> bytes, ISurfaceContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
-        if (bytes.Length < Magic.Length + sizeof(ushort) + 4 * sizeof(float) + sizeof(int))
+        if (bytes.Length < Magic.Length + sizeof(ushort) + (4 * sizeof(float)) + sizeof(int))
             throw new InvalidDataException("Quantized surface data is too short.");
 
         for (int i = 0; i < Magic.Length; i++)
@@ -136,7 +136,7 @@ public static class QuantizedSurfaceCodec
         long bytes = 32768;
         void Visit(SurfaceOctree.Node node, int depth)
         {
-            bytes += 1024 + depth * 16L;
+            bytes += 1024 + (depth * 16L);
             if (node.Children is { } children)
                 foreach (var child in children) Visit(child, depth + 1);
             if (node.Leaf is { } leaf)
