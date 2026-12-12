@@ -87,6 +87,20 @@ public class LuaState : IDisposable
     private readonly Dictionary<string, DynValue> _loadedModules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DynValue> _loadedScripts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<IDisposable> _disposables = new();
+    private readonly Dictionary<string, List<IDisposable>> _namespaceDisposables = new();
+    private string? _resourceNamespace;
+
+    internal IDisposable OwnNamespaceResources(string name)
+    {
+        var previous = _resourceNamespace;
+        _resourceNamespace = name;
+        return new ResourceNamespaceScope(this, previous);
+    }
+
+    private sealed class ResourceNamespaceScope(LuaState state, string? previous) : IDisposable
+    {
+        public void Dispose() => state._resourceNamespace = previous;
+    }
     private bool _disposed;
     private readonly LuaExecutionSide _baseExecutionSide;
     private readonly List<ExecutionSideLease> _executionSides = new();
@@ -214,13 +228,19 @@ public class LuaState : IDisposable
                 throw new ScriptRuntimeException("Log.OnMessage expects a function callback(level, source, message).");
 
             var closure = fn.Function;
+            string? owner = _resourceNamespace;
+            bool active = true;
             var sub = Logger.Subscribe((level, source, message) =>
             {
-                if (_disposed) return;
+                if (_disposed || !active) return;
                 void Deliver()
                 {
-                    if (_disposed) return;
-                    try { closure.Call(level.ToString().ToLowerInvariant(), source, message); }
+                    if (_disposed || !active) return;
+                    try
+                    {
+                        using var scope = owner is null ? null : OwnNamespaceResources(owner);
+                        closure.Call(level.ToString().ToLowerInvariant(), source, message);
+                    }
                     catch { /* Never recurse on log listener errors */ }
                 }
 
@@ -228,14 +248,23 @@ public class LuaState : IDisposable
                 else LuaMainThread.Post(Deliver);
             });
 
-            _disposables.Add(sub);
+            var owned = new SubscriptionLease(sub, () => active = false);
+            var resources = owner is null ? _disposables : _namespaceDisposables.GetValueOrDefault(owner);
+            if (resources is null)
+                _namespaceDisposables[owner!] = resources = new List<IDisposable>();
+            resources.Add(owned);
             return DynValue.NewCallback((_, _) =>
             {
-                sub.Dispose();
-                _disposables.Remove(sub);
+                owned.Dispose();
+                resources.Remove(owned);
                 return DynValue.Nil;
             });
         }));
+    }
+
+    private sealed class SubscriptionLease(IDisposable subscription, Action deactivate) : IDisposable
+    {
+        public void Dispose() { deactivate(); subscription.Dispose(); }
     }
 
     /// <summary>Executes a Lua file from the 'scripts' VFS once (returns cached result if already loaded).</summary>
@@ -417,6 +446,42 @@ public class LuaState : IDisposable
     {
         lock (_syncRoot)
             return _namespaces.TryGetValue(name, out ns!);
+    }
+
+    /// <summary>Number of live script namespaces currently registered on this VM.</summary>
+    public int NamespaceCount
+    {
+        get { lock (_syncRoot) return _namespaces.Count; }
+    }
+
+    /// <summary>
+    /// Unregisters a namespace and its global handle. Session-owned namespaces (such as player
+    /// controller environments) call this when the session ends so script globals and callbacks do
+    /// not accumulate for the lifetime of the world host. Safe to call for names that are not
+    /// registered; the shared default namespace is never removed.
+    /// </summary>
+    public bool RemoveNamespace(string name)
+    {
+        EnsureNotDisposed();
+        EnsureLuaOnMainThread();
+        if (string.IsNullOrWhiteSpace(name)
+            || string.Equals(name, DefaultNamespaceName, StringComparison.Ordinal))
+            return false;
+
+        lock (_syncRoot)
+        {
+            if (!_namespaces.Remove(name, out var ns))
+                return false;
+
+            if (_namespaceDisposables.Remove(name, out var resources))
+                foreach (var resource in resources.ToArray()) resource.Dispose();
+
+            var main = ScriptOrThrow();
+            var registered = main.Globals.Get(name);
+            if (registered.Type == DataType.Table && ReferenceEquals(registered.Table, ns.Globals))
+                main.Globals.Set(name, DynValue.Nil);
+            return true;
+        }
     }
 
     public LuaNamespaceScope UseNamespace(string name, out LuaNamespace ns)
@@ -821,6 +886,10 @@ public class LuaState : IDisposable
                 catch (Exception ex) { errors.Add(ex); }
             }
             _disposables.Clear();
+            foreach (var resources in _namespaceDisposables.Values)
+                foreach (var resource in resources.ToArray())
+                    try { resource.Dispose(); } catch (Exception ex) { errors.Add(ex); }
+            _namespaceDisposables.Clear();
             _executionSides.Clear();
             _loadedModules.Clear();
             _loadedScripts.Clear();

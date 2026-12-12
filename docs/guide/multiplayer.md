@@ -36,11 +36,11 @@ Or run the compiled `LunarRay.Server` executable directly.
 | `--data-dir <path>` | `[storage].data_dir` | Override writable save and log directory (defaults to `package/data` when `package/` exists beside the binaries) |
 | `--log-level <level>` | `[engine].log_level` | Minimum log level (`debug`, `info`, `warning`, `error`) |
 | `--log-file <path>` | `<data_dir>/logs/server.log` | Override base log file path (writes rolling daily logs `<name>_YYYY-MM-DD.log`) |
-| `--tickrate <hz>` | `30` | Authoritative simulation ticks per second when players are online (clamped `5..120`) |
+| `--tickrate <hz>` | `30` | Authoritative world simulation ticks per second when players are online (clamped `5..120`). Player movement runs on its own fixed `[runtime] movement_tick_hz` clock inside those world ticks |
 | `--idle-tickrate <hz>` | `2` | Reduced tick rate when `0` players are connected so offline AI/timers run without busy-spinning (`0` disables throttling, clamped `0..120`) |
 | `--offline-catchup-max-sec <sec>` | `86400` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on world load (`0` pauses while stopped, `-1` uncapped; also `[simulation] offline_catchup_max_seconds` in `engine.toml`) |
 | `--max-players <n>` | `16` | Maximum simultaneous UDP peers (clamped `1..128`) |
-| `--key <string>` | `"LunarRay:v1"` | Connection handshake key shared with joining clients |
+| `--key <string>` | `"LunarRay:v4"` | Connection handshake key shared with joining clients |
 | `--smoke-test` | `false` | Boot the server, run 2 ticks, save cleanly, and exit `0` |
 
 With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).
@@ -99,7 +99,7 @@ Your `<data_dir>/player_identity.key` file **is** your multiplayer account ident
 The current multiplayer foundation includes:
 
 - **UDP transport & signed join handshake** over LiteNetLib with cryptographic identity verification (`auth_challenge` + signature), world metadata sync (`WorldId`, `Seed`, `Biomes`, `WorldHeight`, `SeaLevel`, `ChunkDepth`, `BiomeRegionSize`, `OrganicBiomeBlending`, and spawn transform).
-- **Server-authoritative player movement & persistence:** clients stream movement/look input frames; the server steps player motion (`PlayerNode`), broadcasts compact binary transform deltas, gently reconciles client position, and saves/restores per-player coordinates on reconnect.
+- **Server-authoritative player movement & persistence:** clients stream sequence-numbered movement/look inputs and predict on a fixed step. The server runs the same Lua controller against its own player node on an independent fixed clock (every step advances gravity, momentum, collision, fluids and controller timers even if no fresh input arrived), then broadcasts compact binary transform, velocity and movement-flag deltas with the last processed input sequence and a monotonic server step. The client reconciles by restoring that state and replaying unacknowledged inputs. Remote flight requires `[controls] allow_client_flight` server-side. Per-player coordinates are saved/restored on reconnect.
 - **Display-name roster sync:** joined players receive `"player_joined"` notifications (including existing connected peers on join) and remove departed players on `"player_left"`.
 - **Remote player avatars & nametags:** other players render in 3D as articulated blocky humanoid avatars (with walk-cycle limb swing and smooth interpolation) plus distance-culled 2D overhead nametags.
 - **Lua RPC & channel runtime:** `Net.Expose` (`ServerMethods`, `ClientMethods`, `ServerProperties`) and `Net.Channel` work identically across UDP sessions and local tests.

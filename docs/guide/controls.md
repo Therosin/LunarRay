@@ -21,9 +21,11 @@ All of these are defaults from `engine.toml`. Any action can be rebound in the
 | <kbd>[</kbd> / <kbd>]</kbd> | Decrease / increase render distance |
 | <kbd>&#96;</kbd> (grave) | Open / close the console |
 
-Movement is a **Lua script**. The engine only supplies collision sweeps and fluid
-sensors. That means the "feel" above is editable in `Scripts/Core/Player.lua` — see
-[Your player controller](/guide/player).
+Movement is a **Lua script**. The engine supplies collision sweeps and fluid sensors, and
+the same controller runs on the authoritative server at a fixed step. That means the "feel"
+above is editable in `Scripts/Core/Player.lua` — see
+[Your player controller](/guide/player). Remote servers may deny <kbd>V</kbd> flight via
+`[controls] allow_client_flight`.
 
 ## The cursor
 

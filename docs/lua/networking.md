@@ -165,7 +165,7 @@ Game.ConnectServer({
     host = "127.0.0.1",
     port = 27015,
     player_name = "Alice",
-    key = "LunarRay:v1", -- optional; must match server --key
+    key = "LunarRay:v4", -- optional; must match server --key
 })
 ```
 
@@ -238,8 +238,8 @@ Events currently wired:
 | `player.spawned` | `player`, `actorId`, `peerId` | Player allocated, before initial transform broadcast and join response |
 | `player.joined` | same | After initial roster/transform broadcasts |
 | `player.ready` | same | Client signals readiness; collision chunks may still be loading |
-| `player.before_step` | player context plus `dt` | Cancellable after collision readiness checks; set `overrideVelocity=true` and finite `vx,vy,vz` for a custom controller |
-| `player.stepped` | same | After movement and collision resolution |
+| `player.before_step` | player context plus `dt` | Cancellable once per fixed movement step, after collision readiness checks. `dt` is the authoritative movement step. Set `overrideVelocity=true` and finite `vx,vy,vz` for a custom controller |
+| `player.stepped` | same | After the fixed movement step and collision resolution |
 | `player.disconnecting` | same | Before transform capture and removal |
 | `player.left` | same | After removal; handle is invalid |
 | `shutdown` | `worldId` | Before teardown |
@@ -260,8 +260,9 @@ must be finite. Movement values must be finite and nonnegative, with positive gr
 Handles reject state access after departure. Teleports reset velocity and force a fresh
 transform sync; existing collision-readiness checks prevent movement through unloaded terrain.
 Handles also expose `GetNetId()`, `IsGrounded()`, `GetVelocity()`, `GetLookDirection()`,
-and `GetInput()` (`forward`, `right`, `jump`, `sprint`, `crouch`). Input axes are clamped
-and stale input becomes neutral, including when a custom velocity controller is active.
+and `GetInput()` (`forward`, `right`, `jump`, `sprint`, `crouch`) from the last received
+command. Input axes are clamped and stale input becomes neutral, including when a custom
+velocity controller is active.
 
 The dedicated server also binds `FS`, persistent `GameKeys`, and `Tasks` before `init.lua`.
 Scheduler timers use wall time; callbacks run during the main-thread queue drain.
@@ -279,6 +280,13 @@ custom movement mode, set `overrideVelocity=true` and provide all three velocity
 The engine still performs `MoveAndSlide` and replicates the resulting transform; malformed
 velocities freeze the step and log an error. `ConfigureMovement` changes the standard
 controller's parameters when no override is supplied.
+
+Both events run once per fixed movement step (`[runtime] movement_tick_hz`), not once per
+world tick. Steps advance even when no new input command has arrived: gravity, momentum,
+collision, fluids and controller timers continue, and a missing command reuses the last held
+input (neutral once stale). A step consumes at most one queued input command; overriding
+velocity still advances the acknowledged input timeline.
+
 The server sends public entity presentation/collision snapshots, including voxel grids,
 with reliable ordered updates and removals. New players receive existing entities. Entity
 private Lua state, inventory, and access grants are not copied to clients; explicitly expose

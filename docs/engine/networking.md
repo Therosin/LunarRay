@@ -37,7 +37,7 @@ Every incoming packet routes through `NetEnvelopeCodec` onto `(Channel, EventNam
 
 ### 2. High-rate binary transform sync (`BinarySyncStream.cs`)
 
-Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`) using a per-entity 6-bit change mask (`FullFieldMask = 0x3F`) into versioned big-endian binary frames (`FrameVersion = 1`, `MaxFrameBytes = 256 KiB`).
+Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`, `Vx`/`Vy`/`Vz`, controller-defined `Height`/`EyeHeight`, and an `AckSequence` + monotonic `ServerStep` pair) using a per-entity 16-bit change mask (`FullFieldMask = 0x03FF`, `FrameVersion = 5`, `MaxFrameBytes = 256 KiB`). Velocity components are transmitted together as 32-bit floats; collider dimensions travel as verbatim floats so custom scripted controllers never have to assume standing/crouching values; the ack pair identifies the last processed input and the authoritative movement step the state was sampled at.
 
 ### 3. CryEngine-style Lua RPCs & properties (`NetExpose.cs`)
 
@@ -64,24 +64,45 @@ MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 3
                                                      ├─ peer now passes IncomingPeerFilter for RPC/channel/sync
                                                      ├─ restore saved transform from PlayerDataStore
                                                      ├─ emit "player_joined" + SyncEntityState backfill
-                                                     └─ return WorldJoinResponse (seed, biomes, height, spawn...)
+                                                     └─ return WorldJoinResponse (seed, biomes, height, spawn, movement tick, flight permission...)
   │
   ▼ WorldSession.Create(..., remoteJoin, remoteTransport, remoteClient)
   ├─ disable local chunk persistence loader/saver & local Save.* mutations
   ├─ warmup local octree chunks around remoteJoin spawn
   └─ per-frame loop:
        ClientSession.Pump() (disconnect → return cleanly to Main Menu)
-       SendInput(forward, strafe, yaw, pitch, ...) ─▶ HandleInputNotification → StepPlayers(serverDt)
-       reconcile Player.Position ◀───────────────── BinarySyncStream delta + periodic 1s full sync
+       fixed-step prediction: SendCommand(sequence, input, fixed dt) ─▶ input queue
+       reconcile (ack + server step) ◀─────────────── BinarySyncStream delta + periodic 1s full sync
+       restore authoritative state + controller snapshot, replay unacknowledged inputs
        RemotePlayerRenderer.SyncFromSession/Draw3D/DrawNametags2D
 ```
+
+### Authoritative movement clock
+
+Movement is not driven by packet arrival. Each server `Tick(dt)` accumulates elapsed
+time and drains it in fixed `[runtime] movement_tick_hz` steps (default 60, bounded per
+tick to avoid catch-up spirals), independently of `--tickrate`. Every step runs the
+session's Lua controller; gravity, collision, fluids and controller timers advance even
+when no fresh command is queued. A step consumes at most one queued command and otherwise
+continues the last held input (neutral input once stale). The client predicts on the same
+step dt and reconciles against the latest authoritative state plus the last processed
+input sequence, replaying pending inputs through the same controller.
+The join response includes authoritative movement settings, applied before the remote
+controller initializes; missing or invalid tuning rejects the join. Protocol v5 also negotiates
+native fallback when no controller can be loaded. Otherwise the client verifies the controller
+source hash and compiles that same captured source. Both peers initialize from the same spawn
+transform before the client applies the server's post-initialization transform. Velocity and
+controller-defined collider dimensions are sent as full 32-bit floats.
+The default UDP connection key is `LunarRay:v4`; a custom key must match on both ends,
+and protocol versions are still checked during the join handshake.
 
 ### Key classes
 
 - **`PlayerIdentity` & `IPlayerIdentityProvider`** (`core/Networking/PlayerIdentity.cs`): Generates and persists client ECDSA P-256 keypairs (`<data_dir>/player_identity.key`), derives canonical full SHA-256 `uid_<64hex>` IDs (`ShortPlayerId` for UI display) from public keys, and signs/verifies join challenges cleanly via `KeypairIdentityProvider`.
 - **`INetTransport.IncomingPeerFilter`** (`core/Networking/INetTransport.cs`, `NetEnvelopeCodec.cs`): Enforces central pre-dispatch authentication filtering across both `LiteNetTransport` and `LoopbackPeer` so unauthenticated peers cannot invoke `Net.Expose` RPCs, `Net.Channel` handlers, or `BinarySyncStream` listeners.
-- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (multi-player focus union via `SetFocusPositions`), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles signed join, server-tick player stepping, disconnect cleanup, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:uid_<64hex>`).
-- **`MultiplayerClientSession`** (`core/Networking/MultiplayerClientSession.cs`): Manages `"player_joined"` / `"player_left"` roster state (`PlayerNames`), `BinarySyncStream` transform merging (`PlayerStates`), challenge-response `JoinAsync(...)`, `SendInput(...)`, and `Pump()`.
+- **`ServerWorldHost`** (`core/Networking/ServerWorldHost.cs`): Wraps headless `GameSceneTree` (`GameScenePreset.HeadlessServer`), `OctreeChunkStreamer` (multi-player focus union via `SetFocusPositions`), `EntityManager`, `IONetworkManager`, `SandboxManager`, `PlayerDataStore`, and `WorldPersistenceService`. Handles signed join, loads each session's trusted `[controls].player_script` into an isolated namespace, runs the fixed-rate movement clock (with an explicit logged fallback controller if the script cannot load), disconnect cleanup, runs `Scripts/Server/main.lua` if present, and persists per-player state (`player:uid_<64hex>`).
+- **`MultiplayerClientSession`** (`core/Networking/MultiplayerClientSession.cs`): Manages `"player_joined"` / `"player_left"` roster state (`PlayerNames`), `BinarySyncStream` state merging (`PlayerStates`, including velocity, movement flags, ack and server step), challenge-response `JoinAsync(...)`, `SendInput`/`SendCommand`, and `Pump()`.
+- **`LocalPlayerPrediction`** (`core/Networking/LocalPlayerPrediction.cs`): Fixed-step client prediction that records inputs plus controller-state snapshots, restores authoritative movement state, and replays unacknowledged inputs after reconciliation. Presentation interpolation is separate from simulation.
 - **`RemotePlayerRenderer`** (`core/Rendering/RemotePlayerRenderer.cs`): Maintains interpolated `RemotePlayerAvatarState` records keyed by `NetId`, advances walk-cycle phase (`WalkPhase`), snaps across teleports (>8 units), draws articulated blocky humanoid limbs/torso/head inside `BeginMode3D`, and renders distance-culled 2D overhead nametags after `EndMode3D`.
 - **`Program.cs` client loading state machine**: Loads `<data_dir>/player_identity.key`, transitions `Menu -> Loading` (`connecting` → `joining` → `loading_world` → `scripts` → `streaming`) asynchronously while keeping the UI responsive, then transfers `LiteNetTransport` and `MultiplayerClientSession` ownership into `WorldSession` (`IsRemoteClient = true`).
 
@@ -89,7 +110,12 @@ MultiplayerClientSession.JoinAsync(playerName) ──▶ auth_challenge (issue 3
 
 ## Automated tests
 
-The legacy `LunarRay.Tests` project (not registered in `LunarRay.sln`) contains networking
+Tracked CI coverage lives in `LunarRay.Editor.Tests/ServerMovementAuthorityTests.cs`: hop-chain
+momentum, diagonal air-strafe, configured movement settings, per-player controller isolation,
+held-vs-edge input, replacement controllers, binary sync fields, replay momentum, simulation
+advancing without fresh commands, and client/server step equivalence.
+
+The legacy `LunarRay.Tests` project (not registered in `LunarRay.sln`) also contains networking
 scenarios such as `ServerWorldHostTests.cs` and `NetworkingAndRpcTests.cs`; they are not part
 of CI while that suite is retired. They cover:
 

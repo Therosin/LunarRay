@@ -71,6 +71,8 @@ the single source of truth; the typed sections are projections of them.
 | Representations per chunk | `performance.terrain_max_representations_per_chunk` | **Consumed now**; caps cached LOD/seam variants per chunk (default 4). |
 | Foliage builds per tick | `performance.foliage_builds_per_tick` | **Consumed now**; bounds foliage composition work (0 disables). |
 | Demand refresh cadence | `performance.terrain_demand_refresh_ticks` | **Consumed now**; backstop for a full demand/rank refresh when nothing else changes. |
+| Player movement tick | `runtime.movement_tick_hz` | **Consumed now**; fixed movement simulation rate shared by client prediction and server authority. Sent to clients in the join response. |
+| Client flight | `controls.allow_client_flight` | **Consumed now**; server-authoritative permission for remote clients to request scripted flight (default off). Enforced on the server and advertised in the join response. |
 
 Budget defaults (192 MB CPU, 192 MB GPU, 96 MB quantized, 4 representations/chunk) come from
 the measured settled working set. They only bound what the camera actually requested; the cache

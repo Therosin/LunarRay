@@ -193,6 +193,8 @@ internal static class Program
 
         GameLifecycleState gameState = GameLifecycleState.Menu;
         WorldSession? session = null;
+        LocalPlayerPrediction? predictor = null;
+        Vector3 predictionVisualOffset = Vector3.Zero;
         WorldSession? pendingPersistentCacheSession = null;
         bool pendingPersistentCacheReopen = false;
         WorldLoadRequest? pendingLoad = null;
@@ -376,6 +378,8 @@ internal static class Program
 
             session.Dispose();
             session = null;
+            predictor = null;
+            predictionVisualOffset = Vector3.Zero;
             pendingPersistentCacheSession = null;
             pendingPersistentCacheReopen = false;
             autosaveTimer = 0f;
@@ -417,7 +421,7 @@ internal static class Program
                 string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim(),
                 Math.Clamp(port, 1, 65535),
                 string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim(),
-                string.IsNullOrWhiteSpace(key) ? "LunarRay:v1" : key.Trim());
+                string.IsNullOrWhiteSpace(key) ? LiteNetTransport.DefaultConnectionKey : key.Trim());
             BeginLoadingState($"Connecting to {pendingConnect.Host}:{pendingConnect.Port}...");
         }
 
@@ -481,7 +485,7 @@ internal static class Program
             string host = "127.0.0.1";
             int port = 27015;
             string playerName = "Player";
-            string key = "LunarRay:v1";
+            string key = LiteNetTransport.DefaultConnectionKey;
             if (opts.Type == DataType.Table && opts.Table is Table t)
             {
                 var hv = t.Get("host");
@@ -991,36 +995,101 @@ internal static class Program
             if (!isPaused)
             {
                 long tPhysStart = Stopwatch.GetTimestamp();
+                bool allowRemoteFlight = session.ClientSession?.LocalJoinInfo?.AllowClientFlight == true;
                 PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode,
-                    editMode && !session.IsRemoteClient, engineSettings);
-                player.Step(playerInput, dt);
+                    editMode && !session.IsRemoteClient, !session.IsRemoteClient || allowRemoteFlight, engineSettings);
+
+                int joinedMovementHz = session.ClientSession?.LocalJoinInfo?.MovementTickHz ?? 0;
+                int movementHz = joinedMovementHz > 0 ? joinedMovementHz : engineSettings.MovementTickHz;
+                float movementStepDt = 1f / Math.Clamp(movementHz, 20, 240);
+                if (predictor is null
+                    || !ReferenceEquals(predictor.Player, player)
+                    || MathF.Abs(predictor.StepDt - movementStepDt) > 1e-6f)
+                {
+                    predictor = new LocalPlayerPrediction(player, movementStepDt);
+                }
+
+                void AdvanceBounded(float frameDt, PlayerInputSnapshot live, Action<PlayerInputCommand>? send)
+                {
+                    if (predictor is null)
+                        return;
+
+                    var edgelessInput = new PlayerInputSnapshot
+                    {
+                        forward = live.forward,
+                        strafe = live.strafe,
+                        jump_down = live.jump_down,
+                        jump_pressed = false,
+                        crouch_down = live.crouch_down,
+                        sprint_down = live.sprint_down,
+                        fly_toggle_pressed = false,
+                        mouse_dx = 0f,
+                        mouse_dy = 0f,
+                        mouse_sensitivity = live.mouse_sensitivity,
+                        invert_y = live.invert_y,
+                        captured = live.captured,
+                        edit_mode = live.edit_mode,
+                    };
+
+                    float remaining = Math.Clamp(frameDt, 0f, 0.25f);
+                    bool firstChunk = true;
+                    int guard = 0;
+                    while (remaining > 1e-6f && guard < 8)
+                    {
+                        float chunk = Math.Min(remaining, predictor.StepDt * 5f);
+                        predictor.Advance(chunk, firstChunk ? live : edgelessInput, send);
+                        remaining -= chunk;
+                        firstChunk = false;
+                        guard++;
+                        if (chunk < predictor.StepDt)
+                            break;
+                    }
+                }
+                predictionVisualOffset *= MathF.Exp(-14f * dt);
+                if (predictionVisualOffset.LengthSquared() < 1e-6f)
+                    predictionVisualOffset = Vector3.Zero;
                 if (session.ClientSession is { } netClient)
                 {
-                    netClient.SendInput(
-                        playerInput.forward,
-                        playerInput.strafe,
-                        player.Yaw,
-                        player.Pitch,
-                        playerInput.jump_down,
-                        playerInput.sprint_down,
-                        playerInput.crouch_down,
-                        dt);
+                    AdvanceBounded(dt, playerInput, cmd => netClient.SendCommand(cmd));
 
                     if (netClient.LocalJoinInfo is { } joinInfo
                         && netClient.PlayerStates.TryGetValue(joinInfo.NetId, out var authState)
                         && authState.X is { } ax
                         && authState.Y is { } ay
-                        && authState.Z is { } az)
+                        && authState.Z is { } az
+                        && authState.AckSequence is { } ack)
                     {
-                        var authPos = new Vector3(ax, ay, az);
-                        float errSq = Vector3.DistanceSquared(player.Position, authPos);
-                        if (errSq > 9f)
-                            player.Position = authPos;
-                        else if (errSq > 0.04f)
-                            player.Position = Vector3.Lerp(player.Position, authPos, Math.Clamp(dt * 10f, 0f, 1f));
+                        var presentedFeetBefore = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                        var predictedEye = player.GetVisualEyePosition(presentedFeetBefore);
+                        bool reconciled = predictor.Reconcile(
+                            ack,
+                            authState.ServerStep ?? 0,
+                            new Vector3(ax, ay, az),
+                            new Vector3(authState.Vx ?? 0f, authState.Vy ?? 0f, authState.Vz ?? 0f),
+                            authState.Yaw ?? player.Yaw,
+                            authState.Pitch ?? player.Pitch,
+                            authState.Flags ?? 0,
+                            authState.Height,
+                            authState.EyeHeight);
+                        // Only a real correction may rewrite the visual offset; duplicate/outdated
+                        // server steps must not reset the smoothing already in flight.
+                        if (reconciled)
+                        {
+                            var presentedFeetAfter = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                            var correctedEye = player.GetVisualEyePosition(presentedFeetAfter);
+                            predictionVisualOffset = Vector3.Clamp(
+                                predictionVisualOffset + (predictedEye - correctedEye),
+                                new Vector3(-2f), new Vector3(2f));
+                        }
                     }
                 }
-                var eyePos = player.GetVisualEyePosition();
+                else
+                {
+                    AdvanceBounded(dt, playerInput, send: null);
+                }
+
+                var presentedFeet = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                var eyePos = player.GetVisualEyePosition(presentedFeet) + predictionVisualOffset;
                 camera.Position = eyePos;
                 camera.Target = eyePos + player.GetLookDirection();
                 session.Camera = camera;
@@ -1213,7 +1282,7 @@ internal static class Program
         Raylib.CloseWindow();
     }
 
-    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, EngineSettings settings)
+    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, bool allowFly, EngineSettings settings)
     {
         float forward = 0f;
         float strafe = 0f;
@@ -1232,7 +1301,7 @@ internal static class Program
         input.jump_pressed = captured && KeyBindingManager.WasPressed("jump");
         input.crouch_down = captured && (KeyBindingManager.IsDown("crouch") || (!editMode && Raylib.IsKeyDown(KeyboardKey.LeftControl)));
         input.sprint_down = captured && KeyBindingManager.IsDown("sprint");
-        input.fly_toggle_pressed = captured && KeyBindingManager.WasPressed("toggle_fly");
+        input.fly_toggle_pressed = captured && allowFly && KeyBindingManager.WasPressed("toggle_fly");
         input.mouse_dx = mouseDelta.X;
         input.mouse_dy = mouseDelta.Y;
         input.mouse_sensitivity = settings.MouseSensitivity;
@@ -1963,12 +2032,21 @@ internal static class Program
             streamerNode?.ApplyEngineSettings(engineSettings);
 
             var player = sceneTree.Player01 ?? new PlayerNode("Player01");
+            // A remote client predicts with the server's authoritative controller path; JoinAsync
+            // already verified that this local VFS hashes to the server's controller content.
+            string playerScriptPath = remoteJoin?.ControllerPath is { Length: > 0 } serverControllerPath
+                ? serverControllerPath
+                : bootConfig.PlayerScript;
             if (remoteJoin is not null)
             {
+                player.Position = new Vector3(remoteJoin.InitX ?? remoteJoin.SpawnX, remoteJoin.InitY ?? remoteJoin.SpawnY, remoteJoin.InitZ ?? remoteJoin.SpawnZ);
+                player.Yaw = remoteJoin.InitYaw ?? remoteJoin.Yaw;
+                player.Pitch = remoteJoin.InitPitch ?? remoteJoin.Pitch;
+                player.BindWorld(streamerNode, lua, remoteJoin.MovementTuning!.ApplyTo(engineSettings), playerScriptPath,
+                    controllerSource: remoteClient!.VerifiedControllerSource, loadController: !remoteJoin.NativeFallback);
                 player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
                 player.Yaw = remoteJoin.Yaw;
                 player.Pitch = remoteJoin.Pitch;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
             }
             else
             {
@@ -1977,7 +2055,7 @@ internal static class Program
                 player.Position = new Vector3(spawnX, streamerNode?.SampleTerrainHeightAt(spawnX, spawnZ) ?? (bootConfig.SeaLevel + 6f), spawnZ);
                 player.Yaw = -0.65f;
                 player.Pitch = -0.14f;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+                player.BindWorld(streamerNode, lua, engineSettings, playerScriptPath);
                 player.SnapToGround();
             }
             if (streamerNode is not null)

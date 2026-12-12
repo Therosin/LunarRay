@@ -58,7 +58,8 @@ end
 return {
     game = {
         title = "LunarRay - Octree World Engine",
-        player_script = "Core/Player.lua",
+        -- player_script intentionally inherits [controls].player_script from engine.toml.
+        -- A game-specific init.lua may still override it explicitly.
         main_script = "main.lua",
         defer_world_load = true,
     },

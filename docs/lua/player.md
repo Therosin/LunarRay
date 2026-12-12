@@ -6,7 +6,8 @@ description: The Lua-facing player handle and input snapshot used by the control
 # Player API
 
 `Player` is a global handle to the local player. It is bound before `on_world_ready`
-and updated every frame.
+and reflects the simulation state; movement advances in fixed steps rather than once per
+render frame.
 
 ```lua
 print(Player.x, Player.y, Player.z)
@@ -36,6 +37,12 @@ controller; the handle provides state and two movement primitives.
 | `eye_height` | 0.3–3.8 | 1.56 |
 | `walk_speed` | 0.5–50 | from `engine.toml` |
 | `sprint_multiplier` | 1–10 | from `engine.toml` |
+| `ground_accel` | 1–40 | from `engine.toml` |
+| `ground_friction` | 0–30 | from `engine.toml` |
+| `air_accel` | 0–40 | from `engine.toml` |
+| `air_wish_ratio` | 0.05–1 | from `engine.toml` |
+| `bhop_max_speed` | 1–4 | from `engine.toml` |
+| `bhop_forward_gain` | 0–0.2 | from `engine.toml` |
 | `fly_speed` | 1–120 | from `engine.toml` |
 | `jump_height` | 0.2–12 | from `engine.toml` |
 | `gravity` | 1–100 | from `engine.toml` |
@@ -82,14 +89,18 @@ player:log(message)
 
 ## Input snapshot
 
-`on_update(player, input, dt)` receives:
+`on_update(player, input, dt)` receives the snapshot below. Use it for shared
+movement logic: the graphical client's [`Input` action API](/lua/input) is not
+bound on the dedicated server, and extra actions are not transmitted or replayed
+as movement input. Client-only UI and effects may use that API; a new
+authoritative movement action requires engine and networking support.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `forward` | -1..1 | W/S axis |
 | `strafe` | -1..1 | D/A axis |
 | `jump_down` | bool | Held |
-| `jump_pressed` | bool | Pressed this frame |
+| `jump_pressed` | bool | Pressed this simulation step (edge; survives until consumed) |
 | `crouch_down` | bool | Held |
 | `sprint_down` | bool | Held |
 | `fly_toggle_pressed` | bool | Fly action pressed |
@@ -114,8 +125,45 @@ end
 ```
 
 `input.edit_mode` is never set on remote multiplayer clients: they may use the editor UI,
-but movement stays authoritative and non-flying. Use `World.IsEditMode()` for UI mode
-gating; use `input.edit_mode` only for local free flight.
+but editor noclip stays local-only. Remote scripted flight is separate and requires the
+server's `[controls] allow_client_flight`. Use `World.IsEditMode()` in graphical
+client UI code for UI mode gating, not in a shared controller; use
+`input.edit_mode` for local free flight.
+
+`dt` is a fixed simulation step (`[runtime] movement_tick_hz`), shared by client prediction
+and server authority. A fresh server command supplies pre-step look angles and the
+client's `captured`, mouse deltas, sensitivity and inversion. On held-input steps
+without a new command, captured state is retained but mouse deltas are zero. The
+server rejects non-finite look values, mouse deltas outside ±32768 and sensitivity
+outside 0–0.02. These fields are client-provided; `edit_mode` remains false on the
+server. The server accepts
+`fly_toggle_pressed` only when `[controls] allow_client_flight` grants remote flight.
+Authoritative simulation runs every fixed step even when no new input command has arrived;
+missing commands continue the last held input (or neutral input once stale).
+
+## Replay state hooks
+
+Multiplayer reconciliation replays unacknowledged inputs through the controller. Expose any
+state your controller carries between steps:
+
+```lua
+function on_capture_state(player)
+  return { coyote = coyote_timer, buffer = jump_buffer }
+end
+
+function on_restore_state(player, snapshot)
+  coyote_timer = snapshot.coyote or 0.0
+  jump_buffer = snapshot.buffer or 0.0
+end
+```
+
+Return a fresh table of plain values. Without both hooks the client still snaps to
+authoritative state, but pending inputs cannot be replayed and the engine logs that
+limitation once.
+
+Authoritative collider height and eye height are part of the replicated state and are
+applied before replay. The restore hook also runs once when no inputs are pending, so
+controller intent such as a flight toggle resynchronises to authoritative flags.
 
 ## Binding a controller
 
@@ -125,12 +173,16 @@ The engine resolves the player script in this order:
 2. `[controls].player_script` in `engine.toml`
 3. `Core/Player.lua`
 
-Both files must exist in the **scripts** VFS. The controller hooks are `on_init(player)`
-and `on_update(player, input, dt)`; see [Your player controller](/guide/player) for a
-full example.
+Both files must exist in the **scripts** VFS. The controller hooks are `on_init(player)`,
+`on_update(player, input, dt)` once per fixed movement step, and the optional
+`on_capture_state` / `on_restore_state` pair above. See
+[Your player controller](/guide/player) for a full example. The server loads the same
+script from its own `scripts` VFS; if it cannot, it logs a warning and uses a simplified
+engine fallback.
 
 ::: warning The engine does not move the player for you
-There is no built-in walking code to fall back on. If your `on_update` returns without
-calling a movement primitive, the player does not move. The default
-`Scripts/Core/Player.lua` is the reference implementation.
+There is no built-in walking code used while your controller is loaded. If your `on_update`
+returns without calling a movement primitive, the player does not move. The default
+`Scripts/Core/Player.lua` is the reference implementation. The dedicated server's fallback
+model is only selected when the configured controller cannot be loaded.
 :::

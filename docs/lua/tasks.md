@@ -116,6 +116,7 @@ end
 |---|---|
 | "Do this in 2 seconds" | `Tasks.set_timeout` |
 | "Poll this every N ms" | `Tasks.set_interval` |
-| "Every frame, with dt" | `Tasks.on_frame` or the player controller |
+| "Every render frame, with dt" | `Tasks.on_frame` |
+| "Every fixed movement step, with dt" | the player controller's `on_update` |
 | "Draw every frame" | `Screen.OnDraw` |
 | "React when a boolean flips" | `Conditions` |

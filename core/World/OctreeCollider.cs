@@ -122,12 +122,13 @@ public static class OctreeCollider
         bool wasGrounded,
         float dt,
         EntityManager? entityManager = null,
-        EntityNode? ignoredEntity = null)
+        EntityNode? ignoredEntity = null,
+        float? eyeHeight = null)
     {
         if (dt <= 0f)
         {
             var fluidIdle = streamer is not null
-                ? SampleFluid(streamer, feetPos, height, MathF.Min(height * 0.9f, height - 0.15f))
+                ? SampleFluid(streamer, feetPos, height, eyeHeight ?? MathF.Min(height * 0.9f, height - 0.15f))
                 : default;
             return new MoveAndSlideResult(feetPos, velocity, wasGrounded, false, false, 0f, fluidIdle);
         }
@@ -140,7 +141,7 @@ public static class OctreeCollider
         // Never clamp Y up to surface terrain height, which would teleport underground/cave players to the surface.
         if (streamer is not null && !streamer.IsChunkLoadedAt(new Vector3(feetPos.X, MathF.Max(0.5f, feetPos.Y), feetPos.Z)))
         {
-            var safeFluid = SampleFluid(streamer, feetPos, height, height - 0.18f);
+            var safeFluid = SampleFluid(streamer, feetPos, height, eyeHeight ?? height - 0.18f);
             return new MoveAndSlideResult(feetPos, Vector3.Zero, wasGrounded, false, false, 0f, safeFluid);
         }
 
@@ -257,7 +258,7 @@ public static class OctreeCollider
         }
 
         var fluid = streamer is not null
-            ? SampleFluid(streamer, pos, height, MathF.Min(height * 0.9f, height - 0.16f))
+            ? SampleFluid(streamer, pos, height, eyeHeight ?? MathF.Min(height * 0.9f, height - 0.16f))
             : default;
         return new MoveAndSlideResult(pos, vel, grounded, hitWall, hitCeiling, totalStepUp, fluid);
     }

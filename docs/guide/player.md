@@ -20,7 +20,7 @@ player_script = "Core/Player.lua"   # path inside Scripts/
 return { game = { player_script = "MyGame/player.lua" } }
 ```
 
-## The two hooks
+## Lifecycle hooks
 
 ```lua
 function on_init(player)
@@ -28,12 +28,61 @@ function on_init(player)
 end
 
 function on_update(player, input, dt)
-  -- runs every frame on the main thread
+  -- runs once per fixed movement step on the main thread
 end
 ```
 
-`dt` is seconds since the last frame. Do not poll Raylib directly from Lua — use the
-`input` snapshot, or the `Input` action API for extra bindings.
+`dt` is one fixed simulation step (see `[runtime] movement_tick_hz`), not the
+render frame time. The same controller runs on the authoritative server in
+multiplayer, so movement must be deterministic with respect to its inputs and
+`dt`. Use the `input` snapshot for shared movement decisions. The graphical
+client's [`Input` action API](/lua/input) is not bound on the dedicated server,
+and extra actions are not included in movement commands or replay snapshots.
+It is suitable for client-only UI or effects, not authoritative movement.
+Adding a new authoritative movement action requires engine and networking support.
+
+## Controller state hooks
+
+Reconciliation replays unacknowledged inputs against authoritative state. Any
+state your controller keeps between steps (jump buffers, coyote timers, toggles)
+must be exposed so replay starts from the correct point:
+
+```lua
+function on_capture_state(player)
+  return { coyote = coyote_timer, buffered = jump_buffer }
+end
+
+function on_restore_state(player, snapshot)
+  coyote_timer = snapshot.coyote or 0.0
+  jump_buffer = snapshot.buffered or 0.0
+end
+```
+
+Return a fresh table of plain values. If your controller does not implement
+both hooks, multiplayer reconciliation still snaps to authority but cannot
+replay pending inputs; the engine logs that limitation once.
+
+Authoritative collider height and eye height are replicated and applied before
+replay, so custom controllers never have to match the bundled standing/crouching
+dimensions. The restore hook also runs once when no inputs are left to replay,
+so toggles such as flight intent resynchronise to the authoritative flags.
+
+Reconciliation restores authoritative engine state and your controller snapshot,
+then replays inputs the server has not acknowledged. Server steps that ran while
+no input was available are already baked into the authoritative state; the client
+adopts that state rather than re-simulating those gaps, so controller timers may
+differ briefly across a packet gap until the next acknowledged input.
+
+On the server, each fresh movement command supplies pre-step look angles,
+`input.captured`, mouse deltas, sensitivity, and inversion to the controller.
+When no new command arrives, the server retains the last captured/held state
+but uses zero mouse deltas, so a look delta is never repeated. These input values
+are client-provided; the server rejects non-finite values, mouse deltas outside
+±32768, and sensitivity outside 0–0.02. `input.edit_mode` is always false on
+the server. `input.fly_toggle_pressed` is accepted only when the server grants
+flight permission. `[controls] allow_client_flight` controls whether remote
+clients may request scripted flight; it is enforced server-side and advertised
+in the join response.
 
 ## The player object
 
@@ -47,6 +96,12 @@ end
 | `eye_height` | read/write | Camera height above feet |
 | `walk_speed` | read/write | Base speed |
 | `sprint_multiplier` | read/write | Sprint factor |
+| `ground_accel` | read/write | Ground acceleration rate |
+| `ground_friction` | read/write | Ground friction rate |
+| `air_accel` | read/write | Air acceleration rate |
+| `air_wish_ratio` | read/write | Air-strafe wish-speed ratio |
+| `bhop_max_speed` | read/write | Hop-momentum ceiling (multiple of run speed) |
+| `bhop_forward_gain` | read/write | Forward momentum added per ground hop |
 | `fly_speed` | read/write | Flight speed |
 | `jump_height` | read/write | Jump apex |
 | `gravity` | read/write | Downward acceleration |
@@ -79,7 +134,7 @@ Methods:
 | `forward` | -1..1 | W/S |
 | `strafe` | -1..1 | D/A |
 | `jump_down` | bool | Space held |
-| `jump_pressed` | bool | Space pressed this frame |
+| `jump_pressed` | bool | Space pressed this simulation step |
 | `crouch_down` | bool | Crouch/dive held |
 | `sprint_down` | bool | Sprint held |
 | `fly_toggle_pressed` | bool | Fly key pressed |
@@ -95,9 +150,10 @@ is true, the default controller switches to free flight. Your controller should 
 same or the editor becomes unusable.
 
 `input.edit_mode` is deliberately false on remote multiplayer clients even while the
-editor UI is active — remote clients never receive local noclip. Use
-`World.IsEditMode()` when you need the editor's UI mode, and `input.edit_mode` only for
-local flight.
+editor UI is active — remote clients never receive local noclip. Scripted flight is a
+separate, server-authoritative permission (`[controls] allow_client_flight`). Use
+`World.IsEditMode()` in graphical client UI code when you need the editor's UI mode;
+it is not a shared controller API. Use `input.edit_mode` for local flight.
 :::
 
 ## A minimal controller

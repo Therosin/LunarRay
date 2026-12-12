@@ -17,6 +17,8 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Security.Cryptography;
+using System.Text;
 using LunarRay.Core.World;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
@@ -67,6 +69,41 @@ public sealed class GameBootConfig
 
     public static float ComputeDefaultSeaLevel(int worldHeight)
         => MathF.Floor(Math.Max(MinWorldHeight, worldHeight) / 3f);
+
+    /// <summary>
+    /// Content hash for the authoritative player controller in the trusted 'scripts' VFS.
+    /// Both peers hash the exact bytes they would compile, so matching paths cannot hide different
+    /// controller content. Returns empty when the script is unavailable.
+    /// </summary>
+    public static string ComputeScriptHash(string scriptPath)
+        => HashScriptSource(ReadScriptSource(scriptPath));
+
+    public static string HashScriptSource(string? source)
+        => source is null ? string.Empty : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+
+    public static string? ReadScriptSource(string scriptPath)
+    {
+        if (string.IsNullOrWhiteSpace(scriptPath))
+            return null;
+
+        var vfs = LuaFSBinder.UseVFS("scripts");
+        if (vfs is null)
+            return null;
+
+        string path = scriptPath.Trim();
+        try
+        {
+            if (!vfs.Exists(path))
+                return null;
+
+            return vfs.ReadAllText(path);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Could not hash player controller '{path}': {ex.Message}");
+            return null;
+        }
+    }
 
     public static GameBootConfig FromEngineSettings(EngineSettings settings)
     {
