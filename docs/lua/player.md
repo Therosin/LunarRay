@@ -6,7 +6,8 @@ description: The Lua-facing player handle and input snapshot used by the control
 # Player API
 
 `Player` is a global handle to the local player. It is bound before `on_world_ready`
-and updated every frame.
+and reflects the simulation state; movement advances in fixed steps rather than once per
+render frame.
 
 ```lua
 print(Player.x, Player.y, Player.z)
@@ -120,7 +121,8 @@ end
 ```
 
 `input.edit_mode` is never set on remote multiplayer clients: they may use the editor UI,
-but movement stays authoritative and non-flying. Use `World.IsEditMode()` for UI mode
+but editor noclip stays local-only. Remote scripted flight is separate and requires the
+server's `[controls] allow_client_flight`. Use `World.IsEditMode()` for UI mode
 gating; use `input.edit_mode` only for local free flight.
 
 `dt` is a fixed simulation step (`[runtime] movement_tick_hz`), shared by client prediction
@@ -157,12 +159,16 @@ The engine resolves the player script in this order:
 2. `[controls].player_script` in `engine.toml`
 3. `Core/Player.lua`
 
-Both files must exist in the **scripts** VFS. The controller hooks are `on_init(player)`
-and `on_update(player, input, dt)`; see [Your player controller](/guide/player) for a
-full example.
+Both files must exist in the **scripts** VFS. The controller hooks are `on_init(player)`,
+`on_update(player, input, dt)` once per fixed movement step, and the optional
+`on_capture_state` / `on_restore_state` pair above. See
+[Your player controller](/guide/player) for a full example. The server loads the same
+script from its own `scripts` VFS; if it cannot, it logs a warning and uses a simplified
+engine fallback.
 
 ::: warning The engine does not move the player for you
-There is no built-in walking code to fall back on. If your `on_update` returns without
-calling a movement primitive, the player does not move. The default
-`Scripts/Core/Player.lua` is the reference implementation.
+There is no built-in walking code used while your controller is loaded. If your `on_update`
+returns without calling a movement primitive, the player does not move. The default
+`Scripts/Core/Player.lua` is the reference implementation. The dedicated server's fallback
+model is only selected when the configured controller cannot be loaded.
 :::

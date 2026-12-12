@@ -59,6 +59,7 @@ are projections. See [Engine settings](/engine-settings) for migration and prece
 | `task_target_fps` | `60` | 1–1000 | Scheduler tick rate |
 | `task_background_workers` | `0` | 0–64 | Background workers; `0` = auto (`cores - 1`, max 4) |
 | `logic_tick_hz` | `20` | 1–240 | Fixed tick rate for IO network signal & pub/sub propagation |
+| `movement_tick_hz` | `60` | 20–240 | Fixed player movement step shared by client prediction and server authority |
 
 ## `[window]`
 
@@ -278,15 +279,22 @@ and Lua-scripted block/cover/resource/effect updates.
 |---|---|---|---|
 | `mouse_sensitivity` | `0.0024` | 0.0004–0.02 | Radians per pixel |
 | `invert_y` | `false` | bool | Invert vertical look |
-| `walk_speed` | `6.5` | 1–30 | Ground speed, units/sec |
+| `walk_speed` | `4.7` | 1–30 | Ground speed, units/sec |
 | `jump_height` | `1.45` | 0.3–8 | Jump apex height |
 | `gravity` | `24.0` | 4–60 | Downward acceleration, units/sec² |
 | `step_height` | `1.05` | 0.1–1.5 | Auto-step height |
 | `fly_speed` | `14.0` | 2–100 | Flight speed |
-| `sprint_multiplier` | `3.0` | 1–10 | Sprint factor |
+| `sprint_multiplier` | `1.2` | 1–10 | Sprint factor |
+| `ground_accel` | `10.0` | 1–40 | Ground acceleration rate |
+| `ground_friction` | `5.2` | 0–30 | Ground friction rate |
+| `air_accel` | `12.0` | 0–40 | Air acceleration rate |
+| `air_wish_ratio` | `0.35` | 0.05–1 | Air-strafe wish-speed ratio |
+| `bhop_max_speed` | `1.60` | 1–4 | Hop-momentum ceiling as a multiple of run speed |
+| `bhop_forward_gain` | `0.035` | 0–0.2 | Forward momentum added per ground hop |
 | `edit_reach` | `64.0` | 8–256 | Editor raycast distance |
 | `default_edit_grid_depth` | `4` | 2–7 | Starting editor detail |
-| `player_script` | `"Core/Player.lua"` | scripts path | Default controller |
+| `player_script` | `"Core/Player.lua"` | scripts path | Default controller (also executed by the server) |
+| `allow_client_flight` | `false` | bool | Server-authoritative permission for remote scripted flight |
 
 ## `[storage]`
 

@@ -141,7 +141,8 @@ Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for
 Every frame, in order:
 
 1. Cursor/input leases resolved; gameplay keys may be suppressed by UI.
-2. Player input snapshot built; Lua `on_update(player, input, dt)` runs.
+2. Player input snapshot built; fixed-step movement prediction runs
+   `on_update(player, input, dt)` (zero or more steps per render frame).
 3. `LuaMainThread.RunQueued()` — timer/background callbacks, including the optional
    `Core.WorldEditor` frame task (raycast, selection, edits, preview).
 4. Scene tree update; condition observers sample.
@@ -153,7 +154,7 @@ Every frame, in order:
 Consequences:
 
 - A timer callback never interrupts your `on_update`; it runs at step 3.
-- Draw callbacks see the same frame's player position.
+- Draw callbacks see the same frame's interpolated player presentation.
 - Conditions sample once per configured interval, not every frame by default.
 
 ## `on_world_ready`

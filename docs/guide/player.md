@@ -20,7 +20,7 @@ player_script = "Core/Player.lua"   # path inside Scripts/
 return { game = { player_script = "MyGame/player.lua" } }
 ```
 
-## The two hooks
+## Lifecycle hooks
 
 ```lua
 function on_init(player)
@@ -28,7 +28,7 @@ function on_init(player)
 end
 
 function on_update(player, input, dt)
-  -- runs every frame on the main thread
+  -- runs once per fixed movement step on the main thread
 end
 ```
 
@@ -58,6 +58,12 @@ end
 Return a fresh table of plain values. If your controller does not implement
 both hooks, multiplayer reconciliation still snaps to authority but cannot
 replay pending inputs; the engine logs that limitation once.
+
+Reconciliation restores authoritative engine state and your controller snapshot,
+then replays inputs the server has not acknowledged. Server steps that ran while
+no input was available are already baked into the authoritative state; the client
+adopts that state rather than re-simulating those gaps, so controller timers may
+differ briefly across a packet gap until the next acknowledged input.
 
 On the server, `input.captured`, mouse fields and `fly_toggle_pressed` are
 false/zero unless the server grants flight permission. `input.edit_mode` is
@@ -131,7 +137,8 @@ is true, the default controller switches to free flight. Your controller should 
 same or the editor becomes unusable.
 
 `input.edit_mode` is deliberately false on remote multiplayer clients even while the
-editor UI is active — remote clients never receive local noclip. Use
+editor UI is active — remote clients never receive local noclip. Scripted flight is a
+separate, server-authoritative permission (`[controls] allow_client_flight`). Use
 `World.IsEditMode()` when you need the editor's UI mode, and `input.edit_mode` only for
 local flight.
 :::

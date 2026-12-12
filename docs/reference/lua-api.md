@@ -287,6 +287,8 @@ Sandbox.TickAll() -> int
 ```lua
 -- fields: x y z vx vy vz yaw pitch radius height eye_height
 --         walk_speed sprint_multiplier fly_speed jump_height gravity step_height
+--         ground_accel ground_friction air_accel air_wish_ratio
+--         bhop_max_speed bhop_forward_gain
 --         is_grounded hit_wall hit_ceiling is_in_fluid is_head_in_fluid
 --         submersion fluid_id fluid_viscosity fluid_damage
 --         is_flying is_crouching is_sprinting mode_label id

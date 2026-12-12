@@ -35,8 +35,8 @@ while not close:
   dt = clamp(frameTime, 0.0001, 0.1)
   resolve cursor leases (Alt hold, Tab latch)
   if gameplay input allowed: KeyBindingManager.Update()
-  player input snapshot → Lua on_update(player, input, dt)
-  if remote client: ClientSession.Pump(), SendInput, position reconcile, RemotePlayers.SyncFromSession
+  player input snapshot → fixed-step Lua prediction (on_update), queued for remote authority
+  if remote client: ClientSession.Pump(), SendCommand per step, reconcile (state + replay), RemotePlayers.SyncFromSession
   LuaMainThread.RunQueued()          # timer/background callbacks + optional Lua editor task
   scene root.Update(dt)
   entityManager.Update(dt)           # entity scripts & next-tick grid pruning

@@ -18,7 +18,7 @@ All actions live in `[keybindings]`. Defaults:
 | `jump` | `Space` | Jump / swim up |
 | `crouch` | `C` | Crouch / dive |
 | `sprint` | `LeftShift` | Sprint |
-| `toggle_fly` | `V` | Toggle flight |
+| `toggle_fly` | `V` | Toggle flight (remote servers may deny via `[controls] allow_client_flight`) |
 
 ## Cursor and console
 

@@ -172,7 +172,9 @@ attach time, so dispatch is cheap. Scene nodes (`Node`, `Node3D`) are
 `[MoonSharpUserData]`; their properties and lifecycle methods are visible to scripts.
 
 The **player controller is different**: `PlayerScriptHost` compiles a script into its own
-namespace and calls `on_init(player)` once and `on_update(player, input, dt)` per frame.
+namespace and calls `on_init(player)` once and `on_update(player, input, dt)` once per fixed
+movement step (on the client for prediction and on the server for authority). Controllers
+may also implement `on_capture_state` / `on_restore_state` for reconciliation replay.
 See [Player API](/lua/player).
 
 ## Async / task integration
