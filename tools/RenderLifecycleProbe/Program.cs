@@ -444,6 +444,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         for (int i = 0; i < 48; i++) chunks.Add(SubdividedChunk(i));
 
         string[] warmFoliageGets = [];
+        long warmTerrainHits = 0;
         string[] warmFoliageHits = [];
 
         // A stage only counts as finished when it is genuinely idle: no pending work, every chunk
@@ -464,7 +465,17 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             int Drawables, int Pending, long ManagedBytes, long WorkingSetBytes,
             long StoreHits, long StoreMisses, long StoreWrites)> Run(bool useWarmStore)
         {
-            PersistentFileStore? probeStore = useWarmStore ? new PersistentFileStore(cachePath) : null;
+            // await using disposes the store on any throw (a build timeout must not leave the cache
+            // file locked); the explicit DisposeAsync below is what lets metrics be read after drain.
+            await using PersistentFileStore? probeStore = useWarmStore ? new PersistentFileStore(cachePath) : null;
+            // A store indexes asynchronously. Submitting the first tick before the index is
+            // published turns every lookup into a miss and silently invalidates the warm run.
+            if (probeStore is not null)
+            {
+                await probeStore.Ready.WaitAsync(buildTimeout);
+                if (!probeStore.ReadyState)
+                    throw new InvalidOperationException("warm store failed to initialize its index");
+            }
             long foliageBuilderCalls = 0;
             long foliageApplied = 0;
             var appliedResources = new HashSet<Resource>();
@@ -531,6 +542,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             {
                 await probeStore.DisposeAsync();
                 storeMetrics = probeStore.Metrics;
+                warmTerrainHits = probeStore.TerrainHits;
                 warmFoliageGets = probeStore.GetKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
                 warmFoliageHits = probeStore.HitKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
             }
@@ -552,7 +564,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         (long Hits, long Misses, long Writes) seedMetrics;
         string[] seedPutKeys;
         {
-            var store = new PersistentFileStore(cachePath);
+            await using var store = new PersistentFileStore(cachePath);
             var uploads = new List<Resource>();
             var seedAppliedResources = new HashSet<Resource>();
             using var work = Work(uploads,
@@ -589,6 +601,8 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             // The seed stage is only useful if its products actually committed to disk, and only
             // DisposeAsync drains the accepted writes, so both metrics and keys are read after it.
             await store.DisposeAsync();
+            // Put bookkeeping runs in continuations that the async completion may not have run yet.
+            await store.PendingObservers;
             seedMetrics = store.Metrics;
             seedPutKeys = store.PutKeys.Keys.ToArray();
             if (!seedSettled)
@@ -610,12 +624,13 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             ReportUnsettled("warm", warm.Ticks, warm.Pending, warm.Drawables, warm.FoliageApplied);
             return 1;
         }
-        // Warm must be served from the seed file: persistent hits and no foliage rebuilds at all.
-        if (warm.StoreHits <= 0 || warm.FoliageBuilds != 0)
+        // Warm must be served from the seed file: a decoded terrain product plus no foliage rebuilds.
+        // A foliage-only hit is not enough: the terrain can be rebuilt and still reuse foliage.
+        if (warmTerrainHits <= 0 || warm.StoreHits <= 0 || warm.FoliageBuilds != 0)
         {
             var seedFoliageKeys = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
             int matchedSeedFoliage = warmFoliageGets.Count(seedFoliageKeys.Contains);
-            Console.Error.WriteLine($"[baseline] persistent_cache stage=warm FAILED persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} foliageBuilds={warm.FoliageBuilds} seedWrites={seedMetrics.Writes} seedFoliagePut={seedFoliageKeys.Count} warmFoliageGet={warmFoliageGets.Length} warmFoliageHit={warmFoliageHits.Length} matchedSeedPut={matchedSeedFoliage} (warm must hit the seed file and rebuild no foliage)");
+            Console.Error.WriteLine($"[baseline] persistent_cache stage=warm FAILED terrainHits={warmTerrainHits} persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} foliageBuilds={warm.FoliageBuilds} seedWrites={seedMetrics.Writes} seedFoliagePut={seedFoliageKeys.Count} warmFoliageGet={warmFoliageGets.Length} warmFoliageHit={warmFoliageHits.Length} matchedSeedPut={matchedSeedFoliage} (warm must reuse terrain products from the seed file and rebuild no foliage)");
             return 1;
         }
         long diskSizeAfter = File.Exists(cachePath) ? new FileInfo(cachePath).Length : 0;
@@ -691,7 +706,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                 // start once a write is already sitting in the store's write lane.
                 if (writeAdmitted is not null) await writeAdmitted;
                 var samples = new double[reads];
-                int misses = 0;
+                Exception? primary = null;
                 try
                 {
                     for (int i = 0; i < reads; i++)
@@ -701,20 +716,33 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                             throw new InvalidOperationException("read rejected");
                         var value = await get;
                         samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
-                        if (value is null) misses++;
+                        // Every measured key was committed by the preload, so a miss means the
+                        // measurement itself is invalid rather than a cache-population artefact.
+                        if (value is null)
+                            throw new InvalidOperationException($"mixed read miss at mix/{i % KeyCount} (preloaded, expected a hit)");
                     }
+                }
+                catch (Exception ex)
+                {
+                    primary = ex;
+                    throw;
                 }
                 finally
                 {
                     // Release the writer only after the last sample so it keeps overlapping writes
-                    // with the whole sampling window and never waits on itself.
+                    // with the whole sampling window, and join it here so a read failure can never
+                    // leave the background writer submitting into a store that is about to close.
                     readsComplete?.Invoke();
+                    if (background is not null)
+                    {
+                        try { await background.ConfigureAwait(false); }
+                        catch when (primary is not null) { /* keep the read failure primary */ }
+                    }
                 }
-                if (background is not null) await background;
                 Array.Sort(samples);
                 static double P(double[] values, double q) =>
                     values.Length == 0 ? 0 : values[Math.Min(values.Length - 1, (int)(values.Length * q))];
-                return (samples.Average(), P(samples, 0.95), P(samples, 0.99), misses);
+                return (samples.Average(), P(samples, 0.95), P(samples, 0.99), 0);
             }
 
             var idle = await Measure(512, null);

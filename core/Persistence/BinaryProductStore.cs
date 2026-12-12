@@ -1004,7 +1004,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
             var previous = generation;
             entries = loaded;
             Interlocked.Exchange(ref residentMetadataBytes, loaded.Sum(e => 48L + e.Key.Length));
-            sequence = loaded.Count;
+            // Sequence numbers are assigned per committed record, not per distinct key: a log with
+            // replacements holds fewer entries than its highest sequence. Resuming from the entry
+            // count would hand new products a sequence older than surviving records.
+            sequence = loaded.Count == 0 ? 0 : loaded.Values.Max(e => e.Sequence);
             end = committedEnd;
             commitSerial = serial;
             commitSlot = slot;

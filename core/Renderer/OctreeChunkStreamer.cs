@@ -183,19 +183,35 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     // Serialises publication against Close so a close can never miss a store that is still being
     // attached, and so the store and its adapter are published as one unit.
     private readonly object _persistentStoreLock = new();
+    // Per cache path, shared by every streamer in the process: a world can be re-entered on a new
+    // session while the previous session's writer is still draining.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StoreDrainGate> DrainGates =
+        new(StringComparer.OrdinalIgnoreCase);
+    private string? _persistentStorePath;
+
+    private static string DrainKey(string cachePath)
+    {
+        string full = Path.GetFullPath(cachePath);
+        return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
+    }
 
     public void OpenPersistentProductStore(string cachePath, long diskBudgetBytes, bool localWorld)
     {
         // Detach the previous store without blocking the caller, then open the replacement only
-        // after its drain completes and only if no newer request superseded this one.
+        // after every drain queued for this path (including a previous session's) has completed,
+        // and only if no newer request superseded this one.
         ClosePersistentProductStore();
         if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
             return;
+        string key = DrainKey(cachePath);
+        _persistentStorePath = key;
+        var gate = DrainGates.GetOrAdd(key, static _ => new StoreDrainGate());
         long ticket = Interlocked.Read(ref _persistentStoreGeneration);
         var previous = _persistentStoreDrain;
         _persistentStoreDrain = Task.Run(async () =>
         {
             try { await previous.ConfigureAwait(false); } catch { }
+            try { await gate.Pending.ConfigureAwait(false); } catch { }
             if (Interlocked.Read(ref _persistentStoreGeneration) != ticket) return;
             BinaryProductStore? store = null;
             try
@@ -267,14 +283,12 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         }
         if (store is null)
             return;
-        // Chain the previous drain so a teardown wait covers every detached store, not just the
-        // most recently closed one.
-        var previous = _persistentStoreDrain;
-        _persistentStoreDrain = Task.Run(async () =>
-        {
-            try { await previous.ConfigureAwait(false); } catch { }
-            try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
-        });
+        // Enqueue on the shared path gate: a re-entered world on a new streamer waits for this
+        // drain before it opens the same file, and a directory reset sees it as pending work.
+        var gate = _persistentStorePath is { } key
+            ? DrainGates.GetOrAdd(key, static _ => new StoreDrainGate())
+            : new StoreDrainGate();
+        _persistentStoreDrain = gate.Enqueue(() => store.DisposeAsync().AsTask());
     }
 
     /// <summary>

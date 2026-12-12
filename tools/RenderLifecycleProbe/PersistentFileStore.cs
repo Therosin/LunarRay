@@ -15,6 +15,22 @@ internal sealed class PersistentFileStore : LunarRay.Core.Renderer.IPersistentTe
     internal readonly ConcurrentDictionary<string, byte> PutKeys = new();
     internal readonly ConcurrentDictionary<string, byte> GetKeys = new();
     internal readonly ConcurrentDictionary<string, byte> HitKeys = new();
+    // Bookkeeping continuations. The store creates completions with
+    // RunContinuationsAsynchronously, so ExecuteSynchronously cannot guarantee they ran by the time
+    // DisposeAsync returns; callers await this before reading PutKeys.
+    private readonly ConcurrentQueue<Task> _observers = new();
+
+    /// <summary>Completes when the store has attempted to open and index the file.</summary>
+    internal Task Ready => _store.Initialization;
+
+    /// <summary>True when initialization finished without failing closed.</summary>
+    internal bool ReadyState => _store.IsReady;
+
+    /// <summary>Durable terrain products read back by the read lane (lane-tagged "T:" keys).</summary>
+    internal long TerrainHits => _store.TerrainProducts.Hits;
+
+    /// <summary>Waits for every put continuation to finish recording its outcome.</summary>
+    internal Task PendingObservers => Task.WhenAll(_observers.ToArray());
 
     public PersistentFileStore(string path)
     {
@@ -59,6 +75,7 @@ internal sealed class PersistentFileStore : LunarRay.Core.Renderer.IPersistentTe
                 return committed;
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default)
             : inner;
+        _observers.Enqueue(result);
         return admitted;
     }
 
