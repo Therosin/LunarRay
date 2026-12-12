@@ -136,7 +136,6 @@ public sealed class BinarySyncStream : IDisposable
             BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(offset), BitConverter.SingleToInt32Bits(v.Value));
             offset += 4;
         }
-
     }
 
     public static SyncEntityState[] Decode(ReadOnlySpan<byte> frame)
