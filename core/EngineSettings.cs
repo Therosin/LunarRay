@@ -87,6 +87,10 @@ public sealed record EngineSettings(
     IReadOnlyDictionary<string, string>? BrushAliases = null,
     // [runtime] IO logic tick rate
     int LogicTickHz = 20,
+    // [runtime] fixed player movement simulation rate shared by prediction and authority
+    int MovementTickHz = 60,
+    // [controls] whether remote clients may request scripted flight
+    bool AllowClientFlight = false,
     // [storage] persistence & InitialData
     string DataDir = "data",
     string WorldId = "default",
@@ -702,6 +706,7 @@ public sealed record EngineSettings(
         int taskTargetFps = ReadInt(root, runtime, "task_target_fps", Default.TaskTargetFps, 1, 1000);
         int taskBackgroundWorkers = ReadInt(root, runtime, "task_background_workers", Default.TaskBackgroundWorkers, 0, 64);
         int logicTickHz = ReadInt(root, runtime, "logic_tick_hz", Default.LogicTickHz, 1, 240);
+        int movementTickHz = ReadInt(root, runtime, "movement_tick_hz", Default.MovementTickHz, 20, 240);
 
         int windowWidth = ReadInt(root, window, "width", Default.WindowWidth, 320, 16384);
         int windowHeight = ReadInt(root, window, "height", Default.WindowHeight, 200, 16384);
@@ -807,6 +812,7 @@ public sealed record EngineSettings(
         float editReach = ReadFloat(root, controls, "edit_reach", Default.EditReach, 8f, 256f);
         int defaultEditGridDepth = ReadInt(root, controls, "default_edit_grid_depth", Default.DefaultEditGridDepth, 2, 7);
         string playerScript = ReadString(root, controls, "player_script", Default.PlayerScript);
+        bool allowClientFlight = ReadBool(root, controls, "allow_client_flight", Default.AllowClientFlight);
 
         int worldSeed = ReadInt(root, world, "seed", Default.WorldSeed, int.MinValue, int.MaxValue);
         int rawWorldHeight = ReadInt(root, world, "world_height", Default.WorldHeight, 128, 512);
@@ -993,6 +999,7 @@ public sealed record EngineSettings(
             EditReach: editReach,
             DefaultEditGridDepth: defaultEditGridDepth,
             PlayerScript: string.IsNullOrWhiteSpace(playerScript) ? Default.PlayerScript : playerScript.Trim(),
+            AllowClientFlight: allowClientFlight,
             WorldSeed: worldSeed,
             WorldHeight: worldHeight,
             BiomeRegionSize: biomeRegionSize,
@@ -1005,6 +1012,7 @@ public sealed record EngineSettings(
             Brushes: brushesList.Count > 0 ? brushesList : null,
             BrushAliases: brushAliases.Count > 0 ? brushAliases : null,
             LogicTickHz: logicTickHz,
+            MovementTickHz: movementTickHz,
             DataDir: string.IsNullOrWhiteSpace(dataDir) ? Default.DataDir : dataDir.Trim(),
             WorldId: string.IsNullOrWhiteSpace(worldId) ? Default.WorldId : worldId.Trim(),
             InitialDataPrefix: string.IsNullOrWhiteSpace(initialDataPrefix) ? Default.InitialDataPrefix : initialDataPrefix.Trim(),

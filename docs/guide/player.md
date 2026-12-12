@@ -32,8 +32,38 @@ function on_update(player, input, dt)
 end
 ```
 
-`dt` is seconds since the last frame. Do not poll Raylib directly from Lua — use the
-`input` snapshot, or the `Input` action API for extra bindings.
+`dt` is one fixed simulation step (see `[runtime] movement_tick_hz`), not the
+render frame time. The same controller runs on the authoritative server in
+multiplayer, so movement must be deterministic with respect to its inputs and
+`dt`. Do not poll Raylib directly from Lua — use the `input` snapshot, or the
+`Input` action API for extra bindings.
+
+## Controller state hooks
+
+Reconciliation replays unacknowledged inputs against authoritative state. Any
+state your controller keeps between steps (jump buffers, coyote timers, toggles)
+must be exposed so replay starts from the correct point:
+
+```lua
+function on_capture_state(player)
+  return { coyote = coyote_timer, buffered = jump_buffer }
+end
+
+function on_restore_state(player, snapshot)
+  coyote_timer = snapshot.coyote or 0.0
+  jump_buffer = snapshot.buffered or 0.0
+end
+```
+
+Return a fresh table of plain values. If your controller does not implement
+both hooks, multiplayer reconciliation still snaps to authority but cannot
+replay pending inputs; the engine logs that limitation once.
+
+On the server, `input.captured`, mouse fields and `fly_toggle_pressed` are
+false/zero unless the server grants flight permission. `input.edit_mode` is
+always false there. `[controls] allow_client_flight` controls whether remote
+clients may request scripted flight; it is enforced server-side and advertised
+in the join response.
 
 ## The player object
 
@@ -47,6 +77,12 @@ end
 | `eye_height` | read/write | Camera height above feet |
 | `walk_speed` | read/write | Base speed |
 | `sprint_multiplier` | read/write | Sprint factor |
+| `ground_accel` | read/write | Ground acceleration rate |
+| `ground_friction` | read/write | Ground friction rate |
+| `air_accel` | read/write | Air acceleration rate |
+| `air_wish_ratio` | read/write | Air-strafe wish-speed ratio |
+| `bhop_max_speed` | read/write | Hop-momentum ceiling (multiple of run speed) |
+| `bhop_forward_gain` | read/write | Forward momentum added per ground hop |
 | `fly_speed` | read/write | Flight speed |
 | `jump_height` | read/write | Jump apex |
 | `gravity` | read/write | Downward acceleration |
@@ -79,7 +115,7 @@ Methods:
 | `forward` | -1..1 | W/S |
 | `strafe` | -1..1 | D/A |
 | `jump_down` | bool | Space held |
-| `jump_pressed` | bool | Space pressed this frame |
+| `jump_pressed` | bool | Space pressed this simulation step |
 | `crouch_down` | bool | Crouch/dive held |
 | `sprint_down` | bool | Sprint held |
 | `fly_toggle_pressed` | bool | Fly key pressed |

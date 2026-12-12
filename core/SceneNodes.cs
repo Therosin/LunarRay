@@ -4,6 +4,7 @@ using LunarRay.Core.World;
 using LunarRay.Lua;
 using Raylib_cs;
 using LunarRay.Core.Renderer;
+using MoonSharp.Interpreter;
 
 namespace LunarRay.Core;
 
@@ -248,7 +249,36 @@ public sealed class PlayerNode : Node
     public bool IsSprinting { get; set; }
     public string ModeLabel { get; set; } = "Standing";
     public bool HasLuaScript => _scriptHost is not null && _scriptHost.IsLoaded;
+    public bool HasScriptedMovement => _scriptHost is { IsLoaded: true };
+    public bool SupportsStateSnapshot => _scriptHost is { SupportsStateSnapshot: true };
     public PlayerScriptContext ScriptContext => _scriptContext ??= new PlayerScriptContext(this);
+
+    /// <summary>Captures the controller's internal simulation state for replay after reconciliation.</summary>
+    public Table? CaptureControllerState() => _scriptHost?.CaptureState(ScriptContext);
+
+    /// <summary>Restores a controller-state snapshot produced by <see cref="CaptureControllerState"/>.</summary>
+    public bool RestoreControllerState(Table? state)
+        => state is not null && _scriptHost is not null && _scriptHost.RestoreState(ScriptContext, state);
+
+    /// <summary>
+    /// Applies authoritative movement state before replaying unacknowledged inputs.
+    /// Engine state only; controller state is restored separately by the script.
+    /// </summary>
+    public void ApplyAuthoritativeMovementState(Vector3 position, Vector3 velocity, float yaw, float pitch, byte movementFlags)
+    {
+        Position = position;
+        Velocity = velocity;
+        Yaw = float.IsFinite(yaw) ? yaw : Yaw;
+        Pitch = float.IsFinite(pitch) ? Math.Clamp(pitch, -1.52f, 1.52f) : Pitch;
+        IsGrounded = (movementFlags & 1) != 0;
+        IsFlying = (movementFlags & 2) != 0;
+        IsCrouching = (movementFlags & 4) != 0;
+        IsSprinting = (movementFlags & 8) != 0;
+        HitWall = (movementFlags & 16) != 0;
+        HitCeiling = (movementFlags & 32) != 0;
+        RefreshFluidSensor();
+        SyncCameraChild();
+    }
 
     public PlayerNode(string playerId)
     {
@@ -396,7 +426,11 @@ public sealed class PlayerNode : Node
     }
 
     public Vector3 GetVisualEyePosition()
-        => new(Position.X, Position.Y + _currentEyeHeight + _stepSmoothOffset, Position.Z);
+        => GetVisualEyePosition(Position);
+
+    /// <summary>Eye position for a (possibly interpolated) feet position, keeping presentation separate from simulation.</summary>
+    public Vector3 GetVisualEyePosition(Vector3 feetPosition)
+        => new(feetPosition.X, feetPosition.Y + _currentEyeHeight + _stepSmoothOffset, feetPosition.Z);
 
     public Vector3 GetLookDirection()
     {

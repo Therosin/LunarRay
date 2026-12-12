@@ -36,6 +36,12 @@ controller; the handle provides state and two movement primitives.
 | `eye_height` | 0.3–3.8 | 1.56 |
 | `walk_speed` | 0.5–50 | from `engine.toml` |
 | `sprint_multiplier` | 1–10 | from `engine.toml` |
+| `ground_accel` | 1–40 | from `engine.toml` |
+| `ground_friction` | 0–30 | from `engine.toml` |
+| `air_accel` | 0–40 | from `engine.toml` |
+| `air_wish_ratio` | 0.05–1 | from `engine.toml` |
+| `bhop_max_speed` | 1–4 | from `engine.toml` |
+| `bhop_forward_gain` | 0–0.2 | from `engine.toml` |
 | `fly_speed` | 1–120 | from `engine.toml` |
 | `jump_height` | 0.2–12 | from `engine.toml` |
 | `gravity` | 1–100 | from `engine.toml` |
@@ -89,7 +95,7 @@ player:log(message)
 | `forward` | -1..1 | W/S axis |
 | `strafe` | -1..1 | D/A axis |
 | `jump_down` | bool | Held |
-| `jump_pressed` | bool | Pressed this frame |
+| `jump_pressed` | bool | Pressed this simulation step (edge; survives until consumed) |
 | `crouch_down` | bool | Held |
 | `sprint_down` | bool | Held |
 | `fly_toggle_pressed` | bool | Fly action pressed |
@@ -116,6 +122,32 @@ end
 `input.edit_mode` is never set on remote multiplayer clients: they may use the editor UI,
 but movement stays authoritative and non-flying. Use `World.IsEditMode()` for UI mode
 gating; use `input.edit_mode` only for local free flight.
+
+`dt` is a fixed simulation step (`[runtime] movement_tick_hz`), shared by client prediction
+and server authority. `captured`, mouse fields and `fly_toggle_pressed` are false/zero when
+the server runs the controller unless `[controls] allow_client_flight` grants remote flight.
+Authoritative simulation runs every fixed step even when no new input command has arrived;
+missing commands continue the last held input (or neutral input once stale).
+
+## Replay state hooks
+
+Multiplayer reconciliation replays unacknowledged inputs through the controller. Expose any
+state your controller carries between steps:
+
+```lua
+function on_capture_state(player)
+  return { coyote = coyote_timer, buffer = jump_buffer }
+end
+
+function on_restore_state(player, snapshot)
+  coyote_timer = snapshot.coyote or 0.0
+  jump_buffer = snapshot.buffer or 0.0
+end
+```
+
+Return a fresh table of plain values. Without both hooks the client still snaps to
+authoritative state, but pending inputs cannot be replayed and the engine logs that
+limitation once.
 
 ## Binding a controller
 

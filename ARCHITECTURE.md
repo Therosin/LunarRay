@@ -653,3 +653,54 @@ Consequences that must hold across every consumer:
 - Cost is proportional to the size of the union of what is actually required.
 
 Union of interests, not bounding boxes around interests.
+
+## 4. Scripted Movement and Authority
+
+C# provides simulation infrastructure: collision sweeps, fluid sensors,
+networking and authoritative execution.
+
+Lua defines gameplay movement. `[controls] player_script` names a controller
+that owns acceleration, friction, air-strafe, hop momentum, swimming and flight.
+
+The server executes the **same controller implementation** as the client against
+its own player node; it does not substitute a native movement model. Each
+connected player gets an isolated controller namespace, and the server loads the
+controller from its own trusted `Scripts` VFS, never from a connecting client.
+
+Movement simulation runs at a fixed rate (`[runtime] movement_tick_hz`, carried
+to clients in the join response). Client prediction and server authority use the
+same step dt; rendering and camera presentation remain frame-driven and
+interpolated separately. Clients may submit input frames but never the
+authoritative simulation dt.
+
+The authoritative clock is independent of packet arrival. Every fixed movement
+step runs the controller — gravity, momentum, collision, fluids and controller
+timers continue even when no fresh command is available. A step consumes at most
+one queued command; if none is queued it continues the last held input while
+input is fresh, or neutral input once it is stale. Each step carries a monotonic
+server step id, so state published after inputless steps is still adopted by
+clients whose last acknowledged input sequence has not changed.
+
+The world tick accumulates elapsed time and drains it in fixed movement steps
+(bounded per tick to avoid catch-up spirals); the two rates are independent, so
+a 30 Hz world tick normally performs two 60 Hz movement steps.
+
+Movement inputs are sequence-numbered. Inputs carry held state (`jump_down`,
+axes, modifiers) and edge state (`jump_pressed`, `fly_toggle_pressed`), which
+survive until a simulation step consumes them. The input queue is bounded; a
+burst is consumed at the fixed step rate and excess commands beyond the bound
+are dropped oldest-first. Privileged modes are gated by server authority
+(`[controls] allow_client_flight`), not by client-side flags.
+
+Reconciliation is sequence-numbered. The server publishes position, velocity,
+grounded state and the last processed input sequence. The client restores that
+engine state plus the controller's internal snapshot, then replays every
+unacknowledged input through the controller. Controllers expose
+`on_capture_state` / `on_restore_state` for this replay. If a controller does not
+implement them, the client snaps to authority without replaying and logs the
+limitation rather than silently pretending to reconcile. Visual smoothing is a
+separate presentation offset and never feeds back into simulation.
+
+If the controller script cannot be loaded on the server, an identifiable engine
+fallback steps a simplified model and logs a warning at join. It is a degraded
+mode, not a second supported movement model.

@@ -49,6 +49,8 @@ public sealed record WorldJoinResponse(
     float SpawnZ,
     float Yaw,
     float Pitch,
+    int MovementTickHz,
+    bool AllowClientFlight,
     IReadOnlyList<string>? Biomes = null);
 
 public sealed record PlayerInputCommand(
@@ -60,7 +62,10 @@ public sealed record PlayerInputCommand(
     bool Jump,
     bool Sprint,
     bool Crouch,
-    float Dt);
+    // Advisory client frame time. Authority never uses it; the server steps at its fixed movement rate.
+    float Dt,
+    bool JumpPressed = false,
+    bool FlyTogglePressed = false);
 
 public sealed record PlayerJoinedNotice(long PeerId, uint NetId, string ActorId, string DisplayName);
 
@@ -76,7 +81,11 @@ public sealed class ServerPlayerSession
     public required PlayerNode Node { get; init; }
     public uint LastAckedSequence { get; set; }
     public PlayerInputCommand? LatestInput { get; set; }
+    public Queue<PlayerInputCommand> InputQueue { get; } = new();
+    public uint LastProcessedSequence { get; set; }
+    public int DroppedInputCount { get; set; }
     public bool PendingJump { get; set; }
+    public bool PendingFlyToggle { get; set; }
     public float TimeSinceLastInputSec { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
     public bool IsClientReady { get; set; }
@@ -118,7 +127,11 @@ public sealed partial class ServerWorldHost : IDisposable
     private uint _nextNetId = 100;
     private float _fullSyncTimer;
     private float _autosaveTimer;
+    private float _movementAccumulator;
+    private uint _movementStepIndex;
     private bool _disposed;
+    private const int MaxQueuedInputs = 64;
+    private const int MaxMovementStepsPerTick = 64;
     private readonly WorldManagerNode? _worldManager;
 
     public LuaState Lua { get; }
@@ -138,6 +151,9 @@ public sealed partial class ServerWorldHost : IDisposable
     public WorldStartupOptions WorldOptions { get; }
 
     public IReadOnlyDictionary<long, ServerPlayerSession> Players => _players;
+
+    /// <summary>Fixed movement step shared by server authority and client prediction.</summary>
+    public float MovementStepDt => 1f / Math.Clamp(_settings.MovementTickHz, 20, 240);
 
     private ServerWorldHost(
         INetTransport transport,
@@ -411,7 +427,6 @@ public sealed partial class ServerWorldHost : IDisposable
         if (_disposed) return;
 
         float worldDt = Math.Clamp(dt, 0.0001f, 2.0f);
-        float playerDt = Math.Clamp(dt, 0.0001f, 0.1f);
         NetRuntime.Pump();
         _snapshotTransfer?.Pump();
         LuaMainThread.RunQueued();
@@ -439,7 +454,7 @@ public sealed partial class ServerWorldHost : IDisposable
         }
 
         SceneRoot.Update(worldDt);
-        StepPlayers(playerDt, worldDt);
+        StepPlayers(worldDt);
         EntityManager.Tick(worldDt);
         int maxIoTicks = Math.Max(IONetworkManager.MaxCatchUpTicksPerFrame, (int)MathF.Ceiling(worldDt * IoNetwork.LogicTickHz) + 1);
         IoNetwork.Advance(worldDt, maxIoTicks);
@@ -585,8 +600,14 @@ public sealed partial class ServerWorldHost : IDisposable
             Radius = 0.35f,
             Height = 1.8f,
         };
-        playerNode.BindWorld(Streamer, lua: null, settings: _settings);
+        playerNode.BindWorld(Streamer, Lua, _settings);
         playerNode.BindEntityManager(EntityManager);
+        if (!playerNode.HasScriptedMovement)
+        {
+            _networkLogger.LogWarning(
+                $"Player movement for '{safeName}' is using the engine fallback controller; " +
+                $"'{_settings.PlayerScript}' could not be loaded from the trusted server scripts VFS.");
+        }
 
         if (TryLoadPlayerTransform(actorId, out var pos, out float yaw, out float pitch))
         {
@@ -711,22 +732,31 @@ public sealed partial class ServerWorldHost : IDisposable
         if (!float.IsFinite(cmd.MoveForward) || !float.IsFinite(cmd.MoveRight)
             || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)) return;
 
-        if (float.IsFinite(cmd.Yaw))
-            session.Node.Yaw = cmd.Yaw;
-        if (float.IsFinite(cmd.Pitch))
-            session.Node.Pitch = Math.Clamp(cmd.Pitch, -1.52f, 1.52f);
-
         session.LatestInput = cmd;
-        if (cmd.Jump)
+        session.InputQueue.Enqueue(cmd);
+        while (session.InputQueue.Count > MaxQueuedInputs)
+        {
+            session.InputQueue.Dequeue();
+            session.DroppedInputCount++;
+        }
+
+        // Edge-triggered jump presses must survive until a simulation step consumes them.
+        if (cmd.JumpPressed)
             session.PendingJump = true;
+        if (cmd.FlyTogglePressed && _settings.AllowClientFlight)
+            session.PendingFlyToggle = true;
+
         session.TimeSinceLastInputSec = 0f;
         session.LastAckedSequence = cmd.Sequence;
     }
 
-    private void StepPlayers(float stepDt, float elapsedDt)
+    private void StepPlayers(float elapsedDt)
     {
         if (_players.Count == 0)
+        {
+            _movementAccumulator = 0f;
             return;
+        }
 
         List<long>? timedOutPeers = null;
         foreach (var session in _players.Values)
@@ -743,82 +773,27 @@ public sealed partial class ServerWorldHost : IDisposable
                 continue;
             }
 
-            // General simulation invariant: never apply gravity or movement unless collision chunks around
-            // and beneath the player are loaded (protects spawn, teleportation, and fast movement).
-            if (Streamer is not null
-                && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
-            {
-                session.TimeSinceLastInputSec += elapsedDt;
-                session.PendingJump = false;
-                session.Node.Velocity = Vector3.Zero;
-                continue;
-            }
+            session.TimeSinceLastInputSec += elapsedDt;
+        }
 
-            session.TimeSinceLastInputSec += stepDt;
-            var stepEvent = PlayerEvent(session);
-            stepEvent.Set("dt", DynValue.NewNumber(stepDt));
-            if (!EmitServerEvent("player.before_step", stepEvent, decision: true))
+        // Player movement is authoritative but fixed-rate: the server consumes exactly one queued
+        // client input per movement step and never adopts a client-supplied dt. A step without an
+        // input advances nothing, so sequence-numbered prediction stays replayable.
+        float stepDt = MovementStepDt;
+        _movementAccumulator = MathF.Min(_movementAccumulator + elapsedDt, stepDt * MaxMovementStepsPerTick);
+        int maxSteps = Math.Max(1, (int)MathF.Ceiling(_movementAccumulator / stepDt));
+        int steps = 0;
+        while (_movementAccumulator >= stepDt && steps < maxSteps)
+        {
+            _movementAccumulator -= stepDt;
+            steps++;
+            _movementStepIndex++;
+            foreach (var session in _players.Values)
             {
-                session.Node.Velocity = Vector3.Zero;
-                session.PendingJump = false;
-                continue;
-            }
-            if (Streamer is not null && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
-            {
-                session.Node.Velocity = Vector3.Zero;
-                session.PendingJump = false;
-                continue;
-            }
-            if (stepEvent.Get("overrideVelocity").CastToBool())
-            {
-                var x = stepEvent.Get("vx"); var y = stepEvent.Get("vy"); var z = stepEvent.Get("vz");
-                if (x.Type != DataType.Number || y.Type != DataType.Number || z.Type != DataType.Number
-                    || !float.IsFinite((float)x.Number) || !float.IsFinite((float)y.Number) || !float.IsFinite((float)z.Number))
-                {
-                    _logger.LogError("player.before_step overrideVelocity requires finite vx, vy, vz.");
-                    session.Node.Velocity = Vector3.Zero;
+                if (!session.IsClientReady)
                     continue;
-                }
-                session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
-                session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
-                session.PendingJump = false;
-                EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
-                continue;
+                SimulatePlayerMovementStep(session, stepDt);
             }
-
-            bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
-            var cmd = session.LatestInput;
-
-            float fwdInput = fresh ? Math.Clamp(cmd!.MoveForward, -1f, 1f) : 0f;
-            float rightInput = fresh ? Math.Clamp(cmd!.MoveRight, -1f, 1f) : 0f;
-            bool sprint = fresh && cmd!.Sprint;
-            bool crouch = fresh && cmd!.Crouch;
-            bool jump = session.PendingJump || (fresh && cmd!.Jump);
-            session.PendingJump = false;
-
-            float cosYaw = MathF.Cos(session.Node.Yaw);
-            float sinYaw = MathF.Sin(session.Node.Yaw);
-            var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
-            var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
-
-            var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
-            if (moveDir.LengthSquared() > 1f)
-                moveDir = Vector3.Normalize(moveDir);
-
-            float speed = session.Node.WalkSpeed * (sprint ? session.Node.SprintMultiplier : 1f);
-            if (crouch) speed *= 0.55f;
-
-            var vel = session.Node.Velocity;
-            vel.X = moveDir.X * speed;
-            vel.Z = moveDir.Z * speed;
-            if (jump && session.Node.IsGrounded)
-                vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
-            else
-                vel.Y -= session.Node.Gravity * stepDt;
-
-            session.Node.Velocity = vel;
-            session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
-            EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
         }
 
         if (timedOutPeers is not null)
@@ -830,6 +805,165 @@ public sealed partial class ServerWorldHost : IDisposable
                 HandlePeerDisconnected(peerId);
             }
         }
+    }
+
+    private void SimulatePlayerMovementStep(ServerPlayerSession session, float stepDt)
+    {
+        // General simulation invariant: never apply gravity or movement unless collision chunks around
+        // and beneath the player are loaded (protects spawn, teleportation, and fast movement).
+        if (Streamer is not null
+            && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+        {
+            session.PendingJump = false;
+            session.Node.Velocity = Vector3.Zero;
+            return;
+        }
+
+        var stepEvent = PlayerEvent(session);
+        stepEvent.Set("dt", DynValue.NewNumber(stepDt));
+        if (!EmitServerEvent("player.before_step", stepEvent, decision: true))
+        {
+            session.Node.Velocity = Vector3.Zero;
+            session.PendingJump = false;
+            return;
+        }
+        if (Streamer is not null && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
+        {
+            session.Node.Velocity = Vector3.Zero;
+            session.PendingJump = false;
+            return;
+        }
+        if (stepEvent.Get("overrideVelocity").CastToBool())
+        {
+            var x = stepEvent.Get("vx"); var y = stepEvent.Get("vy"); var z = stepEvent.Get("vz");
+            if (x.Type != DataType.Number || y.Type != DataType.Number || z.Type != DataType.Number
+                || !float.IsFinite((float)x.Number) || !float.IsFinite((float)y.Number) || !float.IsFinite((float)z.Number))
+            {
+                _logger.LogError("player.before_step overrideVelocity requires finite vx, vy, vz.");
+                session.Node.Velocity = Vector3.Zero;
+                return;
+            }
+
+            // The override still advances the acknowledged input timeline so client history is
+            // trimmed; its movement contribution is intentionally ignored.
+            if (session.InputQueue.Count > 0)
+            {
+                var overridden = session.InputQueue.Dequeue();
+                session.LastProcessedSequence = overridden.Sequence;
+                if (float.IsFinite(overridden.Yaw))
+                    session.Node.Yaw = overridden.Yaw;
+                if (float.IsFinite(overridden.Pitch))
+                    session.Node.Pitch = Math.Clamp(overridden.Pitch, -1.52f, 1.52f);
+            }
+
+            session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
+            session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
+            session.PendingJump = false;
+            session.PendingFlyToggle = false;
+            EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
+            return;
+        }
+
+        bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+
+        float fwdInput = 0f;
+        float rightInput = 0f;
+        bool jumpHeld = false;
+        bool sprint = false;
+        bool crouch = false;
+        bool jumpPressed = false;
+        bool flyToggle = false;
+
+        PlayerInputCommand? cmd = session.InputQueue.Count > 0 ? session.InputQueue.Dequeue() : null;
+        if (cmd is not null)
+        {
+            if (float.IsFinite(cmd.Yaw))
+                session.Node.Yaw = cmd.Yaw;
+            if (float.IsFinite(cmd.Pitch))
+                session.Node.Pitch = Math.Clamp(cmd.Pitch, -1.52f, 1.52f);
+
+            session.LastProcessedSequence = cmd.Sequence;
+            fwdInput = Math.Clamp(cmd.MoveForward, -1f, 1f);
+            rightInput = Math.Clamp(cmd.MoveRight, -1f, 1f);
+            jumpHeld = cmd.Jump;
+            sprint = cmd.Sprint;
+            crouch = cmd.Crouch;
+            jumpPressed = session.PendingJump;
+            flyToggle = session.PendingFlyToggle;
+        }
+        else if (fresh && session.LatestInput is { } held)
+        {
+            // No new command arrived for this fixed step. Simulation must still advance (gravity,
+            // momentum, collision, fluids, controller timers), so continue the last held input.
+            fwdInput = Math.Clamp(held.MoveForward, -1f, 1f);
+            rightInput = Math.Clamp(held.MoveRight, -1f, 1f);
+            jumpHeld = held.Jump;
+            sprint = held.Sprint;
+            crouch = held.Crouch;
+        }
+
+        session.PendingJump = false;
+        session.PendingFlyToggle = false;
+
+        if (session.Node.HasScriptedMovement)
+        {
+            var snapshot = new PlayerInputSnapshot
+            {
+                forward = fwdInput,
+                strafe = rightInput,
+                jump_down = jumpHeld,
+                jump_pressed = jumpPressed,
+                crouch_down = crouch,
+                sprint_down = sprint,
+                fly_toggle_pressed = flyToggle,
+                captured = false,
+                edit_mode = false,
+            };
+            session.Node.Step(snapshot, stepDt);
+        }
+        else
+        {
+            StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpPressed);
+        }
+
+        EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
+    }
+
+    /// <summary>
+    /// Explicit engine fallback used only when the trusted player controller script cannot be loaded.
+    /// It is a simplified model, never silently selected during normal multiplayer operation.
+    /// </summary>
+    private static void StepPlayerFallback(
+        ServerPlayerSession session,
+        float stepDt,
+        float fwdInput,
+        float rightInput,
+        bool sprint,
+        bool crouch,
+        bool jump)
+    {
+        float cosYaw = MathF.Cos(session.Node.Yaw);
+        float sinYaw = MathF.Sin(session.Node.Yaw);
+        var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
+        var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
+
+        var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
+        if (moveDir.LengthSquared() > 1f)
+            moveDir = Vector3.Normalize(moveDir);
+
+        float speed = session.Node.WalkSpeed * (sprint ? session.Node.SprintMultiplier : 1f);
+        if (crouch) speed *= 0.52f;
+
+        var vel = session.Node.Velocity;
+        vel.X = moveDir.X * speed;
+        vel.Z = moveDir.Z * speed;
+        if (jump && session.Node.IsGrounded)
+            vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
+        else
+            vel.Y -= session.Node.Gravity * stepDt;
+
+        session.Node.Velocity = vel;
+        session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
     }
 
     private void HandlePeerDisconnected(long peerId)
@@ -894,7 +1028,7 @@ public sealed partial class ServerWorldHost : IDisposable
         }
     }
 
-    private static SyncEntityState ToSyncState(ServerPlayerSession s) => new()
+    private SyncEntityState ToSyncState(ServerPlayerSession s) => new()
     {
         NetId = s.NetId,
         X = BinarySyncStream.Quantise(s.Node.Position.X, 0.005f),
@@ -902,8 +1036,22 @@ public sealed partial class ServerWorldHost : IDisposable
         Z = BinarySyncStream.Quantise(s.Node.Position.Z, 0.005f),
         Yaw = BinarySyncStream.Quantise(s.Node.Yaw, 0.005f),
         Pitch = BinarySyncStream.Quantise(s.Node.Pitch, 0.005f),
-        Flags = (byte)(s.Node.IsGrounded ? 1 : 0),
+        Flags = PackMovementFlags(s.Node),
+        Vx = s.Node.Velocity.X,
+        Vy = s.Node.Velocity.Y,
+        Vz = s.Node.Velocity.Z,
+        AckSequence = s.LastProcessedSequence,
+        ServerStep = _movementStepIndex,
     };
+
+    private static byte PackMovementFlags(PlayerNode node)
+        => (byte)(
+            (node.IsGrounded ? 1 : 0) |
+            (node.IsFlying ? 2 : 0) |
+            (node.IsCrouching ? 4 : 0) |
+            (node.IsSprinting ? 8 : 0) |
+            (node.HitWall ? 16 : 0) |
+            (node.HitCeiling ? 32 : 0));
 
     private WorldJoinResponse BuildJoinResponse(ServerPlayerSession s) => new(
         s.PeerId,
@@ -921,6 +1069,8 @@ public sealed partial class ServerWorldHost : IDisposable
         s.Node.Position.Z,
         s.Node.Yaw,
         s.Node.Pitch,
+        Math.Clamp(_settings.MovementTickHz, 20, 240),
+        _settings.AllowClientFlight,
         WorldOptions.Biomes?.ToArray());
 
     private void SavePlayerTransform(ServerPlayerSession s)

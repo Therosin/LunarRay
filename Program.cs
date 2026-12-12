@@ -193,6 +193,8 @@ internal static class Program
 
         GameLifecycleState gameState = GameLifecycleState.Menu;
         WorldSession? session = null;
+        LocalPlayerPrediction? predictor = null;
+        Vector3 predictionVisualOffset = Vector3.Zero;
         WorldSession? pendingPersistentCacheSession = null;
         bool pendingPersistentCacheReopen = false;
         WorldLoadRequest? pendingLoad = null;
@@ -376,6 +378,8 @@ internal static class Program
 
             session.Dispose();
             session = null;
+            predictor = null;
+            predictionVisualOffset = Vector3.Zero;
             pendingPersistentCacheSession = null;
             pendingPersistentCacheReopen = false;
             autosaveTimer = 0f;
@@ -991,36 +995,55 @@ internal static class Program
             if (!isPaused)
             {
                 long tPhysStart = Stopwatch.GetTimestamp();
+                bool allowRemoteFlight = session.ClientSession?.LocalJoinInfo?.AllowClientFlight == true;
                 PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode,
-                    editMode && !session.IsRemoteClient, engineSettings);
-                player.Step(playerInput, dt);
+                    editMode && !session.IsRemoteClient, !session.IsRemoteClient || allowRemoteFlight, engineSettings);
+
+                int joinedMovementHz = session.ClientSession?.LocalJoinInfo?.MovementTickHz ?? 0;
+                int movementHz = joinedMovementHz > 0 ? joinedMovementHz : engineSettings.MovementTickHz;
+                float movementStepDt = 1f / Math.Clamp(movementHz, 20, 240);
+                if (predictor is null
+                    || !ReferenceEquals(predictor.Player, player)
+                    || MathF.Abs(predictor.StepDt - movementStepDt) > 1e-6f)
+                {
+                    predictor = new LocalPlayerPrediction(player, movementStepDt);
+                }
+
                 if (session.ClientSession is { } netClient)
                 {
-                    netClient.SendInput(
-                        playerInput.forward,
-                        playerInput.strafe,
-                        player.Yaw,
-                        player.Pitch,
-                        playerInput.jump_down,
-                        playerInput.sprint_down,
-                        playerInput.crouch_down,
-                        dt);
+                    predictor.Advance(dt, playerInput, cmd => netClient.SendCommand(cmd));
 
                     if (netClient.LocalJoinInfo is { } joinInfo
                         && netClient.PlayerStates.TryGetValue(joinInfo.NetId, out var authState)
                         && authState.X is { } ax
                         && authState.Y is { } ay
-                        && authState.Z is { } az)
+                        && authState.Z is { } az
+                        && authState.AckSequence is { } ack)
                     {
-                        var authPos = new Vector3(ax, ay, az);
-                        float errSq = Vector3.DistanceSquared(player.Position, authPos);
-                        if (errSq > 9f)
-                            player.Position = authPos;
-                        else if (errSq > 0.04f)
-                            player.Position = Vector3.Lerp(player.Position, authPos, Math.Clamp(dt * 10f, 0f, 1f));
+                        var predictedEye = player.GetVisualEyePosition();
+                        predictor.Reconcile(
+                            ack,
+                            authState.ServerStep ?? 0,
+                            new Vector3(ax, ay, az),
+                            new Vector3(authState.Vx ?? 0f, authState.Vy ?? 0f, authState.Vz ?? 0f),
+                            authState.Yaw ?? player.Yaw,
+                            authState.Pitch ?? player.Pitch,
+                            authState.Flags ?? 0);
+                        var correctedEye = player.GetVisualEyePosition();
+                        predictionVisualOffset = Vector3.Clamp(predictedEye - correctedEye, new Vector3(-2f), new Vector3(2f));
                     }
                 }
-                var eyePos = player.GetVisualEyePosition();
+                else
+                {
+                    predictor.Advance(dt, playerInput, send: null);
+                }
+
+                predictionVisualOffset *= MathF.Exp(-14f * dt);
+                if (predictionVisualOffset.LengthSquared() < 1e-6f)
+                    predictionVisualOffset = Vector3.Zero;
+
+                var presentedFeet = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                var eyePos = player.GetVisualEyePosition(presentedFeet) + predictionVisualOffset;
                 camera.Position = eyePos;
                 camera.Target = eyePos + player.GetLookDirection();
                 session.Camera = camera;
@@ -1213,7 +1236,7 @@ internal static class Program
         Raylib.CloseWindow();
     }
 
-    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, EngineSettings settings)
+    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, bool allowFly, EngineSettings settings)
     {
         float forward = 0f;
         float strafe = 0f;
@@ -1232,7 +1255,7 @@ internal static class Program
         input.jump_pressed = captured && KeyBindingManager.WasPressed("jump");
         input.crouch_down = captured && (KeyBindingManager.IsDown("crouch") || (!editMode && Raylib.IsKeyDown(KeyboardKey.LeftControl)));
         input.sprint_down = captured && KeyBindingManager.IsDown("sprint");
-        input.fly_toggle_pressed = captured && KeyBindingManager.WasPressed("toggle_fly");
+        input.fly_toggle_pressed = captured && allowFly && KeyBindingManager.WasPressed("toggle_fly");
         input.mouse_dx = mouseDelta.X;
         input.mouse_dy = mouseDelta.Y;
         input.mouse_sensitivity = settings.MouseSensitivity;

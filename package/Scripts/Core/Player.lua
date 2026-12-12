@@ -708,6 +708,36 @@ local function update_ground_movement(player, input, dt)
 end
 
 -- ============================================================
+-- Controller-state snapshot
+-- ============================================================
+--
+-- Replay after authoritative reconciliation needs the controller's
+-- internal simulation state, not just position and velocity. These
+-- hooks let the engine snapshot and restore it.
+
+function on_capture_state(player)
+    return {
+        user_fly = state.user_fly,
+        coyote_timer = state.coyote_timer,
+        jump_buffer = state.jump_buffer,
+        was_jump_held = state.was_jump_held,
+        jump_consumed = state.jump_consumed,
+    }
+end
+
+function on_restore_state(player, snapshot)
+    if type(snapshot) ~= "table" then
+        return
+    end
+
+    state.user_fly = snapshot.user_fly == true
+    state.coyote_timer = tonumber(snapshot.coyote_timer) or 0.0
+    state.jump_buffer = tonumber(snapshot.jump_buffer) or 0.0
+    state.was_jump_held = snapshot.was_jump_held == true
+    state.jump_consumed = snapshot.jump_consumed == true
+end
+
+-- ============================================================
 -- Main update
 -- ============================================================
 

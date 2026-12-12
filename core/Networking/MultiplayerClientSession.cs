@@ -216,6 +216,11 @@ public sealed partial class MultiplayerClientSession : IDisposable
                         Yaw = delta.Yaw ?? prev.Yaw,
                         Pitch = delta.Pitch ?? prev.Pitch,
                         Flags = delta.Flags ?? prev.Flags,
+                        Vx = delta.Vx ?? prev.Vx,
+                        Vy = delta.Vy ?? prev.Vy,
+                        Vz = delta.Vz ?? prev.Vz,
+                        AckSequence = delta.AckSequence ?? prev.AckSequence,
+                        ServerStep = delta.ServerStep ?? prev.ServerStep,
                     });
             }
         });
@@ -344,10 +349,17 @@ public sealed partial class MultiplayerClientSession : IDisposable
         finally { _pendingJoinCancels.TryRemove(operation, out _); }
     }
 
-    public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f)
+    public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f, bool jumpPressed = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var cmd = new PlayerInputCommand(++_inputSeq, moveForward, moveRight, yaw, pitch, jump, sprint, crouch, dt);
+        var cmd = new PlayerInputCommand(++_inputSeq, moveForward, moveRight, yaw, pitch, jump, sprint, crouch, dt, jumpPressed);
+        SendCommand(cmd);
+    }
+
+    /// <summary>Sends a pre-built input command (used by fixed-step prediction and replay).</summary>
+    public void SendCommand(PlayerInputCommand cmd)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         string json = JsonSerializer.Serialize(cmd, JsonOpts);
         _sessionScope.Emit(_transport.ServerPeerId, ServerWorldHost.SessionChannelName, "input", json, NetDelivery.Sequenced);
     }

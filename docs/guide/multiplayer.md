@@ -99,7 +99,7 @@ Your `<data_dir>/player_identity.key` file **is** your multiplayer account ident
 The current multiplayer foundation includes:
 
 - **UDP transport & signed join handshake** over LiteNetLib with cryptographic identity verification (`auth_challenge` + signature), world metadata sync (`WorldId`, `Seed`, `Biomes`, `WorldHeight`, `SeaLevel`, `ChunkDepth`, `BiomeRegionSize`, `OrganicBiomeBlending`, and spawn transform).
-- **Server-authoritative player movement & persistence:** clients stream movement/look input frames; the server steps player motion (`PlayerNode`), broadcasts compact binary transform deltas, gently reconciles client position, and saves/restores per-player coordinates on reconnect.
+- **Server-authoritative player movement & persistence:** clients stream sequence-numbered movement/look inputs; the server runs the same Lua controller against its own player node at a fixed step, broadcasts compact binary transform and velocity deltas with the last processed input sequence, and the client reconciles by restoring that state and replaying unacknowledged inputs. Per-player coordinates are saved/restored on reconnect.
 - **Display-name roster sync:** joined players receive `"player_joined"` notifications (including existing connected peers on join) and remove departed players on `"player_left"`.
 - **Remote player avatars & nametags:** other players render in 3D as articulated blocky humanoid avatars (with walk-cycle limb swing and smooth interpolation) plus distance-culled 2D overhead nametags.
 - **Lua RPC & channel runtime:** `Net.Expose` (`ServerMethods`, `ClientMethods`, `ServerProperties`) and `Net.Channel` work identically across UDP sessions and local tests.

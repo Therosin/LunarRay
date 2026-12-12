@@ -25,6 +25,7 @@ target_fps = 60                     # 0 = uncapped (1..1000 when capped)
 task_target_fps = 60
 task_background_workers = 0         # 0 = auto (CPU cores - 1, capped at 4)
 logic_tick_hz = 20                  # fixed IO signal propagation rate in Hz (1..240)
+movement_tick_hz = 60               # fixed player movement rate shared by client prediction and server authority (20..240)
 
 [window]
 width = 1280
@@ -176,6 +177,7 @@ bhop_forward_gain = 0.035           # per-hop forward momentum gain (0..0.2)
 edit_reach = 64.0                   # max raycast distance in Edit Mode (8..256)
 default_edit_grid_depth = 4         # initial Sauerbraten grid depth (2=4.0 .. 7=0.125)
 player_script = "Core/Player.lua"   # Lua controller script inside Scripts VFS
+allow_client_flight = false         # remote clients may request scripted flight (server-authoritative)
 
 [storage]
 data_dir = "data"                   # portable path next to binary; supports {AppData}, {LocalAppData}, {UserHome}

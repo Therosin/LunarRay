@@ -149,17 +149,27 @@ public sealed class PlayerScriptHost
     private readonly string _namespaceName;
     private bool _hasOnInit;
     private bool _hasOnUpdate;
+    private bool _hasCaptureState;
+    private bool _hasRestoreState;
 
     public string ScriptPath { get; }
     public bool IsLoaded => _hasOnUpdate || _hasOnInit;
 
-    private PlayerScriptHost(LuaState lua, string namespaceName, string scriptPath, bool hasOnInit, bool hasOnUpdate)
+    /// <summary>
+    /// True when the controller can snapshot and restore its own simulation state, which is required
+    /// for authoritative input replay after reconciliation.
+    /// </summary>
+    public bool SupportsStateSnapshot => _hasCaptureState && _hasRestoreState;
+
+    private PlayerScriptHost(LuaState lua, string namespaceName, string scriptPath, bool hasOnInit, bool hasOnUpdate, bool hasCaptureState, bool hasRestoreState)
     {
         _lua = lua;
         _namespaceName = namespaceName;
         ScriptPath = scriptPath;
         _hasOnInit = hasOnInit;
         _hasOnUpdate = hasOnUpdate;
+        _hasCaptureState = hasCaptureState;
+        _hasRestoreState = hasRestoreState;
     }
 
     public static PlayerScriptHost? TryLoadFromVfs(LuaState lua, string playerId, string scriptPath = "Core/Player.lua")
@@ -203,8 +213,11 @@ public sealed class PlayerScriptHost
                 return null;
             }
 
+            bool hasCapture = ns.IsFunction("on_capture_state");
+            bool hasRestore = ns.IsFunction("on_restore_state");
+
             _logger.LogInfo($"Loaded player script '{label}' into namespace '{nsName}'.");
-            return new PlayerScriptHost(lua, nsName, label, hasInit, hasUpdate);
+            return new PlayerScriptHost(lua, nsName, label, hasInit, hasUpdate, hasCapture, hasRestore);
         }
         catch (Exception ex)
         {
@@ -243,6 +256,49 @@ public sealed class PlayerScriptHost
         {
             _logger.LogError($"Player script on_update failed: {ex.Message}");
             _hasOnUpdate = false;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns an independent snapshot of the controller's internal simulation state, or null when
+    /// the script does not implement <c>on_capture_state</c>.
+    /// </summary>
+    public Table? CaptureState(PlayerScriptContext ctx)
+    {
+        if (!_hasCaptureState)
+            return null;
+
+        try
+        {
+            var value = _lua.CallFunction("on_capture_state", _namespaceName, ctx);
+            return value.Type == DataType.Table ? value.Table : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Player script on_capture_state failed: {ex.Message}");
+            _hasCaptureState = false;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restores a controller-state snapshot produced by <see cref="CaptureState"/>.
+    /// </summary>
+    public bool RestoreState(PlayerScriptContext ctx, Table state)
+    {
+        if (!_hasRestoreState || state is null)
+            return false;
+
+        try
+        {
+            _lua.CallFunction("on_restore_state", _namespaceName, ctx, state);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"Player script on_restore_state failed: {ex.Message}");
+            _hasRestoreState = false;
             return false;
         }
     }

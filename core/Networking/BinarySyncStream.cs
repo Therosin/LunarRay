@@ -25,6 +25,13 @@ public sealed class SyncEntityState
     public float? Yaw { get; set; }
     public float? Pitch { get; set; }
     public byte? Flags { get; set; }
+    public float? Vx { get; set; }
+    public float? Vy { get; set; }
+    public float? Vz { get; set; }
+    /// <summary>Last authoritatively processed movement-input sequence (local player reconciliation).</summary>
+    public uint? AckSequence { get; set; }
+    /// <summary>Monotonic authoritative movement step the state was sampled at; advances even without input.</summary>
+    public uint? ServerStep { get; set; }
 }
 
 /// <summary>
@@ -35,7 +42,7 @@ public sealed class BinarySyncStream : IDisposable
 {
     public const byte FrameVersion = 1;
     public const int MaxFrameBytes = 256 * 1024;
-    private const byte FullFieldMask = 0x3F; // X(1) | Y(2) | Z(4) | Yaw(8) | Pitch(16) | Flags(32)
+    private const byte FullFieldMask = 0xFF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityPair
 
     private readonly INetTransport _transport;
     private readonly HashSet<BinarySyncScope> _scopes = [];
@@ -73,7 +80,9 @@ public sealed class BinarySyncStream : IDisposable
                 + (e.Z.HasValue ? 4 : 0)
                 + (e.Yaw.HasValue ? 4 : 0)
                 + (e.Pitch.HasValue ? 4 : 0)
-                + (e.Flags.HasValue ? 1 : 0);
+                + (e.Flags.HasValue ? 1 : 0)
+                + (e.AckSequence.HasValue && e.ServerStep.HasValue ? 8 : 0)
+                + (HasVelocity(e) ? 6 : 0);
         }
         if (size > MaxFrameBytes)
             throw new InvalidOperationException($"Binary sync frame exceeds {MaxFrameBytes} bytes.");
@@ -93,7 +102,9 @@ public sealed class BinarySyncStream : IDisposable
                 (e.Z.HasValue ? 4 : 0) |
                 (e.Yaw.HasValue ? 8 : 0) |
                 (e.Pitch.HasValue ? 16 : 0) |
-                (e.Flags.HasValue ? 32 : 0));
+                (e.Flags.HasValue ? 32 : 0) |
+                (e.AckSequence.HasValue && e.ServerStep.HasValue ? 64 : 0) |
+                (HasVelocity(e) ? 128 : 0));
             WriteSingle(e.X);
             WriteSingle(e.Y);
             WriteSingle(e.Z);
@@ -101,6 +112,19 @@ public sealed class BinarySyncStream : IDisposable
             WriteSingle(e.Pitch);
             if (e.Flags.HasValue)
                 frame[offset++] = e.Flags.Value;
+            if (e.AckSequence.HasValue && e.ServerStep.HasValue)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(offset), e.AckSequence.Value);
+                offset += 4;
+                BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(offset), e.ServerStep.Value);
+                offset += 4;
+            }
+            if (HasVelocity(e))
+            {
+                WriteVelocity(e.Vx!.Value);
+                WriteVelocity(e.Vy!.Value);
+                WriteVelocity(e.Vz!.Value);
+            }
         }
         return frame;
 
@@ -109,6 +133,13 @@ public sealed class BinarySyncStream : IDisposable
             if (!v.HasValue) return;
             BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(offset), BitConverter.SingleToInt32Bits(v.Value));
             offset += 4;
+        }
+
+        void WriteVelocity(float v)
+        {
+            short quantized = (short)Math.Clamp((int)MathF.Round(v * 100f), short.MinValue, short.MaxValue);
+            BinaryPrimitives.WriteInt16BigEndian(frame.AsSpan(offset), quantized);
+            offset += 2;
         }
     }
 
@@ -147,6 +178,27 @@ public sealed class BinarySyncStream : IDisposable
             {
                 Need(1, frame.Length);
                 state.Flags = frame[offset++];
+            }
+            if ((mask & 64) != 0)
+            {
+                Need(4, frame.Length);
+                state.AckSequence = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(offset, 4));
+                offset += 4;
+                Need(4, frame.Length);
+                state.ServerStep = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(offset, 4));
+                offset += 4;
+            }
+            if ((mask & 128) != 0)
+            {
+                Need(2, frame.Length);
+                state.Vx = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
+                offset += 2;
+                Need(2, frame.Length);
+                state.Vy = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
+                offset += 2;
+                Need(2, frame.Length);
+                state.Vz = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
+                offset += 2;
             }
             result[i] = state;
         }
@@ -190,6 +242,11 @@ public sealed class BinarySyncStream : IDisposable
         if (previous.NetId != next.NetId)
             throw new ArgumentException("Sync delta requires matching entity NetId.");
 
+        bool velocityChanged =
+            (next.Vx.HasValue && (!previous.Vx.HasValue || MathF.Abs(next.Vx.Value - previous.Vx.Value) >= 0.01f))
+            || (next.Vy.HasValue && (!previous.Vy.HasValue || MathF.Abs(next.Vy.Value - previous.Vy.Value) >= 0.01f))
+            || (next.Vz.HasValue && (!previous.Vz.HasValue || MathF.Abs(next.Vz.Value - previous.Vz.Value) >= 0.01f));
+
         var delta = new SyncEntityState
         {
             NetId = next.NetId,
@@ -199,8 +256,15 @@ public sealed class BinarySyncStream : IDisposable
             Yaw = Field(previous.Yaw, next.Yaw),
             Pitch = Field(previous.Pitch, next.Pitch),
             Flags = next.Flags != previous.Flags ? next.Flags : null,
+            AckSequence = next.AckSequence != previous.AckSequence || next.ServerStep != previous.ServerStep ? next.AckSequence : null,
+            ServerStep = next.AckSequence != previous.AckSequence || next.ServerStep != previous.ServerStep ? next.ServerStep : null,
+            Vx = velocityChanged && next.Vx.HasValue ? QuantiseVelocity(next.Vx.Value) : null,
+            Vy = velocityChanged && next.Vy.HasValue ? QuantiseVelocity(next.Vy.Value) : null,
+            Vz = velocityChanged && next.Vz.HasValue ? QuantiseVelocity(next.Vz.Value) : null,
         };
-        return (delta.X.HasValue || delta.Y.HasValue || delta.Z.HasValue || delta.Yaw.HasValue || delta.Pitch.HasValue || delta.Flags.HasValue)
+        return (delta.X.HasValue || delta.Y.HasValue || delta.Z.HasValue || delta.Yaw.HasValue || delta.Pitch.HasValue
+            || delta.Flags.HasValue || delta.AckSequence.HasValue || delta.ServerStep.HasValue
+            || delta.Vx.HasValue || delta.Vy.HasValue || delta.Vz.HasValue)
             ? delta
             : null;
 
@@ -210,6 +274,11 @@ public sealed class BinarySyncStream : IDisposable
                 : null;
     }
 
+    private static bool HasVelocity(SyncEntityState e) => e.Vx.HasValue && e.Vy.HasValue && e.Vz.HasValue;
+
+    private static float QuantiseVelocity(float value)
+        => Math.Clamp((float)Math.Round(value * 100f), short.MinValue, short.MaxValue) / 100f;
+
     private static void Validate(SyncEntityState state)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -218,6 +287,9 @@ public sealed class BinarySyncStream : IDisposable
         CheckFinite(state.Z);
         CheckFinite(state.Yaw);
         CheckFinite(state.Pitch);
+        CheckFinite(state.Vx);
+        CheckFinite(state.Vy);
+        CheckFinite(state.Vz);
 
         static void CheckFinite(float? v)
         {
