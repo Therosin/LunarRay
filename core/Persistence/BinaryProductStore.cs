@@ -659,11 +659,13 @@ public sealed class BinaryProductStore : IAsyncDisposable
         bool committed = false;
         try
         {
-            foreach (var put in puts) encoded.Add((put, EncodeValue(put.Value)));
-            // A failed-closed store must not rescan its invalid framing on every write group.
-            if (!unusable) EnsureOpen();
+            // A store that has failed closed can accept nothing: reject before paying for
+            // compression, which is the expensive part of a put.
+            if (unusable) return;
+            EnsureOpen();
             if (unusable || Volatile.Read(ref generation) is null)
                 return;
+            foreach (var put in puts) encoded.Add((put, EncodeValue(put.Value)));
             long usable = DiskBudgetBytes / 2;
             long need = 0;
             foreach (var item in encoded) need += RecordSize(item.Job.Key.Length, item.Value.Bytes.Length);
@@ -736,24 +738,29 @@ public sealed class BinaryProductStore : IAsyncDisposable
         bool ok = false;
         try
         {
-            EnsureOpen();
-            var gen = Volatile.Read(ref generation);
-            if (unusable || gen is null) { ok = false; }
+            // Fail closed without opening or searching a store that can never accept a write.
+            if (unusable) { ok = false; }
             else
             {
-                long recSize = RecordSize(job.Key.Length, encoded.Bytes.Length);
-                long usable = DiskBudgetBytes / 2;
-                if (end + recSize > usable)
-                {
-                    long compactStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    try { Compact(job.Key, encoded, recSize, usable); }
-                    finally { Interlocked.Add(ref compactionTicks, System.Diagnostics.Stopwatch.GetTimestamp() - compactStart); }
-                    ok = !unusable;
-                }
+                EnsureOpen();
+                var gen = Volatile.Read(ref generation);
+                if (unusable || gen is null) { ok = false; }
                 else
                 {
-                    AppendAndCommit([(job, encoded)]);
-                    ok = true;
+                    long recSize = RecordSize(job.Key.Length, encoded.Bytes.Length);
+                    long usable = DiskBudgetBytes / 2;
+                    if (end + recSize > usable)
+                    {
+                        long compactStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                        try { Compact(job.Key, encoded, recSize, usable); }
+                        finally { Interlocked.Add(ref compactionTicks, System.Diagnostics.Stopwatch.GetTimestamp() - compactStart); }
+                        ok = !unusable;
+                    }
+                    else
+                    {
+                        AppendAndCommit([(job, encoded)]);
+                        ok = true;
+                    }
                 }
             }
         }
@@ -938,8 +945,18 @@ public sealed class BinaryProductStore : IAsyncDisposable
         if (writer.Length == 0)
         {
             var empty = new Dictionary<string, IndexEntry>();
-            WriteHeaderEmpty(gen);
-            PublishGeneration(gen, empty, HeaderSize, 1, 0);
+            try
+            {
+                WriteHeaderEmpty(gen);
+                PublishGeneration(gen, empty, HeaderSize, 1, 0);
+            }
+            catch
+            {
+                // Publication owns the generation from here; on failure nothing adopted it.
+                gen.Dispose();
+                unusable = true;
+                Interlocked.Increment(ref corruptions);
+            }
             return;
         }
 
@@ -992,7 +1009,13 @@ public sealed class BinaryProductStore : IAsyncDisposable
         // must not rewrite the file, and the previous checkpoint stays authoritative. Compaction
         // measures headroom against the committed extent instead of the physical length so that
         // tail cannot block space reclamation.
-        PublishGeneration(gen, loaded, committedEnd, serial, slotIndex);
+        try { PublishGeneration(gen, loaded, committedEnd, serial, slotIndex); }
+        catch
+        {
+            gen.Dispose();
+            unusable = true;
+            Interlocked.Increment(ref corruptions);
+        }
     }
 
     private void PublishGeneration(FileGeneration gen, Dictionary<string, IndexEntry> loaded,
@@ -1112,7 +1135,14 @@ public sealed class BinaryProductStore : IAsyncDisposable
             var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
                 FileShare.Read | FileShare.Delete);
             Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-            PublishGeneration(new FileGeneration(writer), new Dictionary<string, IndexEntry>(), HeaderSize, 1, 0);
+            var fresh = new FileGeneration(writer);
+            try { PublishGeneration(fresh, new Dictionary<string, IndexEntry>(), HeaderSize, 1, 0); }
+            catch
+            {
+                // Publication owns the new generation only if it succeeded.
+                fresh.Dispose();
+                throw;
+            }
             return true;
         }
         catch
@@ -1363,7 +1393,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
             catch
             {
                 try { CleanupStaging(); } catch { unusable = true; }
-                unusable = true;
+                // The old generation was retired before the move and the replacement never
+                // published, so nothing valid is reachable: drop the pointer instead of leaving a
+                // closed generation advertised as ready.
+                InvalidatePublishedGeneration();
                 throw;
             }
         }
@@ -1391,20 +1424,45 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 FileShare.Read | FileShare.Delete);
             Interlocked.Exchange(ref diskUsageBytes, writer.Length);
             var gen = new FileGeneration(writer);
-            if (TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
+            try
             {
-                PublishGeneration(gen, loaded, committedEnd, serial, slot);
-                return;
+                if (TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
+                {
+                    PublishGeneration(gen, loaded, committedEnd, serial, slot);
+                    return;
+                }
+            }
+            catch
+            {
+                // Index construction threw rather than reporting a bad generation; release it.
+                gen.Dispose();
+                throw;
             }
             gen.Dispose();
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
+            InvalidatePublishedGeneration();
         }
         catch
         {
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
+            InvalidatePublishedGeneration();
         }
+    }
+
+    /// <summary>
+    /// Drops a published generation that can no longer serve reads because its handles were
+    /// retired by a failed replacement. Without this the pointer would keep advertising a closed
+    /// generation as ready and block any recovery attempt.
+    /// </summary>
+    private void InvalidatePublishedGeneration()
+    {
+        indexLock.EnterWriteLock();
+        try
+        {
+            generation = null;
+            file = null;
+            unusable = true;
+        }
+        finally { indexLock.ExitWriteLock(); }
+        Interlocked.Increment(ref corruptions);
     }
 
     private bool TryAdvanceIndex(FileGeneration gen, out Dictionary<string, IndexEntry> loaded,
