@@ -210,6 +210,8 @@ internal static class Program
         float warmupElapsedSec = 0f;
         float lastWarmupAdvanceSec = 0f;
         int warmupHighWater = 0;
+        int warmupTargetChunks = 0;
+        Stopwatch warmupStopwatch = new();
         const float MaxTerrainWarmupSeconds = 120f;
         bool quitRequested = false;
         bool saveOnQuit = engineSettings.SaveOnExit;
@@ -290,9 +292,11 @@ internal static class Program
             {
                 warmupStreamer.WarmingTerrain = warmupStreamer.IsMultiChunkStreamingEnabled;
                 warmupHighWater = 0;
+                warmupTargetChunks = 0;
                 lastWarmupAdvanceSec = 0f;
                 warmupStreamer.FocusPosition = session.Player.Position;
                 warmupElapsedSec = 0f;
+                warmupStopwatch.Restart();
                 lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, warmupStreamer.LoadRadius);
                 if (lastWarmupProgress.IsReady && !warmupStreamer.IsMultiChunkStreamingEnabled)
                     FinishWorldLoadingIntoPlaying();
@@ -759,7 +763,7 @@ internal static class Program
                     }
                     if (session.Streamer is { } warmupStreamer)
                     {
-                        warmupElapsedSec += dt;
+                        warmupElapsedSec = (float)warmupStopwatch.Elapsed.TotalSeconds;
                         warmupStreamer.FocusPosition = session.Player.Position;
                         float warmAspect = Raylib.GetScreenHeight() > 0
                             ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
@@ -787,7 +791,13 @@ internal static class Program
 
                         // Keep warming a productive cold cache. A missing spawn, a stalled job or a
                         // continually changing world still has a bounded escape from the loading UI.
-                        if (wp.LoadedChunks + wp.PublishedChunks > warmupHighWater)
+                        if (wp.TargetChunks != warmupTargetChunks)
+                        {
+                            warmupTargetChunks = wp.TargetChunks;
+                            warmupHighWater = wp.LoadedChunks + wp.PublishedChunks;
+                            lastWarmupAdvanceSec = warmupElapsedSec;
+                        }
+                        else if (wp.LoadedChunks + wp.PublishedChunks > warmupHighWater)
                         {
                             warmupHighWater = wp.LoadedChunks + wp.PublishedChunks;
                             lastWarmupAdvanceSec = warmupElapsedSec;
@@ -795,7 +805,7 @@ internal static class Program
                         bool timedOut = !wp.PlayerChunkLoaded
                             ? warmupElapsedSec >= WarmupTimeoutSeconds + 5f
                             : warmupElapsedSec - lastWarmupAdvanceSec >= WarmupTimeoutSeconds
-                                || warmupElapsedSec >= MaxTerrainWarmupSeconds;
+                                || warmupElapsedSec >= (session.IsRemoteClient ? 30f : MaxTerrainWarmupSeconds);
                         if (timedOut && !wp.PlayerChunkLoaded && session.IsRemoteClient)
                         {
                             FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");

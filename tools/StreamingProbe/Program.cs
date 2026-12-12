@@ -253,7 +253,7 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
     var behindLat = focusHint is { } bl ? DirectionalLatency(since, bl, front: false) : (0, 0);
     Console.WriteLine($"[{name}] frames={frame} active={CountState(s, ChunkLifecycleState.Active)} worlds={streamer.LoadedChunkWorldCount} " +
         $"queueMax={maxQueue} queueNow={TaskManager.PendingBackgroundCount} pendingLoadMax={maxPendingLoads} " +
-        $"genMeshUploadMax={maxInFlightStates}");
+        $"generatingStateMax={maxInFlightStates} meshActiveMax={meshActiveMax}");
     Console.WriteLine($"[{name}] stages genActive={streamer.ActiveGenerationTaskCount} " +
         $"pendingUploads={streamer.PendingUploadCount} publishedMeshes={streamer.ActiveChunkCount} " +
         $"pendingGen={streamer.PendingGenerationDemandCount} relevantWorld={streamer.RelevantWorldChunkCount} " +
@@ -315,8 +315,19 @@ if (motion)
             $"draws={samples.Average(s => s.Draws):F1} triangles={samples.Average(s => s.Triangles):F0} " +
             $"uploads={uploads} published={streamer.ActiveChunkCount} worlds={streamer.LoadedChunkWorldCount}");
     }
+    bool cacheRequested = args.Any(a => a.StartsWith("--cache=", StringComparison.Ordinal));
     if (args.FirstOrDefault(a => a.StartsWith("--cache=", StringComparison.Ordinal)) is { } cacheArg)
+    {
         streamer.OpenPersistentProductStore(cacheArg["--cache=".Length..], 1024L * 1024 * 1024, localWorld: true);
+        var storeWaitStart = Stopwatch.GetTimestamp();
+        while (!streamer.PersistentStoreReady && Stopwatch.GetElapsedTime(storeWaitStart).TotalSeconds < 10)
+            Thread.Sleep(50);
+        if (!streamer.PersistentStoreReady)
+        {
+            Console.WriteLine("[cache] Persistent product store did not become ready.");
+            Environment.ExitCode = 1;
+        }
+    }
     if (args.Contains("--warmup"))
     {
         streamer.WarmingTerrain = true;
@@ -341,7 +352,11 @@ if (motion)
     Sample("walk", 240, true, true);
     streamer.UnloadAllGpuResources();
     streamer.ClosePersistentProductStore();
-    streamer.WaitForPersistentStoreDrain();
+    if (!streamer.WaitForPersistentStoreDrain() && cacheRequested)
+    {
+        Console.WriteLine("[cache] Persistent store drain incomplete.");
+        Environment.ExitCode = 1;
+    }
     TaskManager.Stop();
     Raylib.CloseWindow();
     return;

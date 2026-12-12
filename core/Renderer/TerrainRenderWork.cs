@@ -806,7 +806,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             var quality = Normalize(_qualityFor(coord, chunk.Region));
             _wanted.Add(coord);
             _nextDemand.Add(coord, new Demand(score, quality));
-            if (!_demand.TryGetValue(coord, out var old) || !SameQuality(old.Quality, quality))
+            if (!_demand.TryGetValue(coord, out var old)
+                || old.Quality.EffectiveQuantizationLevel != quality.EffectiveQuantizationLevel
+                || old.Quality.EffectiveTessellationScale != quality.EffectiveTessellationScale)
             {
                 MarkDirty(coord);
                 // A published neighbour keeps its old seam until its replacement is activated.

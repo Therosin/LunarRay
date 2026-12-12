@@ -372,7 +372,12 @@ public sealed partial class OctreeChunkStreamer
         var observation = ReadTerrainChanges(contextChanged);
         LastReadChunksMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (_lodManager is { } lodPolicy && ++_lodPruneTick % 120 == 0)
-            lodPolicy.Prune(_chunkWorlds.Keys);
+        {
+            var pruneKeys = _chunkWorlds.Keys.ToList();
+            if (!_multiChunkStreamingEnabled)
+                pruneKeys.Add(new OctreeChunkCoord(0, 0, 0));
+            lodPolicy.Prune(pruneKeys);
+        }
         long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
         int workers = WarmingTerrain ? Math.Clamp(Environment.ProcessorCount - 2, 2, 12)
             : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);

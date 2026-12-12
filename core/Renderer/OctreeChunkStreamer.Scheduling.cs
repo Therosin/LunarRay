@@ -401,8 +401,8 @@ public sealed partial class OctreeChunkStreamer : Node
             }
             finally
             {
-                Interlocked.Exchange(ref _columnScanRunning, 0);
                 _demandRefreshForced = true;
+                Interlocked.Exchange(ref _columnScanRunning, 0);
                 TryStartColumnSurfaceScan();
             }
         });
@@ -586,8 +586,6 @@ public sealed partial class OctreeChunkStreamer : Node
     private void DispatchPreparedLocked()
     {
         int limit = Math.Min(MaxConcurrentTerrainTasks, MaxConcurrentGenerationTasks);
-        if (WarmingTerrain && limit > 0)
-            limit = Math.Max(limit, TaskManager.BackgroundWorkerCount);
         while (_preparedGeneration.Count > 0 && _generationJobsInFlight < limit)
         {
             var selected = _preparedGeneration[0];

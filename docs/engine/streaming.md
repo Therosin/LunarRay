@@ -116,14 +116,16 @@ shape. It is unrelated to `[rendering.terrain] minimum_quantization_level` or LO
 
 ## Render handoff
 
-The streamer exposes a main-thread observation set through `ReadTerrainChunks()`:
+The streamer exposes a main-thread observation set through `ReadTerrainChanges(reset)`:
 
 ```csharp
+TerrainObservation(ReadChunks, Departures)
 TerrainReadChunk(Coord, Region, World, Revision, ChangedFromRevision, ChangedPaths)
 ```
 
-`TerrainSurfaceRenderer.Prepare(epoch, chunks, camera, …)` passes those observations to
-`TerrainRenderWork`. For each wanted chunk the renderer:
+`reset` (or an epoch/size change) emits a full snapshot of all resident chunks; steady-state
+observations contain only recorded changes and departures. `TerrainSurfaceRenderer.Prepare(epoch, observation, camera, …)`
+passes those observations to `TerrainRenderWork`. For each wanted chunk the renderer:
 
 1. captures a coherent `SurfaceOctree` snapshot (with incremental refresh when the edit delta
    matches the previous revision),

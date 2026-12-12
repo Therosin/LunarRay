@@ -455,8 +455,13 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             {
                 // Match the streamer's horizontal footprint, including steep terrain above/below
                 // the eye. Camera turns change urgency without dropping the ring behind the player.
-                int dx = chunk.Coord.X - focus.X, dz = chunk.Coord.Z - focus.Z;
-                if (dx * dx + dz * dz > loadRadius * loadRadius + 1 && squared > distance * distance)
+                long dx = (long)chunk.Coord.X - focus.X;
+                long dz = (long)chunk.Coord.Z - focus.Z;
+                long horizontalLimit = (long)loadRadius * loadRadius + 1;
+                bool outsideHorizontalRing = Math.Abs(dx) > loadRadius + 1
+                    || Math.Abs(dz) > loadRadius + 1
+                    || dx * dx + dz * dz > horizontalLimit;
+                if (outsideHorizontalRing && squared > distance * distance)
                     return null;
                 return (distance * distance * 3) + squared;
             }
@@ -475,7 +480,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             var max = min + new Vector3(chunk.Region.Size);
             // A retained world is still useful on a turn back. Keep its published seam stable
             // through the unload hysteresis instead of tearing down the trailing edge each turn.
-            float horizon = distance + (1 + unloadHysteresis) * chunk.Region.Size;
+            float horizon = distance + ((1 + unloadHysteresis) * chunk.Region.Size);
             return !streamed || Vector3.DistanceSquared(cameraPosition, Vector3.Clamp(cameraPosition, min, max)) <= horizon * horizon;
         }
     }

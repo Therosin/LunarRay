@@ -645,7 +645,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
         var focus = OctreeChunkCoord.FromWorldPosition(focusPos, ChunkWorldSize);
         int radius = Math.Clamp(maxRadius, 1, Math.Max(1, LoadRadius));
-        int radiusSq = radius * radius + 1;
+        long radiusSq = ((long)radius * radius) + 1;
         int y = ClampVerticalStreaming ? Math.Clamp(focus.Y, MinStreamChunkY, MaxStreamChunkY) : focus.Y;
         bool playerLoaded = _chunkWorlds.ContainsKey(new OctreeChunkCoord(focus.X, y, focus.Z));
 
@@ -654,8 +654,9 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         int target = 0, loaded = 0, published = 0;
         foreach (var (coord, entry) in _chunkDemand)
         {
-            int dx = coord.X - focus.X, dz = coord.Z - focus.Z;
-            if (!entry.WorldDemand || dx * dx + dz * dz > radiusSq)
+            long dx = (long)coord.X - focus.X;
+            long dz = (long)coord.Z - focus.Z;
+            if (!entry.WorldDemand || Math.Abs(dx) > radius || Math.Abs(dz) > radius || dx * dx + dz * dz > radiusSq)
                 continue;
             target++;
             if (!_chunkWorlds.ContainsKey(coord))
