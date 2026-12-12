@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Numerics;
 using LunarRay.Core.Materials;
 using LunarRay.Core.Mesher;
+
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.World.Streaming;
@@ -26,32 +26,52 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         internal Material Material;
     }
 
-    private sealed class RegistryFoliageContent(WorldContentRegistry registry) : IFoliageContent
+    private sealed class RegistryFoliageContent : IFoliageContent
     {
-        private readonly ConcurrentDictionary<string, IReadOnlyList<FoliageScatterSpec>> _cache =
+        private readonly Dictionary<string, IReadOnlyList<FoliageScatterSpec>> _cache =
             new(StringComparer.OrdinalIgnoreCase);
+
+        internal RegistryFoliageContent(WorldContentRegistry registry)
+        {
+            foreach (var cover in registry.Covers)
+            {
+                var list = new List<FoliageScatterSpec>();
+                foreach (var entry in cover.Value.Foliage)
+                    if (entry.ResolveTexture() is { Length: > 0 } texture)
+                        list.Add(new FoliageScatterSpec(texture, entry.Weight, entry.MinScale, entry.MaxScale));
+                _cache.Add(cover.Key, Array.AsReadOnly(list.ToArray()));
+            }
+        }
+
+        internal string Fingerprint()
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write("LunarRay.FoliageContent.v2");
+                writer.Write(_cache.Count);
+                foreach (var cover in _cache.OrderBy(c => c.Key, StringComparer.Ordinal))
+                {
+                    writer.Write(cover.Key);
+                    writer.Write(cover.Value.Count);
+                    foreach (var entry in cover.Value)
+                    {
+                        writer.Write(entry.Texture);
+                        writer.Write(entry.Weight);
+                        writer.Write(entry.MinScale);
+                        writer.Write(entry.MaxScale);
+                    }
+                }
+            }
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream.ToArray()));
+        }
 
         public bool TryGetScatter(string? coverId, out IReadOnlyList<FoliageScatterSpec> entries)
         {
-            if (string.IsNullOrWhiteSpace(coverId)
-                || !registry.TryGetCover(coverId, out var cover) || cover.Foliage.Count == 0)
-            {
-                entries = [];
-                return false;
-            }
-
-            entries = _cache.GetOrAdd(coverId, _ =>
-            {
-                var list = new List<FoliageScatterSpec>(cover.Foliage.Count);
-                foreach (var entry in cover.Foliage)
-                {
-                    if (entry.ResolveTexture() is { Length: > 0 } texture)
-                        list.Add(new FoliageScatterSpec(texture, entry.Weight,
-                            entry.MinScale, entry.MaxScale));
-                }
-                return list;
-            });
-            return entries.Count > 0;
+            if (!string.IsNullOrWhiteSpace(coverId) && _cache.TryGetValue(coverId.Trim(), out entries!))
+                return entries.Count > 0;
+            entries = [];
+            return false;
         }
     }
 
@@ -108,17 +128,21 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
 
     internal TerrainSurfaceRenderer(ISurfaceContent content, TerrainMaterialCache materials, TerrainLightingShader shader,
         LayeredTextureCompositor compositor, RenderQuality? baseQuality = null, int worldSeed = 1337,
-        WorldContentRegistry? registry = null, TerrainRenderBudgets? budgets = null)
+        WorldContentRegistry? registry = null, TerrainRenderBudgets? budgets = null,
+        IPersistentTerrainProductStore? persistentStore = null, string? contentFingerprint = null)
     {
         _materials = materials;
         _shader = shader;
         _compositor = compositor;
         _baseQuality = baseQuality ?? RenderQuality.Default;
         _worldSeed = worldSeed;
-        _foliageContent = registry is null ? null : new RegistryFoliageContent(registry);
+        var foliageCapture = registry is null ? null : new RegistryFoliageContent(registry);
+        _foliageContent = foliageCapture;
+        string? foliageContentFingerprint = foliageCapture?.Fingerprint();
         _work = new(content, Upload,
             error => _logger.LogError($"Terrain render work failed: {error.Message}"), ResolveQuality,
-            BuildFoliage, ApplyFoliage, budgets, MeasureGraphics);
+            BuildFoliage, ApplyFoliage, budgets, MeasureGraphics, persistentStore, contentFingerprint,
+            worldSeed, foliageContentFingerprint);
     }
 
     /// <summary>Applies a settings reload to the bounded render-product budgets.</summary>

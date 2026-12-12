@@ -218,8 +218,14 @@ public sealed class PlayerNode : Node
     public float TargetEyeHeight { get; set; } = 1.56f;
 
     // Movement defaults populated from engine.toml (freely overridable by scripts/player.lua)
-    public float WalkSpeed { get; set; } = 6.5f;
-    public float SprintMultiplier { get; set; } = 2.0f;
+    public float WalkSpeed { get; set; } = 4.7f;
+    public float SprintMultiplier { get; set; } = 1.2f;
+    public float GroundAccel { get; set; } = 10.0f;
+    public float GroundFriction { get; set; } = 5.2f;
+    public float AirAccel { get; set; } = 12.0f;
+    public float AirWishRatio { get; set; } = 0.35f;
+    public float BhopMaxSpeed { get; set; } = 1.60f;
+    public float BhopForwardGain { get; set; } = 0.035f;
     public float FlySpeed { get; set; } = 14f;
     public float JumpHeight { get; set; } = 1.45f;
     public float Gravity { get; set; } = 24f;
@@ -255,6 +261,12 @@ public sealed class PlayerNode : Node
         if (settings is null) return;
         WalkSpeed = settings.WalkSpeed;
         SprintMultiplier = settings.SprintMultiplier;
+        GroundAccel = settings.GroundAccel;
+        GroundFriction = settings.GroundFriction;
+        AirAccel = settings.AirAccel;
+        AirWishRatio = settings.AirWishRatio;
+        BhopMaxSpeed = settings.BhopMaxSpeed;
+        BhopForwardGain = settings.BhopForwardGain;
         FlySpeed = settings.FlySpeed;
         JumpHeight = settings.JumpHeight;
         Gravity = settings.Gravity;

@@ -33,6 +33,8 @@
     <Compile Remove="LunarRay.Settings.Tests\**\*.cs" />
     <Compile Remove="LunarRay.Editor.Tests\**\*.cs" />
     <Compile Remove="LunarRay.Tests\**\*.cs" />
+    <Compile Remove="QuantizedPersistence.Tests\**\*.cs" />
+    <None Remove="QuantizedPersistence.Tests\**\*" />
     <Compile Remove="**\obj\**\*.cs" />
     <Compile Remove="**\bin\**\*.cs" />
     <None Remove=".local\**\*" />

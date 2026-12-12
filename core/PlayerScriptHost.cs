@@ -85,6 +85,12 @@ public sealed class PlayerScriptContext
     // Engine settings defaults (overridable by Lua!)
     public float walk_speed { get => _player.WalkSpeed; set => _player.WalkSpeed = Math.Clamp(value, 0.5f, 50f); }
     public float sprint_multiplier { get => _player.SprintMultiplier; set => _player.SprintMultiplier = Math.Clamp(value, 1f, 10f); }
+    public float ground_accel { get => _player.GroundAccel; set => _player.GroundAccel = Math.Clamp(value, 1f, 40f); }
+    public float ground_friction { get => _player.GroundFriction; set => _player.GroundFriction = Math.Clamp(value, 0f, 30f); }
+    public float air_accel { get => _player.AirAccel; set => _player.AirAccel = Math.Clamp(value, 0f, 40f); }
+    public float air_wish_ratio { get => _player.AirWishRatio; set => _player.AirWishRatio = Math.Clamp(value, 0.05f, 1f); }
+    public float bhop_max_speed { get => _player.BhopMaxSpeed; set => _player.BhopMaxSpeed = Math.Clamp(value, 1f, 4f); }
+    public float bhop_forward_gain { get => _player.BhopForwardGain; set => _player.BhopForwardGain = Math.Clamp(value, 0f, 0.2f); }
     public float fly_speed { get => _player.FlySpeed; set => _player.FlySpeed = Math.Clamp(value, 1f, 120f); }
     public float jump_height { get => _player.JumpHeight; set => _player.JumpHeight = Math.Clamp(value, 0.2f, 12f); }
     public float gravity { get => _player.Gravity; set => _player.Gravity = Math.Clamp(value, 1f, 100f); }

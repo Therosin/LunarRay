@@ -10,6 +10,63 @@ namespace LunarRay.Meshing.Tests;
 public sealed class TerrainRenderWorkTests
 {
     [TestMethod]
+    public async Task PersistentProductsAreReusedOnlyForMatchingContent()
+    {
+        var store = new MemoryProductStore();
+        var chunk = Chunk(0);
+        async Task<SurfaceDrawBatch[]> Build(string fingerprint)
+        {
+            SurfaceDrawBatch[]? uploaded = null;
+            using var work = new TerrainRenderWork<Resource>(new Content(), (surface, batches, _) =>
+            {
+                uploaded = batches.ToArray();
+                return new Resource(surface.Stats.Triangles);
+            }, error => Assert.Fail(error.ToString()), persistentStore: store, contentFingerprint: fingerprint);
+            await Settle(work, [chunk]);
+            Assert.IsNotNull(uploaded);
+            return uploaded;
+        }
+
+        var cold = await Build("content-a");
+        Assert.IsTrue(store.Writes > 0);
+        int hits = store.Hits;
+        var warm = await Build("content-a");
+        Assert.IsTrue(store.Hits > hits, "A new renderer must read the previously written product.");
+        CollectionAssert.AreEqual(SurfaceDrawBatchCodec.Serialize(cold), SurfaceDrawBatchCodec.Serialize(warm));
+
+        hits = store.Hits;
+        await Build("content-b");
+        Assert.AreEqual(hits, store.Hits, "A changed content fingerprint must miss.");
+
+        chunk.World.Root.ForceLeafState(OctreeCellState.Empty);
+        hits = store.Hits;
+        await Build("content-a");
+        Assert.AreEqual(hits, store.Hits, "Changed source content must miss even when revision is unchanged.");
+    }
+
+    private sealed class MemoryProductStore : IPersistentTerrainProductStore
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _entries = new();
+        private int _hits, _writes;
+        internal int Hits => Volatile.Read(ref _hits);
+        internal int Writes => Volatile.Read(ref _writes);
+        public bool TryGet(byte[] key, out Task<byte[]?> result)
+        {
+            _entries.TryGetValue(Convert.ToHexString(key), out var value);
+            if (value is not null) Interlocked.Increment(ref _hits);
+            result = Task.FromResult(value);
+            return true;
+        }
+        public bool TryPut(byte[] key, byte[] value, out Task<bool> result)
+        {
+            _entries[Convert.ToHexString(key)] = value;
+            Interlocked.Increment(ref _writes);
+            result = Task.FromResult(true);
+            return true;
+        }
+    }
+
+    [TestMethod]
     public async Task DiscardsCompletedWorkAfterAnEditBeforeUploading()
     {
         var uploads = new List<Resource>();
