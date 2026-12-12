@@ -40,7 +40,7 @@ public sealed class NetworkProtocolCompatibilityTests
         public readonly LoopbackNetwork Network = new();
         public readonly ServerWorldHost Host;
 
-        public Fixture()
+        public Fixture(Func<EngineSettings, EngineSettings>? customize = null)
         {
             LuaMainThread.MarkMainThread();
             LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestLua.AssetsRoot));
@@ -56,6 +56,7 @@ public sealed class NetworkProtocolCompatibilityTests
                 SaveOnExit = false,
                 MovementTickHz = 60,
             };
+            settings = customize?.Invoke(settings) ?? settings;
 
             Host = ServerWorldHost.Create(
                 Network.Server,
@@ -171,6 +172,48 @@ public sealed class NetworkProtocolCompatibilityTests
         Assert.IsNotNull(client.Session.LocalJoinInfo);
         Assert.AreEqual(BinarySyncStream.ProtocolVersion, client.Session.LocalJoinInfo!.ProtocolVersion);
         Assert.AreEqual(1, fixture.Host.Players.Count);
+        Assert.IsNotNull(client.Session.LocalJoinInfo.MovementTuning);
+        Assert.AreEqual(MovementTuning.FromSettings(EngineSettings.Default),
+            client.Session.LocalJoinInfo.MovementTuning);
+    }
+
+    [TestMethod]
+    public void MovementTuning_OverridesOnlyMovementSettings()
+    {
+        var server = EngineSettings.Default with
+        {
+            WalkSpeed = 19f, Gravity = 49f, AirAccel = 37f, FlySpeed = 88f,
+        };
+        var client = EngineSettings.Default with { WalkSpeed = 3f, Gravity = 8f };
+        var effective = MovementTuning.FromSettings(server).ApplyTo(client);
+        Assert.AreEqual(MovementTuning.FromSettings(server), MovementTuning.FromSettings(effective));
+        Assert.AreEqual(client.FieldOfView, effective.FieldOfView);
+    }
+
+    [TestMethod]
+    public void Join_AdvertisesCustomServerMovementTuning()
+    {
+        using var fixture = new Fixture(s => s with { WalkSpeed = 23f, Gravity = 55f, AirAccel = 33f });
+        using var client = fixture.Connect("CustomTuning");
+        var tuning = client.Session.LocalJoinInfo!.MovementTuning;
+        Assert.IsNotNull(tuning);
+        Assert.AreEqual(23f, tuning.WalkSpeed);
+        Assert.AreEqual(55f, tuning.Gravity);
+        Assert.AreEqual(33f, tuning.AirAccel);
+    }
+
+    [TestMethod]
+    public void Velocity_RoundTripsBeyondOldQuantizedRange()
+    {
+        var state = new SyncEntityState { NetId = 3, Vx = 1000.125f, Vy = -1000.5f, Vz = float.MaxValue };
+        var decoded = BinarySyncStream.Decode(BinarySyncStream.Encode([state]))[0];
+        Assert.AreEqual(state.Vx, decoded.Vx);
+        Assert.AreEqual(state.Vy, decoded.Vy);
+        Assert.AreEqual(state.Vz, decoded.Vz);
+        Assert.IsNotNull(BinarySyncStream.Diff(state, new SyncEntityState
+        {
+            NetId = 3, Vx = 1001f, Vy = state.Vy, Vz = state.Vz,
+        }));
     }
 
     [TestMethod]
@@ -268,6 +311,30 @@ public sealed class NetworkProtocolCompatibilityTests
     }
 
     [TestMethod]
+    public void MissingMovementTuning_IsRejectedBeforePrediction()
+    {
+        LuaMainThread.MarkMainThread();
+        string challenge = JsonSerializer.Serialize(new AuthChallengeResponse(Convert.ToBase64String(new byte[32])), JsonOpts);
+        string response = JsonSerializer.Serialize(new WorldJoinResponse(
+            2, 100, "player:test", "world", 1, 128, 64f, 4, 1, false,
+            1f, 2f, 3f, 0f, 0f, 60, false, ProtocolVersion: BinarySyncStream.ProtocolVersion), JsonOpts);
+        using var transport = new LegacyServerTransport(challenge, response);
+        using var session = new MultiplayerClientSession(transport);
+        var task = session.JoinAsync("MissingTuning");
+        var watch = Stopwatch.StartNew();
+        while (!task.IsCompleted && watch.ElapsedMilliseconds < 5000)
+        {
+            session.Pump();
+            Thread.Sleep(1);
+        }
+        Assert.IsTrue(task.IsCompleted);
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() => task.GetAwaiter().GetResult());
+        StringAssert.Contains(error.Message, "movement tuning");
+        Assert.IsTrue(transport.Disconnected);
+        Assert.IsNull(session.LocalJoinInfo);
+    }
+
+    [TestMethod]
     public void MissingProtocolVersion_DeserializesAsLegacyVersion()
     {
         const string legacyRequestJson = """
@@ -312,7 +379,7 @@ public sealed class NetworkProtocolCompatibilityTests
     [TestMethod]
     public void BinaryFrameVersion_IsBumpedAndLegacyFramesAreRejected()
     {
-        Assert.AreEqual(2, BinarySyncStream.ProtocolVersion);
+        Assert.AreEqual(3, BinarySyncStream.ProtocolVersion);
 
         var state = new SyncEntityState
         {
@@ -331,7 +398,7 @@ public sealed class NetworkProtocolCompatibilityTests
         };
 
         byte[] frame = BinarySyncStream.Encode([state]);
-        Assert.AreEqual((byte)2, frame[0]);
+        Assert.AreEqual((byte)3, frame[0]);
         var decoded = BinarySyncStream.Decode(frame);
         Assert.HasCount(1, decoded);
         Assert.AreEqual(12u, decoded[0].AckSequence!.Value);

@@ -248,7 +248,7 @@ public sealed class ServerNetworkSnapshotTests
         };
 
     [TestMethod]
-    public void Diff_ComparesWireQuantisedVelocityAcrossBroadcasts()
+    public void Diff_ComparesExactWireVelocityAcrossBroadcasts()
     {
         var baseline = State();
         var rawVelocities = new[] { 0.003f, 0.006f, 0.012f, 0.018f };
@@ -263,14 +263,12 @@ public sealed class ServerNetworkSnapshotTests
                 baseline = BinarySyncStream.MergeEmitted(baseline, delta);
         }
 
-        Assert.IsNull(deltas[0], "Sub-quantum velocity must not be emitted.");
-        Assert.IsNotNull(deltas[1]);
-        Assert.AreEqual(0.01f, deltas[1]!.Vx!.Value, 0.0001f,
-            "Cumulative velocity changes must cross the wire quantum.");
-        Assert.IsNull(deltas[2], "A repeat of the same wire velocity must not emit again.");
-        Assert.IsNotNull(deltas[3]);
-        Assert.AreEqual(0.02f, deltas[3]!.Vx!.Value, 0.0001f,
-            "The baseline must be the last emitted wire value, not the latest raw value.");
+        for (int i = 0; i < deltas.Count; i++)
+        {
+            Assert.IsNotNull(deltas[i]);
+            Assert.AreEqual(rawVelocities[i], deltas[i]!.Vx!.Value);
+        }
+        Assert.IsNull(BinarySyncStream.Diff(baseline, State(vx: 0.018f, vy: 0.018f, vz: 0.018f)));
     }
 
     [TestMethod]

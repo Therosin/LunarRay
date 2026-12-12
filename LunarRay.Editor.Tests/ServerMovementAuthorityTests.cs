@@ -117,6 +117,30 @@ public sealed class ServerMovementAuthorityTests
         => MathF.Sqrt((player.Velocity.X * player.Velocity.X) + (player.Velocity.Z * player.Velocity.Z));
 
     [TestMethod]
+    public void NativeFallback_HeldJumpTriggersAfterLanding()
+    {
+        using var fixture = new Fixture();
+        using var client = fixture.Connect("Fallback", out long peerId);
+        var player = fixture.PlayerOf(peerId);
+        player.ReleaseScript();
+        Assert.IsFalse(player.HasScriptedMovement);
+        for (int i = 0; i < 300 && !player.IsGrounded; i++)
+            fixture.Move(client, 0f, 0f);
+        Assert.IsTrue(player.IsGrounded, "Player did not settle on the ground.");
+
+        fixture.Move(client, 0f, 0f, jump: true);
+        Assert.IsTrue(player.Velocity.Y > 0f, "Held jump without a new edge should initiate a jump.");
+        bool landed = false;
+        for (int i = 0; i < 300; i++)
+        {
+            fixture.Move(client, 0f, 0f, jump: true);
+            if (player.IsGrounded) landed = true;
+            else if (landed && player.Velocity.Y > 0f) return;
+        }
+        Assert.Fail("Holding jump should trigger another jump after landing.");
+    }
+
+    [TestMethod]
     public void ServerAndClientControllers_MatchForIdenticalStateInputsAndStep()
     {
         using var fixture = new Fixture();

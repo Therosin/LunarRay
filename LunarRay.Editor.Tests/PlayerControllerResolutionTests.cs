@@ -246,7 +246,8 @@ public sealed class PlayerControllerResolutionTests
                 Biomes: null,
                 ProtocolVersion: BinarySyncStream.ProtocolVersion,
                 ControllerPath: "Core/Player.lua",
-                ControllerHash: "deadbeef");
+                ControllerHash: "deadbeef",
+                MovementTuning: MovementTuning.FromSettings(EngineSettings.Default));
 
             string joinJson = JsonSerializer.Serialize(response, JsonOpts);
             using var transport = new FakeServerTransport(authChallenge, joinJson);

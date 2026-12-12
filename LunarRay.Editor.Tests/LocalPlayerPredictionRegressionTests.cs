@@ -61,6 +61,119 @@ public sealed class LocalPlayerPredictionRegressionTests
         """;
 
     [TestMethod]
+    public void CaptureLoss_DropsBufferedMouseAndEdges()
+    {
+        const string controller = """
+            function on_update(player, input, dt)
+                if input.captured then player.yaw = player.yaw + input.mouse_dx end
+            end
+            function on_capture_state(player) return {} end
+            function on_restore_state(player, snapshot) end
+            """;
+        var (lua, player, _, predictor) = CreatePredictor(controller);
+        using (lua)
+        {
+            var sent = new List<PlayerInputCommand>();
+            float yaw = player.Yaw;
+            predictor.Advance(StepDt / 4, new PlayerInputSnapshot
+            {
+                captured = true, mouse_dx = 9, jump_pressed = true, fly_toggle_pressed = true
+            }, sent.Add);
+            predictor.Advance(StepDt / 4, new PlayerInputSnapshot
+            {
+                mouse_dx = 100, jump_pressed = true, fly_toggle_pressed = true
+            }, sent.Add);
+            predictor.Advance(StepDt / 2, new PlayerInputSnapshot { captured = true }, sent.Add);
+            Assert.HasCount(1, sent);
+            Assert.AreEqual(yaw, player.Yaw, 0.0001f);
+            Assert.IsFalse(sent[0].JumpPressed);
+            Assert.IsFalse(sent[0].FlyTogglePressed);
+            Assert.IsEmpty(predictor.PendingJumpEdgeIds);
+            Assert.IsEmpty(predictor.PendingFlyEdgeIds);
+        }
+    }
+
+    [TestMethod]
+    public void Reconcile_ReplaysOriginalInputAndPreUpdateAim()
+    {
+        const string controller = """
+            function on_update(player, input, dt)
+                player.vx = player.yaw
+                if input.captured then player.yaw = player.yaw + input.mouse_dx * input.mouse_sensitivity end
+                player:move_and_slide(dt, player.step_height)
+            end
+            function on_capture_state(player) return {} end
+            function on_restore_state(player, snapshot) end
+            """;
+        var (lua, predicted, mirror, predictor) = CreatePredictor(controller);
+        using (lua)
+        {
+            var input = new PlayerInputSnapshot { captured = true, mouse_dx = 2, mouse_sensitivity = 0.1f };
+            predictor.Advance(StepDt, input, null);
+            float expectedVelocity = predicted.Velocity.X;
+            float expectedYaw = predicted.Yaw;
+            Assert.IsTrue(predictor.Reconcile(0, 1, mirror.Position, mirror.Velocity, mirror.Yaw, mirror.Pitch, 0));
+            Assert.AreEqual(expectedVelocity, predicted.Velocity.X, 0.0001f);
+            Assert.AreEqual(expectedYaw, predicted.Yaw, 0.0001f);
+        }
+    }
+
+    [TestMethod]
+    public void Reconcile_DoesNotAdvancePresentationSmoothing()
+    {
+        const string controller = """
+            function on_update(player, input, dt) player.eye_height = 0.5 end
+            function on_capture_state(player) return {} end
+            function on_restore_state(player, snapshot) end
+            """;
+        var (lua, predicted, mirror, predictor) = CreatePredictor(controller);
+        using (lua)
+        {
+            predictor.Advance(StepDt, new PlayerInputSnapshot(), null);
+            float eyeOffset = predicted.GetVisualEyePosition().Y - predicted.Position.Y;
+            Assert.IsTrue(predictor.Reconcile(0, 1, mirror.Position, mirror.Velocity, mirror.Yaw, mirror.Pitch, 0));
+            Assert.AreEqual(eyeOffset, predicted.GetVisualEyePosition().Y - predicted.Position.Y, 0.0001f);
+        }
+    }
+
+    [TestMethod]
+    public void Reconcile_RestoresBodyMetricsBeforeReplay()
+    {
+        const string controller = """
+            function on_update(player, input, dt)
+                player.vx = player.height + player.eye_height
+                player.height = 0.8
+                player.eye_height = 0.5
+            end
+            function on_capture_state(player) return {} end
+            function on_restore_state(player, snapshot) end
+            """;
+        var (lua, predicted, mirror, predictor) = CreatePredictor(controller);
+        using (lua)
+        {
+            predictor.Advance(StepDt, new PlayerInputSnapshot(), null);
+            float expected = predicted.Velocity.X;
+            Assert.IsTrue(predictor.Reconcile(0, 1, mirror.Position, mirror.Velocity, mirror.Yaw, mirror.Pitch, 0));
+            Assert.AreEqual(expected, predicted.Velocity.X, 0.0001f);
+        }
+    }
+
+    [TestMethod]
+    public void Reset_PreservesNetworkSequenceAndRejectsOldServerSteps()
+    {
+        var (lua, player, _, predictor) = CreatePredictor(MomentumController);
+        using (lua)
+        {
+            predictor.Advance(StepDt, new PlayerInputSnapshot(), null);
+            Assert.IsTrue(predictor.Reconcile(1, 10, player.Position, player.Velocity, player.Yaw, player.Pitch, 0));
+            predictor.Reset();
+            predictor.Advance(StepDt, new PlayerInputSnapshot(), null);
+            Assert.AreEqual(2u, predictor.LastSequence);
+            Assert.IsFalse(predictor.Reconcile(1, 9, Vector3.Zero, Vector3.Zero, 0, 0, 0));
+        }
+    }
+
+    [TestMethod]
     public void RepeatedAcknowledgement_NewerServerStep_PreservesPendingHistory()
     {
         var (lua, predicted, mirror, predictor) = CreatePredictor(MomentumController);

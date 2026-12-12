@@ -188,6 +188,117 @@ public sealed class NetworkEdgeReliabilityTests
         function on_update(player, input, dt) end
         """;
 
+    [TestMethod]
+    public void PredictionCommand_ServerAppliesMouseAndControllerAimOnce()
+    {
+        const string controller = """
+            function on_init(player) end
+            function on_update(player, input, dt)
+                if input.captured then
+                    player.yaw = player.yaw + input.mouse_dx * input.mouse_sensitivity
+                    player.pitch = player.pitch - input.mouse_dy * input.mouse_sensitivity
+                end
+                player.yaw = player.yaw + 0.25
+                player.pitch = player.pitch + 0.05
+            end
+            """;
+        AssertAimParity(controller, checkHeldStep: true);
+    }
+
+    [TestMethod]
+    public void PredictionCommand_ServerMatchesControllerThatIgnoresMouse()
+    {
+        const string controller = """
+            function on_update(player, input, dt) end
+            """;
+        AssertAimParity(controller);
+    }
+
+    [TestMethod]
+    public void PredictionCommand_ServerMatchesDefaultController()
+    {
+        string controller = File.ReadAllText(Path.Combine(TestLua.ScriptsRoot, "Core", "Player.lua"));
+        AssertAimParity(controller, invertY: true);
+    }
+
+    [TestMethod]
+    public void PredictionCommand_ServerMatchesCustomMouseInterpretation()
+    {
+        const string controller = """
+            function on_update(player, input, dt)
+                if input.captured then
+                    player.yaw = player.yaw + input.mouse_dx * input.mouse_dx * input.mouse_sensitivity
+                    if input.invert_y then
+                        player.pitch = player.pitch + input.mouse_dy * input.mouse_sensitivity
+                    end
+                end
+            end
+            """;
+        AssertAimParity(controller, invertY: true);
+    }
+
+    [TestMethod]
+    public void ServerRejectsOutOfRangeLookInputBeforeAcceptingEdges()
+    {
+        using var fixture = new Fixture();
+        using var client = fixture.Connect("InvalidLook");
+        var session = fixture.Host.Players[client.PeerId];
+        var invalid = new PlayerInputCommand(1, 0, 0, 0, 0, false, false, false, StepDt,
+            JumpPressed: true, MouseDx: 32769, Captured: true);
+        client.Session.SendCommand(invalid);
+        fixture.Network.PumpAll();
+        Assert.AreEqual(0u, session.LastAckedSequence);
+        Assert.IsEmpty(session.PendingEdges);
+        client.Session.SendCommand(invalid with { Sequence = 2, MouseDx = 0, MouseSensitivity = 0.021f });
+        fixture.Network.PumpAll();
+        Assert.AreEqual(0u, session.LastAckedSequence);
+        Assert.IsEmpty(session.PendingEdges);
+        client.Session.SendCommand(invalid with { Sequence = 3, MouseDx = 32768, MouseSensitivity = 0.02f });
+        fixture.Network.PumpAll();
+        Assert.AreEqual(3u, session.LastAckedSequence);
+        Assert.HasCount(1, session.PendingEdges);
+    }
+
+    private static void AssertAimParity(string controller, bool checkHeldStep = false, bool invertY = false)
+    {
+        string scriptsDir = WriteController("Aim.lua", controller);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/Aim.lua" });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+            using var client = fixture.Connect("Aim");
+            var serverPlayer = fixture.Host.Players[client.PeerId].Node;
+            using var lua = new LuaState();
+            var predicted = new PlayerNode("PredictedAim") { Yaw = 0.4f, Pitch = -0.2f };
+            Assert.IsTrue(predicted.BindLuaSource(lua, controller, "Aim.lua"));
+            serverPlayer.Yaw = predicted.Yaw;
+            serverPlayer.Pitch = predicted.Pitch;
+            var predictor = new LocalPlayerPrediction(predicted, StepDt);
+            predictor.Advance(StepDt, new PlayerInputSnapshot
+            {
+                captured = true, mouse_dx = 20f, mouse_dy = 10f, mouse_sensitivity = 0.01f,
+                invert_y = invertY
+            }, client.Session.SendCommand);
+            fixture.Network.PumpAll();
+            fixture.Host.Tick(StepDt);
+            Assert.AreEqual(predicted.Yaw, serverPlayer.Yaw, 0.0001f);
+            Assert.AreEqual(predicted.Pitch, serverPlayer.Pitch, 0.0001f);
+            if (checkHeldStep)
+            {
+                float yaw = serverPlayer.Yaw;
+                float pitch = serverPlayer.Pitch;
+                fixture.Host.Tick(StepDt);
+                Assert.AreEqual(yaw + 0.25f, serverPlayer.Yaw, 0.0001f,
+                    "A held command must not reset aim or repeat its mouse delta.");
+                Assert.AreEqual(pitch + 0.05f, serverPlayer.Pitch, 0.0001f);
+            }
+        }
+        finally
+        {
+            RestorePackageScripts(scriptsDir);
+        }
+    }
+
     private const string EdgeCountController = """
         local jumps = 0
         local fly = 0
@@ -234,7 +345,7 @@ public sealed class NetworkEdgeReliabilityTests
 
         void Advance(PlayerInputSnapshot input) => predictor.Advance(StepDt, input, Send);
 
-        Advance(new PlayerInputSnapshot { jump_pressed = true });
+        Advance(new PlayerInputSnapshot { captured = true, jump_pressed = true });
         Assert.HasCount(1, sent);
         Assert.IsNotNull(sent[0].JumpEdgeIds);
         Assert.AreEqual(1u, sent[0].JumpEdgeIds![0]);

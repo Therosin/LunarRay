@@ -89,7 +89,11 @@ player:log(message)
 
 ## Input snapshot
 
-`on_update(player, input, dt)` receives:
+`on_update(player, input, dt)` receives the snapshot below. Use it for shared
+movement logic: the graphical client's [`Input` action API](/lua/input) is not
+bound on the dedicated server, and extra actions are not transmitted or replayed
+as movement input. Client-only UI and effects may use that API; a new
+authoritative movement action requires engine and networking support.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -122,12 +126,18 @@ end
 
 `input.edit_mode` is never set on remote multiplayer clients: they may use the editor UI,
 but editor noclip stays local-only. Remote scripted flight is separate and requires the
-server's `[controls] allow_client_flight`. Use `World.IsEditMode()` for UI mode
-gating; use `input.edit_mode` only for local free flight.
+server's `[controls] allow_client_flight`. Use `World.IsEditMode()` in graphical
+client UI code for UI mode gating, not in a shared controller; use
+`input.edit_mode` for local free flight.
 
 `dt` is a fixed simulation step (`[runtime] movement_tick_hz`), shared by client prediction
-and server authority. `captured`, mouse fields and `fly_toggle_pressed` are false/zero when
-the server runs the controller unless `[controls] allow_client_flight` grants remote flight.
+and server authority. A fresh server command supplies pre-step look angles and the
+client's `captured`, mouse deltas, sensitivity and inversion. On held-input steps
+without a new command, captured state is retained but mouse deltas are zero. The
+server rejects non-finite look values, mouse deltas outside ±32768 and sensitivity
+outside 0–0.02. These fields are client-provided; `edit_mode` remains false on the
+server. The server accepts
+`fly_toggle_pressed` only when `[controls] allow_client_flight` grants remote flight.
 Authoritative simulation runs every fixed step even when no new input command has arrived;
 missing commands continue the last held input (or neutral input once stale).
 

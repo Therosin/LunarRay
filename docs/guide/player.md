@@ -35,8 +35,11 @@ end
 `dt` is one fixed simulation step (see `[runtime] movement_tick_hz`), not the
 render frame time. The same controller runs on the authoritative server in
 multiplayer, so movement must be deterministic with respect to its inputs and
-`dt`. Do not poll Raylib directly from Lua — use the `input` snapshot, or the
-`Input` action API for extra bindings.
+`dt`. Use the `input` snapshot for shared movement decisions. The graphical
+client's [`Input` action API](/lua/input) is not bound on the dedicated server,
+and extra actions are not included in movement commands or replay snapshots.
+It is suitable for client-only UI or effects, not authoritative movement.
+Adding a new authoritative movement action requires engine and networking support.
 
 ## Controller state hooks
 
@@ -65,9 +68,14 @@ no input was available are already baked into the authoritative state; the clien
 adopts that state rather than re-simulating those gaps, so controller timers may
 differ briefly across a packet gap until the next acknowledged input.
 
-On the server, `input.captured`, mouse fields and `fly_toggle_pressed` are
-false/zero unless the server grants flight permission. `input.edit_mode` is
-always false there. `[controls] allow_client_flight` controls whether remote
+On the server, each fresh movement command supplies pre-step look angles,
+`input.captured`, mouse deltas, sensitivity, and inversion to the controller.
+When no new command arrives, the server retains the last captured/held state
+but uses zero mouse deltas, so a look delta is never repeated. These input values
+are client-provided; the server rejects non-finite values, mouse deltas outside
+±32768, and sensitivity outside 0–0.02. `input.edit_mode` is always false on
+the server. `input.fly_toggle_pressed` is accepted only when the server grants
+flight permission. `[controls] allow_client_flight` controls whether remote
 clients may request scripted flight; it is enforced server-side and advertised
 in the join response.
 
@@ -139,8 +147,8 @@ same or the editor becomes unusable.
 `input.edit_mode` is deliberately false on remote multiplayer clients even while the
 editor UI is active — remote clients never receive local noclip. Scripted flight is a
 separate, server-authoritative permission (`[controls] allow_client_flight`). Use
-`World.IsEditMode()` when you need the editor's UI mode, and `input.edit_mode` only for
-local flight.
+`World.IsEditMode()` in graphical client UI code when you need the editor's UI mode;
+it is not a shared controller API. Use `input.edit_mode` for local flight.
 :::
 
 ## A minimal controller

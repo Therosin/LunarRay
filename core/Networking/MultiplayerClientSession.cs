@@ -359,6 +359,9 @@ public sealed partial class MultiplayerClientSession : IDisposable
                     $"client requires v{BinarySyncStream.ProtocolVersion}.");
             }
 
+            if (parsed.MovementTuning is not { IsValid: true })
+                RejectJoin("Server did not provide valid authoritative movement tuning; refusing to enable prediction.");
+
             string controllerPath = parsed.ControllerPath?.Trim() ?? string.Empty;
             string controllerHash = parsed.ControllerHash?.Trim() ?? string.Empty;
             if (controllerPath.Length == 0 || controllerHash.Length == 0)

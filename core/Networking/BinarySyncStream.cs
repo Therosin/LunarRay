@@ -41,7 +41,7 @@ public sealed class SyncEntityState
 public sealed class BinarySyncStream : IDisposable
 {
     /// <summary>Shared wire protocol version for join negotiation and binary movement frames.</summary>
-    public const int ProtocolVersion = 2;
+    public const int ProtocolVersion = 3;
     public const byte FrameVersion = ProtocolVersion;
     public const int MaxFrameBytes = 256 * 1024;
     private const byte FullFieldMask = 0xFF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityPair
@@ -84,7 +84,7 @@ public sealed class BinarySyncStream : IDisposable
                 + (e.Pitch.HasValue ? 4 : 0)
                 + (e.Flags.HasValue ? 1 : 0)
                 + (e.AckSequence.HasValue && e.ServerStep.HasValue ? 8 : 0)
-                + (HasVelocity(e) ? 6 : 0);
+                + (HasVelocity(e) ? 12 : 0);
         }
         if (size > MaxFrameBytes)
             throw new InvalidOperationException($"Binary sync frame exceeds {MaxFrameBytes} bytes.");
@@ -123,9 +123,9 @@ public sealed class BinarySyncStream : IDisposable
             }
             if (HasVelocity(e))
             {
-                WriteVelocity(e.Vx!.Value);
-                WriteVelocity(e.Vy!.Value);
-                WriteVelocity(e.Vz!.Value);
+                WriteSingle(e.Vx);
+                WriteSingle(e.Vy);
+                WriteSingle(e.Vz);
             }
         }
         return frame;
@@ -137,12 +137,6 @@ public sealed class BinarySyncStream : IDisposable
             offset += 4;
         }
 
-        void WriteVelocity(float v)
-        {
-            short quantized = (short)Math.Clamp((int)MathF.Round(v * 100f), short.MinValue, short.MaxValue);
-            BinaryPrimitives.WriteInt16BigEndian(frame.AsSpan(offset), quantized);
-            offset += 2;
-        }
     }
 
     public static SyncEntityState[] Decode(ReadOnlySpan<byte> frame)
@@ -192,15 +186,9 @@ public sealed class BinarySyncStream : IDisposable
             }
             if ((mask & 128) != 0)
             {
-                Need(2, frame.Length);
-                state.Vx = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
-                offset += 2;
-                Need(2, frame.Length);
-                state.Vy = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
-                offset += 2;
-                Need(2, frame.Length);
-                state.Vz = BinaryPrimitives.ReadInt16BigEndian(frame.Slice(offset, 2)) / 100f;
-                offset += 2;
+                state.Vx = ReadSingle(frame);
+                state.Vy = ReadSingle(frame);
+                state.Vz = ReadSingle(frame);
             }
             result[i] = state;
         }
@@ -254,9 +242,9 @@ public sealed class BinarySyncStream : IDisposable
         if (velocityChanged && next.Vx.HasValue && next.Vy.HasValue && next.Vz.HasValue)
         {
             // Velocity travels as a complete triple; decoding requires all three components.
-            vx = QuantiseVelocity(next.Vx.Value);
-            vy = QuantiseVelocity(next.Vy.Value);
-            vz = QuantiseVelocity(next.Vz.Value);
+            vx = next.Vx.Value;
+            vy = next.Vy.Value;
+            vz = next.Vz.Value;
         }
         else
         {
@@ -303,11 +291,11 @@ public sealed class BinarySyncStream : IDisposable
             if (!after.HasValue)
                 return null;
 
-            float wireAfter = QuantiseVelocity(after.Value);
+            float wireAfter = after.Value;
             if (!before.HasValue)
                 return wireAfter;
 
-            return MathF.Abs(wireAfter - QuantiseVelocity(before.Value)) >= 0.01f ? wireAfter : null;
+            return wireAfter != before.Value ? wireAfter : null;
         }
     }
 
@@ -344,9 +332,6 @@ public sealed class BinarySyncStream : IDisposable
     }
 
     private static bool HasVelocity(SyncEntityState e) => e.Vx.HasValue && e.Vy.HasValue && e.Vz.HasValue;
-
-    private static float QuantiseVelocity(float value)
-        => Math.Clamp((float)Math.Round(value * 100f), short.MinValue, short.MaxValue) / 100f;
 
     private static void Validate(SyncEntityState state)
     {

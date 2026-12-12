@@ -165,7 +165,7 @@ Game.ConnectServer({
     host = "127.0.0.1",
     port = 27015,
     player_name = "Alice",
-    key = "LunarRay:v1", -- optional; must match server --key
+    key = "LunarRay:v3", -- optional; must match server --key
 })
 ```
 

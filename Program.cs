@@ -421,7 +421,7 @@ internal static class Program
                 string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim(),
                 Math.Clamp(port, 1, 65535),
                 string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim(),
-                string.IsNullOrWhiteSpace(key) ? "LunarRay:v1" : key.Trim());
+                string.IsNullOrWhiteSpace(key) ? LiteNetTransport.DefaultConnectionKey : key.Trim());
             BeginLoadingState($"Connecting to {pendingConnect.Host}:{pendingConnect.Port}...");
         }
 
@@ -485,7 +485,7 @@ internal static class Program
             string host = "127.0.0.1";
             int port = 27015;
             string playerName = "Player";
-            string key = "LunarRay:v1";
+            string key = LiteNetTransport.DefaultConnectionKey;
             if (opts.Type == DataType.Table && opts.Table is Table t)
             {
                 var hv = t.Get("host");
@@ -2048,7 +2048,7 @@ internal static class Program
                 player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
                 player.Yaw = remoteJoin.Yaw;
                 player.Pitch = remoteJoin.Pitch;
-                player.BindWorld(streamerNode, lua, engineSettings, playerScriptPath);
+                player.BindWorld(streamerNode, lua, remoteJoin.MovementTuning!.ApplyTo(engineSettings), playerScriptPath);
             }
             else
             {

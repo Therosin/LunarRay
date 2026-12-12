@@ -40,7 +40,7 @@ Or run the compiled `LunarRay.Server` executable directly.
 | `--idle-tickrate <hz>` | `2` | Reduced tick rate when `0` players are connected so offline AI/timers run without busy-spinning (`0` disables throttling, clamped `0..120`) |
 | `--offline-catchup-max-sec <sec>` | `86400` | Max real-world shutdown seconds auto-added to `WorldTimeSeconds` on world load (`0` pauses while stopped, `-1` uncapped; also `[simulation] offline_catchup_max_seconds` in `engine.toml`) |
 | `--max-players <n>` | `16` | Maximum simultaneous UDP peers (clamped `1..128`) |
-| `--key <string>` | `"LunarRay:v1"` | Connection handshake key shared with joining clients |
+| `--key <string>` | `"LunarRay:v3"` | Connection handshake key shared with joining clients |
 | `--smoke-test` | `false` | Boot the server, run 2 ticks, save cleanly, and exit `0` |
 
 With `0` connected players, `LunarRay.Server` unloads idle chunks unless pinned by `World.Anchors` and steps at `--idle-tickrate` while preserving 20 Hz IO logic ticks, substepped NPC locomotion, cellular voxel updates inside anchored chunk columns, and real-time `World.GetWorldTime()` (including capped catch-up across server shutdowns).

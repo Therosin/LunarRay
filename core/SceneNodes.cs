@@ -477,6 +477,16 @@ public sealed class PlayerNode : Node
     public Vector3 GetVisualEyePosition(Vector3 feetPosition)
         => new(feetPosition.X, feetPosition.Y + _currentEyeHeight + _stepSmoothOffset, feetPosition.Z);
 
+    internal (float EyeHeight, float StepOffset) CapturePresentationState()
+        => (_currentEyeHeight, _stepSmoothOffset);
+
+    internal void RestorePresentationState((float EyeHeight, float StepOffset) state)
+    {
+        _currentEyeHeight = state.EyeHeight;
+        _stepSmoothOffset = state.StepOffset;
+        SyncCameraChild();
+    }
+
     public Vector3 GetLookDirection()
     {
         var dir = new Vector3(

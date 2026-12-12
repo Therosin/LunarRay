@@ -32,6 +32,38 @@ public sealed record AuthChallengeRequest(string PublicKey);
 
 public sealed record AuthChallengeResponse(string NonceBase64);
 
+/// <summary>Authoritative controller settings applied before initializing client prediction.</summary>
+public sealed record MovementTuning(
+    float WalkSpeed, float SprintMultiplier, float GroundAccel, float GroundFriction,
+    float AirAccel, float AirWishRatio, float BhopMaxSpeed, float BhopForwardGain,
+    float FlySpeed, float JumpHeight, float Gravity, float StepHeight)
+{
+    public static MovementTuning FromSettings(EngineSettings s) => new(
+        s.WalkSpeed, s.SprintMultiplier, s.GroundAccel, s.GroundFriction,
+        s.AirAccel, s.AirWishRatio, s.BhopMaxSpeed, s.BhopForwardGain,
+        s.FlySpeed, s.JumpHeight, s.Gravity, s.StepHeight);
+
+    public bool IsValid =>
+        float.IsFinite(WalkSpeed) && float.IsFinite(SprintMultiplier) &&
+        float.IsFinite(GroundAccel) && float.IsFinite(GroundFriction) &&
+        float.IsFinite(AirAccel) && float.IsFinite(AirWishRatio) &&
+        float.IsFinite(BhopMaxSpeed) && float.IsFinite(BhopForwardGain) &&
+        float.IsFinite(FlySpeed) && float.IsFinite(JumpHeight) &&
+        float.IsFinite(Gravity) && float.IsFinite(StepHeight) &&
+        WalkSpeed > 0 && SprintMultiplier > 0 && GroundAccel >= 0 && GroundFriction >= 0 &&
+        AirAccel >= 0 && AirWishRatio >= 0 && BhopMaxSpeed >= 0 && BhopForwardGain >= 0 &&
+        FlySpeed > 0 && JumpHeight > 0 && Gravity > 0 && StepHeight >= 0;
+
+    public EngineSettings ApplyTo(EngineSettings s) => s with
+    {
+        WalkSpeed = WalkSpeed, SprintMultiplier = SprintMultiplier,
+        GroundAccel = GroundAccel, GroundFriction = GroundFriction,
+        AirAccel = AirAccel, AirWishRatio = AirWishRatio,
+        BhopMaxSpeed = BhopMaxSpeed, BhopForwardGain = BhopForwardGain,
+        FlySpeed = FlySpeed, JumpHeight = JumpHeight, Gravity = Gravity, StepHeight = StepHeight,
+    };
+}
+
 // ProtocolVersion defaults to the legacy version when the field is absent from JSON. That lets a
 // newer peer detect an older peer instead of silently accepting an incompatible movement codec.
 public sealed record WorldJoinRequest(
@@ -61,7 +93,8 @@ public sealed record WorldJoinResponse(
     IReadOnlyList<string>? Biomes = null,
     int ProtocolVersion = 1,
     string? ControllerPath = null,
-    string? ControllerHash = null);
+    string? ControllerHash = null,
+    MovementTuning? MovementTuning = null);
 
 public sealed record PlayerInputCommand(
     uint Sequence,
@@ -79,7 +112,12 @@ public sealed record PlayerInputCommand(
     // Original command sequence IDs for one-shot edges. They are repeated in later commands until
     // the server acknowledges receipt, so a lost Sequenced input packet does not swallow an edge.
     uint[]? JumpEdgeIds = null,
-    uint[]? FlyToggleEdgeIds = null)
+    uint[]? FlyToggleEdgeIds = null,
+    float MouseDx = 0f,
+    float MouseDy = 0f,
+    float MouseSensitivity = 0.0024f,
+    bool InvertY = false,
+    bool Captured = false)
 {
     // Client-only acknowledgement side channel; never serialized to the server.
     [JsonIgnore] public uint[]? AcknowledgedJumpEdgeIds { get; set; }
@@ -815,7 +853,11 @@ public sealed partial class ServerWorldHost : IDisposable
         if (cmd is null)
             return;
         if (!float.IsFinite(cmd.MoveForward) || !float.IsFinite(cmd.MoveRight)
-            || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)) return;
+            || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)
+            || !float.IsFinite(cmd.MouseDx) || !float.IsFinite(cmd.MouseDy)
+            || !float.IsFinite(cmd.MouseSensitivity)
+            || MathF.Abs(cmd.MouseDx) > 32768f || MathF.Abs(cmd.MouseDy) > 32768f
+            || cmd.MouseSensitivity < 0f || cmd.MouseSensitivity > 0.02f) return;
 
         // Edges must be accepted even when this command's movement sequence is a late duplicate or
         // already covered by the input ack watermark; it may be the first copy that arrives.
@@ -1065,7 +1107,8 @@ public sealed partial class ServerWorldHost : IDisposable
         // look if the step is cancelled or cannot run so cancellation keeps the pre-step state.
         float previousYaw = session.Node.Yaw;
         float previousPitch = session.Node.Pitch;
-        ApplySelectedAim(session, selected);
+        if (hasQueuedInput)
+            ApplySelectedAim(session, selected);
         session.BeginStep(selected);
 
         var stepEvent = PlayerEvent(session);
@@ -1163,14 +1206,24 @@ public sealed partial class ServerWorldHost : IDisposable
                 crouch_down = crouch,
                 sprint_down = sprint,
                 fly_toggle_pressed = flyToggle,
-                captured = false,
+                mouse_dx = hasQueuedInput && cmd!.Captured ? cmd.MouseDx : 0f,
+                mouse_dy = hasQueuedInput && cmd!.Captured ? cmd.MouseDy : 0f,
+                mouse_sensitivity = cmd?.MouseSensitivity ?? 0.0024f,
+                invert_y = cmd?.InvertY ?? false,
+                captured = cmd?.Captured ?? false,
                 edit_mode = false,
             };
             session.Node.Step(snapshot, stepDt);
         }
         else
         {
-            StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpPressed);
+            if (hasQueuedInput && cmd is { Captured: true })
+            {
+                session.Node.Yaw += cmd.MouseDx * cmd.MouseSensitivity;
+                session.Node.Pitch = Math.Clamp(session.Node.Pitch
+                    + cmd.MouseDy * cmd.MouseSensitivity * (cmd.InvertY ? 1f : -1f), -1.52f, 1.52f);
+            }
+            StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpHeld || jumpPressed);
         }
 
         session.EndStep();
@@ -1334,7 +1387,8 @@ public sealed partial class ServerWorldHost : IDisposable
         WorldOptions.Biomes?.ToArray(),
         BinarySyncStream.ProtocolVersion,
         s.ControllerPath,
-        s.ControllerHash);
+        s.ControllerHash,
+        MovementTuning.FromSettings(_settings));
 
     private void SavePlayerTransform(ServerPlayerSession s)
     {

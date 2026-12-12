@@ -86,10 +86,20 @@ public sealed class LocalPlayerPrediction
     {
         ArgumentNullException.ThrowIfNull(live);
 
-        _pendingMouseX += live.mouse_dx;
-        _pendingMouseY += live.mouse_dy;
-        _pendingJumpPressed |= live.jump_pressed;
-        _pendingFlyToggle |= live.fly_toggle_pressed;
+        if (!live.captured)
+        {
+            _pendingMouseX = 0f;
+            _pendingMouseY = 0f;
+            _pendingJumpPressed = false;
+            _pendingFlyToggle = false;
+        }
+        else
+        {
+            _pendingMouseX += live.mouse_dx;
+            _pendingMouseY += live.mouse_dy;
+            _pendingJumpPressed |= live.jump_pressed;
+            _pendingFlyToggle |= live.fly_toggle_pressed;
+        }
 
         float frame = float.IsFinite(frameDt) ? Math.Clamp(frameDt, 0f, 0.25f) : 0f;
         _accumulator = MathF.Min(_accumulator + frame, StepDt * 5f);
@@ -129,6 +139,10 @@ public sealed class LocalPlayerPrediction
     {
         uint sequence = ++_sequence;
         Table? stateBefore = Player.SupportsStateSnapshot ? Player.CaptureControllerState() : null;
+        float yawBefore = Player.Yaw;
+        float pitchBefore = Player.Pitch;
+        float heightBefore = Player.Height;
+        float eyeHeightBefore = Player.TargetEyeHeight;
 
         _previousPosition = Player.Position;
         Player.Step(input, StepDt);
@@ -142,11 +156,15 @@ public sealed class LocalPlayerPrediction
             crouch_down = input.crouch_down,
             sprint_down = input.sprint_down,
             fly_toggle_pressed = input.fly_toggle_pressed,
-            captured = false,
+            mouse_dx = input.mouse_dx,
+            mouse_dy = input.mouse_dy,
+            mouse_sensitivity = input.mouse_sensitivity,
+            invert_y = input.invert_y,
+            captured = input.captured,
             edit_mode = input.edit_mode,
         };
 
-        _history.Add(new StepRecord(sequence, replayInput, stateBefore, Player.Yaw, Player.Pitch));
+        _history.Add(new StepRecord(sequence, replayInput, stateBefore, yawBefore, pitchBefore, heightBefore, eyeHeightBefore));
         if (_history.Count > MaxHistorySteps)
             _history.RemoveRange(0, _history.Count - MaxHistorySteps);
 
@@ -159,12 +177,14 @@ public sealed class LocalPlayerPrediction
                 AddPendingEdge(_pendingFlyEdges, sequence);
         }
 
+        // Authority starts from the same pre-step aim and passes the original look input to
+        // the controller, rather than applying the controller's resulting aim twice.
         var command = new PlayerInputCommand(
             sequence,
             input.forward,
             input.strafe,
-            Player.Yaw,
-            Player.Pitch,
+            yawBefore,
+            pitchBefore,
             input.jump_down,
             input.sprint_down,
             input.crouch_down,
@@ -172,7 +192,8 @@ public sealed class LocalPlayerPrediction
             input.jump_pressed,
             input.fly_toggle_pressed,
             networked && _pendingJumpEdges.Count > 0 ? _pendingJumpEdges.ToArray() : null,
-            networked && _pendingFlyEdges.Count > 0 ? _pendingFlyEdges.ToArray() : null);
+            networked && _pendingFlyEdges.Count > 0 ? _pendingFlyEdges.ToArray() : null,
+            input.mouse_dx, input.mouse_dy, input.mouse_sensitivity, input.invert_y, input.captured);
 
         send?.Invoke(command);
 
@@ -313,6 +334,11 @@ public sealed class LocalPlayerPrediction
             _lastAcceptedAckSequence = ackSequence;
         }
 
+        if (_history.Count > 0 && Player.SupportsStateSnapshot && _history[0].ControllerStateBefore is not null)
+        {
+            Player.Height = _history[0].HeightBefore;
+            Player.TargetEyeHeight = _history[0].EyeHeightBefore;
+        }
         Player.ApplyAuthoritativeMovementState(position, velocity, yaw, pitch, movementFlags);
         _previousPosition = Player.Position;
 
@@ -337,24 +363,34 @@ public sealed class LocalPlayerPrediction
             return true;
         }
 
-        for (int i = 0; i < _history.Count; i++)
+        var presentation = Player.CapturePresentationState();
+        try
         {
-            var record = _history[i];
+            for (int i = 0; i < _history.Count; i++)
+            {
+                var record = _history[i];
 
             // Refresh the captured pre-step controller snapshot while replaying, so a later
             // reconciliation does not reuse a stale snapshot from the original prediction.
-            if (Player.SupportsStateSnapshot)
-            {
-                var refreshed = Player.CaptureControllerState();
-                if (refreshed is not null)
-                    record.ControllerStateBefore = refreshed;
-            }
+                if (Player.SupportsStateSnapshot)
+                {
+                    var refreshed = Player.CaptureControllerState();
+                    if (refreshed is not null)
+                        record.ControllerStateBefore = refreshed;
+                }
 
-            Player.Yaw = record.YawAfter;
-            Player.Pitch = record.PitchAfter;
-            var beforeStep = Player.Position;
-            Player.Step(record.ReplayInput, StepDt);
-            _previousPosition = beforeStep;
+                record.HeightBefore = Player.Height;
+                record.EyeHeightBefore = Player.TargetEyeHeight;
+                Player.Yaw = record.YawBefore;
+                Player.Pitch = record.PitchBefore;
+                var beforeStep = Player.Position;
+                Player.Step(record.ReplayInput, StepDt);
+                _previousPosition = beforeStep;
+            }
+        }
+        finally
+        {
+            Player.RestorePresentationState(presentation);
         }
 
         return true;
@@ -371,10 +407,7 @@ public sealed class LocalPlayerPrediction
         _pendingFlyToggle = false;
         _pendingJumpEdges.Clear();
         _pendingFlyEdges.Clear();
-        _sequence = 0;
         _previousPosition = Player.Position;
-        _lastReconciledServerStep = 0;
-        _lastAcceptedAckSequence = 0;
         _loggedDesync = false;
         _loggedMissingReplaySupport = false;
         _loggedEdgeRetentionLimit = false;
@@ -385,16 +418,20 @@ public sealed class LocalPlayerPrediction
         public uint Sequence { get; set; }
         public PlayerInputSnapshot ReplayInput { get; set; }
         public Table? ControllerStateBefore { get; set; }
-        public float YawAfter { get; set; }
-        public float PitchAfter { get; set; }
+        public float YawBefore { get; }
+        public float PitchBefore { get; }
+        public float HeightBefore { get; set; }
+        public float EyeHeightBefore { get; set; }
 
-        public StepRecord(uint sequence, PlayerInputSnapshot replayInput, Table? controllerStateBefore, float yawAfter, float pitchAfter)
+        public StepRecord(uint sequence, PlayerInputSnapshot replayInput, Table? controllerStateBefore, float yawBefore, float pitchBefore, float heightBefore, float eyeHeightBefore)
         {
             Sequence = sequence;
             ReplayInput = replayInput;
             ControllerStateBefore = controllerStateBefore;
-            YawAfter = yawAfter;
-            PitchAfter = pitchAfter;
+            YawBefore = yawBefore;
+            PitchBefore = pitchBefore;
+            HeightBefore = heightBefore;
+            EyeHeightBefore = eyeHeightBefore;
         }
     }
 }
