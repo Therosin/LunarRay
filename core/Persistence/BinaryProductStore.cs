@@ -440,7 +440,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
         catch { }
         await foreach (var job in readQueue.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            Interlocked.Add(ref readWaitTicks, System.Diagnostics.Stopwatch.GetTimestamp() - job.EnqueuedTicks);
+            long execStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            Interlocked.Add(ref readWaitTicks, execStart - job.EnqueuedTicks);
             int depth = readQueue.Reader.Count;
             InterlockedExtensions.Max(ref readQueueDepthPeak, depth);
             int lane = LaneOf(job.Key);
@@ -467,14 +468,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
 
                 if (gen is not null && entry is not null)
                 {
-                    long start = System.Diagnostics.Stopwatch.GetTimestamp();
                     try { value = ReadEntryValue(gen, entry, out _); }
-                    finally
-                    {
-                        Interlocked.Increment(ref readOperations);
-                        Interlocked.Add(ref readTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
-                        gen.Release();
-                    }
+                    finally { gen.Release(); }
                     if (value is null)
                     {
                         // Fail closed for this key only: the committed framing no longer matches
@@ -505,6 +500,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
             }
             finally
             {
+                // Wait and throughput are counted over the same population (every dequeued read),
+                // so a run of misses cannot inflate the per-hit wait reported in the HUD.
+                Interlocked.Increment(ref readOperations);
+                Interlocked.Add(ref readTicks, System.Diagnostics.Stopwatch.GetTimestamp() - execStart);
                 Interlocked.Decrement(ref pendingOperations);
                 Interlocked.Decrement(ref pendingReads);
             }
@@ -517,9 +516,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
         try
         {
             string id = Convert.ToHexString(key);
-            // Only drop the exact revision that failed to verify; a newer committed value for the
-            // same key must not be discarded by a stale read.
-            if (entries.TryGetValue(id, out var current) && current.Sequence == observed.Sequence)
+            // Only drop the exact revision that failed to verify. Sequence numbers can be reused
+            // after Clear plus a new put, so identity of the index entry is what protects a newer
+            // committed value from a stale read.
+            if (entries.TryGetValue(id, out var current) && ReferenceEquals(current, observed))
             {
                 entries.Remove(id);
                 Interlocked.Add(ref residentMetadataBytes, -(48 + current.Key.Length));
@@ -660,11 +660,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
         try
         {
             foreach (var put in puts) encoded.Add((put, EncodeValue(put.Value)));
-            EnsureOpen();
+            // A failed-closed store must not rescan its invalid framing on every write group.
+            if (!unusable) EnsureOpen();
             if (unusable || Volatile.Read(ref generation) is null)
-            {
                 return;
-            }
             long usable = DiskBudgetBytes / 2;
             long need = 0;
             foreach (var item in encoded) need += RecordSize(item.Job.Key.Length, item.Value.Bytes.Length);
@@ -688,13 +687,45 @@ public sealed class BinaryProductStore : IAsyncDisposable
         finally
         {
             Interlocked.Add(ref writeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
-            foreach (var item in encoded)
+            // Every accepted job must be settled and released, including ones that were never
+            // encoded because compression threw partway through the group.
+            foreach (var job in puts)
             {
                 Interlocked.Decrement(ref pendingOperations);
-                ReleasePending(item.Job.ReservedBytes);
-                // AppendAndCommit releases its own completions; anything else here failed.
-                if (!committed && !item.Job.Completion.Task.IsCompleted)
-                    item.Job.Completion.TrySetResult(false);
+                ReleasePending(job.ReservedBytes);
+            }
+            if (committed)
+            {
+                // Records already published by the individual fallback have been counted there.
+                int counted = 0;
+                foreach (var item in encoded)
+                {
+                    if (item.Job.Completion.Task.IsCompleted) continue;
+                    Interlocked.Increment(ref writes);
+                    Interlocked.Increment(ref writeOperations);
+                    Interlocked.Add(ref writeBytes, item.Job.Key.Length + item.Job.Value.Length);
+                    Interlocked.Increment(ref laneWrites[LaneOf(item.Job.Key)]);
+                    counted++;
+                }
+                if (counted > 0)
+                {
+                    Interlocked.Increment(ref writeBatches);
+                    Interlocked.Add(ref writeBatchRecords, counted);
+                }
+                // Accounting and reservations are complete before any caller resumes.
+                foreach (var item in encoded)
+                {
+                    if (!item.Job.Completion.Task.IsCompleted)
+                        item.Job.Completion.TrySetResult(true);
+                }
+            }
+            else
+            {
+                foreach (var job in puts)
+                {
+                    if (!job.Completion.Task.IsCompleted)
+                        job.Completion.TrySetResult(false);
+                }
             }
         }
     }
@@ -808,17 +839,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
             commitSlot = slot;
         }
         finally { indexLock.ExitWriteLock(); }
-
-        foreach (var (job, value) in encoded)
-        {
-            Interlocked.Increment(ref writes);
-            Interlocked.Increment(ref writeOperations);
-            Interlocked.Add(ref writeBytes, job.Key.Length + job.Value.Length);
-            Interlocked.Increment(ref laneWrites[LaneOf(job.Key)]);
-            job.Completion.TrySetResult(true);
-        }
-        Interlocked.Increment(ref writeBatches);
-        Interlocked.Add(ref writeBatchRecords, encoded.Count);
+        // Counting and completion are owned by the caller so reservations, counters and the
+        // caller-visible result are published together.
     }
 
     public async ValueTask DisposeAsync()
@@ -1197,6 +1219,24 @@ public sealed class BinaryProductStore : IAsyncDisposable
         if (HeaderSize + newRecSize > usable)
             throw new IOException("Record exceeds the usable cache budget.");
 
+        // Selection uses the smallest of: the usable extent, the room left in the overall budget
+        // once the replacement coexists with the current file, and a headroom margin so an
+        // automatic compaction does not fill the new generation to the exact trigger point.
+        long budgetLimit = budget ?? Volatile.Read(ref diskBudgetBytes);
+        // Reclaim any uncommitted tail first: compaction rewrites the file anyway, and otherwise
+        // that tail would count against the peak-disk budget while staging grows.
+        if (oldGen.Writer.Length > end)
+        {
+            oldGen.Writer.SetLength(end);
+            oldGen.Writer.Flush(true);
+            Interlocked.Exchange(ref diskUsageBytes, oldGen.Writer.Length);
+        }
+        long oldLength = oldGen.Writer.Length;
+        long combinedLimit = Math.Max(HeaderSize + newRecSize, budgetLimit - oldLength);
+        long target = Math.Min(usable, combinedLimit);
+        // Leave ~10% append headroom after an automatic compaction (#19).
+        if (newKey is not null) target = Math.Min(target, target * 9 / 10);
+
         // Select survivors (newest revision per key wins) under the index lock, then do all I/O
         // with that snapshot so readers never enumerate a dictionary we are mutating.
         List<IndexEntry> ordered;
@@ -1208,8 +1248,11 @@ public sealed class BinaryProductStore : IAsyncDisposable
             long used = HeaderSize + newRecSize;
             foreach (var e in candidates)
             {
+                // The replacement supersedes this key; copying the old revision too only wastes
+                // capacity and can evict an unrelated live record (#17).
+                if (newKey is not null && e.Key.AsSpan().SequenceEqual(newKey)) continue;
                 long sz = RecordSize(e.KeyLength, e.StoredLength);
-                if (used + sz > usable) continue;
+                if (used + sz > target) continue;
                 selected.Add(e);
                 used += sz;
             }
@@ -1217,12 +1260,9 @@ public sealed class BinaryProductStore : IAsyncDisposable
         }
         finally { indexLock.ExitReadLock(); }
 
-        // Headroom is measured against the committed extent, not the physical length: an
-        // uncommitted tail left by an interrupted append is reclaimable space, not live data.
-        long oldLength = end;
         long liveSize = HeaderSize + newRecSize;
         foreach (var entry in ordered) liveSize += RecordSize(entry.KeyLength, entry.StoredLength);
-        if (oldLength + liveSize > (budget ?? Volatile.Read(ref diskBudgetBytes)))
+        if (oldLength + liveSize > budgetLimit)
             throw new IOException("budget too small for compaction");
 
         string temp = path + ".tmp";
@@ -1249,7 +1289,6 @@ public sealed class BinaryProductStore : IAsyncDisposable
             if (newKey is not null)
             {
                 WriteRecord(staging, newKey, newValue!, ref pos);
-                Interlocked.Increment(ref laneWrites[LaneOf(newKey)]);
             }
             byte[] hdr = new byte[HeaderSize];
             Magic.CopyTo(hdr, 0);
@@ -1267,7 +1306,12 @@ public sealed class BinaryProductStore : IAsyncDisposable
         // Windows refuses to replace a file that still has open handles, so first stop admitting
         // reads on this generation and wait (bounded) for the in-flight ones to release. No lock
         // is held while the rename or the reload runs.
-        Volatile.Write(ref replacing, 1);
+        // Stop admitting reads on this generation while holding the index write lock: the read
+        // lane takes its reference inside the read lock, so no reader can slip past the flag and
+        // then have its handle retired beneath it.
+        indexLock.EnterWriteLock();
+        try { Volatile.Write(ref replacing, 1); }
+        finally { indexLock.ExitWriteLock(); }
         try
         {
             WaitForReaders(oldGen, 2000);
@@ -1294,15 +1338,24 @@ public sealed class BinaryProductStore : IAsyncDisposable
                     FileShare.Read | FileShare.Delete);
                 Interlocked.Exchange(ref diskUsageBytes, writer.Length);
                 newGen = new FileGeneration(writer);
-                // Expose the replacement before the reload boundary so a reload failure is observed
-                // against the new bytes, matching the recovery contract.
-                indexLock.EnterWriteLock();
-                try { file = writer; }
-                finally { indexLock.ExitWriteLock(); }
-                InjectFault("before-replacement-reload");
-                if (!TryAdvanceIndex(newGen, out var loaded, out long committedEnd, out long serial, out int slot))
-                    throw new IOException("Replacement cache checkpoint is invalid.");
-                PublishGeneration(newGen, loaded, committedEnd, serial, slot);
+                try
+                {
+                    // Expose the replacement before the reload boundary so a reload failure is
+                    // observed against the new bytes, matching the recovery contract.
+                    indexLock.EnterWriteLock();
+                    try { file = writer; }
+                    finally { indexLock.ExitWriteLock(); }
+                    InjectFault("before-replacement-reload");
+                    if (!TryAdvanceIndex(newGen, out var loaded, out long committedEnd, out long serial, out int slot))
+                        throw new IOException("Replacement cache checkpoint is invalid.");
+                    PublishGeneration(newGen, loaded, committedEnd, serial, slot);
+                }
+                catch
+                {
+                    // The replacement never became the published generation; release its handles.
+                    newGen.Dispose();
+                    throw;
+                }
             }
             catch
             {
@@ -1383,7 +1436,12 @@ public sealed class BinaryProductStore : IAsyncDisposable
             replacement.Write(header);
             replacement.Flush(true);
         }
-        Volatile.Write(ref replacing, 1);
+        // Stop admitting reads on this generation while holding the index write lock: the read
+        // lane takes its reference inside the read lock, so no reader can slip past the flag and
+        // then have its handle retired beneath it.
+        indexLock.EnterWriteLock();
+        try { Volatile.Write(ref replacing, 1); }
+        finally { indexLock.ExitWriteLock(); }
         try
         {
             WaitForReaders(oldGen, 2000);
@@ -1404,6 +1462,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 else
                 {
                     gen.Dispose();
+                    // The old generation was retired before the move, so nothing valid is
+                    // published now: advertise the failure instead of a disposed handle.
+                    generation = null;
+                    file = null;
                     unusable = true;
                     Interlocked.Increment(ref corruptions);
                     throw new IOException("Cleared cache checkpoint is invalid.");

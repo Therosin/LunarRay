@@ -382,6 +382,7 @@ public sealed class OctreeQuantizationTests
     private sealed class WaterContent : IQuantizationContent
     {
         public bool IsFluid(string? blockId) => blockId == "water";
+        public string PersistentContentId => "test-water-v1";
     }
 
     private sealed class SurfaceContent : ISurfaceContent

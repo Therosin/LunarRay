@@ -684,18 +684,31 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                     if (!await put) throw new InvalidOperationException("preload write failed");
             }
 
-            async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(int reads, Task? background)
+            async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(
+                int reads, Task? background, Task? writeAdmitted = null, Action? readsComplete = null)
             {
+                // Admission, not Task.Run ordering, is what puts the reader under load: samples only
+                // start once a write is already sitting in the store's write lane.
+                if (writeAdmitted is not null) await writeAdmitted;
                 var samples = new double[reads];
                 int misses = 0;
-                for (int i = 0; i < reads; i++)
+                try
                 {
-                    long start = Stopwatch.GetTimestamp();
-                    if (!store.TryGet(Key("mix/" + (i % KeyCount)), out var get))
-                        throw new InvalidOperationException("read rejected");
-                    var value = await get;
-                    samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
-                    if (value is null) misses++;
+                    for (int i = 0; i < reads; i++)
+                    {
+                        long start = Stopwatch.GetTimestamp();
+                        if (!store.TryGet(Key("mix/" + (i % KeyCount)), out var get))
+                            throw new InvalidOperationException("read rejected");
+                        var value = await get;
+                        samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+                        if (value is null) misses++;
+                    }
+                }
+                finally
+                {
+                    // Release the writer only after the last sample so it keeps overlapping writes
+                    // with the whole sampling window and never waits on itself.
+                    readsComplete?.Invoke();
                 }
                 if (background is not null) await background;
                 Array.Sort(samples);
@@ -706,24 +719,54 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
 
             var idle = await Measure(512, null);
 
-            // Render workers finish in bursts, so issue writes in waves: this is what a batch can coalesce.
+            // Render workers finish in bursts, so issue writes in waves: this is what a batch can
+            // coalesce. The writer signals after its first accepted TryPut so the read samples can
+            // only start with a write already admitted to the same store, and it keeps submitting
+            // while the reads are sampled so at least one commit overlaps the measured window.
+            int sampling = 1;
+            int committedWhileSampling = 0;
+            var firstWriteAdmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var writer = Task.Run(async () =>
             {
-                for (int wave = 0; wave < 12; wave++)
+                try
                 {
-                    var pending = new List<Task<bool>>(16);
-                    for (int i = 0; i < 16; i++)
+                    bool signalled = false;
+                    for (int wave = 0; wave < 12 || Volatile.Read(ref sampling) != 0; wave++)
                     {
-                        int id = wave * 16 + i;
-                        if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
-                            throw new InvalidOperationException("background write rejected");
-                        pending.Add(put);
+                        var pending = new List<Task<bool>>(16);
+                        for (int i = 0; i < 16; i++)
+                        {
+                            int id = wave * 16 + i;
+                            if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
+                                throw new InvalidOperationException("background write rejected");
+                            if (!signalled)
+                            {
+                                signalled = true;
+                                firstWriteAdmitted.TrySetResult();
+                            }
+                            pending.Add(put);
+                        }
+                        foreach (var put in pending)
+                        {
+                            if (!await put) throw new InvalidOperationException("background write failed");
+                            if (Volatile.Read(ref sampling) != 0)
+                                Interlocked.Increment(ref committedWhileSampling);
+                        }
                     }
-                    foreach (var put in pending)
-                        if (!await put) throw new InvalidOperationException("background write failed");
+                }
+                catch (Exception ex)
+                {
+                    // Never leave the reader waiting for an admission that can no longer happen.
+                    firstWriteAdmitted.TrySetException(ex);
+                    throw;
                 }
             });
-            var mixed = await Measure(512, writer);
+            var mixed = await Measure(512, writer, firstWriteAdmitted.Task, () => Volatile.Write(ref sampling, 0));
+            if (Volatile.Read(ref committedWhileSampling) == 0)
+            {
+                Console.Error.WriteLine("[baseline] persistent_mixed FAILED no write committed while reads were sampled (mixed phase would report idle latency as under_writes)");
+                return 1;
+            }
 
             // DisposeAsync drains both lanes. Reading metrics before that undercounts the commits
             // the background writer already had in flight.

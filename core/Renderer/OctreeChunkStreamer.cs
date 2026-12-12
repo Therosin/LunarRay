@@ -180,6 +180,9 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
     private long _persistentStoreGeneration;
     private Task _persistentStoreDrain = Task.CompletedTask;
+    // Serialises publication against Close so a close can never miss a store that is still being
+    // attached, and so the store and its adapter are published as one unit.
+    private readonly object _persistentStoreLock = new();
 
     public void OpenPersistentProductStore(string cachePath, long diskBudgetBytes, bool localWorld)
     {
@@ -194,25 +197,52 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         {
             try { await previous.ConfigureAwait(false); } catch { }
             if (Interlocked.Read(ref _persistentStoreGeneration) != ticket) return;
+            BinaryProductStore? store = null;
             try
             {
-                var store = new BinaryProductStore(cachePath, diskBudgetBytes);
-                if (Interlocked.Read(ref _persistentStoreGeneration) != ticket)
+                store = new BinaryProductStore(cachePath, diskBudgetBytes);
+                // Index reconstruction is the only point where the committed file length is known.
+                // Awaiting it here (never on the caller's frame thread) lets the reclaim check below
+                // see real disk usage instead of zero, and keeps presentation from observing a
+                // store that has not finished opening.
+                try { await store.Initialization.ConfigureAwait(false); } catch { }
+                bool attached = false;
+                lock (_persistentStoreLock)
                 {
+                    // Re-check the generation inside the same lock Close detaches with: a close that
+                    // already invalidated the generation must never see this store attach after it.
+                    if (Interlocked.Read(ref _persistentStoreGeneration) == ticket)
+                    {
+                        // Publish the store and its adapter together so no observer can pair this
+                        // store with another generation's adapter and rebuild products.
+                        _persistentProductStoreAdapter = new BinaryProductStoreAdapter(store);
+                        _persistentProductStore = store;
+                        attached = true;
+                    }
+                }
+                if (!attached)
+                {
+                    // Close invalidated the generation while this open was in flight. Close saw no
+                    // store to drain, so the abandoned store owns its own disposal.
                     try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
                     return;
                 }
-                _persistentProductStore = store;
-                _persistentProductStoreAdapter = new BinaryProductStoreAdapter(store);
+                // The fields own the store from here on; never dispose it from this path.
+                var opened = store;
+                store = null;
                 // A lowered budget reopens at the new cap; ask the store to reclaim space if the
                 // committed generation can fit. It is a no-op when the file is already small, and
                 // never truncates or hides committed products when it cannot fit.
-                if (store.DiskUsageBytes > diskBudgetBytes / 2)
-                    store.SetDiskBudget(diskBudgetBytes);
+                if (opened.DiskUsageBytes > diskBudgetBytes / 2)
+                    opened.SetDiskBudget(diskBudgetBytes);
             }
             catch
             {
                 // Cache is optional; a failed open leaves the session without persistence.
+                if (store is not null)
+                {
+                    try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
             }
         });
     }
@@ -223,25 +253,39 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     /// </summary>
     public void ClosePersistentProductStore()
     {
+        // Invalidate first: an in-flight open observes the new generation and aborts instead of
+        // attaching a store after caching was disabled or after the session closed.
         Interlocked.Increment(ref _persistentStoreGeneration);
-        var store = _persistentProductStore;
-        _persistentProductStore = null;
-        _persistentProductStoreAdapter = null;
+        BinaryProductStore? store;
+        lock (_persistentStoreLock)
+        {
+            // Read and clear under the same lock publications take, so a store can never be
+            // published between the read and the clear and then leak without being drained.
+            store = _persistentProductStore;
+            _persistentProductStore = null;
+            _persistentProductStoreAdapter = null;
+        }
         if (store is null)
             return;
+        // Chain the previous drain so a teardown wait covers every detached store, not just the
+        // most recently closed one.
+        var previous = _persistentStoreDrain;
         _persistentStoreDrain = Task.Run(async () =>
         {
+            try { await previous.ConfigureAwait(false); } catch { }
             try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
         });
     }
 
     /// <summary>
     /// Blocks until the detached store has fully closed. Only for teardown paths that must release
-    /// the file handle (for example before deleting or replacing a world directory).
+    /// the file handle (for example before deleting or replacing a world directory). Returns false
+    /// when the drain did not finish within the timeout, so callers can defer destructive work.
     /// </summary>
-    public void WaitForPersistentStoreDrain()
+    public bool WaitForPersistentStoreDrain()
     {
-        try { _persistentStoreDrain.Wait(TimeSpan.FromSeconds(30)); } catch { }
+        try { return _persistentStoreDrain.Wait(TimeSpan.FromSeconds(30)); }
+        catch { return false; }
     }
 
     /// <summary>
@@ -331,9 +375,6 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
             if (_persistentProductStore is null)
                 return string.Empty;
             var store = _persistentProductStore;
-            static double PerOp(long ticks, long operations) => operations <= 0
-                ? 0
-                : ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / operations;
             var m = store.Metrics;
             double init = m.InitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             return $"pcache disk {store.DiskUsageBytes / 1048576.0:F0}/{store.DiskBudgetBytes / 1048576.0:F0} MB"

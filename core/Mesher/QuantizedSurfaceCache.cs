@@ -50,9 +50,17 @@ public sealed class QuantizedSurfaceCache
         public LinkedListNode<Key>? LruNode;
     }
 
+    /// <summary>
+    /// Persistent id of the quantization policy backed by <see cref="ISurfaceContent"/>. The block
+    /// definitions consulted by that content are already covered by the cache's content
+    /// fingerprint; this id identifies the policy itself.
+    /// </summary>
+    public const string SurfaceQuantizationContentId = "surface-content-v1";
+
     private sealed class SurfaceQuantizationContent(ISurfaceContent content) : IQuantizationContent
     {
         public bool IsFluid(string? blockId) => content.Block(blockId).IsFluid;
+        public string PersistentContentId => SurfaceQuantizationContentId;
     }
 
     private const long FallbackEntryBytes = 32 * 1024;
@@ -61,6 +69,7 @@ public sealed class QuantizedSurfaceCache
     private readonly ConcurrentDictionary<Key, Lazy<Entry>> _entries = new();
     private readonly ISurfaceContent _content;
     private readonly IQuantizationContent _quantizationContent;
+    private readonly string _quantizationContentId;
     private readonly OctreeQuantizationOptions _options;
     private readonly IQuantizedSurfaceProductStore? _store;
     private readonly string? _fingerprint;
@@ -104,6 +113,8 @@ public sealed class QuantizedSurfaceCache
         ArgumentNullException.ThrowIfNull(options);
         _content = content;
         _quantizationContent = quantizationContent;
+        _quantizationContentId = quantizationContent.PersistentContentId;
+        ArgumentException.ThrowIfNullOrWhiteSpace(_quantizationContentId, nameof(quantizationContent));
         _options = options;
         _store = string.IsNullOrWhiteSpace(contentFingerprint) ? null : persistentStore;
         _fingerprint = contentFingerprint;
@@ -186,7 +197,8 @@ public sealed class QuantizedSurfaceCache
         {
             try
             {
-                persistentKey = QuantizedSurfaceKey.ToBytes(key.Coord, region, source, level, _options, _fingerprint!);
+                persistentKey = QuantizedSurfaceKey.ToBytes(key.Coord, region, source, level, _options,
+                    _fingerprint!, _quantizationContentId);
                 if (Interlocked.CompareExchange(ref _pendingRead, 1, 0) == 0)
                 {
                     Task<byte[]?>? task = null;

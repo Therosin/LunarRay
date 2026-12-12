@@ -16,17 +16,20 @@ public static class QuantizedSurfaceKey
     private static readonly ConditionalWeakTable<SurfaceOctree, Lazy<string>> _sourceHashes = new();
 
     public static string Build(OctreeChunkCoord coordinate, MeshRegion region, SurfaceOctree source, int level,
-        OctreeQuantizationOptions options, string contentFingerprint)
+        OctreeQuantizationOptions options, string contentFingerprint, string quantizationContentId)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(contentFingerprint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(quantizationContentId);
 
         string sourceHash = _sourceHashes.GetValue(source, s => new Lazy<string>(() => TerrainPersistentIdentity.HashSnapshot(s))).Value;
 
         return Hash(writer =>
         {
-            writer.Write("LunarRay.QuantizedSurface.v1");
+            // v2 added the quantization-content discriminator. It is part of the tag so products
+            // written under v1 (which could alias different quantization policies) are ignored.
+            writer.Write("LunarRay.QuantizedSurface.v2");
             writer.Write(coordinate.X);
             writer.Write(coordinate.Y);
             writer.Write(coordinate.Z);
@@ -41,15 +44,17 @@ public static class QuantizedSurfaceKey
             writer.Write(options.MaterialDominanceThreshold);
             writer.Write(options.LateralResolution);
             writer.Write(contentFingerprint);
+            writer.Write(quantizationContentId);
             writer.Write(QuantizedSurfaceCodec.FormatVersion);
             writer.Write(OctreeBinaryCodec.FormatVersion);
         });
     }
 
     public static byte[] ToBytes(OctreeChunkCoord coordinate, MeshRegion region, SurfaceOctree source, int level,
-        OctreeQuantizationOptions options, string contentFingerprint)
+        OctreeQuantizationOptions options, string contentFingerprint, string quantizationContentId)
         // The lane tag lets the store report per-product diagnostics; it is part of the key.
-        => Encoding.UTF8.GetBytes("Q:" + Build(coordinate, region, source, level, options, contentFingerprint));
+        => Encoding.UTF8.GetBytes("Q:" + Build(coordinate, region, source, level, options, contentFingerprint,
+            quantizationContentId));
 
     private static string Hash(Action<BinaryWriter> write)
     {

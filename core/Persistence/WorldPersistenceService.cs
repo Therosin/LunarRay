@@ -199,7 +199,13 @@ public sealed class WorldPersistenceService
     public WorldStartupOptions? ActiveWorldOptions => _worldOptions;
 
     public string DataDirectory { get; }
-    public bool PersistentCacheEnabled { get; set; } = true;
+    /// <summary>
+    /// Opt-in switch for the world-scoped persistent product cache. Hosts that never set it keep it
+    /// off: the service must not open a default-sized cache on behalf of a host (for example a
+    /// dedicated server) that never asked for one.
+    /// </summary>
+    public bool PersistentCacheEnabled { get; set; }
+    /// <summary>Disk budget for the world-scoped cache; a non-positive budget also keeps it closed.</summary>
     public long PersistentCacheBudgetBytes { get; set; } = 1024L * 1024 * 1024;
     public string WorldId { get; private set; }
     public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
@@ -767,8 +773,9 @@ public sealed class WorldPersistenceService
             if (!isNewGame)
                 ImportLegacyGameKeys(targetWorldId);
 
-            // The cache handle is intentionally left open until the new world's store replaces it:
-            // a load that fails must not leave the session running without persistence.
+            // The cache handle is intentionally left open until this load commits: a load that fails
+            // validation must not leave the session running without persistence. It is detached at
+            // the commit point below, before the new world's cache is requested.
 
             WorldId = targetWorldId;
 
@@ -800,6 +807,12 @@ public sealed class WorldPersistenceService
             var meta = TryReadWorldMetadata();
             var resolvedOptions = ApplySavedWorldMetadata(_defaultWorldOptions ?? _worldOptions ?? new WorldStartupOptions());
             _worldOptions = resolvedOptions;
+
+            // The world change is committed: WorldId and the generation options now describe the
+            // target world. Detach the previous world's cache before any chunk is regenerated or any
+            // product requested, so nothing produced for the new world can still be appended to the
+            // previous world's cache.bin.
+            _streamer?.ClosePersistentProductStore();
 
             // Reload terrain chunks from disk / generator (invalidating any in-flight jobs via epoch bump)
             if (reloadChunks)
@@ -872,7 +885,15 @@ public sealed class WorldPersistenceService
                 }
             }
 
-            _streamer?.OpenPersistentProductStore(Path.Combine(ActiveWorldDirectory, "cache.bin"), PersistentCacheBudgetBytes, PersistentCacheEnabled);
+            // Only a host that opted in gets a cache. The enabled flag alone is not enough: an unset
+            // budget still defaults to 1 GiB, which a host such as a dedicated server must not open
+            // on its behalf. LoadWorldCore only ever serves local worlds (remote sessions unbind the
+            // streamer), so the local check is the enabled-and-budget guard.
+            bool cacheOptedIn = PersistentCacheEnabled && PersistentCacheBudgetBytes > 0;
+            _streamer?.OpenPersistentProductStore(
+                Path.Combine(ActiveWorldDirectory, "cache.bin"),
+                PersistentCacheBudgetBytes,
+                cacheOptedIn);
 
             _logger.LogInfo($"Loaded world '{WorldId}' (entities={_entities?.Count ?? 0}, wires={_io?.WireCount ?? 0}, sandboxes={_sandboxes?.Count ?? 0}, isNewGame={isNewGame}).");
             NotifyWorldLoaded(WorldId, isNewGame);
@@ -917,8 +938,22 @@ public sealed class WorldPersistenceService
         if (_saving) { error = "Cannot create a world during a save."; return false; }
         try
         {
-            if (!string.IsNullOrWhiteSpace(worldId))
-                WorldId = SanitizeWorldId(worldId);
+            string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
+            string worldDir = GetWorldDirectory(targetWorldId);
+
+            // The world directory cannot be deleted while its cache file is still mapped. Detach and
+            // drain the cache before clearing runtime state, so a drain that is still pending aborts
+            // the reset with a retryable error instead of leaving a half-wiped session behind.
+            _streamer?.ClosePersistentProductStore();
+            bool drained = _streamer?.WaitForPersistentStoreDrain() ?? true;
+            if (Directory.Exists(worldDir) && !drained)
+            {
+                error = "The persistent terrain cache is still flushing to disk; retry the new game.";
+                _logger.LogWarning($"NewGame('{targetWorldId}') aborted: persistent cache drain still pending.");
+                return false;
+            }
+
+            WorldId = targetWorldId;
 
             _wireOverlay?.Clear();
             _sandboxes?.ClearAll();
@@ -929,15 +964,8 @@ public sealed class WorldPersistenceService
             _atmosphere?.ResetOverrides();
             _gameKeys?.ClearAll();
 
-            _streamer?.ClosePersistentProductStore();
-
-            string worldDir = ActiveWorldDirectory;
             if (Directory.Exists(worldDir))
-            {
-                // The directory cannot be deleted until the cache handle is released.
-                _streamer?.WaitForPersistentStoreDrain();
                 Directory.Delete(worldDir, recursive: true);
-            }
 
             string keysPath = GetGameKeysPath();
             if (File.Exists(keysPath))

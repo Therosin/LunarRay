@@ -138,6 +138,55 @@ public sealed class QuantizedSurfacePersistentTests
     }
 
     [TestMethod]
+    public void QuantizationProviderIdentityIsPartOfThePersistentKey()
+    {
+        var (source, _) = BuildSubdividedSolid();
+        var options = new OctreeQuantizationOptions();
+        var coord = new OctreeChunkCoord(0, 0, 0);
+
+        string fluid = QuantizedSurfaceKey.Build(coord, Region, source, 1, options, "fp1", "test-fluid-v1");
+        string solid = QuantizedSurfaceKey.Build(coord, Region, source, 1, options, "fp1", "test-solid-v1");
+
+        // Identical source, region, options and content fingerprint, but different quantization
+        // decisions must never share a persistent key.
+        Assert.AreNotEqual(fluid, solid);
+        Assert.AreEqual(fluid, QuantizedSurfaceKey.Build(coord, Region, source, 1, options, "fp1", "test-fluid-v1"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => QuantizedSurfaceKey.Build(coord, Region, source, 1, options, "fp1", " "));
+    }
+
+    [TestMethod]
+    public void DifferentQuantizationProvidersDoNotReuseEachOthersProducts()
+    {
+        var (_, root) = BuildSubdividedSolid();
+        root.GetChildOrThrow(0).SetLayeredState("water");
+        var source = new SurfaceOctree(root, Region, Materials);
+        var store = new MemoryStore();
+        var coord = new OctreeChunkCoord(0, 0, 0);
+        var options = new OctreeQuantizationOptions();
+        var fluid = new FluidQuantizationContent("test-fluid-v1");
+        var solid = new SolidQuantizationContent("test-solid-v1");
+
+        var fluidCache = new QuantizedSurfaceCache(Materials, fluid, options,
+            persistentStore: store, contentFingerprint: "fp1");
+        fluidCache.Get(coord, 1, Region, source, 1);
+        Assert.AreEqual(1L, fluidCache.Quantizations);
+
+        // Same source, region, options and fingerprint: the solid policy must rebuild rather than
+        // serve the product the fluid policy wrote.
+        var solidCache = new QuantizedSurfaceCache(Materials, solid, options,
+            persistentStore: store, contentFingerprint: "fp1");
+        solidCache.Get(coord, 1, Region, source, 1);
+        Assert.AreEqual(1L, solidCache.Quantizations);
+
+        // Reopening with the original policy still reuses its own product.
+        var fluidAgain = new QuantizedSurfaceCache(Materials, fluid, options,
+            persistentStore: store, contentFingerprint: "fp1");
+        fluidAgain.Get(coord, 1, Region, source, 1);
+        Assert.AreEqual(0L, fluidAgain.Quantizations);
+    }
+
+    [TestMethod]
     public async Task ConcurrentCancellationDoesNotPoisonSharedBuild()
     {
         var (source, _) = BuildSubdividedSolid();
@@ -155,6 +204,18 @@ public sealed class QuantizedSurfacePersistentTests
         Assert.AreEqual(1, store.Reads);
         Assert.AreEqual(1, store.Writes);
         Assert.AreEqual(1L, cache.Quantizations);
+    }
+
+    private sealed class FluidQuantizationContent(string persistentContentId) : IQuantizationContent
+    {
+        public bool IsFluid(string? blockId) => blockId == "water";
+        public string PersistentContentId { get; } = persistentContentId;
+    }
+
+    private sealed class SolidQuantizationContent(string persistentContentId) : IQuantizationContent
+    {
+        public bool IsFluid(string? blockId) => false;
+        public string PersistentContentId { get; } = persistentContentId;
     }
 
     private sealed class Content : ISurfaceContent
@@ -183,7 +244,7 @@ public sealed class QuantizedSurfacePersistentTests
         for (int i = 0; i < 2; i++)
         {
             byte[] key = QuantizedSurfaceKey.ToBytes(new OctreeChunkCoord(i, 0, 0), Region, source, 1,
-                new OctreeQuantizationOptions(), "fp1");
+                new OctreeQuantizationOptions(), "fp1", QuantizedSurfaceCache.SurfaceQuantizationContentId);
             Assert.IsTrue(store.TryPut(key, payload, out _));
         }
         var warm = new QuantizedSurfaceCache(Materials, persistentStore: store, contentFingerprint: "fp1", memoryBudgetBytes: 6_000_000);
@@ -195,6 +256,51 @@ public sealed class QuantizedSurfacePersistentTests
         Assert.AreEqual(0L, warm.Quantizations);
         Assert.AreEqual(1, warm.Count);
         Assert.IsTrue(warm.Evictions > 0);
+    }
+
+    [TestMethod]
+    public void OverLimitProductThrowsOnSerializeInsteadOfPersisting()
+    {
+        // Octree node counts are always 8 * internal + 1, and the decoder rejects anything above
+        // 100,000 nodes. 100,001 is therefore the first count that must never reach the store.
+        var snapshot = new SurfaceOctree(BuildUniformTree(100_001), Region, Materials);
+        Assert.ThrowsExactly<InvalidDataException>(() => QuantizedSurfaceCodec.Serialize(snapshot));
+    }
+
+    [TestMethod]
+    public void AtLimitProductRoundTrips()
+    {
+        // The largest reachable count within the decoder's 100,000-node limit.
+        var snapshot = new SurfaceOctree(BuildUniformTree(99_993), Region, Materials);
+        byte[] payload = QuantizedSurfaceCodec.Serialize(snapshot);
+        var decoded = QuantizedSurfaceCodec.Deserialize(payload, Materials);
+        Assert.AreEqual(TerrainPersistentIdentity.HashSnapshot(snapshot),
+            TerrainPersistentIdentity.HashSnapshot(decoded));
+    }
+
+    private static EditableOctreeNode BuildUniformTree(int targetNodes)
+    {
+        if (targetNodes < 1 || (targetNodes - 1) % 8 != 0)
+            throw new ArgumentOutOfRangeException(nameof(targetNodes), "Octree node counts are 8 * internal + 1.");
+
+        var root = new EditableOctreeNode(OctreeCellState.Solid);
+        root.SetLayeredState("stone");
+        int nodes = 1;
+        var pending = new Queue<EditableOctreeNode>();
+        pending.Enqueue(root);
+        while (nodes < targetNodes)
+        {
+            var node = pending.Dequeue();
+            node.Subdivide();
+            nodes += 8;
+            for (byte i = 0; i < 8; i++)
+            {
+                var child = node.GetChildOrThrow(i);
+                child.SetLayeredState("stone");
+                pending.Enqueue(child);
+            }
+        }
+        return root;
     }
 
     [TestMethod]

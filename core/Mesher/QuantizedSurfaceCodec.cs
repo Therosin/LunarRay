@@ -29,6 +29,12 @@ public static class QuantizedSurfaceCodec
         if (payload.Length > MaxPayloadBytes)
             throw new InvalidDataException("Quantized surface exceeds the payload limit.");
 
+        // `Deserialize` rejects structurally invalid payloads (expansion size, node count, depth,
+        // node tags and trailing data). Enforce the identical limits before returning bytes so an
+        // over-limit product is treated as a cache miss instead of being persisted and rejected on
+        // every read, which would rebuild and re-persist it forever.
+        ValidatePayload(payload);
+
         using var output = new MemoryStream();
         output.Write(Magic, 0, Magic.Length);
         using (var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true))

@@ -16,6 +16,18 @@ public readonly record struct QuantizationBounds(Vector3 Origin, float Size);
 public interface IQuantizationContent
 {
     bool IsFluid(string? blockId);
+
+    /// <summary>
+    /// Stable discriminator for persisted products derived from these quantization decisions.
+    /// It must identify the quantization policy (the implementation and any configuration that can
+    /// change an <see cref="IsFluid"/> answer), and it must change whenever any decision changes.
+    /// Persisted quantized-surface keys include it, so a product built under one policy is never
+    /// served to a different policy that happens to be given the same source, region, options and
+    /// content fingerprint. Use a short, explicit, versioned id such as <c>"null-v1"</c>; do not
+    /// derive it from runtime state, and do not rely on <see cref="object.GetType"/> names, which
+    /// change when types are renamed or moved.
+    /// </summary>
+    string PersistentContentId { get; }
 }
 
 /// <summary>Treats every block as non-fluid. Fluids then look like solids and are collapsed.</summary>
@@ -23,6 +35,7 @@ public sealed class NullQuantizationContent : IQuantizationContent
 {
     public static readonly NullQuantizationContent Instance = new();
     public bool IsFluid(string? blockId) => false;
+    public string PersistentContentId => "null-v1";
 }
 
 /// <summary>Why a node's candidate leaf was rejected. Counts are per-axis candidate attempt.</summary>
