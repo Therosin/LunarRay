@@ -12,6 +12,7 @@
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LunarRay.Assets;
 using LunarRay.Core.Access;
 using LunarRay.Core.Entities;
@@ -31,7 +32,13 @@ public sealed record AuthChallengeRequest(string PublicKey);
 
 public sealed record AuthChallengeResponse(string NonceBase64);
 
-public sealed record WorldJoinRequest(string? PlayerName, string? PublicKey = null, string? Signature = null);
+// ProtocolVersion defaults to the legacy version when the field is absent from JSON. That lets a
+// newer peer detect an older peer instead of silently accepting an incompatible movement codec.
+public sealed record WorldJoinRequest(
+    string? PlayerName,
+    string? PublicKey = null,
+    string? Signature = null,
+    int ProtocolVersion = 1);
 
 public sealed record WorldJoinResponse(
     long PeerId,
@@ -51,7 +58,10 @@ public sealed record WorldJoinResponse(
     float Pitch,
     int MovementTickHz,
     bool AllowClientFlight,
-    IReadOnlyList<string>? Biomes = null);
+    IReadOnlyList<string>? Biomes = null,
+    int ProtocolVersion = 1,
+    string? ControllerPath = null,
+    string? ControllerHash = null);
 
 public sealed record PlayerInputCommand(
     uint Sequence,
@@ -65,27 +75,71 @@ public sealed record PlayerInputCommand(
     // Advisory client frame time. Authority never uses it; the server steps at its fixed movement rate.
     float Dt,
     bool JumpPressed = false,
-    bool FlyTogglePressed = false);
+    bool FlyTogglePressed = false,
+    // Original command sequence IDs for one-shot edges. They are repeated in later commands until
+    // the server acknowledges receipt, so a lost Sequenced input packet does not swallow an edge.
+    uint[]? JumpEdgeIds = null,
+    uint[]? FlyToggleEdgeIds = null)
+{
+    // Client-only acknowledgement side channel; never serialized to the server.
+    [JsonIgnore] public uint[]? AcknowledgedJumpEdgeIds { get; set; }
+    [JsonIgnore] public uint[]? AcknowledgedFlyEdgeIds { get; set; }
+}
+
+public sealed record MovementEdgeAck(uint[] JumpEdgeIds, uint[] FlyToggleEdgeIds);
 
 public sealed record PlayerJoinedNotice(long PeerId, uint NetId, string ActorId, string DisplayName);
 
 public sealed record PlayerLeftNotice(long PeerId, uint NetId, string ActorId);
 
+public readonly record struct QueuedPlayerInput(PlayerInputCommand Command, double ReceivedAtSec);
+
+public readonly record struct QueuedMovementEdge(uint Id, bool IsJump, uint DueSequence);
+
 public sealed class ServerPlayerSession
 {
+    private PlayerInputCommand? _latestInput;
+    private PlayerInputCommand? _stepInput;
+
     public required long PeerId { get; init; }
     public required uint NetId { get; init; }
     public required string PlayerId { get; init; }
     public required string ActorId { get; init; }
     public required string DisplayName { get; init; }
     public required PlayerNode Node { get; init; }
+    public required string ControllerPath { get; init; }
+    public required string ControllerHash { get; init; }
     public uint LastAckedSequence { get; set; }
-    public PlayerInputCommand? LatestInput { get; set; }
-    public Queue<PlayerInputCommand> InputQueue { get; } = new();
+
+    /// <summary>
+    /// While a fixed step is running, hooks read the command selected for that step rather than the
+    /// newest command that happened to arrive. Outside a step this is the newest received command.
+    /// </summary>
+    public PlayerInputCommand? LatestInput
+    {
+        get => _stepInput ?? _latestInput;
+        set => _latestInput = value;
+    }
+
+    public PlayerInputCommand? ReceivedLatestInput => _latestInput;
+    public PlayerInputCommand? StepInput => _stepInput;
+    internal void BeginStep(PlayerInputCommand? input) => _stepInput = input;
+    internal void EndStep() => _stepInput = null;
+
+    public Queue<QueuedPlayerInput> InputQueue { get; } = new();
     public uint LastProcessedSequence { get; set; }
     public int DroppedInputCount { get; set; }
+
+    // One-shot edges are accepted on receipt and applied one per fixed step, so a later input
+    // command being dropped/expired cannot also discard the edge it redundantly carried.
+    public List<QueuedMovementEdge> PendingEdges { get; } = new();
+    public SortedSet<uint> SeenJumpEdgeIds { get; } = new();
+    public SortedSet<uint> SeenFlyEdgeIds { get; } = new();
+
+    // Legacy script/runtime compatibility: input edges no longer use these shared flags.
     public bool PendingJump { get; set; }
     public bool PendingFlyToggle { get; set; }
+
     public float TimeSinceLastInputSec { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
     public bool IsClientReady { get; set; }
@@ -100,6 +154,7 @@ public sealed partial class ServerWorldHost : IDisposable
 {
     public const string SessionChannelName = "LunarRay:Session";
     public const string PlayerSyncStreamName = "players";
+    public const string OwnerPlayerSyncStreamName = "player_owner";
     public const float FullSyncIntervalSec = 1.0f;
     private const float StaleInputTimeoutSec = 0.35f;
     private const double AuthChallengeTtlSeconds = 30.0;
@@ -128,10 +183,17 @@ public sealed partial class ServerWorldHost : IDisposable
     private float _fullSyncTimer;
     private float _autosaveTimer;
     private float _movementAccumulator;
+    private double _worldElapsedSec;
     private uint _movementStepIndex;
     private bool _disposed;
     private const int MaxQueuedInputs = 64;
     private const int MaxMovementStepsPerTick = 64;
+    // Edge reliability bounds. Acks are reliable-ordered; these caps bound memory under abusive or
+    // unbounded retransmission. A very late duplicate outside the seen window could re-apply, and
+    // an edge arriving while the pending queue is full is not acknowledged and must be retried.
+    private const int MaxPendingEdges = 256;
+    private const int MaxSeenEdgeIds = 4096;
+    private const int MaxEdgeIdsPerInput = 64;
     private readonly WorldManagerNode? _worldManager;
 
     public LuaState Lua { get; }
@@ -427,6 +489,7 @@ public sealed partial class ServerWorldHost : IDisposable
         if (_disposed) return;
 
         float worldDt = Math.Clamp(dt, 0.0001f, 2.0f);
+        _worldElapsedSec += worldDt;
         NetRuntime.Pump();
         _snapshotTransfer?.Pump();
         LuaMainThread.RunQueued();
@@ -550,6 +613,14 @@ public sealed partial class ServerWorldHost : IDisposable
             req = null;
         }
 
+        if (req is null)
+            throw new InvalidOperationException(
+                $"Malformed join request; expected protocol version {BinarySyncStream.ProtocolVersion}.");
+
+        if (req.ProtocolVersion != BinarySyncStream.ProtocolVersion)
+            throw new InvalidOperationException(
+                $"Incompatible client protocol v{req.ProtocolVersion}; server requires v{BinarySyncStream.ProtocolVersion}.");
+
         if (_players.TryGetValue(msg.SenderPeerId, out var existing))
         {
             return JsonSerializer.Serialize(BuildJoinResponse(existing), JsonOpts);
@@ -600,15 +671,8 @@ public sealed partial class ServerWorldHost : IDisposable
             Radius = 0.35f,
             Height = 1.8f,
         };
-        playerNode.BindWorld(Streamer, Lua, _settings);
-        playerNode.BindEntityManager(EntityManager);
-        if (!playerNode.HasScriptedMovement)
-        {
-            _networkLogger.LogWarning(
-                $"Player movement for '{safeName}' is using the engine fallback controller; " +
-                $"'{_settings.PlayerScript}' could not be loaded from the trusted server scripts VFS.");
-        }
-
+        // Apply the saved or resolved spawn transform before the controller initializes, matching
+        // the client order, so on_init observes the real spawn environment rather than defaults.
         if (TryLoadPlayerTransform(actorId, out var pos, out float yaw, out float pitch))
         {
             const float MaxValidHorizontalCoord = 1_000_000f;
@@ -637,6 +701,25 @@ public sealed partial class ServerWorldHost : IDisposable
             playerNode.Pitch = -0.14f;
         }
 
+        // Resolve once from the same boot configuration the graphical client uses, then bind that
+        // exact path and advertise its content hash for client-side prediction verification.
+        string controllerPath = _bootConfig.PlayerScript;
+        string controllerHash = GameBootConfig.ComputeScriptHash(controllerPath);
+
+        playerNode.BindEntityManager(EntityManager);
+        playerNode.BindWorld(
+            Streamer,
+            Lua,
+            _settings,
+            scriptPathOverride: controllerPath,
+            controllerNamespaceKey: $"session_{netId}");
+        if (!playerNode.HasScriptedMovement)
+        {
+            _networkLogger.LogWarning(
+                $"Player movement for '{safeName}' is using the engine fallback controller; " +
+                $"'{controllerPath}' could not be loaded from the trusted server scripts VFS.");
+        }
+
         PlayersRoot.AddChild(playerNode);
         if (_worldManager is not null)
             _worldManager.FallbackFocusPosition = playerNode.Position;
@@ -651,6 +734,8 @@ public sealed partial class ServerWorldHost : IDisposable
             ActorId = actorId,
             DisplayName = safeName,
             Node = playerNode,
+            ControllerPath = controllerPath,
+            ControllerHash = controllerHash,
         };
         _players[msg.SenderPeerId] = session;
         EmitServerEvent("player.spawned", PlayerEvent(session));
@@ -727,27 +812,131 @@ public sealed partial class ServerWorldHost : IDisposable
         {
             return;
         }
-        if (cmd is null || cmd.Sequence <= session.LastAckedSequence)
+        if (cmd is null)
             return;
         if (!float.IsFinite(cmd.MoveForward) || !float.IsFinite(cmd.MoveRight)
             || !float.IsFinite(cmd.Yaw) || !float.IsFinite(cmd.Pitch)) return;
 
+        // Edges must be accepted even when this command's movement sequence is a late duplicate or
+        // already covered by the input ack watermark; it may be the first copy that arrives.
+        ProcessInputEdges(session, cmd);
+
+        if (cmd.Sequence <= session.LastAckedSequence)
+            return;
+
         session.LatestInput = cmd;
-        session.InputQueue.Enqueue(cmd);
+        session.InputQueue.Enqueue(new QueuedPlayerInput(cmd, _worldElapsedSec));
         while (session.InputQueue.Count > MaxQueuedInputs)
         {
-            session.InputQueue.Dequeue();
-            session.DroppedInputCount++;
+            RetireInput(session, session.InputQueue.Dequeue());
         }
-
-        // Edge-triggered jump presses must survive until a simulation step consumes them.
-        if (cmd.JumpPressed)
-            session.PendingJump = true;
-        if (cmd.FlyTogglePressed && _settings.AllowClientFlight)
-            session.PendingFlyToggle = true;
 
         session.TimeSinceLastInputSec = 0f;
         session.LastAckedSequence = cmd.Sequence;
+    }
+
+    private void ProcessInputEdges(ServerPlayerSession session, PlayerInputCommand cmd)
+    {
+        var ackedJump = new List<uint>();
+        var ackedFly = new List<uint>();
+
+        if (cmd.JumpEdgeIds is { Length: > 0 } jumpEdges)
+        {
+            for (int i = 0; i < jumpEdges.Length && i < MaxEdgeIdsPerInput; i++)
+                AcceptInputEdge(session, jumpEdges[i], isJump: true, cmd.Sequence, ackedJump, allowed: true);
+        }
+        else if (cmd.JumpPressed)
+        {
+            AcceptInputEdge(session, cmd.Sequence, isJump: true, cmd.Sequence, ackedJump, allowed: true);
+        }
+
+        if (cmd.FlyToggleEdgeIds is { Length: > 0 } flyEdges)
+        {
+            for (int i = 0; i < flyEdges.Length && i < MaxEdgeIdsPerInput; i++)
+                AcceptInputEdge(session, flyEdges[i], isJump: false, cmd.Sequence, ackedFly,
+                    allowed: _settings.AllowClientFlight);
+        }
+        else if (cmd.FlyTogglePressed)
+        {
+            AcceptInputEdge(session, cmd.Sequence, isJump: false, cmd.Sequence, ackedFly,
+                allowed: _settings.AllowClientFlight);
+        }
+
+        if (ackedJump.Count > 0 || ackedFly.Count > 0)
+            SendEdgeAck(session, ackedJump, ackedFly);
+    }
+
+    private void AcceptInputEdge(
+        ServerPlayerSession session,
+        uint edgeId,
+        bool isJump,
+        uint commandSequence,
+        List<uint> acknowledged,
+        bool allowed)
+    {
+        // Edge IDs are the original input sequence; a copy cannot schedule an edge in the future.
+        if (edgeId == 0 || edgeId > commandSequence)
+            return;
+
+        var seen = isJump ? session.SeenJumpEdgeIds : session.SeenFlyEdgeIds;
+        if (seen.Contains(edgeId))
+        {
+            // Re-acknowledge duplicates so a lost acknowledgement cannot keep the client
+            // retransmitting forever. Application remains deduplicated.
+            acknowledged.Add(edgeId);
+            return;
+        }
+
+        if (!allowed)
+        {
+            // Policy-denied edge (for example client flight off): acknowledge it so the client
+            // stops retransmitting, but never queue it for simulation.
+            acknowledged.Add(edgeId);
+            return;
+        }
+
+        if (session.PendingEdges.Count >= MaxPendingEdges)
+        {
+            _networkLogger.LogWarning(
+                $"Peer {session.PeerId} edge queue is full; edge {edgeId} will be retried.");
+            return;
+        }
+
+        seen.Add(edgeId);
+        if (seen.Count > MaxSeenEdgeIds)
+            seen.Remove(seen.Min);
+
+        int index = session.PendingEdges.Count;
+        while (index > 0 && session.PendingEdges[index - 1].DueSequence > edgeId)
+            index--;
+        session.PendingEdges.Insert(index, new QueuedMovementEdge(edgeId, isJump, edgeId));
+        acknowledged.Add(edgeId);
+    }
+
+    private void SendEdgeAck(ServerPlayerSession session, List<uint> jumpEdgeIds, List<uint> flyEdgeIds)
+    {
+        string ackJson = JsonSerializer.Serialize(
+            new MovementEdgeAck(jumpEdgeIds.ToArray(), flyEdgeIds.ToArray()),
+            JsonOpts);
+        _sessionScope.Emit(
+            session.PeerId,
+            SessionChannelName,
+            "edge_ack",
+            ackJson,
+            NetDelivery.ReliableOrdered);
+    }
+
+    private static QueuedMovementEdge? TakeDueEdge(ServerPlayerSession session)
+    {
+        if (session.PendingEdges.Count == 0)
+            return null;
+
+        var edge = session.PendingEdges[0];
+        if (edge.DueSequence > session.LastProcessedSequence)
+            return null;
+
+        session.PendingEdges.RemoveAt(0);
+        return edge;
     }
 
     private void StepPlayers(float elapsedDt)
@@ -807,30 +996,92 @@ public sealed partial class ServerWorldHost : IDisposable
         }
     }
 
+    private void RetireInput(ServerPlayerSession session, QueuedPlayerInput queued)
+    {
+        // Dropped/expired commands are retired in the acknowledgement watermark so the owning
+        // client stops replaying inputs the server intentionally did not simulate.
+        session.DroppedInputCount++;
+        session.LastProcessedSequence = Math.Max(session.LastProcessedSequence, queued.Command.Sequence);
+    }
+
+    private void PruneExpiredInputs(ServerPlayerSession session)
+    {
+        while (session.InputQueue.Count > 0)
+        {
+            var queued = session.InputQueue.Peek();
+            if (_worldElapsedSec - queued.ReceivedAtSec <= StaleInputTimeoutSec)
+                break;
+            session.InputQueue.Dequeue();
+            RetireInput(session, queued);
+        }
+    }
+
+    private static PlayerInputCommand ConsumeQueuedInput(ServerPlayerSession session)
+    {
+        var queued = session.InputQueue.Dequeue();
+        session.LastProcessedSequence = Math.Max(session.LastProcessedSequence, queued.Command.Sequence);
+        return queued.Command;
+    }
+
+    private static void ApplySelectedAim(ServerPlayerSession session, PlayerInputCommand? input)
+    {
+        if (input is null)
+            return;
+        if (float.IsFinite(input.Yaw))
+            session.Node.Yaw = input.Yaw;
+        if (float.IsFinite(input.Pitch))
+            session.Node.Pitch = Math.Clamp(input.Pitch, -1.52f, 1.52f);
+    }
+
+    private static void RestoreAim(ServerPlayerSession session, float yaw, float pitch)
+    {
+        session.Node.Yaw = yaw;
+        session.Node.Pitch = pitch;
+    }
+
     private void SimulatePlayerMovementStep(ServerPlayerSession session, float stepDt)
     {
+        // Expired commands must not resume moving the player after a backlog or collision stall.
+        PruneExpiredInputs(session);
+
         // General simulation invariant: never apply gravity or movement unless collision chunks around
-        // and beneath the player are loaded (protects spawn, teleportation, and fast movement).
+        // and beneath the player are loaded (protects spawn, teleportation, and fast movement). A
+        // blocked step leaves queued commands (and their edges) untouched for a later step.
         if (Streamer is not null
             && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
         {
-            session.PendingJump = false;
             session.Node.Velocity = Vector3.Zero;
             return;
         }
+
+        bool hasFreshInput = session.ReceivedLatestInput is not null
+            && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+        bool hasQueuedInput = session.InputQueue.Count > 0;
+        PlayerInputCommand? selected = hasQueuedInput
+            ? session.InputQueue.Peek().Command
+            : (hasFreshInput ? session.ReceivedLatestInput : null);
+
+        // Make the selected step's aim and held input visible to before_step hooks, but restore the
+        // look if the step is cancelled or cannot run so cancellation keeps the pre-step state.
+        float previousYaw = session.Node.Yaw;
+        float previousPitch = session.Node.Pitch;
+        ApplySelectedAim(session, selected);
+        session.BeginStep(selected);
 
         var stepEvent = PlayerEvent(session);
         stepEvent.Set("dt", DynValue.NewNumber(stepDt));
         if (!EmitServerEvent("player.before_step", stepEvent, decision: true))
         {
+            RestoreAim(session, previousYaw, previousPitch);
+            session.EndStep();
             session.Node.Velocity = Vector3.Zero;
-            session.PendingJump = false;
             return;
         }
         if (Streamer is not null && !Streamer.AreCollisionChunksLoadedAt(session.Node.Position, session.Node.Radius, session.Node.Height))
         {
+            RestoreAim(session, previousYaw, previousPitch);
+            session.EndStep();
             session.Node.Velocity = Vector3.Zero;
-            session.PendingJump = false;
             return;
         }
         if (stepEvent.Get("overrideVelocity").CastToBool())
@@ -840,31 +1091,38 @@ public sealed partial class ServerWorldHost : IDisposable
                 || !float.IsFinite((float)x.Number) || !float.IsFinite((float)y.Number) || !float.IsFinite((float)z.Number))
             {
                 _logger.LogError("player.before_step overrideVelocity requires finite vx, vy, vz.");
+                RestoreAim(session, previousYaw, previousPitch);
+                session.EndStep();
                 session.Node.Velocity = Vector3.Zero;
                 return;
             }
 
             // The override still advances the acknowledged input timeline so client history is
-            // trimmed; its movement contribution is intentionally ignored.
-            if (session.InputQueue.Count > 0)
-            {
-                var overridden = session.InputQueue.Dequeue();
-                session.LastProcessedSequence = overridden.Sequence;
-                if (float.IsFinite(overridden.Yaw))
-                    session.Node.Yaw = overridden.Yaw;
-                if (float.IsFinite(overridden.Pitch))
-                    session.Node.Pitch = Math.Clamp(overridden.Pitch, -1.52f, 1.52f);
-            }
+            // trimmed; its movement contribution is intentionally ignored. Retire one due edge so
+            // it cannot surface unexpectedly on a later non-overridden step.
+            if (hasQueuedInput)
+                ConsumeQueuedInput(session);
+            _ = TakeDueEdge(session);
 
             session.Node.Velocity = new Vector3((float)x.Number, (float)y.Number, (float)z.Number);
             session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
-            session.PendingJump = false;
-            session.PendingFlyToggle = false;
+            session.EndStep();
             EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
             return;
         }
 
-        bool fresh = session.LatestInput is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+        PlayerInputCommand? cmd = null;
+        if (hasQueuedInput)
+        {
+            // Edges belong to this dequeued command; they are not shared with other queued inputs.
+            cmd = ConsumeQueuedInput(session);
+        }
+        else if (hasFreshInput)
+        {
+            // No new command arrived for this fixed step. Simulation must still advance (gravity,
+            // momentum, collision, fluids, controller timers), so continue the last held input.
+            cmd = session.ReceivedLatestInput;
+        }
 
         float fwdInput = 0f;
         float rightInput = 0f;
@@ -874,36 +1132,25 @@ public sealed partial class ServerWorldHost : IDisposable
         bool jumpPressed = false;
         bool flyToggle = false;
 
-        PlayerInputCommand? cmd = session.InputQueue.Count > 0 ? session.InputQueue.Dequeue() : null;
         if (cmd is not null)
         {
-            if (float.IsFinite(cmd.Yaw))
-                session.Node.Yaw = cmd.Yaw;
-            if (float.IsFinite(cmd.Pitch))
-                session.Node.Pitch = Math.Clamp(cmd.Pitch, -1.52f, 1.52f);
-
-            session.LastProcessedSequence = cmd.Sequence;
             fwdInput = Math.Clamp(cmd.MoveForward, -1f, 1f);
             rightInput = Math.Clamp(cmd.MoveRight, -1f, 1f);
             jumpHeld = cmd.Jump;
             sprint = cmd.Sprint;
             crouch = cmd.Crouch;
-            jumpPressed = session.PendingJump;
-            flyToggle = session.PendingFlyToggle;
-        }
-        else if (fresh && session.LatestInput is { } held)
-        {
-            // No new command arrived for this fixed step. Simulation must still advance (gravity,
-            // momentum, collision, fluids, controller timers), so continue the last held input.
-            fwdInput = Math.Clamp(held.MoveForward, -1f, 1f);
-            rightInput = Math.Clamp(held.MoveRight, -1f, 1f);
-            jumpHeld = held.Jump;
-            sprint = held.Sprint;
-            crouch = held.Crouch;
         }
 
-        session.PendingJump = false;
-        session.PendingFlyToggle = false;
+        // One-shot edges are queued independently of movement commands and applied one per step.
+        // This preserves multiplicity (for example two flight toggles) and survives a dropped
+        // input packet because the edge was accepted and acknowledged when its copy arrived.
+        if (TakeDueEdge(session) is { } movementEdge)
+        {
+            if (movementEdge.IsJump)
+                jumpPressed = true;
+            else
+                flyToggle = true;
+        }
 
         if (session.Node.HasScriptedMovement)
         {
@@ -926,6 +1173,7 @@ public sealed partial class ServerWorldHost : IDisposable
             StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpPressed);
         }
 
+        session.EndStep();
         EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
     }
 
@@ -984,6 +1232,10 @@ public sealed partial class ServerWorldHost : IDisposable
         _sessionScope.Emit(_transport.EverybodyPeerId, SessionChannelName, "player_left", leftJson, NetDelivery.ReliableOrdered);
         InvokeLuaGlobal("OnPlayerLeft", peerId, session.ActorId, (int)session.NetId);
         EmitServerEvent("player.left", PlayerEvent(session));
+
+        // Release only after leave callbacks finish; the controller owns a private Lua namespace
+        // that would otherwise accumulate for every session the host ever accepted.
+        session.Node.ReleaseScript();
         _networkLogger.LogInfo($"Player '{session.DisplayName}' left (peer={peerId}, netId={session.NetId}, actor={session.ActorId})");
     }
 
@@ -997,13 +1249,21 @@ public sealed partial class ServerWorldHost : IDisposable
         if (forceFullSnapshot)
             _fullSyncTimer = 0f;
 
-        var batch = new List<SyncEntityState>(_players.Count);
+        var remoteBatch = new List<SyncEntityState>(_players.Count);
         foreach (var p in _players.Values)
         {
             var current = ToSyncState(p);
+
+            // The owning client always receives a complete, self-contained movement snapshot.
+            // Sequenced delivery may drop one of these, but the next snapshot is still valid on its
+            // own and cannot be combined with an older transform/velocity/flags mix.
+            _syncScope.Send(p.PeerId, OwnerPlayerSyncStreamName, [current], NetDelivery.Sequenced);
+
+            // Remote avatars stay delta-encoded. The baseline advances only for fields that were
+            // actually put on the wire, so slow changes accumulate to the next wire quantum.
             if (forceFullSnapshot || p.LastSyncedState is null)
             {
-                batch.Add(current);
+                remoteBatch.Add(current);
                 p.LastSyncedState = current;
                 continue;
             }
@@ -1011,18 +1271,18 @@ public sealed partial class ServerWorldHost : IDisposable
             var delta = BinarySyncStream.Diff(p.LastSyncedState, current, step: 0.005f);
             if (delta is not null)
             {
-                batch.Add(delta);
-                p.LastSyncedState = current;
+                remoteBatch.Add(delta);
+                p.LastSyncedState = BinarySyncStream.MergeEmitted(p.LastSyncedState, delta);
             }
         }
 
-        if (batch.Count > 0)
+        if (remoteBatch.Count > 0)
         {
             const int MaxStatesPerPacket = 24;
-            for (int i = 0; i < batch.Count; i += MaxStatesPerPacket)
+            for (int i = 0; i < remoteBatch.Count; i += MaxStatesPerPacket)
             {
-                int len = Math.Min(MaxStatesPerPacket, batch.Count - i);
-                var slice = i == 0 && len == batch.Count ? batch : batch.GetRange(i, len);
+                int len = Math.Min(MaxStatesPerPacket, remoteBatch.Count - i);
+                var slice = i == 0 && len == remoteBatch.Count ? remoteBatch : remoteBatch.GetRange(i, len);
                 _syncScope.Send(_transport.EverybodyPeerId, PlayerSyncStreamName, slice, NetDelivery.Sequenced);
             }
         }
@@ -1071,7 +1331,10 @@ public sealed partial class ServerWorldHost : IDisposable
         s.Node.Pitch,
         Math.Clamp(_settings.MovementTickHz, 20, 240),
         _settings.AllowClientFlight,
-        WorldOptions.Biomes?.ToArray());
+        WorldOptions.Biomes?.ToArray(),
+        BinarySyncStream.ProtocolVersion,
+        s.ControllerPath,
+        s.ControllerHash);
 
     private void SavePlayerTransform(ServerPlayerSession s)
     {
@@ -1190,7 +1453,9 @@ public sealed partial class ServerWorldHost : IDisposable
         AccessManager.ClearPolicy();
         Streamer?.StopStreaming();
         Streamer?.UnloadAllGpuResources();
-        Lua.Dispose();
+        foreach (var session in _players.Values)
+            session.Node.ReleaseScript();
         _players.Clear();
+        Lua.Dispose();
     }
 }

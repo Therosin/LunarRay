@@ -40,7 +40,9 @@ public sealed class SyncEntityState
 /// </summary>
 public sealed class BinarySyncStream : IDisposable
 {
-    public const byte FrameVersion = 1;
+    /// <summary>Shared wire protocol version for join negotiation and binary movement frames.</summary>
+    public const int ProtocolVersion = 2;
+    public const byte FrameVersion = ProtocolVersion;
     public const int MaxFrameBytes = 256 * 1024;
     private const byte FullFieldMask = 0xFF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityPair
 
@@ -242,10 +244,26 @@ public sealed class BinarySyncStream : IDisposable
         if (previous.NetId != next.NetId)
             throw new ArgumentException("Sync delta requires matching entity NetId.");
 
-        bool velocityChanged =
-            (next.Vx.HasValue && (!previous.Vx.HasValue || MathF.Abs(next.Vx.Value - previous.Vx.Value) >= 0.01f))
-            || (next.Vy.HasValue && (!previous.Vy.HasValue || MathF.Abs(next.Vy.Value - previous.Vy.Value) >= 0.01f))
-            || (next.Vz.HasValue && (!previous.Vz.HasValue || MathF.Abs(next.Vz.Value - previous.Vz.Value) >= 0.01f));
+        // Compare the values that will actually go on the wire, not the raw simulation values.
+        // Otherwise a sequence of sub-quantum changes can be hidden forever by a baseline that
+        // moved farther than the client ever received.
+        float? vx = VelocityField(previous.Vx, next.Vx);
+        float? vy = VelocityField(previous.Vy, next.Vy);
+        float? vz = VelocityField(previous.Vz, next.Vz);
+        bool velocityChanged = vx.HasValue || vy.HasValue || vz.HasValue;
+        if (velocityChanged && next.Vx.HasValue && next.Vy.HasValue && next.Vz.HasValue)
+        {
+            // Velocity travels as a complete triple; decoding requires all three components.
+            vx = QuantiseVelocity(next.Vx.Value);
+            vy = QuantiseVelocity(next.Vy.Value);
+            vz = QuantiseVelocity(next.Vz.Value);
+        }
+        else
+        {
+            vx = null;
+            vy = null;
+            vz = null;
+        }
 
         var delta = new SyncEntityState
         {
@@ -258,9 +276,9 @@ public sealed class BinarySyncStream : IDisposable
             Flags = next.Flags != previous.Flags ? next.Flags : null,
             AckSequence = next.AckSequence != previous.AckSequence || next.ServerStep != previous.ServerStep ? next.AckSequence : null,
             ServerStep = next.AckSequence != previous.AckSequence || next.ServerStep != previous.ServerStep ? next.ServerStep : null,
-            Vx = velocityChanged && next.Vx.HasValue ? QuantiseVelocity(next.Vx.Value) : null,
-            Vy = velocityChanged && next.Vy.HasValue ? QuantiseVelocity(next.Vy.Value) : null,
-            Vz = velocityChanged && next.Vz.HasValue ? QuantiseVelocity(next.Vz.Value) : null,
+            Vx = vx,
+            Vy = vy,
+            Vz = vz,
         };
         return (delta.X.HasValue || delta.Y.HasValue || delta.Z.HasValue || delta.Yaw.HasValue || delta.Pitch.HasValue
             || delta.Flags.HasValue || delta.AckSequence.HasValue || delta.ServerStep.HasValue
@@ -269,9 +287,60 @@ public sealed class BinarySyncStream : IDisposable
             : null;
 
         float? Field(float? before, float? after)
-            => after.HasValue && (!before.HasValue || MathF.Abs(after.Value - before.Value) >= step)
-                ? Quantise(after.Value, step)
-                : null;
+        {
+            if (!after.HasValue)
+                return null;
+
+            float wireAfter = Quantise(after.Value, step);
+            if (!before.HasValue)
+                return wireAfter;
+
+            return wireAfter != Quantise(before.Value, step) ? wireAfter : null;
+        }
+
+        static float? VelocityField(float? before, float? after)
+        {
+            if (!after.HasValue)
+                return null;
+
+            float wireAfter = QuantiseVelocity(after.Value);
+            if (!before.HasValue)
+                return wireAfter;
+
+            return MathF.Abs(wireAfter - QuantiseVelocity(before.Value)) >= 0.01f ? wireAfter : null;
+        }
+    }
+
+    /// <summary>
+    /// Advances a replication baseline only for fields actually emitted in <paramref name="emitted"/>.
+    /// Unsent fields keep their previously acknowledged wire value, so cumulative sub-quantum
+    /// changes eventually cross the quantization boundary instead of being absorbed by the server.
+    /// </summary>
+    public static SyncEntityState MergeEmitted(SyncEntityState baseline, SyncEntityState emitted)
+    {
+        ArgumentNullException.ThrowIfNull(baseline);
+        ArgumentNullException.ThrowIfNull(emitted);
+        if (baseline.NetId != emitted.NetId)
+            throw new ArgumentException("Sync baseline requires matching entity NetId.");
+
+        // Velocity is encoded as a complete triple; a partial triple is never on the wire.
+        bool emittedVelocity = emitted.Vx.HasValue && emitted.Vy.HasValue && emitted.Vz.HasValue;
+
+        return new SyncEntityState
+        {
+            NetId = emitted.NetId,
+            X = emitted.X ?? baseline.X,
+            Y = emitted.Y ?? baseline.Y,
+            Z = emitted.Z ?? baseline.Z,
+            Yaw = emitted.Yaw ?? baseline.Yaw,
+            Pitch = emitted.Pitch ?? baseline.Pitch,
+            Flags = emitted.Flags ?? baseline.Flags,
+            Vx = emittedVelocity ? emitted.Vx : baseline.Vx,
+            Vy = emittedVelocity ? emitted.Vy : baseline.Vy,
+            Vz = emittedVelocity ? emitted.Vz : baseline.Vz,
+            AckSequence = emitted.AckSequence ?? baseline.AckSequence,
+            ServerStep = emitted.ServerStep ?? baseline.ServerStep,
+        };
     }
 
     private static bool HasVelocity(SyncEntityState e) => e.Vx.HasValue && e.Vy.HasValue && e.Vz.HasValue;

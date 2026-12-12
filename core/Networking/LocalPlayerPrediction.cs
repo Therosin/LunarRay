@@ -33,9 +33,15 @@ namespace LunarRay.Core.Networking;
 public sealed class LocalPlayerPrediction
 {
     private const int MaxHistorySteps = 180;
+    // Bounded reliable-edge retention. Acks are reliable-ordered; this cap only prevents a
+    // pathological loss/ack failure from growing memory forever. Beyond this window, delivery is
+    // not guaranteed.
+    private const int MaxPendingEdgeIds = 128;
     private static readonly Logger _logger = new("Prediction");
 
     private readonly List<StepRecord> _history = new();
+    private readonly SortedSet<uint> _pendingJumpEdges = new();
+    private readonly SortedSet<uint> _pendingFlyEdges = new();
     private float _accumulator;
     private float _pendingMouseX;
     private float _pendingMouseY;
@@ -45,7 +51,9 @@ public sealed class LocalPlayerPrediction
     private Vector3 _previousPosition;
     private bool _loggedMissingReplaySupport;
     private bool _loggedDesync;
+    private bool _loggedEdgeRetentionLimit;
     private uint _lastReconciledServerStep;
+    private uint _lastAcceptedAckSequence;
 
     public LocalPlayerPrediction(PlayerNode player, float stepDt)
     {
@@ -67,6 +75,8 @@ public sealed class LocalPlayerPrediction
     public uint LastSequence => _sequence;
     public int PendingStepCount => _history.Count;
     public IReadOnlyList<uint> PendingSequences => _history.ConvertAll(static r => r.Sequence);
+    public IReadOnlyList<uint> PendingJumpEdgeIds => _pendingJumpEdges.ToArray();
+    public IReadOnlyList<uint> PendingFlyEdgeIds => _pendingFlyEdges.ToArray();
 
     /// <summary>
     /// Advances prediction by one render frame. At most a bounded number of fixed steps run;
@@ -140,7 +150,16 @@ public sealed class LocalPlayerPrediction
         if (_history.Count > MaxHistorySteps)
             _history.RemoveRange(0, _history.Count - MaxHistorySteps);
 
-        send?.Invoke(new PlayerInputCommand(
+        bool networked = send is not null;
+        if (networked)
+        {
+            if (input.jump_pressed)
+                AddPendingEdge(_pendingJumpEdges, sequence);
+            if (input.fly_toggle_pressed)
+                AddPendingEdge(_pendingFlyEdges, sequence);
+        }
+
+        var command = new PlayerInputCommand(
             sequence,
             input.forward,
             input.strafe,
@@ -151,7 +170,41 @@ public sealed class LocalPlayerPrediction
             input.crouch_down,
             StepDt,
             input.jump_pressed,
-            input.fly_toggle_pressed));
+            input.fly_toggle_pressed,
+            networked && _pendingJumpEdges.Count > 0 ? _pendingJumpEdges.ToArray() : null,
+            networked && _pendingFlyEdges.Count > 0 ? _pendingFlyEdges.ToArray() : null);
+
+        send?.Invoke(command);
+
+        if (networked)
+        {
+            RemoveAcknowledgedEdges(_pendingJumpEdges, command.AcknowledgedJumpEdgeIds);
+            RemoveAcknowledgedEdges(_pendingFlyEdges, command.AcknowledgedFlyEdgeIds);
+        }
+    }
+
+    private void AddPendingEdge(SortedSet<uint> pending, uint edgeId)
+    {
+        pending.Add(edgeId);
+        if (pending.Count <= MaxPendingEdgeIds)
+            return;
+
+        pending.Remove(pending.Min);
+        if (!_loggedEdgeRetentionLimit)
+        {
+            _loggedEdgeRetentionLimit = true;
+            _logger.LogWarning(
+                $"Edge retransmission window exceeded {MaxPendingEdgeIds} entries; " +
+                "delivery is not guaranteed under sustained unbounded packet loss.");
+        }
+    }
+
+    private static void RemoveAcknowledgedEdges(SortedSet<uint> pending, uint[]? acknowledged)
+    {
+        if (acknowledged is null)
+            return;
+        foreach (uint id in acknowledged)
+            pending.Remove(id);
     }
 
     /// <summary>
@@ -167,15 +220,13 @@ public sealed class LocalPlayerPrediction
         float pitch,
         byte movementFlags)
     {
-        if (ackSequence == 0 || serverStep == 0)
+        if (serverStep == 0)
             return false;
 
         // Server state advances every movement step even without fresh input; a new step id must be
         // adopted even when the acknowledged input sequence has not moved.
         if ((int)(serverStep - _lastReconciledServerStep) <= 0)
             return false;
-
-        _lastReconciledServerStep = serverStep;
 
         int index = -1;
         for (int i = 0; i < _history.Count; i++)
@@ -187,28 +238,79 @@ public sealed class LocalPlayerPrediction
             }
         }
 
-        if (index < 0)
+        // Reject a regressing acknowledgement outright, before any history or state mutation.
+        bool staleAck = false;
+        if (ackSequence == 0)
         {
-            uint newest = _history.Count > 0 ? _history[^1].Sequence : 0;
-            if (ackSequence >= newest)
-            {
-                _history.Clear();
-            }
-            else
-            {
-                // The acknowledgement predates retained history: a faithful replay is impossible,
-                // so snap to authority and rebuild prediction from there.
-                if (!_loggedDesync)
-                {
-                    _loggedDesync = true;
-                    _logger.LogWarning($"Prediction desync: acknowledgement {ackSequence} is older than retained history; snapping to authority.");
-                }
-                _history.Clear();
-            }
+            if (_lastAcceptedAckSequence != 0)
+                staleAck = true;
+        }
+        else if (ackSequence < _lastAcceptedAckSequence)
+        {
+            staleAck = true;
+        }
+
+        if (staleAck)
+            return false;
+
+        _lastReconciledServerStep = serverStep;
+
+        bool evictedHistory = false;
+
+        if (_history.Count == 0)
+        {
+            // No pending history to reconcile against; nothing to trim.
+        }
+        else if (index >= 0)
+        {
+            // Acknowledged step is still retained: drop it and everything before it.
+            _history.RemoveRange(0, index + 1);
         }
         else
         {
-            _history.RemoveRange(0, index + 1);
+            uint oldest = _history[0].Sequence;
+            uint newest = _history[^1].Sequence;
+
+            if (ackSequence == 0)
+            {
+                // Preserve all pending history (nothing has been acknowledged yet).
+            }
+            else if (ackSequence == _lastAcceptedAckSequence)
+            {
+                // Repeated acknowledgement with a newer server step: preserve pending history.
+            }
+            else if (ackSequence >= newest)
+            {
+                // The acknowledgement covers every retained step.
+                _history.Clear();
+            }
+            else if (oldest > 0 && ackSequence >= oldest - 1)
+            {
+                // Adjacent to the retained range without an exact match: treat as a repeated
+                // acknowledgement and preserve pending history. This avoids the previous
+                // overflow-prone `ackSequence + 1 >= oldest` comparison.
+            }
+            else
+            {
+                // The acknowledgement predates retained history (or is otherwise evicted):
+                // a faithful replay is impossible, so snap to authority and rebuild.
+                evictedHistory = true;
+            }
+        }
+
+        if (evictedHistory)
+        {
+            if (!_loggedDesync)
+            {
+                _loggedDesync = true;
+                _logger.LogWarning($"Prediction desync: acknowledgement {ackSequence} is older than retained history; snapping to authority.");
+            }
+            _history.Clear();
+        }
+        else if (ackSequence != 0 && ackSequence > _lastAcceptedAckSequence)
+        {
+            // Accept the new acknowledgement.
+            _lastAcceptedAckSequence = ackSequence;
         }
 
         Player.ApplyAuthoritativeMovementState(position, velocity, yaw, pitch, movementFlags);
@@ -235,8 +337,19 @@ public sealed class LocalPlayerPrediction
             return true;
         }
 
-        foreach (var record in _history)
+        for (int i = 0; i < _history.Count; i++)
         {
+            var record = _history[i];
+
+            // Refresh the captured pre-step controller snapshot while replaying, so a later
+            // reconciliation does not reuse a stale snapshot from the original prediction.
+            if (Player.SupportsStateSnapshot)
+            {
+                var refreshed = Player.CaptureControllerState();
+                if (refreshed is not null)
+                    record.ControllerStateBefore = refreshed;
+            }
+
             Player.Yaw = record.YawAfter;
             Player.Pitch = record.PitchAfter;
             var beforeStep = Player.Position;
@@ -256,17 +369,32 @@ public sealed class LocalPlayerPrediction
         _pendingMouseY = 0f;
         _pendingJumpPressed = false;
         _pendingFlyToggle = false;
+        _pendingJumpEdges.Clear();
+        _pendingFlyEdges.Clear();
         _sequence = 0;
         _previousPosition = Player.Position;
         _lastReconciledServerStep = 0;
+        _lastAcceptedAckSequence = 0;
         _loggedDesync = false;
         _loggedMissingReplaySupport = false;
+        _loggedEdgeRetentionLimit = false;
     }
 
-    private sealed record StepRecord(
-        uint Sequence,
-        PlayerInputSnapshot ReplayInput,
-        Table? ControllerStateBefore,
-        float YawAfter,
-        float PitchAfter);
+    private sealed class StepRecord
+    {
+        public uint Sequence { get; set; }
+        public PlayerInputSnapshot ReplayInput { get; set; }
+        public Table? ControllerStateBefore { get; set; }
+        public float YawAfter { get; set; }
+        public float PitchAfter { get; set; }
+
+        public StepRecord(uint sequence, PlayerInputSnapshot replayInput, Table? controllerStateBefore, float yawAfter, float pitchAfter)
+        {
+            Sequence = sequence;
+            ReplayInput = replayInput;
+            ControllerStateBefore = controllerStateBefore;
+            YawAfter = yawAfter;
+            PitchAfter = pitchAfter;
+        }
+    }
 }

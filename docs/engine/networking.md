@@ -37,7 +37,7 @@ Every incoming packet routes through `NetEnvelopeCodec` onto `(Channel, EventNam
 
 ### 2. High-rate binary transform sync (`BinarySyncStream.cs`)
 
-Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`, quantized `Vx`/`Vy`/`Vz`, and an `AckSequence` + monotonic `ServerStep` pair) using a per-entity 8-bit change mask (`FullFieldMask = 0xFF`, `FrameVersion = 1`, `MaxFrameBytes = 256 KiB`). Velocity is quantized to centimetres/second; the ack pair identifies the last processed input and the authoritative movement step the state was sampled at.
+Avoids JSON overhead on per-tick replication. `BinarySyncStream` encodes `SyncEntityState` records (`NetId`, optional `X`, `Y`, `Z`, `Yaw`, `Pitch`, `Flags`, quantized `Vx`/`Vy`/`Vz`, and an `AckSequence` + monotonic `ServerStep` pair) using a per-entity 8-bit change mask (`FullFieldMask = 0xFF`, `FrameVersion = 2`, `MaxFrameBytes = 256 KiB`). Velocity is quantized to centimetres/second; the ack pair identifies the last processed input and the authoritative movement step the state was sampled at.
 
 ### 3. CryEngine-style Lua RPCs & properties (`NetExpose.cs`)
 
