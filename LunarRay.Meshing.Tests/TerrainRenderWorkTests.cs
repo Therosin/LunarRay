@@ -10,6 +10,96 @@ namespace LunarRay.Meshing.Tests;
 public sealed class TerrainRenderWorkTests
 {
     [TestMethod]
+    public async Task TurningAndPublishingDoNotRevalidateSettledTerrain()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        var chunks = Enumerable.Range(0, 96).Select(Chunk).ToArray();
+        var scene = new Dictionary<OctreeChunkCoord, long>();
+        work.PublicationChanged = (chunk, delta) =>
+        {
+            if (delta == 1) scene.Add(chunk.Coord, chunk.Sequence);
+            else Assert.IsTrue(scene.Remove(chunk.Coord));
+        };
+        work.Tick(1, chunks, c => c.Coord.X, 4, 4, 4);
+        for (int i = 0; i < 24; i++)
+        {
+            await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            work.Tick(1, [], c => (i % 2 == 0 ? -1 : 1) * c.Coord.X, 4, 4, 4, departures: []);
+            Assert.AreEqual(0, work.LastSelectionCount, "A rank change or first publication cannot change a seam.");
+            Assert.AreEqual(4 * (i + 1), scene.Count);
+        }
+        Assert.AreEqual(96L, work.ScheduledBuilds);
+        Assert.AreEqual(96, work.Drawables.Count);
+        // One revision change involves only its two immediate neighbours in this row.
+        work.Tick(1, [chunks[50] with { Revision = 1 }], _ => 0, 4, 4, 4, departures: []);
+        Assert.AreEqual(3, work.LastSelectionCount);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        work.Tick(1, [], _ => 0, 0, 4, 4, departures: []);
+        Assert.AreEqual(0, work.LastSelectionCount);
+        Assert.AreEqual(96, scene.Count);
+        foreach (var drawable in work.Drawables)
+            Assert.AreEqual(drawable.Sequence, scene[drawable.Coord]);
+
+        work.Tick(1, [], _ => 0, 0, 4, 4, departures: [chunks[50].Coord]);
+        Assert.AreEqual(2, work.LastSelectionCount);
+        Assert.IsFalse(work.IsDemanded(chunks[50].Coord));
+        Assert.IsFalse(work.HasSnapshot(chunks[50].Coord));
+        work.Tick(2, [], _ => 0, 0, 0, 0);
+        Assert.AreEqual(0, scene.Count);
+        Assert.AreEqual(0, work.Drawables.Count);
+    }
+
+    [TestMethod]
+    public async Task WarmupWaitsForGenerationAndPrioritizesReadyChunks()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        var first = Chunk(0);
+        var next = Chunk(1);
+        var far = Chunk(8);
+        work.WaitForNeighbor = c => c == next.Coord;
+        work.Tick(1, [first, far], c => c.Coord.X, 2, 2, 2);
+        Assert.AreEqual(1L, work.ScheduledBuilds);
+        Assert.IsTrue(work.HasPendingBuild(far.Coord));
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        work.WaitForNeighbor = _ => false;
+        work.Tick(1, [next], c => c.Coord.X, 2, 2, 2, departures: []);
+        Assert.IsTrue(work.IsPublished(far.Coord));
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        work.Tick(1, [], c => c.Coord.X, 2, 2, 2, departures: []);
+        Assert.AreEqual(3, work.Drawables.Count);
+        Assert.AreEqual(3L, work.ScheduledBuilds);
+    }
+
+    [TestMethod]
+    public async Task UploadStagingCannotCommitStaleGeometryOrExceedTheFrameBudget()
+    {
+        var uploads = new List<Resource>();
+        using var work = Work(uploads);
+        int staged = 0, commits = 0;
+        work.StageUpload = _ =>
+        {
+            Interlocked.Increment(ref staged);
+            return () => { commits++; return new Resource(0); };
+        };
+        var chunks = new[] { Chunk(0), Chunk(2), Chunk(4) };
+        work.Tick(1, chunks, _ => 0, 3, 3, 3);
+        await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(3, staged);
+        Assert.AreEqual(0, commits);
+        chunks[0] = chunks[0] with { Revision = 1 };
+        work.Tick(1, chunks, _ => 0, 0, 3, 3, uploadBudgetMs: 0);
+        Assert.AreEqual(1, commits, "A zero time budget still admits one upload to guarantee progress.");
+        Assert.AreEqual(1, work.PendingCount);
+        work.Tick(1, chunks, _ => 0, 0, 3, 3);
+        Assert.AreEqual(2, commits);
+        Assert.IsFalse(work.IsPublished(chunks[0].Coord));
+        Assert.AreEqual(0, uploads.Count);
+    }
+
+    [TestMethod]
     public async Task PersistentProductsAreReusedOnlyForMatchingContent()
     {
         var store = new MemoryProductStore();

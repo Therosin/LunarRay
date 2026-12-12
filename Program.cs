@@ -189,7 +189,6 @@ internal static class Program
         var scenePreset = ResolveScenePreset(args, engineSettings);
         _logger.LogDebug($"Boot scene preset: {scenePreset}");
 
-        const int WarmupTargetRadius = 8;
         const float WarmupTimeoutSeconds = 20f;
 
         GameLifecycleState gameState = GameLifecycleState.Menu;
@@ -209,7 +208,9 @@ internal static class Program
         string loadDetail = string.Empty;
         OctreeChunkStreamer.WorldWarmupProgress lastWarmupProgress = default;
         float warmupElapsedSec = 0f;
-        (int Loads, int BgLoads, int GpuUploads)? savedWarmupBudgets = null;
+        float lastWarmupAdvanceSec = 0f;
+        int warmupHighWater = 0;
+        const float MaxTerrainWarmupSeconds = 120f;
         bool quitRequested = false;
         bool saveOnQuit = engineSettings.SaveOnExit;
         bool editMode = false;
@@ -249,13 +250,8 @@ internal static class Program
 
         void RestoreWarmupBudgets()
         {
-            if (savedWarmupBudgets is { } budgets && session?.Streamer is { } s)
-            {
-                s.MaxChunkLoadsPerTick = budgets.Loads;
-                s.MaxBackgroundLoadSchedulesPerTick = budgets.BgLoads;
-                s.MaxGpuUploadsPerTick = budgets.GpuUploads;
-            }
-            savedWarmupBudgets = null;
+            if (session?.Streamer is { } streamer)
+                streamer.WarmingTerrain = false;
         }
 
         void CleanupPendingConnect()
@@ -292,20 +288,16 @@ internal static class Program
 
             if (session.Streamer is { } warmupStreamer)
             {
-                savedWarmupBudgets = (
-                    warmupStreamer.MaxChunkLoadsPerTick,
-                    warmupStreamer.MaxBackgroundLoadSchedulesPerTick,
-                    warmupStreamer.MaxGpuUploadsPerTick);
-                warmupStreamer.MaxChunkLoadsPerTick = Math.Max(warmupStreamer.MaxChunkLoadsPerTick, 32);
-                warmupStreamer.MaxBackgroundLoadSchedulesPerTick = Math.Max(warmupStreamer.MaxBackgroundLoadSchedulesPerTick, 32);
-                warmupStreamer.MaxGpuUploadsPerTick = Math.Max(warmupStreamer.MaxGpuUploadsPerTick, 24);
+                warmupStreamer.WarmingTerrain = warmupStreamer.IsMultiChunkStreamingEnabled;
+                warmupHighWater = 0;
+                lastWarmupAdvanceSec = 0f;
                 warmupStreamer.FocusPosition = session.Player.Position;
                 warmupElapsedSec = 0f;
-                lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
+                lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, warmupStreamer.LoadRadius);
                 if (lastWarmupProgress.IsReady && !warmupStreamer.IsMultiChunkStreamingEnabled)
                     FinishWorldLoadingIntoPlaying();
                 else
-                    EmitLoadProgress("streaming", 0.25f, $"Streaming terrain (0/{lastWarmupProgress.TargetChunks} chunks)...");
+                    EmitLoadProgress("streaming", 0.25f, "Finding terrain around spawn...");
             }
             else
             {
@@ -780,25 +772,30 @@ internal static class Program
                             warmupStreamer.ChunkWorldSize * (warmupStreamer.LoadRadius + 4));
                         warmupStreamer.Update(dt);
 
-                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
-                        bool presentationReady = !warmupStreamer.IsMultiChunkStreamingEnabled;
-                        if (!presentationReady && wp.PlayerChunkLoaded)
-                        {
-                            var warmCamera = session.Camera;
-                            warmCamera.Position = session.Player.GetVisualEyePosition();
-                            warmCamera.Target = warmCamera.Position + session.Player.GetLookDirection();
+                        var warmCamera = session.Camera;
+                        warmCamera.Position = session.Player.GetVisualEyePosition();
+                        warmCamera.Target = warmCamera.Position + session.Player.GetLookDirection();
+                        if (warmupStreamer.IsMultiChunkStreamingEnabled)
                             warmupStreamer.UpdateFrustumVisibility(warmCamera, warmAspect);
-                            presentationReady = warmupStreamer.IsSpawnTerrainPresented(warmCamera.Position);
-                        }
+                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, warmupStreamer.LoadRadius);
+                        bool presentationReady = !warmupStreamer.IsMultiChunkStreamingEnabled
+                            || (wp.PlayerChunkLoaded && warmupStreamer.IsSpawnTerrainPresented(warmCamera.Position));
                         lastWarmupProgress = wp with { IsReady = wp.IsReady && presentationReady };
-                        if (wp.IsReady && !presentationReady)
-                            EmitLoadProgress("preparing_view", 0.90f, "Preparing the first terrain view...");
-                        else
-                            EmitLoadProgress("streaming", 0.25f + (0.65f * wp.Progress01),
-                                $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
+                        EmitLoadProgress("streaming", 0.25f + (0.70f * wp.Progress01),
+                            warmupStreamer.DemandDiscoveryPending ? "Finding terrain around spawn..." :
+                            $"Terrain loaded {wp.LoadedChunks}/{wp.TargetChunks}   Prepared {wp.PublishedChunks}/{wp.TargetChunks}");
 
-                        bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
-                            && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
+                        // Keep warming a productive cold cache. A missing spawn, a stalled job or a
+                        // continually changing world still has a bounded escape from the loading UI.
+                        if (wp.LoadedChunks + wp.PublishedChunks > warmupHighWater)
+                        {
+                            warmupHighWater = wp.LoadedChunks + wp.PublishedChunks;
+                            lastWarmupAdvanceSec = warmupElapsedSec;
+                        }
+                        bool timedOut = !wp.PlayerChunkLoaded
+                            ? warmupElapsedSec >= WarmupTimeoutSeconds + 5f
+                            : warmupElapsedSec - lastWarmupAdvanceSec >= WarmupTimeoutSeconds
+                                || warmupElapsedSec >= MaxTerrainWarmupSeconds;
                         if (timedOut && !wp.PlayerChunkLoaded && session.IsRemoteClient)
                         {
                             FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");
@@ -810,7 +807,7 @@ internal static class Program
                             {
                                 _logger.LogWarning(
                                     $"World load warmup timed out after {warmupElapsedSec:F1}s " +
-                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}, firstViewReady={presentationReady}).");
+                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, published={wp.PublishedChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}, firstViewReady={presentationReady}).");
                             }
                             FinishWorldLoadingIntoPlaying();
                             continue;

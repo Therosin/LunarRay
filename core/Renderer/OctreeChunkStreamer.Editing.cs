@@ -546,6 +546,7 @@ public sealed partial class OctreeChunkStreamer : Node
         long from = _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1) - 1;
         _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         RecordChunkChange(coord, from, from + 1, changed);
+        RecordTerrainChange(coord);
     }
 
     /// <summary>

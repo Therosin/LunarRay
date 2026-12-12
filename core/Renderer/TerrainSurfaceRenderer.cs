@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using LunarRay.Core.Materials;
 using LunarRay.Core.Mesher;
@@ -13,6 +14,9 @@ namespace LunarRay.Core.Renderer;
 internal sealed class TerrainSurfaceRenderer : IDisposable
 {
     private readonly record struct DrawItem(RaylibSurfaceBatch Batch, Vector3 Origin);
+    private readonly record struct DrawBatch(DrawItem Item, Vector3 Min, Vector3 Max, int Triangles);
+    private readonly record struct DrawChunk(Vector3 Origin, int Level, DrawBatch[] Batches, TerrainChunkGraphics Graphics);
+    private readonly Dictionary<OctreeChunkCoord, DrawChunk> _scene = [];
     private struct TranslucentSortEntry : IComparable<TranslucentSortEntry>
     {
         public float Key;
@@ -103,8 +107,8 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     private readonly HashSet<OctreeChunkCoord> _drawnThisFrame = [];
     private readonly int _graphicsThread = Environment.CurrentManagedThreadId;
     private TranslucentSortEntry[] _translucentSort = [];
-    private long _cachedStatsEpoch = long.MinValue;
-    private long _cachedStatsRevision = long.MinValue;
+    private long _tintRevision = -1;
+    private ConcurrentDictionary<SurfaceMaterial, SurfaceAtlasPlacement?> _placements = new();
     private int _cachedPublishedChunks;
     private int _cachedPublishedVertices;
     private int _cachedPublishedTriangles;
@@ -121,8 +125,6 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     internal double LastSchedulerMs { get; private set; }
     /// <summary>Owner-thread time spent walking published chunks for draw lists.</summary>
     internal double LastVisibilityMs { get; private set; }
-    /// <summary>Owner-thread time spent rebuilding cached published stats.</summary>
-    internal double LastStatsMs { get; private set; }
     /// <summary>Owner-thread time spent flushing deferred atlas uploads.</summary>
     internal double LastAtlasMs { get; private set; }
 
@@ -143,6 +145,55 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             error => _logger.LogError($"Terrain render work failed: {error.Message}"), ResolveQuality,
             BuildFoliage, ApplyFoliage, budgets, MeasureGraphics, persistentStore, contentFingerprint,
             worldSeed, foliageContentFingerprint);
+        _work.PublicationChanged = OnPublication;
+        _work.RequestedQualityChanged = CountRequested;
+    }
+
+    internal void SeedSnapshot(long epoch, TerrainReadChunk source, SurfaceOctree snapshot)
+        => _work.SeedSnapshot(epoch, source, snapshot);
+
+    // Keep the renderable set and its totals up to date at publication. Empty terrain counts
+    // toward coverage, but has no batches to cull. Bounds are already in world coordinates.
+    private void OnPublication(TerrainRenderWork<TerrainChunkGraphics>.Published chunk, int delta)
+    {
+        int level = chunk.Quality.EffectiveQuantizationLevel;
+        int count = _publishedByLevel.GetValueOrDefault(level) + delta;
+        if (count == 0) _publishedByLevel.Remove(level);
+        else _publishedByLevel[level] = count;
+        CountRequested(chunk.Quality, _work.TryGetRequestedQuality(chunk.Coord, out var requested)
+            ? requested : chunk.Quality, delta);
+        _cachedPublishedChunks += delta;
+        _cachedExtractionBranches += delta * chunk.Stats.VisitedBranches;
+        _cachedExtractionClips += delta * chunk.Stats.ClipOperations;
+        _cachedExtractionAllocations += delta * chunk.Stats.AllocatedBytes;
+
+        var batches = chunk.Graphics.Surface.Batches;
+        var origin = chunk.Region.Origin;
+        var draws = delta > 0 ? new DrawBatch[batches.Count] : null;
+        for (int i = 0; i < batches.Count; i++)
+        {
+            var batch = batches[i];
+            var mesh = batch.Mesh;
+            _cachedPublishedVertices += delta * mesh.VertexCount;
+            _cachedPublishedTriangles += delta * mesh.TriangleCount;
+            if (draws is not null)
+                draws[i] = new DrawBatch(new DrawItem(batch, origin), batch.Bounds.Min + origin,
+                    batch.Bounds.Max + origin, mesh.TriangleCount);
+        }
+        if (draws is null)
+            _scene.Remove(chunk.Coord);
+        else
+            _scene.Add(chunk.Coord, new DrawChunk(origin, level, draws, chunk.Graphics));
+    }
+
+    private void CountRequested(RenderQuality displayed, RenderQuality requested, int delta)
+    {
+        int level = requested.EffectiveQuantizationLevel;
+        int count = _requestedByLevel.GetValueOrDefault(level) + delta;
+        if (count == 0) _requestedByLevel.Remove(level);
+        else _requestedByLevel[level] = count;
+        if (!SameQuality(displayed, requested))
+            _pendingLodReplacements += delta;
     }
 
     /// <summary>Applies a settings reload to the bounded render-product budgets.</summary>
@@ -252,7 +303,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     /// <summary>Owner-thread cost attribution for the debug HUD, in milliseconds.</summary>
     internal string DescribePipeline()
         => $"prep {LastSchedulerMs:0.00} lod {_work.LastDemandMs:0.00} vis {LastVisibilityMs:0.00}"
-         + $" stats {LastStatsMs:0.00} atlas {LastAtlasMs:0.00}"
+         + $" selected {_work.LastSelectionCount} atlas {LastAtlasMs:0.00}"
          + $" | up {_work.LastUploadMs:0.00} rel {_work.LastDisposalMs:0.00}";
 
     /// <summary>Cache/product counters for the debug HUD.</summary>
@@ -291,9 +342,12 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         ? $"{value / 1_000_000.0:0.0}M"
         : value >= 1_000 ? $"{value / 1_000.0:0.0}k" : value.ToString();
 
-    internal void Prepare(long epoch, IReadOnlyList<TerrainReadChunk> chunks, Vector3 cameraPosition,
+    internal Func<OctreeChunkCoord, bool>? WaitForNeighbor { set => _work.WaitForNeighbor = value; }
+
+    internal void Prepare(long epoch, TerrainObservation observation, Vector3 cameraPosition,
         ViewFrustum? frustum, float distance, int workers, int uploadBudget, int releaseBudget, bool streamed,
-        Func<TerrainReadChunk, bool> surfaceBand, long demandSignature, long residencyFingerprint = long.MinValue)
+        Func<TerrainReadChunk, bool> surfaceBand, long demandSignature,
+        OctreeChunkCoord focus, int loadRadius, int unloadHysteresis, bool warming)
     {
         long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _cameraPosition = cameraPosition;
@@ -301,53 +355,26 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _work.SetFoliagePolicy(_foliageEnabled && _foliageDistance > 0f, _foliageDensity,
             cameraPosition, _foliageDistance);
         _work.SetSmoothNormals(_smoothNormals);
+        if (_tintRevision != _materials.VertexColorRevision)
+        {
+            _tintRevision = _materials.VertexColorRevision;
+            _placements = new();
+            var placements = _placements;
+            _work.StageUpload = _atlasEnabled ? batches => StageAtlas(batches, placements) : null;
+        }
         // Demand/rank/LOD selection only needs to change with residency, camera motion, significant
         // rotation or a policy change; visibility, drawing and completions stay per-frame.
         bool demandRefresh = _demandDirty || demandSignature != _lastDemandSignature;
         _demandDirty = false;
         _lastDemandSignature = demandSignature;
-        _work.Tick(epoch, chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain,
-            demandRefreshRequested: demandRefresh, residencyFingerprint: residencyFingerprint);
+        _work.Tick(epoch, observation.Chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain,
+            demandRefreshRequested: demandRefresh, departures: observation.Departures,
+            uploadBudgetMs: warming ? double.PositiveInfinity : 2.0);
         LastSchedulerMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStart).TotalMilliseconds;
 
         long tAtlas = System.Diagnostics.Stopwatch.GetTimestamp();
         FlushAtlas();
         LastAtlasMs = System.Diagnostics.Stopwatch.GetElapsedTime(tAtlas).TotalMilliseconds;
-
-        long tStats = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (epoch != _cachedStatsEpoch || _work.PublicationRevision != _cachedStatsRevision)
-        {
-            int publishedChunks = 0;
-            int publishedVertices = 0;
-            int publishedTriangles = 0;
-            int extractionBranches = 0;
-            int extractionClips = 0;
-            long extractionAllocations = 0;
-            _publishedByLevel.Clear();
-            foreach (var chunk in _work.Drawables)
-            {
-                publishedChunks++;
-                int level = chunk.Quality.EffectiveQuantizationLevel;
-                _publishedByLevel[level] = _publishedByLevel.GetValueOrDefault(level) + 1;
-                foreach (var batch in chunk.Graphics.Surface.Batches)
-                {
-                    publishedVertices += batch.Mesh.VertexCount;
-                    publishedTriangles += batch.Mesh.TriangleCount;
-                }
-                extractionBranches += chunk.Stats.VisitedBranches;
-                extractionClips += chunk.Stats.ClipOperations;
-                extractionAllocations += chunk.Stats.AllocatedBytes;
-            }
-            _cachedPublishedChunks = publishedChunks;
-            _cachedPublishedVertices = publishedVertices;
-            _cachedPublishedTriangles = publishedTriangles;
-            _cachedExtractionBranches = extractionBranches;
-            _cachedExtractionClips = extractionClips;
-            _cachedExtractionAllocations = extractionAllocations;
-            _cachedStatsEpoch = epoch;
-            _cachedStatsRevision = _work.PublicationRevision;
-        }
-        LastStatsMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStats).TotalMilliseconds;
 
         long tVisibility = System.Diagnostics.Stopwatch.GetTimestamp();
         _opaque.Clear();
@@ -355,40 +382,33 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _translucent.Clear();
         _foliageDraw.Clear();
         VisibleChunks = VisibleTriangles = DrawCalls = 0;
-        _pendingLodReplacements = 0;
         _visibleTrianglesByLevel.Clear();
-        _requestedByLevel.Clear();
-        foreach (var chunk in _work.Drawables)
+        foreach (var (coord, chunk) in _scene)
         {
-            int level = chunk.Quality.EffectiveQuantizationLevel;
-            var requested = _work.TryGetRequestedQuality(chunk.Coord, out var requestedQuality)
-                ? requestedQuality
-                : chunk.Quality;
-            int requestedLevel = requested.EffectiveQuantizationLevel;
-            _requestedByLevel[requestedLevel] = _requestedByLevel.GetValueOrDefault(requestedLevel) + 1;
-            if (!SameQuality(requested, chunk.Quality))
-                _pendingLodReplacements++;
+            int level = chunk.Level;
             bool anyVisible = false;
-            var origin = chunk.Region.Origin;
-            foreach (var batch in chunk.Graphics.Surface.Batches)
+            var origin = chunk.Origin;
+            foreach (var batch in chunk.Batches)
             {
-                if (frustum is { } view && !view.IntersectsAabb(batch.Bounds.Min + origin, batch.Bounds.Max + origin))
+                if (frustum is { } view && !view.IntersectsAabb(batch.Min, batch.Max))
                     continue;
-                var item = new DrawItem(batch, origin);
-                (batch.Material.Opacity switch
+                var item = batch.Item;
+                (item.Batch.Material.Opacity switch
                 {
                     SurfaceOpacity.Opaque => _opaque,
                     SurfaceOpacity.Cutout => _cutout,
                     _ => _translucent,
                 }).Add(item);
-                VisibleTriangles += batch.Mesh.TriangleCount;
-                _visibleTrianglesByLevel[level] = _visibleTrianglesByLevel.GetValueOrDefault(level) + batch.Mesh.TriangleCount;
+                VisibleTriangles += batch.Triangles;
+                _visibleTrianglesByLevel[level] = _visibleTrianglesByLevel.GetValueOrDefault(level) + batch.Triangles;
                 anyVisible = true;
             }
             if (_foliageEnabled && _foliageDistance > 0f)
             {
-                foreach (var foliage in chunk.Graphics.Foliage)
+                var meshes = chunk.Graphics.Foliage;
+                for (int i = 0; i < meshes.Count; i++)
                 {
+                    var foliage = meshes[i];
                     var min = foliage.Min + origin;
                     var max = foliage.Max + origin;
                     if (frustum is { } view && !view.IntersectsAabb(min, max))
@@ -406,7 +426,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             if (anyVisible)
             {
                 VisibleChunks++;
-                _drawnThisFrame.Add(chunk.Coord);
+                _drawnThisFrame.Add(coord);
             }
         }
         int translucentCount = _translucent.Count;
@@ -431,16 +451,12 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
             var max = min + new Vector3(chunk.Region.Size);
             float squared = Vector3.DistanceSquared(cameraPosition, Vector3.Clamp(cameraPosition, min, max));
             bool visible = frustum is not { } view || view.IntersectsAabb(min, max);
-            // The resident set is a cube (+/-LoadRadius chunks), so its corners/edges sit beyond
-            // LoadRadius*ChunkWorldSize in Euclidean distance while still inside the frustum.
-            // Those chunks are visible but would otherwise never be scored/meshed -> holes that
-            // only fill once you get closer. Mesh every visible chunk; only skip unseen far ones.
             if (!visible)
             {
-                // Mesh the whole within-radius ring in the background, not just what's in view,
-                // so turning the camera doesn't expose unmeshed chunks. Only resident chunks
-                // beyond the mesh radius wait until they are actually visible.
-                if (squared > distance * distance)
+                // Match the streamer's horizontal footprint, including steep terrain above/below
+                // the eye. Camera turns change urgency without dropping the ring behind the player.
+                int dx = chunk.Coord.X - focus.X, dz = chunk.Coord.Z - focus.Z;
+                if (dx * dx + dz * dz > loadRadius * loadRadius + 1 && squared > distance * distance)
                     return null;
                 return (distance * distance * 3) + squared;
             }
@@ -457,7 +473,9 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         {
             var min = chunk.Region.Origin;
             var max = min + new Vector3(chunk.Region.Size);
-            float horizon = distance + chunk.Region.Size;
+            // A retained world is still useful on a turn back. Keep its published seam stable
+            // through the unload hysteresis instead of tearing down the trailing edge each turn.
+            float horizon = distance + (1 + unloadHysteresis) * chunk.Region.Size;
             return !streamed || Vector3.DistanceSquared(cameraPosition, Vector3.Clamp(cameraPosition, min, max)) <= horizon * horizon;
         }
     }
@@ -467,40 +485,44 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
 
     internal void SetTime(float elapsed) => _elapsed = elapsed;
 
+    // Workers only see immutable placements that were resolved on the graphics thread. A new
+    // material takes the normal discovery path once. No Raylib or live registry calls here.
+    private Func<TerrainChunkGraphics>? StageAtlas(IReadOnlyList<SurfaceDrawBatch> batches,
+        ConcurrentDictionary<SurfaceMaterial, SurfaceAtlasPlacement?> placements)
+    {
+        if (batches.Count == 0 || placements.IsEmpty)
+            return null;
+        bool missing = false;
+        var packed = SurfaceDrawBatches.PackAtlas(batches, material =>
+        {
+            if (placements.TryGetValue(material, out var placement))
+                return placement;
+            missing = true;
+            return null;
+        });
+        if (missing)
+            return null;
+        // This closure only runs after the owner has revalidated the job's exact dependencies.
+        return () => ReferenceEquals(_placements, placements) && _materials.EnableLightingShader && _shader.TryInitialize()
+            ? UploadBatches(packed) : UploadTerrain(batches);
+    }
+
     private TerrainChunkGraphics Upload(SurfaceMesh surface, IReadOnlyList<SurfaceDrawBatch> batches,
-        IReadOnlyDictionary<string, FoliageMeshData>? foliage)
+        IReadOnlyDictionary<string, FoliageMeshData>? foliage) => UploadTerrain(batches);
+
+    private TerrainChunkGraphics UploadTerrain(IReadOnlyList<SurfaceDrawBatch> batches)
     {
         if (_atlasEnabled && _materials.EnableLightingShader && _shader.TryInitialize())
         {
-            batches = SurfaceDrawBatches.PackAtlas(batches, ResolvePlacement);
-            // Several chunks can publish in one tick; defer a single atlas flush to the end of
-            // Prepare instead of re-uploading and regenerating mipmaps per published chunk.
+            batches = SurfaceDrawBatches.PackAtlas(batches, material => _placements.GetOrAdd(material, ResolvePlacement));
             _atlasDirty = true;
         }
-
-        var terrain = SurfaceUpload<RaylibSurfaceBatch>.Create(batches,
-            batch => RaylibSurfaceBatch.Upload(batch, _graphicsThread));
-        var foliageMeshes = new List<FoliageDrawMesh>();
-        try
-        {
-            if (foliage is { Count: > 0 })
-            {
-                foreach (var (texture, data) in foliage)
-                {
-                    if (FoliageDrawMesh.Create(texture, data, _materials) is { } mesh)
-                        foliageMeshes.Add(mesh);
-                }
-            }
-            return new TerrainChunkGraphics(terrain, foliageMeshes);
-        }
-        catch
-        {
-            foreach (var mesh in foliageMeshes)
-                mesh.Dispose();
-            terrain.Dispose();
-            throw;
-        }
+        return UploadBatches(batches);
     }
+
+    private TerrainChunkGraphics UploadBatches(IReadOnlyList<SurfaceDrawBatch> batches)
+        => new(SurfaceUpload<RaylibSurfaceBatch>.Create(batches,
+            batch => RaylibSurfaceBatch.Upload(batch, _graphicsThread)), Array.Empty<FoliageDrawMesh>());
 
     private IReadOnlyDictionary<string, FoliageMeshData>? BuildFoliage(IReadOnlyList<FoliageRegion> regions,
         Vector3 origin, float density)
@@ -738,11 +760,12 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         int count = 0;
         try
         {
-            foreach (var chunk in _work.Drawables)
-            foreach (var batch in chunk.Graphics.Surface.Batches)
+            foreach (var chunk in _scene.Values)
+            foreach (var draw in chunk.Batches)
             {
+                var batch = draw.Item.Batch;
                 if (batch.Material.Opacity == SurfaceOpacity.Translucent
-                    || !shadowMap.IntersectsLightVolume(batch.Bounds.Min + chunk.Region.Origin, batch.Bounds.Max + chunk.Region.Origin))
+                    || !shadowMap.IntersectsLightVolume(draw.Min, draw.Max))
                     continue;
                 var material = shadowMap.OpaqueDepthMaterial;
                 bool cutout = batch.Material.Opacity == SurfaceOpacity.Cutout;
@@ -759,7 +782,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
                     }
                 }
                 shadowMap.SetAlphaCutoff(cutout ? 0.45f : 0);
-                Raylib.DrawMesh(batch.Mesh, material, RaylibSurfaceBatch.Translate(chunk.Region.Origin));
+                Raylib.DrawMesh(batch.Mesh, material, RaylibSurfaceBatch.Translate(chunk.Origin));
                 count++;
             }
         }

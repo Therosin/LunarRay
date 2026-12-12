@@ -51,9 +51,9 @@ internal static class SurfaceDrawBatches
             if (group.Vertices.Count + batch.Vertices.Length > vertexLimit)
                 group.Flush(output);
             int offset = group.Vertices.Count;
-            group.Vertices.Capacity = Math.Max(group.Vertices.Capacity, offset + batch.Vertices.Length);
+            group.Vertices.EnsureCapacity(offset + batch.Vertices.Length);
             group.Vertices.AddRange(batch.Vertices);
-            group.Indices.Capacity = Math.Max(group.Indices.Capacity, group.Indices.Count + batch.Indices.Length);
+            group.Indices.EnsureCapacity(group.Indices.Count + batch.Indices.Length);
             foreach (ushort index in batch.Indices)
                 group.Indices.Add(checked((ushort)(offset + index)));
             int count = batch.Vertices.Length;
@@ -103,7 +103,7 @@ internal static class SurfaceDrawBatches
             }
 
             int metaStart = group.Metadata.Count;
-            group.Metadata.Capacity = Math.Max(group.Metadata.Capacity, metaStart + count);
+            group.Metadata.EnsureCapacity(metaStart + count);
             CollectionsMarshal.SetCount(group.Metadata, metaStart + count);
             var meta = CollectionsMarshal.AsSpan(group.Metadata).Slice(metaStart, count);
             for (int v = 0; v < count; v++)
@@ -128,7 +128,7 @@ internal static class SurfaceDrawBatches
                 meta[v] = new Vector4(placement.Tile, sectionTileB, blend, 2);
             }
             int colorStart = group.Colors.Count;
-            group.Colors.Capacity = Math.Max(group.Colors.Capacity, colorStart + count);
+            group.Colors.EnsureCapacity(colorStart + count);
             CollectionsMarshal.SetCount(group.Colors, colorStart + count);
             CollectionsMarshal.AsSpan(group.Colors).Slice(colorStart, count).Fill(placement.Tint);
         }

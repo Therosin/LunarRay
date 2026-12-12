@@ -32,6 +32,9 @@ int radius = args.Length > 0 && int.TryParse(args[0], out var r) ? Math.Clamp(r,
 int flightFrames = args.Length > 1 && int.TryParse(args[1], out var ff) ? Math.Clamp(ff, 0, 600) : 120;
 int phaseMax = args.Length > 2 && int.TryParse(args[2], out var pm) ? Math.Clamp(pm, 60, 36000) : 5400;
 bool withGpu = args.Contains("--gpu");
+bool motion = args.Contains("--motion");
+if (motion && !withGpu)
+    throw new ArgumentException("--motion requires --gpu");
 bool initialOnly = args.Contains("--initial-only");
 bool coverage = args.Contains("--coverage");
 const float chunkSize = 16f;
@@ -46,6 +49,7 @@ var camera = new Camera3D
 };
 if (withGpu)
 {
+    Raylib.SetTraceLogLevel(TraceLogLevel.Warning);
     Raylib.SetConfigFlags(ConfigFlags.HiddenWindow);
     Raylib.InitWindow(960, 540, "LunarRay streaming probe");
 }
@@ -78,6 +82,7 @@ if (coverage)
 var clock = Stopwatch.StartNew();
 double nextFrame = 0;
 double lastUpdateMs;
+double lastFrameMs;
 void Frame()
 {
     var updateStart = Stopwatch.GetTimestamp();
@@ -88,11 +93,17 @@ void Frame()
         streamer.UpdateFrustumVisibility(camera, 16f / 9f);
         Raylib.BeginDrawing();
         Raylib.ClearBackground(Color.Black);
-        Raylib.BeginMode3D(camera);
-        streamer.Draw(1f / 60f);
-        Raylib.EndMode3D();
+        if (!streamer.WarmingTerrain)
+        {
+            Raylib.BeginMode3D(camera);
+            streamer.DrawTerrainOpaque();
+            streamer.Draw(1f / 60f);
+            streamer.DrawTerrainTranslucent();
+            Raylib.EndMode3D();
+        }
         Raylib.EndDrawing();
     }
+    lastFrameMs = Stopwatch.GetElapsedTime(updateStart).TotalMilliseconds;
     nextFrame += 1.0 / 60.0;
     double wait = nextFrame - clock.Elapsed.TotalSeconds;
     if (wait > 0)
@@ -103,8 +114,7 @@ int CountState(IReadOnlyList<OctreeChunkStreamingState.ChunkRecord> snap, ChunkL
     => snap.Count(r => r.State == state);
 
 bool AnyUnfinished(IReadOnlyList<OctreeChunkStreamingState.ChunkRecord> snap)
-    => snap.Any(r => r.State is ChunkLifecycleState.QueuedForLoad or ChunkLifecycleState.Generating
-        or ChunkLifecycleState.Meshing or ChunkLifecycleState.PendingGpuUpload);
+    => snap.Any(r => r.State is ChunkLifecycleState.QueuedForLoad or ChunkLifecycleState.Generating);
 
 (double Median, double P95, double Max, int Count) Latency(DateTime since)
 {
@@ -147,32 +157,13 @@ bool AnyUnfinished(IReadOnlyList<OctreeChunkStreamingState.ChunkRecord> snap)
     return (pct(0.5), pct(0.95), values[^1], values.Count);
 }
 
-(double GenMedian, double MeshMedian, int Count) QueueWaits(DateTime since)
+(double GenMedian, int Count) QueueWaits(DateTime since)
 {
     var gen = new List<double>();
-    var mesh = new List<double>();
     foreach (var r in streamer.GetStreamingSnapshot())
     {
         if (r.FirstDemandedUtc is null || r.FirstDemandedUtc < since)
             continue;
-        DateTime? generatedAt = null;
-        foreach (var t in r.StateTransitions)
-        {
-            if (t.UtcTimestamp < r.FirstDemandedUtc)
-                continue;
-            if (t.To == ChunkLifecycleState.Generating && gen.Count >= 0)
-            {
-                // Only the first generating transition of this demand period.
-            }
-            if (t.To == ChunkLifecycleState.Generated)
-                generatedAt ??= t.UtcTimestamp;
-            if (t.To == ChunkLifecycleState.Meshing)
-            {
-                DateTime from = generatedAt ?? r.FirstDemandedUtc.Value;
-                mesh.Add(Math.Max(0, (t.UtcTimestamp - from).TotalMilliseconds));
-                break;
-            }
-        }
         foreach (var t in r.StateTransitions)
         {
             if (t.UtcTimestamp < r.FirstDemandedUtc)
@@ -185,9 +176,8 @@ bool AnyUnfinished(IReadOnlyList<OctreeChunkStreamingState.ChunkRecord> snap)
         }
     }
     gen.Sort();
-    mesh.Sort();
     static double Med(List<double> v) => v.Count == 0 ? 0 : v[v.Count / 2];
-    return (Med(gen), Med(mesh), gen.Count + mesh.Count);
+    return (Med(gen), gen.Count);
 }
 
 (double Median, int Count) DirectionalLatency(DateTime since, Vector3 focus, bool front)
@@ -226,9 +216,7 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
     double updateMax = 0;
     int updateMaxFrame = 0;
     int genDoneBefore = streamer.GenerationCompletionCount;
-    int meshDoneBefore = streamer.MeshCompletionCount;
     long genTicksBefore = streamer.GenerationExecutionTicks;
-    long meshTicksBefore = streamer.MeshExecutionTicks;
     var phaseClock = Stopwatch.StartNew();
     while (frame < maxFrames)
     {
@@ -236,7 +224,7 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
         frame++;
         var snap = streamer.GetStreamingSnapshot();
         int genActive = streamer.ActiveGenerationTaskCount;
-        int meshActive = streamer.ActiveMeshTaskCount;
+        int meshActive = streamer.PendingUploadCount;
         genActiveSum += genActive;
         meshActiveSum += meshActive;
         updateSum += lastUpdateMs;
@@ -245,24 +233,19 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
         meshActiveMax = Math.Max(meshActiveMax, meshActive);
         maxQueue = Math.Max(maxQueue, TaskManager.PendingBackgroundCount);
         maxPendingLoads = Math.Max(maxPendingLoads, streamer.PendingLoadCount);
-        maxInFlightStates = Math.Max(maxInFlightStates, snap.Count(r => r.State is ChunkLifecycleState.Generating or ChunkLifecycleState.Meshing or ChunkLifecycleState.PendingGpuUpload));
+        maxInFlightStates = Math.Max(maxInFlightStates, snap.Count(r => r.State is ChunkLifecycleState.Generating));
         if (coverage && (frame == 1 || frame % 120 == 0))
         {
-            var visible = streamer.GetVisiblePipelineStats();
-            Console.WriteLine($"[coverage] t={phaseClock.Elapsed.TotalSeconds:F1}s drawn={visible.Drawn} " +
-                $"generation={visible.AwaitingGeneration}+{visible.Generating} mesh={visible.AwaitingMesh}+{visible.Meshing} " +
-                $"upload={visible.AwaitingUpload} culled={visible.PublishedNotDrawn} inBandNotRequested={visible.NotDemandedInBand} " +
-                $"discovery={streamer.DemandDiscoveryPending} totalWaiting={streamer.PendingGenerationDemandCount}");
+            Console.WriteLine($"[coverage] t={phaseClock.Elapsed.TotalSeconds:F1}s {streamer.DescribeTerrainCoverage(camera, 16f / 9f)}");
         }
         bool quiet = !streamer.DemandDiscoveryPending && streamer.PendingLoadCount == 0
-            && TaskManager.PendingBackgroundCount == 0 && !AnyUnfinished(snap);
+            && TaskManager.PendingBackgroundCount == 0 && !AnyUnfinished(snap) && streamer.PendingUploadCount == 0;
         stable = quiet ? stable + 1 : 0;
         if (stable >= 20)
             break;
     }
     double phaseSeconds = Math.Max(0.001, phaseClock.Elapsed.TotalSeconds);
     int genDone = streamer.GenerationCompletionCount - genDoneBefore;
-    int meshDone = streamer.MeshCompletionCount - meshDoneBefore;
     framesRun = frame;
     var s = streamer.GetStreamingSnapshot();
     var lat = Latency(since);
@@ -271,23 +254,22 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
     Console.WriteLine($"[{name}] frames={frame} active={CountState(s, ChunkLifecycleState.Active)} worlds={streamer.LoadedChunkWorldCount} " +
         $"queueMax={maxQueue} queueNow={TaskManager.PendingBackgroundCount} pendingLoadMax={maxPendingLoads} " +
         $"genMeshUploadMax={maxInFlightStates}");
-    Console.WriteLine($"[{name}] stages genActive={streamer.ActiveGenerationTaskCount} meshActive={streamer.ActiveMeshTaskCount} " +
-        $"pendingUploads={streamer.PendingUploadCount} publishedMeshes={streamer.PublishedMeshChunkCount} " +
-        $"pendingGen={streamer.PendingGenerationDemandCount} relevantWorld={streamer.RelevantWorldChunkCount} relevantMesh={streamer.RelevantMeshChunkCount} " +
-        $"states g={CountState(s, ChunkLifecycleState.Generating)} gen={CountState(s, ChunkLifecycleState.Generated)} m={CountState(s, ChunkLifecycleState.Meshing)} p={CountState(s, ChunkLifecycleState.PendingGpuUpload)} a={CountState(s, ChunkLifecycleState.Active)} u={CountState(s, ChunkLifecycleState.Unloaded)} f={CountState(s, ChunkLifecycleState.Failed)}");
+    Console.WriteLine($"[{name}] stages genActive={streamer.ActiveGenerationTaskCount} " +
+        $"pendingUploads={streamer.PendingUploadCount} publishedMeshes={streamer.ActiveChunkCount} " +
+        $"pendingGen={streamer.PendingGenerationDemandCount} relevantWorld={streamer.RelevantWorldChunkCount} " +
+        $"states g={CountState(s, ChunkLifecycleState.Generating)} gen={CountState(s, ChunkLifecycleState.Generated)} a={CountState(s, ChunkLifecycleState.Active)} u={CountState(s, ChunkLifecycleState.Unloaded)} f={CountState(s, ChunkLifecycleState.Failed)}");
     Console.WriteLine($"[{name}] latency ms median={lat.Median:F1} p95={lat.P95:F1} max={lat.Max:F1} n={lat.Count}");
     if (frontLat.Item2 > 0 || behindLat.Item2 > 0)
         Console.WriteLine($"[{name}] directionLatencyMs +X median={frontLat.Item1:F1} n={frontLat.Item2} -X median={behindLat.Item1:F1} n={behindLat.Item2}");
-    double workSeconds = (streamer.GenerationExecutionTicks - genTicksBefore) / (double)Stopwatch.Frequency
-        + (streamer.MeshExecutionTicks - meshTicksBefore) / (double)Stopwatch.Frequency;
+    double workSeconds = (streamer.GenerationExecutionTicks - genTicksBefore) / (double)Stopwatch.Frequency;
     double terrainCapacitySeconds = phaseSeconds * Math.Max(1, streamer.MaxConcurrentTerrainTasks);
     var waits = QueueWaits(since);
-    Console.WriteLine($"[{name}] queueWaitMedMs gen={waits.GenMedian:F1} mesh={waits.MeshMedian:F1} samples={waits.Count} " +
+    Console.WriteLine($"[{name}] queueWaitMedMs gen={waits.GenMedian:F1} samples={waits.Count} " +
         $"workSeconds={workSeconds:F1} terrainCapacitySeconds={terrainCapacitySeconds:F1} utilization={(workSeconds / terrainCapacitySeconds * 100.0):F0}%");
-    Console.WriteLine($"[{name}] wall={phaseSeconds:F1}s genDone={genDone} ({genDone / phaseSeconds:F1}/s) meshDone={meshDone} ({meshDone / phaseSeconds:F1}/s) " +
-        $"genAvgMs={streamer.AverageGenerationExecutionMs:F1} meshAvgMs={streamer.AverageMeshExecutionMs:F1} " +
+    Console.WriteLine($"[{name}] wall={phaseSeconds:F1}s genDone={genDone} ({genDone / phaseSeconds:F1}/s) " +
+        $"genAvgMs={streamer.AverageGenerationExecutionMs:F1} " +
         $"genActive avg={genActiveSum / (double)Math.Max(1, frame):F2} max={genActiveMax} meshActive avg={meshActiveSum / (double)Math.Max(1, frame):F2} max={meshActiveMax} " +
-        $"workers={TaskManager.BackgroundWorkerCount} updateAvgMs={(updateSum / Math.Max(1, frame)):F2} updateMaxMs={updateMax:F1}@f{updateMaxFrame} gcMB={GC.GetTotalMemory(false) / (1024.0 * 1024.0):F0} dispatchedGen={streamer.GenerationDispatchedCount} dispatchedMesh={streamer.MeshDispatchedCount} " +
+        $"workers={TaskManager.BackgroundWorkerCount} updateAvgMs={(updateSum / Math.Max(1, frame)):F2} updateMaxMs={updateMax:F1}@f{updateMaxFrame} gcMB={GC.GetTotalMemory(false) / (1024.0 * 1024.0):F0} dispatchedGen={streamer.GenerationDispatchedCount} " +
         $"cancelled={streamer.CancelledChunkWorkCount} superseded={streamer.SupersededChunkWorkCount}");
     if (focusHint is { } fh)
     {
@@ -302,12 +284,71 @@ void Phase(string name, DateTime since, int maxFrames, out int framesRun, Vector
     }
 }
 
-streamer.SetFocusPositions([initialFocus]);
+if (motion) streamer.FocusPosition = initialFocus;
+else streamer.SetFocusPositions([initialFocus]);
 streamer.SetDemandView(initialFocus, Vector3.Normalize(camera.Target - camera.Position), 60f, 16f / 9f, chunkSize * 16f);
 var initialStart = DateTime.UtcNow;
+if (motion)
+{
+    // Sample actual terrain draws, including owner-thread uploads. Exclude the probe's 60 Hz sleep.
+    void Sample(string phase, int frames, bool rotate, bool walk)
+    {
+        var samples = new List<(double Prep, double Frame, int Draws, int Triangles)>();
+        int uploads = 0;
+        for (int i = 0; i < frames; i++)
+        {
+            float angle = rotate ? MathF.Tau * i / frames : 0f;
+            var direction = Vector3.Normalize(new Vector3(MathF.Cos(angle), -0.06f, MathF.Sin(angle)));
+            camera.Position = initialFocus + (walk ? Vector3.UnitX * (i * 0.25f) : Vector3.Zero);
+            camera.Target = camera.Position + direction;
+            streamer.FocusPosition = camera.Position;
+            streamer.SetDemandView(camera.Position, direction, camera.FovY, 16f / 9f, chunkSize * (radius + 4));
+            Frame();
+            if (i % 60 == 59)
+                Console.WriteLine($"[timing] {phase} {i} update={lastUpdateMs:F2} read={streamer.LastReadChunksMs:F2} {streamer.PipelineSummary} {streamer.LodSummary}");
+            samples.Add((streamer.LastPrepareMs, lastFrameMs, streamer.VisibleDrawCallCount, streamer.VisibleTriangleCount));
+            uploads += streamer.LastGpuUploadCount;
+        }
+        double P95(Func<(double Prep, double Frame, int Draws, int Triangles), double> select) =>
+            samples.Select(select).Order().ElementAt((int)Math.Ceiling(frames * 0.95) - 1);
+        Console.WriteLine($"[motion] {phase} frames={frames} meanMs={samples.Average(s => s.Frame):F3} prepP95={P95(s => s.Prep):F3} frameP95={P95(s => s.Frame):F3} " +
+            $"draws={samples.Average(s => s.Draws):F1} triangles={samples.Average(s => s.Triangles):F0} " +
+            $"uploads={uploads} published={streamer.ActiveChunkCount} worlds={streamer.LoadedChunkWorldCount}");
+    }
+    if (args.FirstOrDefault(a => a.StartsWith("--cache=", StringComparison.Ordinal)) is { } cacheArg)
+        streamer.OpenPersistentProductStore(cacheArg["--cache=".Length..], 1024L * 1024 * 1024, localWorld: true);
+    if (args.Contains("--warmup"))
+    {
+        streamer.WarmingTerrain = true;
+        for (int i = 1; i <= phaseMax; i++)
+        {
+            Frame();
+            var progress = streamer.GetWarmupProgress(initialFocus, radius);
+            bool ready = progress.IsReady && streamer.IsSpawnTerrainPresented(camera.Position);
+            if (ready || i % 300 == 0 || i == phaseMax)
+                Console.WriteLine($"[warmup] frames={i} seconds={clock.Elapsed.TotalSeconds:F2} ready={ready} " +
+                    $"loaded={progress.LoadedChunks} published={progress.PublishedChunks} target={progress.TargetChunks} {streamer.PersistentProductSummary}");
+            if (ready)
+                break;
+            if (i == phaseMax)
+                Environment.ExitCode = 1;
+        }
+        streamer.WarmingTerrain = false;
+    }
+    else
+        Sample("load", phaseMax, false, false);
+    Sample("turn", 240, true, false);
+    Sample("walk", 240, true, true);
+    streamer.UnloadAllGpuResources();
+    streamer.ClosePersistentProductStore();
+    streamer.WaitForPersistentStoreDrain();
+    TaskManager.Stop();
+    Raylib.CloseWindow();
+    return;
+}
 Phase("initial", initialStart, phaseMax, out _, initialFocus);
 if (withGpu)
-    Console.WriteLine($"[initial] drawCalls={streamer.VisibleDrawCallCount} visible={streamer.GetVisiblePipelineStats()} timeToScreen={streamer.GetVisibleTimeToScreen()}");
+    Console.WriteLine($"[initial] drawCalls={streamer.VisibleDrawCallCount} {streamer.DescribeTerrainCoverage(camera, 16f / 9f)}");
 if (initialOnly)
 {
     TaskManager.Stop();
@@ -361,20 +402,19 @@ streamer.SetFocusPositions([initialFocus]);
 Phase("revisit", revisitStart, phaseMax, out _, initialFocus);
 Console.WriteLine($"[revisit] retainedChunksAtStartColumn={retainedAtReturn}");
 
-// Diagnostic-mode scenario: mark every resident chunk dirty, then dispatch 4/frame without waiting.
-foreach (var coord in streamer.GetReplicationChunks().Select(c => c.Coord).ToArray())
-    streamer.MarkChunkDirty(coord);
-int dirtyAtStart = streamer.DirtyChunkCount;
-int maxInflight = 0, maxQueue2 = 0;
-for (int i = 0; i < 120; i++)
+// Exercise the current invalidation path using an authoritative replacement at every coordinate.
+if (withGpu)
 {
-    Frame();
-    maxInflight = Math.Max(maxInflight, streamer.PendingRemeshInFlightCount);
-    maxQueue2 = Math.Max(maxQueue2, TaskManager.PendingBackgroundCount);
-    if (i is 29 or 59 or 119)
-        Console.WriteLine($"[diag-remesh] frame={i + 1} dirty={streamer.DirtyChunkCount} inFlight={streamer.PendingRemeshInFlightCount} queue={TaskManager.PendingBackgroundCount}");
+    foreach (var (coord, world, _) in streamer.GetReplicationChunks())
+        streamer.ApplyReplicatedChunk(coord, world);
+    for (int i = 0; i < 120; i++)
+    {
+        Frame();
+        if (i is 29 or 59 or 119)
+            Console.WriteLine($"[diag-remesh] frame={i + 1} pending={streamer.PendingUploadCount} published={streamer.ActiveChunkCount}");
+    }
+    streamer.UnloadAllGpuResources();
 }
-Console.WriteLine($"[diag-remesh] dirtyStart={dirtyAtStart} dirtyEnd={streamer.DirtyChunkCount} maxInFlight={maxInflight} queueMax={maxQueue2}");
 
 TaskManager.Stop();
 if (withGpu) Raylib.CloseWindow();
