@@ -194,6 +194,8 @@ internal static class Program
 
         GameLifecycleState gameState = GameLifecycleState.Menu;
         WorldSession? session = null;
+        WorldSession? pendingPersistentCacheSession = null;
+        bool pendingPersistentCacheReopen = false;
         WorldLoadRequest? pendingLoad = null;
         RemoteConnectRequest? pendingConnect = null;
         LiteNetTransport? connectingTransport = null;
@@ -378,6 +380,8 @@ internal static class Program
 
             session.Dispose();
             session = null;
+            pendingPersistentCacheSession = null;
+            pendingPersistentCacheReopen = false;
             autosaveTimer = 0f;
             lastAutosaveMs = null;
         }
@@ -533,6 +537,7 @@ internal static class Program
         // Live-apply user settings changes immediately to running engine & world session
         userSettings.OnSettingsChanged += updated =>
         {
+            int previousPersistentCacheMb = engineSettings.TerrainPersistentCacheMegabytes;
             engineSettings = updated;
             Container.Register(engineSettings);
             KeyBindingManager.ApplySettings(updated);
@@ -542,6 +547,18 @@ internal static class Program
             if (updated.TargetFps >= 0)
                 Raylib.SetTargetFPS(updated.TargetFps);
             session?.ApplySettings(updated);
+
+            // Reopen the world-scoped persistent cache when its budget/enabled state changes,
+            // without reloading or discarding authoritative world state.
+            if (session is not null && !session.IsRemoteClient
+                && previousPersistentCacheMb != updated.TerrainPersistentCacheMegabytes)
+            {
+                session.Persistence.PersistentCacheEnabled = updated.TerrainPersistentCacheMegabytes > 0;
+                session.Persistence.PersistentCacheBudgetBytes = (long)updated.TerrainPersistentCacheMegabytes * 1024 * 1024;
+                // Defer the storage reopen to the owner thread at a safe frame boundary.
+                pendingPersistentCacheSession = session;
+                pendingPersistentCacheReopen = true;
+            }
         };
 
         // Stage 1: fire OnInitPreloaded() (init.lua boot / main menu / settings / loading screen setup)
@@ -581,6 +598,25 @@ internal static class Program
         {
             long frameStart = Stopwatch.GetTimestamp();
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
+
+            // Owner-thread reopen of persistent cache after a settings budget change.
+            if (pendingPersistentCacheReopen && pendingPersistentCacheSession is not null)
+            {
+                var reopenSession = pendingPersistentCacheSession;
+                pendingPersistentCacheReopen = false;
+                pendingPersistentCacheSession = null;
+                if (ReferenceEquals(reopenSession, session) && !reopenSession.IsRemoteClient)
+                {
+                    reopenSession.Streamer?.ClosePersistentProductStore();
+                    if (reopenSession.Persistence.PersistentCacheEnabled)
+                    {
+                        reopenSession.Streamer?.OpenPersistentProductStore(
+                            Path.Combine(reopenSession.Persistence.ActiveWorldDirectory, "cache.bin"),
+                            reopenSession.Persistence.PersistentCacheBudgetBytes,
+                            true);
+                    }
+                }
+            }
 
             // Handle pending deferred world load or server connect after rendering at least 1 LoadingScreen frame
             if (gameState == GameLifecycleState.Loading && pendingLoad is not null && loadingFramesRendered >= 1)
@@ -851,6 +887,8 @@ internal static class Program
                     persistence.SaveWorld(out _);
                     lastAutosaveMs = Stopwatch.GetElapsedTime(saveStart).TotalMilliseconds;
                     _logger.LogInfo($"Autosave took {lastAutosaveMs:F1} ms.");
+                    // Periodic space reclaim for the disposable product cache; queued off-thread.
+                    session.Streamer?.RequestPersistentCheckpoint();
                 }
             }
 
@@ -1220,8 +1258,7 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 9 + (showSurface ? 1 : 0);
-        int ph = 8 + 20 + contentRows * lineH + 8;
+        int ph = DevHudPanelHeight(showSurface);
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
         Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
 
@@ -1284,6 +1321,14 @@ internal static class Program
         y += lineH;
         Raylib.DrawText(streamer?.CacheSummary ?? "Cache n/a", tx0, y, small, cGrey);
         y += lineH;
+        Raylib.DrawText(streamer?.PersistentCacheSummary ?? "persistent cache n/a", tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentCacheDetail ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentLatencySummary ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentProductSummary ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
 
         string saveTime = lastAutosaveMs is { } ms ? $" | Autosave {ms:F1} ms" : string.Empty;
         Raylib.DrawText($"Shadow rb={shadowMap?.RebuildCount ?? 0} reuse={shadowMap?.ReuseCount ?? 0} why={shadowMap?.LastInvalidationReason ?? "-"}{saveTime}", tx0, y, small, cGreen);
@@ -1299,6 +1344,18 @@ internal static class Program
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
+    }
+
+    /// <summary>
+    /// Computed pixel height of the debug HUD panel: outer padding, header band and one line per
+    /// content row (the surface row only exists while a debug renderer is active). Overlays that
+    /// must sit below the panel reuse this instead of guessing a fixed offset.
+    /// </summary>
+    private static int DevHudPanelHeight(bool showSurface)
+    {
+        const int lineH = 15;
+        int contentRows = 13 + (showSurface ? 1 : 0);
+        return 8 + 20 + contentRows * lineH + 8;
     }
 
     // Per-chunk lifecycle diagnostic: walks chunk cells along the camera ray (including cells with
@@ -1327,7 +1384,13 @@ internal static class Program
         // Each chunk is its own block, word-wrapped to the measured INNER pixel width (so nothing
         // runs past the border) with a vertical gap between blocks.
         const int x = 8;
-        const int startY = 200;
+        // Derived from the HUD's own panel height (and its 8px panel origin) so the strip starts
+        // below the panel for both the 13-row and the 14-row (surface) layouts.
+        const int hudPanelY = 8;
+        const int hudBottomMargin = 8;
+        int startY = hudPanelY
+            + DevHudPanelHeight(streamer.DebugRenderer != DebugRendererMode.Off)
+            + hudBottomMargin;
         const int width = 300;
         const int padding = 8;
         const int rightPad = 8;
@@ -1849,6 +1912,8 @@ internal static class Program
                 request.WorldId,
                 engineSettings.InitialDataPrefix);
             persistence.OfflineCatchupMaxSeconds = engineSettings.OfflineCatchupMaxSeconds;
+            persistence.PersistentCacheEnabled = !isRemote && engineSettings.TerrainPersistentCacheMegabytes > 0;
+            persistence.PersistentCacheBudgetBytes = (long)engineSettings.TerrainPersistentCacheMegabytes * 1024 * 1024;
             persistence.EnsureInitialDataOnFirstBoot();
             persistence.LoadGameKeys(GameKeys.Default);
             Container.Register(persistence);
@@ -2025,6 +2090,11 @@ internal static class Program
                 if (streamerNode is not null)
                     streamerNode.FocusPosition = player.Position;
             }
+            else if (!isRemote && persistence.PersistentCacheEnabled)
+            {
+                streamerNode?.OpenPersistentProductStore(Path.Combine(persistence.ActiveWorldDirectory, "cache.bin"),
+                    persistence.PersistentCacheBudgetBytes, true);
+            }
 
             return session;
         }
@@ -2054,6 +2124,7 @@ internal static class Program
             SkyDome.Dispose();
             SandboxManager.Dispose();
             IoNetwork.Dispose();
+            Streamer?.ClosePersistentProductStore();
             EntityManager.ClearAll();
             PlayerDataStore.ClearAll();
             AccessManager.ClearPolicy();

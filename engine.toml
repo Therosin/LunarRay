@@ -51,6 +51,7 @@ max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1
 # what the camera actually requested, so raising/lowering them never changes what is rendered.
 terrain_cache_cpu_mb = 192          # retained CPU budget for inactive chunk representations (16..4096)
 terrain_cache_gpu_mb = 192          # retained GPU budget for inactive chunk representations (16..4096)
+terrain_persistent_cache_mb = 1024  # persistent terrain product cache budget for local worlds; 0 disables
 terrain_quantized_cache_mb = 96     # shared quantized-surface tree working set (8..2048)
 terrain_max_representations_per_chunk = 4  # cached LOD/seam variants kept per chunk (1..16)
 foliage_builds_per_tick = 2         # foliage products composed per frame (0..16)
@@ -160,12 +161,18 @@ budget_ms = 2.0                     # max CPU time budget per frame for cellular
 [controls]
 mouse_sensitivity = 0.0024          # radians per pixel (0.0004..0.02)
 invert_y = false
-walk_speed = 6.5                    # ground movement speed in world units/sec (1..30)
+walk_speed = 4.7                    # ground movement speed in world units/sec (1..30)
 jump_height = 1.45                  # jump apex height in world units (0.3..8)
 gravity = 24.0                      # downward acceleration in units/sec^2 (4..60)
 step_height = 1.05                  # forgiving auto-step-up height over uneven voxel terrain (0.1..1.5)
 fly_speed = 14.0                    # world units/sec in Edit/Fly mode (2..100)
-sprint_multiplier = 3.0             # Shift speed multiplier (1..10)
+sprint_multiplier = 1.2             # Shift speed multiplier (1..10)
+ground_accel = 10.0                 # ground acceleration rate (1..40)
+ground_friction = 5.2               # ground friction rate (0..30)
+air_accel = 12.0                    # air acceleration rate (0..40)
+air_wish_ratio = 0.35               # air wish-direction speed ratio for air-strafe (0.05..1)
+bhop_max_speed = 1.60               # ceiling on accumulated hop momentum, as a multiple of run speed (1..4)
+bhop_forward_gain = 0.035           # per-hop forward momentum gain (0..0.2)
 edit_reach = 64.0                   # max raycast distance in Edit Mode (8..256)
 default_edit_grid_depth = 4         # initial Sauerbraten grid depth (2=4.0 .. 7=0.125)
 player_script = "Core/Player.lua"   # Lua controller script inside Scripts VFS

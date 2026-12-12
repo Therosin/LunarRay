@@ -30,9 +30,10 @@ using LunarRay.Core.World.Streaming;
 using LunarRay;
 using Raylib_cs;
 using LunarRay.Core.World;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World.Editor;
 using LunarRay.Core.Mesher;
-
+using LunarRay.Persistence;
 namespace LunarRay.Core.Renderer;
 
 /// <summary>Renderer-only diagnostic stages cycled by one key. Triangle edges are the wireframe stage.</summary>
@@ -94,6 +95,19 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private TemplateCatalog? _streamTemplateCatalog;
     private StampCatalog? _streamStampCatalog;
     private int _streamWorldSeed = 1337;
+    private BinaryProductStore? _persistentProductStore;
+    private IPersistentTerrainProductStore? _persistentProductStoreAdapter;
+    internal IPersistentTerrainProductStore? PersistentProductStore
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return null;
+            if (_persistentProductStoreAdapter is null)
+                _persistentProductStoreAdapter = new BinaryProductStoreAdapter(_persistentProductStore);
+            return _persistentProductStoreAdapter;
+        }
+    }
     private float _streamTerrainQuantization;
     private bool _streamGeometryCleanup = true;
     private float _streamGeometryCleanupStrength = 1f;
@@ -157,6 +171,156 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
     public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
     public int StreamWorldSeed => _streamWorldSeed;
+
+    private sealed class BinaryProductStoreAdapter(BinaryProductStore store) : IPersistentTerrainProductStore
+    {
+        public bool TryGet(byte[] key, out Task<byte[]?> result) => store.TryGet(key, out result);
+        public bool TryPut(byte[] key, byte[] value, out Task<bool> result) => store.TryPut(key, value, out result);
+    }
+
+    private long _persistentStoreGeneration;
+    private Task _persistentStoreDrain = Task.CompletedTask;
+    // Serialises publication against Close so a close can never miss a store that is still being
+    // attached, and so the store and its adapter are published as one unit.
+    private readonly object _persistentStoreLock = new();
+    // Per cache path, shared by every streamer in the process: a world can be re-entered on a new
+    // session while the previous session's writer is still draining.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StoreDrainGate> DrainGates =
+        new(StringComparer.OrdinalIgnoreCase);
+    private string? _persistentStorePath;
+
+    private static string DrainKey(string cachePath)
+    {
+        string full = Path.GetFullPath(cachePath);
+        return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
+    }
+
+    public void OpenPersistentProductStore(string cachePath, long diskBudgetBytes, bool localWorld)
+    {
+        // Detach the previous store without blocking the caller, then open the replacement only
+        // after every drain queued for this path (including a previous session's) has completed,
+        // and only if no newer request superseded this one.
+        ClosePersistentProductStore();
+        if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
+            return;
+        string key = DrainKey(cachePath);
+        _persistentStorePath = key;
+        var gate = DrainGates.GetOrAdd(key, static _ => new StoreDrainGate());
+        long ticket = Interlocked.Read(ref _persistentStoreGeneration);
+        var previous = _persistentStoreDrain;
+        _persistentStoreDrain = Task.Run(async () =>
+        {
+            try { await previous.ConfigureAwait(false); } catch { }
+            try { await gate.Pending.ConfigureAwait(false); } catch { }
+            if (Interlocked.Read(ref _persistentStoreGeneration) != ticket) return;
+            BinaryProductStore? store = null;
+            try
+            {
+                store = new BinaryProductStore(cachePath, diskBudgetBytes);
+                // Index reconstruction is the only point where the committed file length is known.
+                // Awaiting it here (never on the caller's frame thread) lets the reclaim check below
+                // see real disk usage instead of zero, and keeps presentation from observing a
+                // store that has not finished opening.
+                try { await store.Initialization.ConfigureAwait(false); } catch { }
+                bool attached = false;
+                lock (_persistentStoreLock)
+                {
+                    // Re-check the generation inside the same lock Close detaches with: a close that
+                    // already invalidated the generation must never see this store attach after it.
+                    if (Interlocked.Read(ref _persistentStoreGeneration) == ticket)
+                    {
+                        // Publish the store and its adapter together so no observer can pair this
+                        // store with another generation's adapter and rebuild products.
+                        _persistentProductStoreAdapter = new BinaryProductStoreAdapter(store);
+                        _persistentProductStore = store;
+                        attached = true;
+                    }
+                }
+                if (!attached)
+                {
+                    // Close invalidated the generation while this open was in flight. Close saw no
+                    // store to drain, so the abandoned store owns its own disposal.
+                    try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
+                    return;
+                }
+                // The fields own the store from here on; never dispose it from this path.
+                var opened = store;
+                store = null;
+                // A lowered budget reopens at the new cap; ask the store to reclaim space if the
+                // committed generation can fit. It is a no-op when the file is already small, and
+                // never truncates or hides committed products when it cannot fit.
+                if (opened.DiskUsageBytes > diskBudgetBytes / 2)
+                    opened.SetDiskBudget(diskBudgetBytes);
+            }
+            catch
+            {
+                // Cache is optional; a failed open leaves the session without persistence.
+                if (store is not null)
+                {
+                    try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Detaches the store and drains it on a background task. Never blocks the calling (frame)
+    /// thread, so lowering or disabling the cache cannot freeze rendering.
+    /// </summary>
+    public void ClosePersistentProductStore()
+    {
+        // Invalidate first: an in-flight open observes the new generation and aborts instead of
+        // attaching a store after caching was disabled or after the session closed.
+        Interlocked.Increment(ref _persistentStoreGeneration);
+        BinaryProductStore? store;
+        lock (_persistentStoreLock)
+        {
+            // Read and clear under the same lock publications take, so a store can never be
+            // published between the read and the clear and then leak without being drained.
+            store = _persistentProductStore;
+            _persistentProductStore = null;
+            _persistentProductStoreAdapter = null;
+        }
+        if (store is null)
+            return;
+        // Enqueue on the shared path gate: a re-entered world on a new streamer waits for this
+        // drain before it opens the same file, and a directory reset sees it as pending work.
+        var gate = _persistentStorePath is { } key
+            ? DrainGates.GetOrAdd(key, static _ => new StoreDrainGate())
+            : new StoreDrainGate();
+        _persistentStoreDrain = gate.Enqueue(() => store.DisposeAsync().AsTask());
+    }
+
+    /// <summary>
+    /// Blocks until the detached store has fully closed. Only for teardown paths that must release
+    /// the file handle (for example before deleting or replacing a world directory). Returns false
+    /// when the drain did not finish within the timeout, so callers can defer destructive work.
+    /// </summary>
+    public bool WaitForPersistentStoreDrain()
+    {
+        try { return _persistentStoreDrain.Wait(TimeSpan.FromSeconds(30)); }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Queues a best-effort space-reclaiming checkpoint on the store worker. Non-blocking: disk work
+    /// never runs on the calling (owner) thread. Safe to call periodically.
+    /// </summary>
+    public void RequestPersistentCheckpoint()
+    {
+        if (_persistentProductStore is not { } store)
+            return;
+        try
+        {
+            if (store.TryCheckpoint(out var task))
+            {
+                _ = task.ContinueWith(static t => { _ = t.Exception; },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+        catch { }
+    }
     public IReadOnlyDictionary<string, BiomeAssetDefinition>? StreamBiomeCatalog => _streamBiomeCatalog;
     public int StreamChunkDepth => _streamChunkDepth;
 
@@ -186,6 +350,91 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public string PipelineSummary => _surfaceRenderer?.DescribePipeline() ?? "-";
     /// <summary>Render-product cache counters (representations, hits, evictions, bytes).</summary>
     public string CacheSummary => _surfaceRenderer?.DescribeCache() ?? "-";
+
+    /// <summary>
+    /// Thread-safe snapshot of the persistent product store metrics (accepted/rejected/hit/miss/write/eviction/corruption).
+    /// Reading it performs only in-memory atomic reads; it never touches disk or the store worker queue.
+    /// Null when no persistent product store is open.
+    /// </summary>
+    public BinaryProductStore.StoreMetrics? PersistentCacheMetrics
+        => _persistentProductStore is null ? null : _persistentProductStore.Metrics;
+
+    /// <summary>Compatibility alias for <see cref="PersistentCacheMetrics"/>.</summary>
+    public BinaryProductStore.StoreMetrics? PersistentProductStoreMetrics => PersistentCacheMetrics;
+
+    /// <summary>Store index reconstruction finished without failing closed. Diagnostic only: misses remain the fallback.</summary>
+    public bool PersistentStoreReady => _persistentProductStore?.IsReady ?? false;
+
+    /// <summary>Developer HUD line for the persistent product cache; uses only existing in-memory metrics.</summary>
+    public string PersistentCacheSummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return "persistent cache n/a";
+            var m = _persistentProductStore.Metrics;
+            return $"persistent hit {m.Hits} miss {m.Misses} rej {m.Rejected}"
+                + $" | acc {m.Accepted} writes {m.Writes} evict {m.Evictions} corrupt {m.Corruptions}";
+        }
+    }
+
+    /// <summary>
+    /// Second persistent-cache HUD line: disk usage against budget, queue pressure, resident index
+    /// metadata and average read/write cost. Pure in-memory reads, no disk access.
+    /// </summary>
+    public string PersistentCacheDetail
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var store = _persistentProductStore;
+            var m = store.Metrics;
+            double init = m.InitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            return $"pcache disk {store.DiskUsageBytes / 1048576.0:F0}/{store.DiskBudgetBytes / 1048576.0:F0} MB"
+                + $" wq {store.PendingOperations} {store.PendingBytes / 1024.0:F0} KB rq {store.PendingReads}"
+                + $" meta {store.ResidentMetadataBytes / 1024.0:F0} KB"
+                + $" | init {init:F0} ms {(store.IsReady ? "ready" : "pending")}";
+        }
+    }
+
+    /// <summary>
+    /// Fourth persistent-cache HUD line: lane scheduling cost. Queue wait is separated from
+    /// execution so head-of-line blocking is visible at a glance.
+    /// </summary>
+    public string PersistentLatencySummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var m = _persistentProductStore.Metrics;
+            static double Ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            static double PerOp(long ticks, long operations) => operations <= 0 ? 0 : Ms(ticks) / operations;
+            double batch = m.WriteBatches <= 0 ? 0 : (double)m.WriteBatchRecords / m.WriteBatches;
+            return $"pcache r q{PerOp(m.ReadWaitTicks, m.ReadOperations):F2} ex{PerOp(m.ReadExecTicks, m.ReadOperations):F2} (pk {m.ReadQueuePeak})"
+                + $" w q{PerOp(m.WriteWaitTicks, m.WriteOperations):F2} ex{PerOp(m.WriteExecTicks, m.WriteOperations):F2} (pk {m.WriteQueuePeak})"
+                + $" | commit {PerOp(m.WriteCommitTicks, m.WriteBatches):F2} ms batch {batch:F1} compact {Ms(m.CompactionTicks):F0} ms";
+        }
+    }
+
+    /// <summary>Third persistent-cache HUD line: per-product hit/write breakdown.</summary>
+    public string PersistentProductSummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var store = _persistentProductStore;
+            var t = store.TerrainProducts;
+            var q = store.QuantizedProducts;
+            var f = store.FoliageProducts;
+            return $"pcache products terrain {t.Hits}/{t.Writes} quantized {q.Hits}/{q.Writes} foliage {f.Hits}/{f.Writes} (hit/write)";
+        }
+    }
+
+    /// <summary>Compatibility alias for <see cref="PersistentCacheSummary"/>.</summary>
+    public string PersistentProductCacheSummary => PersistentCacheSummary;
     /// <summary>Per-build attribution; empty unless mesh diagnostics are compiled in and enabled.</summary>
     public string BuildSummary => _surfaceRenderer?.DescribeBuild() ?? "-";
 

@@ -61,6 +61,12 @@ public sealed record EngineSettings(
     float StepHeight,
     float FlySpeed,
     float SprintMultiplier,
+    float GroundAccel,
+    float GroundFriction,
+    float AirAccel,
+    float AirWishRatio,
+    float BhopMaxSpeed,
+    float BhopForwardGain,
     float EditReach,
     int DefaultEditGridDepth,
     string PlayerScript,
@@ -143,6 +149,7 @@ public sealed record EngineSettings(
     // [performance] bounded terrain render-product cache and scheduling budgets (megabytes/counts)
     int TerrainCacheCpuMegabytes = 192,
     int TerrainCacheGpuMegabytes = 192,
+    int TerrainPersistentCacheMegabytes = 1024,
     int TerrainQuantizedCacheMegabytes = 96,
     int TerrainMaxRepresentationsPerChunk = 4,
     int FoliageBuildsPerTick = 2,
@@ -590,12 +597,18 @@ public sealed record EngineSettings(
         MaxDirtyRemeshesPerFrame: 4,
         MouseSensitivity: 0.0024f,
         InvertY: false,
-        WalkSpeed: 6.5f,
+        WalkSpeed: 4.7f,
         JumpHeight: 1.45f,
         Gravity: 24.0f,
         StepHeight: 1.05f,
         FlySpeed: 14f,
-        SprintMultiplier: 3f,
+        SprintMultiplier: 1.2f,
+        GroundAccel: 10.0f,
+        GroundFriction: 5.2f,
+        AirAccel: 12.0f,
+        AirWishRatio: 0.35f,
+        BhopMaxSpeed: 1.60f,
+        BhopForwardGain: 0.035f,
         EditReach: 64f,
         DefaultEditGridDepth: 4,
         PlayerScript: "Core/Player.lua",
@@ -771,6 +784,7 @@ public sealed record EngineSettings(
         int maxDirtyRemeshes = ReadInt(root, performance, "max_dirty_remeshes_per_frame", Default.MaxDirtyRemeshesPerFrame, 1, 16);
         int terrainCacheCpuMb = ReadInt(root, performance, "terrain_cache_cpu_mb", Default.TerrainCacheCpuMegabytes, 16, 4096);
         int terrainCacheGpuMb = ReadInt(root, performance, "terrain_cache_gpu_mb", Default.TerrainCacheGpuMegabytes, 16, 4096);
+        int terrainPersistentCacheMb = ReadInt(root, performance, "terrain_persistent_cache_mb", Default.TerrainPersistentCacheMegabytes, 0, 4096);
         int terrainQuantizedCacheMb = ReadInt(root, performance, "terrain_quantized_cache_mb", Default.TerrainQuantizedCacheMegabytes, 8, 2048);
         int terrainMaxRepresentations = ReadInt(root, performance, "terrain_max_representations_per_chunk", Default.TerrainMaxRepresentationsPerChunk, 1, 16);
         int foliageBuildsPerTick = ReadInt(root, performance, "foliage_builds_per_tick", Default.FoliageBuildsPerTick, 0, 16);
@@ -784,6 +798,12 @@ public sealed record EngineSettings(
         float stepHeight = ReadFloat(root, controls, "step_height", Default.StepHeight, 0.1f, 1.5f);
         float flySpeed = ReadFloat(root, controls, "fly_speed", Default.FlySpeed, 2f, 100f);
         float sprintMultiplier = ReadFloat(root, controls, "sprint_multiplier", Default.SprintMultiplier, 1f, 10f);
+        float groundAccel = ReadFloat(root, controls, "ground_accel", Default.GroundAccel, 1f, 40f);
+        float groundFriction = ReadFloat(root, controls, "ground_friction", Default.GroundFriction, 0f, 30f);
+        float airAccel = ReadFloat(root, controls, "air_accel", Default.AirAccel, 0f, 40f);
+        float airWishRatio = ReadFloat(root, controls, "air_wish_ratio", Default.AirWishRatio, 0.05f, 1f);
+        float bhopMaxSpeed = ReadFloat(root, controls, "bhop_max_speed", Default.BhopMaxSpeed, 1f, 4f);
+        float bhopForwardGain = ReadFloat(root, controls, "bhop_forward_gain", Default.BhopForwardGain, 0f, 0.2f);
         float editReach = ReadFloat(root, controls, "edit_reach", Default.EditReach, 8f, 256f);
         int defaultEditGridDepth = ReadInt(root, controls, "default_edit_grid_depth", Default.DefaultEditGridDepth, 2, 7);
         string playerScript = ReadString(root, controls, "player_script", Default.PlayerScript);
@@ -951,6 +971,7 @@ public sealed record EngineSettings(
             MaxDirtyRemeshesPerFrame: maxDirtyRemeshes,
             TerrainCacheCpuMegabytes: terrainCacheCpuMb,
             TerrainCacheGpuMegabytes: terrainCacheGpuMb,
+            TerrainPersistentCacheMegabytes: terrainPersistentCacheMb,
             TerrainQuantizedCacheMegabytes: terrainQuantizedCacheMb,
             TerrainMaxRepresentationsPerChunk: terrainMaxRepresentations,
             FoliageBuildsPerTick: foliageBuildsPerTick,
@@ -963,6 +984,12 @@ public sealed record EngineSettings(
             StepHeight: stepHeight,
             FlySpeed: flySpeed,
             SprintMultiplier: sprintMultiplier,
+            GroundAccel: groundAccel,
+            GroundFriction: groundFriction,
+            AirAccel: airAccel,
+            AirWishRatio: airWishRatio,
+            BhopMaxSpeed: bhopMaxSpeed,
+            BhopForwardGain: bhopForwardGain,
             EditReach: editReach,
             DefaultEditGridDepth: defaultEditGridDepth,
             PlayerScript: string.IsNullOrWhiteSpace(playerScript) ? Default.PlayerScript : playerScript.Trim(),

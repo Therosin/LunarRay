@@ -224,6 +224,8 @@ public sealed class OrganicBiomeProvider : IBiomeWeightProvider
     public float CellSize { get; }
     public float WarpAmplitude { get; }
     public float BlendSharpness { get; }
+    public int Seed => _seed;
+    public IReadOnlyList<string> Biomes => Array.AsReadOnly(_biomes);
 
     public OrganicBiomeProvider(
         IEnumerable<string> biomeNames,

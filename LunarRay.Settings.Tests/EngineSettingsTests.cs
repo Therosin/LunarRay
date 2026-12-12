@@ -510,6 +510,80 @@ public sealed class EngineSettingsTests
     }
 
     [TestMethod]
+    public void PersistentCacheMegabytesIsExposedThroughGetEffective()
+    {
+        string userPath = Path.Combine(Path.GetTempPath(), $"lr-settings-{Guid.NewGuid():N}.toml");
+        try
+        {
+            string baseToml = """
+                [performance]
+                terrain_persistent_cache_mb = 512
+                """;
+            var initial = EngineSettings.LoadFromToml(baseToml);
+            var service = new UserSettingsService(initial, userPath, baseToml);
+
+            // Read from the base file, before any user override exists.
+            Assert.AreEqual(512, service.Current.TerrainPersistentCacheMegabytes);
+            Assert.AreEqual(512, service.GetEffective("performance", "terrain_persistent_cache_mb"));
+
+            Assert.IsTrue(service.Set("performance", "terrain_persistent_cache_mb", 128));
+            Assert.AreEqual(128, service.GetEffective("performance", "terrain_persistent_cache_mb"));
+
+            // An out-of-range override must not desynchronize the effective read from the typed value.
+            Assert.IsTrue(service.Set("performance", "terrain_persistent_cache_mb", 999999));
+            Assert.AreEqual(service.Current.TerrainPersistentCacheMegabytes,
+                service.GetEffective("performance", "terrain_persistent_cache_mb"));
+        }
+        finally
+        {
+            if (File.Exists(userPath))
+                File.Delete(userPath);
+        }
+    }
+
+    [TestMethod]
+    public void MovementTuningIsExposedThroughGetEffective()
+    {
+        string userPath = Path.Combine(Path.GetTempPath(), $"lr-settings-{Guid.NewGuid():N}.toml");
+        try
+        {
+            string baseToml = """
+                [controls]
+                ground_accel = 20.0
+                ground_friction = 7.0
+                air_accel = 18.0
+                air_wish_ratio = 0.5
+                bhop_max_speed = 2.0
+                bhop_forward_gain = 0.08
+                """;
+            var initial = EngineSettings.LoadFromToml(baseToml);
+            var service = new UserSettingsService(initial, userPath, baseToml);
+
+            Assert.AreEqual(20.0f, service.Current.GroundAccel, 1e-6f);
+            Assert.AreEqual(20.0f, Convert.ToSingle(service.GetEffective("controls", "ground_accel")), 1e-6f);
+            Assert.AreEqual(7.0f, Convert.ToSingle(service.GetEffective("controls", "ground_friction")), 1e-6f);
+            Assert.AreEqual(18.0f, Convert.ToSingle(service.GetEffective("controls", "air_accel")), 1e-6f);
+            Assert.AreEqual(0.5f, Convert.ToSingle(service.GetEffective("controls", "air_wish_ratio")), 1e-6f);
+            Assert.AreEqual(2.0f, Convert.ToSingle(service.GetEffective("controls", "bhop_max_speed")), 1e-6f);
+            Assert.AreEqual(0.08f, Convert.ToSingle(service.GetEffective("controls", "bhop_forward_gain")), 1e-6f);
+        }
+        finally
+        {
+            if (File.Exists(userPath))
+                File.Delete(userPath);
+        }
+
+        // Absent keys must fall back to the tuned defaults.
+        var defaults = EngineSettings.LoadFromToml("[controls]\n");
+        Assert.AreEqual(10.0f, defaults.GroundAccel, 1e-6f);
+        Assert.AreEqual(5.2f, defaults.GroundFriction, 1e-6f);
+        Assert.AreEqual(12.0f, defaults.AirAccel, 1e-6f);
+        Assert.AreEqual(0.35f, defaults.AirWishRatio, 1e-6f);
+        Assert.AreEqual(1.60f, defaults.BhopMaxSpeed, 1e-6f);
+        Assert.AreEqual(0.035f, defaults.BhopForwardGain, 1e-6f);
+    }
+
+    [TestMethod]
     public void UserSettingsServiceAppliesLegacyAndNestedOverrides()
     {
         string userPath = Path.Combine(Path.GetTempPath(), $"lr-settings-{Guid.NewGuid():N}.toml");

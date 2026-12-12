@@ -640,4 +640,5 @@ internal sealed record Bio(int Nodes, int Leaves, int SolidLeaves, int EmptyLeav
 internal sealed class RegistryQuantContent(WorldContentRegistry registry) : IQuantizationContent
 {
     public bool IsFluid(string? blockId) => registry.TryGetBlock(blockId, out var block) && block.IsFluid;
+    public string PersistentContentId => "registry-v1";
 }
