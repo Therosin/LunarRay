@@ -129,7 +129,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     internal double LastAtlasMs { get; private set; }
 
     internal TerrainSurfaceRenderer(ISurfaceContent content, TerrainMaterialCache materials, TerrainLightingShader shader,
-        LayeredTextureCompositor compositor, RenderQuality? baseQuality = null, int worldSeed = 1337,
+        LayeredTextureCompositor compositor, RenderQuality? baseQuality = null, int worldSeed = 183694,
         WorldContentRegistry? registry = null, TerrainRenderBudgets? budgets = null,
         IPersistentTerrainProductStore? persistentStore = null, string? contentFingerprint = null)
     {

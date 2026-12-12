@@ -763,6 +763,7 @@ internal static class Program
                     }
                     if (session.Streamer is { } warmupStreamer)
                     {
+                        var loadingSession = session;
                         warmupElapsedSec = (float)warmupStopwatch.Elapsed.TotalSeconds;
                         warmupStreamer.FocusPosition = session.Player.Position;
                         float warmAspect = Raylib.GetScreenHeight() > 0
@@ -788,6 +789,11 @@ internal static class Program
                         EmitLoadProgress("streaming", 0.25f + (0.70f * wp.Progress01),
                             warmupStreamer.DemandDiscoveryPending ? "Finding terrain around spawn..." :
                             $"Terrain loaded {wp.LoadedChunks}/{wp.TargetChunks}   Prepared {wp.PublishedChunks}/{wp.TargetChunks}");
+
+                        // OnLoadProgress is user script code: it can return to the menu and dispose
+                        // the session. Do not touch the session again or finish loading in that case.
+                        if (!ReferenceEquals(session, loadingSession) || gameState != GameLifecycleState.Loading)
+                            continue;
 
                         // Keep warming a productive cold cache. A missing spawn, a stalled job or a
                         // continually changing world still has a bounded escape from the loading UI.

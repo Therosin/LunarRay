@@ -286,7 +286,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         Func<T, (long Cpu, long Gpu)>? measure = null,
         IPersistentTerrainProductStore? persistentStore = null,
         string? contentFingerprint = null,
-        int worldSeed = 1337,
+        int worldSeed = 183694,
         string? foliageContentFingerprint = null)
     {
         _content = content;
@@ -1636,8 +1636,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                         identityNeighbors.Add(new TerrainIdentityNeighbor(NeighborOffsets[i], neighborHash, source.Region,
                             source.Quality, false));
                     }
+                    // v2: the surface culling algorithm changed (self-cell and normal checks).
+                    // Keep old cached products from bypassing the corrected geometry.
                     persistentKey = TerrainPersistentIdentity.BuildKey(coord, regionTarget, sourceHash, identityNeighbors,
-                        quality, smoothNormals, streamedMode, persistentFingerprint, "v1",
+                        quality, smoothNormals, streamedMode, persistentFingerprint, "v2",
                         TerrainIdentityQuantization.FromOptions(new OctreeQuantizationOptions()));
                     persistentKeyBytes = Encoding.UTF8.GetBytes("T:" + persistentKey);
                     if (persistentStore.TryGet(persistentKeyBytes, out var getTask))

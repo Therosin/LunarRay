@@ -94,7 +94,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private IReadOnlyDictionary<string, BiomeAssetDefinition>? _streamBiomeCatalog;
     private TemplateCatalog? _streamTemplateCatalog;
     private StampCatalog? _streamStampCatalog;
-    private int _streamWorldSeed = 1337;
+    private int _streamWorldSeed = 183694;
     private BinaryProductStore? _persistentProductStore;
     private IPersistentTerrainProductStore? _persistentProductStoreAdapter;
     internal IPersistentTerrainProductStore? PersistentProductStore

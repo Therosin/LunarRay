@@ -105,7 +105,7 @@ generation, collision, persistence or simulation accuracy. `adaptive` has no con
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `seed` | `1337` | int | Generation seed |
+| `seed` | `183694` | int | Generation seed |
 | `world_height` | `256` | 128–512 | Height in blocks, normalized to the chunk grid |
 | `player_residency_radius` | `6` | 2–24 | XZ chunk radius demanding the camera-Y band for caves/overhangs/collision |
 | `unload_hysteresis_chunks` | `2` | 0–6 | Extra margin beyond render distance before unloading |

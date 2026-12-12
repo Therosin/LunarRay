@@ -16,6 +16,7 @@ public sealed class EngineSettingsTests
         var s = EngineSettings.Default;
         Assert.AreEqual(10, s.RenderDistance);
         Assert.AreEqual(6, s.PlayerResidencyRadius);
+        Assert.AreEqual(183694, s.WorldSeed);
         Assert.AreEqual(1.0f, s.TerrainTessellationScale, 1e-6f);
         Assert.AreEqual(PerformancePreset.Medium, s.PerformancePreset);
         Assert.AreEqual(1.0f, s.ConfiguredQualityMultiplier, 1e-6f);
