@@ -95,7 +95,7 @@ jump_height = 1.45
 player_script = "Core/Player.lua"
 
 [world]
-seed = 1337
+seed = 183694
 world_height = 256
 ```
 

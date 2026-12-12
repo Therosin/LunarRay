@@ -43,7 +43,7 @@ public sealed class GameBootConfig
     public string MainScript { get; init; } = "main.lua";
     public bool DeferWorldLoad { get; init; }
     public string WorldId { get; init; } = "default";
-    public int WorldSeed { get; init; } = 1337;
+    public int WorldSeed { get; init; } = 183694;
     public int WorldHeight { get; init; } = 256;
     public float SeaLevel { get; init; } = 85f;
     public int ChunkDepth { get; init; } = 4;

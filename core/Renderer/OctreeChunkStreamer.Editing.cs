@@ -121,9 +121,6 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!TryGetGridSelection(hit, targetDepth, stepOutward: true, out var sel))
             return false;
 
-        if (!TryGetOrCreateEditableChunk(sel.ChunkCoord, out var world))
-            return false;
-
         string block = string.IsNullOrWhiteSpace(blockId) ? "stone" : blockId.Trim();
         var worldCenter = sel.CellMin + new Vector3(sel.CellSize * 0.5f);
 
@@ -134,6 +131,9 @@ public sealed partial class OctreeChunkStreamer : Node
             if (preCtx.Cancel)
                 return false;
         }
+
+        if (!TryGetOrCreateEditableChunk(sel.ChunkCoord, out var world))
+            return false;
 
         var commands = new List<IOctreeEditCommand>(18);
         EnsurePathSubdividedCommands(world, sel.Path, commands);
@@ -546,6 +546,7 @@ public sealed partial class OctreeChunkStreamer : Node
         long from = _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1) - 1;
         _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         RecordChunkChange(coord, from, from + 1, changed);
+        RecordTerrainChange(coord);
     }
 
     /// <summary>

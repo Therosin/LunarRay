@@ -19,6 +19,7 @@
 
 using System.Collections.Concurrent;
 using System.Numerics;
+using LunarRay.Core.Mesher;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.World.Streaming;
@@ -83,7 +84,9 @@ public sealed partial class OctreeChunkStreamer : Node
         string? Error,
         long DurationTicks,
         string Hash,
-        TerrainDemandCategory Category);
+        TerrainDemandCategory Category,
+        ISurfaceContent? Content = null,
+        SurfaceOctree? Snapshot = null);
 
 
     private readonly Dictionary<OctreeChunkCoord, ChunkDemandEntry> _chunkDemand = new();
@@ -134,7 +137,7 @@ public sealed partial class OctreeChunkStreamer : Node
     private readonly List<ChunkSelection> _selectionScratch = new();
     private long _nextChunkJobId;
     private float _demandRefreshTimer;
-    private bool _demandRefreshForced = true;
+    private volatile bool _demandRefreshForced = true;
     private long _cancelledChunkWorkCount;
     private long _supersededChunkWorkCount;
     private long _generationExecutionTicks;
@@ -398,8 +401,8 @@ public sealed partial class OctreeChunkStreamer : Node
             }
             finally
             {
-                Interlocked.Exchange(ref _columnScanRunning, 0);
                 _demandRefreshForced = true;
+                Interlocked.Exchange(ref _columnScanRunning, 0);
                 TryStartColumnSurfaceScan();
             }
         });
@@ -416,6 +419,8 @@ public sealed partial class OctreeChunkStreamer : Node
         var stampCatalog = _streamStampCatalog;
         var seed = _streamWorldSeed;
         var quantization = _streamTerrainQuantization;
+        var geometryCleanup = _streamGeometryCleanup;
+        var geometryCleanupStrength = _streamGeometryCleanupStrength;
         var provider = BiomeProvider;
         int degree = Math.Clamp(Environment.ProcessorCount - 1, 2, 8);
         var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree };
@@ -442,7 +447,7 @@ public sealed partial class OctreeChunkStreamer : Node
                         originX, originZ, size, seed, provider,
                         biomeCatalog, templateCatalog, stampCatalog,
                         null, quantization,
-                        _streamGeometryCleanup, _streamGeometryCleanupStrength));
+                        geometryCleanup, geometryCleanupStrength));
                 (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
             }
             else
@@ -479,6 +484,7 @@ public sealed partial class OctreeChunkStreamer : Node
             _columnSurfaceChunkYCache.Clear();
             _columnSurfaceRequests.Clear();
             Interlocked.Increment(ref _columnScanVersion);
+            _demandRefreshForced = true;
         }
     }
 
@@ -582,9 +588,8 @@ public sealed partial class OctreeChunkStreamer : Node
 
     private void DispatchPreparedLocked()
     {
-        while (_preparedGeneration.Count > 0
-            && _generationJobsInFlight < MaxConcurrentTerrainTasks
-            && _generationJobsInFlight < Math.Max(0, MaxConcurrentGenerationTasks))
+        int limit = Math.Min(MaxConcurrentTerrainTasks, MaxConcurrentGenerationTasks);
+        while (_preparedGeneration.Count > 0 && _generationJobsInFlight < limit)
         {
             var selected = _preparedGeneration[0];
             _preparedGeneration.RemoveAt(0);
@@ -770,6 +775,9 @@ public sealed partial class OctreeChunkStreamer : Node
         long epoch = Interlocked.Read(ref _streamEpoch);
         var columns = _terrainColumns;
         float quantization = _streamTerrainQuantization;
+        // Generation still owns this world exclusively. Capture before publication so the
+        // renderer never needs to traverse a newly arrived mutable tree on the frame thread.
+        var content = _surfaceContentContext?.Content;
 
         TaskManager.EnqueueBackground(() =>
         {
@@ -829,6 +837,13 @@ public sealed partial class OctreeChunkStreamer : Node
                 if (registry is not null)
                     simCells = DiscoverChunkSimulationCells(coord, loaded, chunkSize, depth, registry, out openMask, out simMask);
 
+                SurfaceOctree? snapshot = null;
+                if (content is not null)
+                {
+                    var region = new MeshRegion(coord.ToWorldOrigin(chunkSize), chunkSize);
+                    try { snapshot = new SurfaceOctree(loaded.Root, region, content); }
+                    catch (ArgumentException) { /* Authoritative generation remains independent of presentation. */ }
+                }
                 long generationTicks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
                 _completedGenerations.Enqueue(new GenerationCompletion(
                     coord,
@@ -843,7 +858,7 @@ public sealed partial class OctreeChunkStreamer : Node
                     null,
                     generationTicks,
                     DeterministicChunkHash(coord),
-                    category));
+                    category, content, snapshot));
             }
             catch (Exception ex)
             {
@@ -928,6 +943,10 @@ public sealed partial class OctreeChunkStreamer : Node
         world.SetWorldBounds(completion.Coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[completion.Coord] = world;
         _chunkRevisions[completion.Coord] = 0;
+        RecordTerrainChange(completion.Coord);
+        if (completion.Snapshot is { } snapshot && ReferenceEquals(_surfaceContentContext?.Content, completion.Content))
+            _surfaceRenderer?.SeedSnapshot(completion.Epoch,
+                new TerrainReadChunk(completion.Coord, snapshot.Region, world, 0), snapshot);
         _rayBoundsCaches.TryRemove(completion.Coord, out _);
         _chunkContentRevisions[completion.Coord] = 0;
         _chunkChanges.TryRemove(completion.Coord, out _);
@@ -981,11 +1000,10 @@ public sealed partial class OctreeChunkStreamer : Node
 
         int evicted = 0;
         int limit = Math.Max(1, MaxChunkUnloadsPerTick);
-        var now = DateTime.UtcNow;
 
         // First evict anything outside the retention envelope.
         var candidates = new List<(OctreeChunkCoord Coord, DateTime LastRelevant)>();
-        foreach (var coord in _chunkWorlds.Keys)
+        foreach (var (coord, _) in _chunkWorlds)
         {
             if (_pinnedChunks.Contains(coord) || _retainedUnsavedWorlds.Contains(coord))
                 continue;
@@ -1006,7 +1024,7 @@ public sealed partial class OctreeChunkStreamer : Node
             return;
 
         var lru = new List<(OctreeChunkCoord Coord, DateTime LastRelevant)>();
-        foreach (var coord in _chunkWorlds.Keys)
+        foreach (var (coord, _) in _chunkWorlds)
         {
             if (_pinnedChunks.Contains(coord) || _retainedUnsavedWorlds.Contains(coord))
                 continue;
@@ -1059,6 +1077,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!keepWorld)
         {
             _chunkWorlds.TryRemove(coord, out _);
+            RecordTerrainChange(coord);
             _rayBoundsCaches.TryRemove(coord, out _);
             _chunkRevisions.TryRemove(coord, out _);
             _chunkContentRevisions.TryRemove(coord, out _);

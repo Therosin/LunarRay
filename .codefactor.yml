@@ -1,0 +1,8 @@
+# CodeFactor treats a C# top-level program as a single method. Both probes are
+# scenario scripts whose sequential setup and branching are intentional, not
+# production complexity; keep tools/ out of the quality gate.
+exclude:
+  - "tools/**"
+  - "tools/*"
+exclude_paths:
+  - "tools/**"

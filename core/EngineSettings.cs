@@ -612,7 +612,7 @@ public sealed record EngineSettings(
         EditReach: 64f,
         DefaultEditGridDepth: 4,
         PlayerScript: "Core/Player.lua",
-        WorldSeed: 1337,
+        WorldSeed: 183694,
         WorldHeight: 256,
         BiomeRegionSize: 256,
         OrganicBiomeBlending: true,

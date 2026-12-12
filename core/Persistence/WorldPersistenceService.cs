@@ -50,7 +50,7 @@ public sealed class SavedWorldMetadata
 {
     public int FormatVersion { get; set; } = 1;
     public string WorldId { get; set; } = "default";
-    public int Seed { get; set; } = 1337;
+    public int Seed { get; set; } = 183694;
     public int WorldHeight { get; set; } = 256;
     public float SeaLevel { get; set; } = 85f;
     public int ChunkDepth { get; set; } = 4;
@@ -612,7 +612,7 @@ public sealed class WorldPersistenceService
             {
                 FormatVersion = 1,
                 WorldId = WorldId,
-                Seed = opts?.BiomeSeed ?? existingMeta?.Seed ?? 1337,
+                Seed = opts?.BiomeSeed ?? existingMeta?.Seed ?? 183694,
                 WorldHeight = opts?.WorldHeight ?? existingMeta?.WorldHeight ?? 256,
                 SeaLevel = opts?.SeaLevel ?? existingMeta?.SeaLevel ?? 85f,
                 ChunkDepth = opts?.ChunkDepth ?? existingMeta?.ChunkDepth ?? 4,

@@ -241,7 +241,7 @@ public static class OctreeBiomeTerrainGenerator
         private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
         {
             float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
-            int pad = 3;
+            const int pad = 3;
             int stride = CornerStride + (pad * 2);
             int cells = stride * stride;
             var padded = new float[cells];
@@ -249,16 +249,32 @@ public static class OctreeBiomeTerrainGenerator
             for (int z = 0; z < CornerStride; z++)
                 Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
 
-            // Deterministic halo: the same world positions a neighbouring chunk samples internally.
+            int coarseBlock = quantum > 1f && quantum < WorldSize ? CoarseBlockSize(WorldSize, quantum) : 1;
+            // The halo must use the same coarse reconstruction as the neighbouring interior,
+            // not just the raw quantized sampler.
             for (int z = 0; z < stride; z++)
             {
-                int wz = OriginZ + z - pad;
                 for (int x = 0; x < stride; x++)
                 {
                     if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
                         continue;
-                    padded[(z * stride) + x] = QuantizeTerrainHeight(sampleHeight(OriginX + x - pad, wz), quantum);
+                    padded[(z * stride) + x] = SampleQuantizedHeight(x - pad, z - pad);
                 }
+            }
+
+            float SampleQuantizedHeight(int lx, int lz)
+            {
+                if (coarseBlock < 2)
+                    return QuantizeTerrainHeight(sampleHeight(OriginX + lx, OriginZ + lz), quantum);
+
+                // Floor rather than truncate: the extended lattice includes negative coordinates.
+                int cx = (int)MathF.Floor(lx / (float)coarseBlock) * coarseBlock;
+                int cz = (int)MathF.Floor(lz / (float)coarseBlock) * coarseBlock;
+                float h00 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz), quantum);
+                float h10 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz), quantum);
+                float h01 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz + coarseBlock), quantum);
+                float h11 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz + coarseBlock), quantum);
+                return Bilerp(h00, h10, h01, h11, (lx - cx) / (float)coarseBlock, (lz - cz) / (float)coarseBlock);
             }
 
             var eroded = new float[cells];
@@ -342,6 +358,8 @@ public static class OctreeBiomeTerrainGenerator
                         // the original to keep the whole cleanup within one tolerance.
                         if (MathF.Abs(candidate - padded[i]) <= tolerance)
                             cleaned[i] = candidate;
+                        else
+                            cleaned[i] = padded[i];
                     }
                 }
             }
@@ -367,14 +385,27 @@ public static class OctreeBiomeTerrainGenerator
             }
         }
 
+        private static int CoarseBlockSize(int worldSize, float quantizationLevel)
+        {
+            int block = 1 << (int)MathF.Floor(MathF.Log2(quantizationLevel));
+            while (block > 1 && (block > worldSize || (worldSize % block) != 0))
+                block >>= 1;
+            return block;
+        }
+
+        private static float Bilerp(float h00, float h10, float h01, float h11, float tx, float tz)
+        {
+            float h0 = h00 + ((h10 - h00) * tx);
+            float h1 = h01 + ((h11 - h01) * tx);
+            return h0 + ((h1 - h0) * tz);
+        }
+
         private void ApplyCoarseTerrainQuantization(int worldSize, float quantizationLevel)
         {
             // Deliberate pre-collapse terrain quality dial. Heights are reconstructed from a
             // coarser vertex grid so that Q-sized cells are genuinely planar and can collapse,
             // instead of merely rounding each 1m sample into non-representable steps.
-            int block = 1 << (int)MathF.Floor(MathF.Log2(quantizationLevel));
-            while (block > 1 && (block > worldSize || (worldSize % block) != 0))
-                block >>= 1;
+            int block = CoarseBlockSize(worldSize, quantizationLevel);
             if (block < 2)
                 return;
 
@@ -388,13 +419,6 @@ public static class OctreeBiomeTerrainGenerator
                     int fineZ = vz * block;
                     vertexHeights[(vz * vertices) + vx] = CornerHeights[(fineZ * CornerStride) + fineX];
                 }
-            }
-
-            static float Bilerp(float h00, float h10, float h01, float h11, float tx, float tz)
-            {
-                float h0 = h00 + ((h10 - h00) * tx);
-                float h1 = h01 + ((h11 - h01) * tx);
-                return h0 + ((h1 - h0) * tz);
             }
 
             for (int lz = 0; lz <= worldSize; lz++)

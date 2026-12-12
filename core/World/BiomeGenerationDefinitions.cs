@@ -137,7 +137,7 @@ public sealed class BiomeRuleDefinition
 
 public sealed class OctreeBiomeGenerationSettings
 {
-    public int Seed { get; init; } = 1337;
+    public int Seed { get; init; } = 183694;
     public int TargetDepth { get; init; } = 4;
     public int OriginX { get; init; }
     public int OriginY { get; init; }

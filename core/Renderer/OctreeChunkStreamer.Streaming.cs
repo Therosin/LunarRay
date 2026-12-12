@@ -43,6 +43,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (world is null) return;
         world.SetWorldBounds(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[coord] = world;
+        RecordTerrainChange(coord);
         _pinnedChunks.Add(coord);
         _rayBoundsCaches.TryRemove(coord, out _);
         _chunkRevisions.TryAdd(coord, 0);
@@ -56,32 +57,61 @@ public sealed partial class OctreeChunkStreamer : Node
             ? _chunkWorlds.Select(p => (p.Key, p.Value, _chunkContentRevisions.GetValueOrDefault(p.Key))).ToArray()
             : [(new OctreeChunkCoord(0, 0, 0), EditableWorld, _replicationRootRevision)];
 
+    // Authoritative mutations coalesce by coordinate. A renderer created after streaming
+    // started (or after a reload) takes one full snapshot, then consumes just the deltas.
+    private readonly HashSet<OctreeChunkCoord> _terrainChanges = [];
     private readonly List<TerrainReadChunk> _terrainReadChunks = [];
-    /// <summary>Fingerprint of the last <see cref="ReadTerrainChunks"/> observation.</summary>
-    internal long ResidencyFingerprint { get; private set; } = long.MinValue;
-    internal IReadOnlyList<TerrainReadChunk> ReadTerrainChunks()
+    private readonly List<OctreeChunkCoord> _terrainDepartures = [];
+    private long _observedEpoch = long.MinValue;
+    private float _observedSize;
+
+    private void RecordTerrainChange(OctreeChunkCoord coord)
+    {
+        if (_surfaceRenderer is not null)
+            _terrainChanges.Add(coord);
+    }
+
+    private TerrainObservation ReadTerrainChanges(bool reset)
     {
         _terrainReadChunks.Clear();
+        _terrainDepartures.Clear();
+        float size = ChunkWorldSize;
+        bool full = reset || _observedEpoch != StreamEpoch || _observedSize != size || !_multiChunkStreamingEnabled;
+        _observedEpoch = StreamEpoch;
+        _observedSize = _multiChunkStreamingEnabled ? size : 0;
         if (!_multiChunkStreamingEnabled)
         {
             var coord = new OctreeChunkCoord(0, 0, 0);
-            float size = EditableWorld.WorldSize > 0 ? EditableWorld.WorldSize : ChunkWorldSize;
             long revision = _replicationRootRevision;
             AttachChange(coord, revision, out long from, out var paths);
-            _terrainReadChunks.Add(new TerrainReadChunk(coord, new MeshRegion(EditableWorld.WorldOrigin, size),
-                EditableWorld, revision, from, paths));
-            ResidencyFingerprint = TerrainReadChunk.Fingerprint(_terrainReadChunks);
-            return _terrainReadChunks;
+            var region = new MeshRegion(EditableWorld.WorldOrigin, EditableWorld.WorldSize > 0 ? EditableWorld.WorldSize : size);
+            _terrainReadChunks.Add(new TerrainReadChunk(coord, region, EditableWorld, revision, from, paths));
         }
-        foreach (var (coord, world) in _chunkWorlds)
+        else if (full)
+        {
+            foreach (var (coord, world) in _chunkWorlds)
+                Observe(coord, world);
+        }
+        else
+        {
+            foreach (var coord in _terrainChanges)
+            {
+                if (_chunkWorlds.TryGetValue(coord, out var world))
+                    Observe(coord, world);
+                else
+                    _terrainDepartures.Add(coord);
+            }
+        }
+        _terrainChanges.Clear();
+        return new TerrainObservation(_terrainReadChunks, full ? null : _terrainDepartures);
+
+        void Observe(OctreeChunkCoord coord, EditableOctreeWorld world)
         {
             long revision = GetChunkRevision(coord);
             AttachChange(coord, revision, out long from, out var paths);
-            _terrainReadChunks.Add(new TerrainReadChunk(coord, new MeshRegion(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize),
+            _terrainReadChunks.Add(new TerrainReadChunk(coord, new MeshRegion(coord.ToWorldOrigin(size), size),
                 world, revision, from, paths));
         }
-        ResidencyFingerprint = TerrainReadChunk.Fingerprint(_terrainReadChunks);
-        return _terrainReadChunks;
     }
 
     /// <summary>Surfaces the pending edit delta only when it spans exactly one revision step ending at <paramref name="revision"/>.</summary>

@@ -60,3 +60,8 @@ internal readonly record struct TerrainReadChunk(
         return z ^ (z >> 31);
     }
 }
+
+/// <summary>A null departure list denotes a full snapshot. Otherwise only changed coordinates
+/// are present. Both lists belong to the streamer and are consumed synchronously.</summary>
+internal readonly record struct TerrainObservation(IReadOnlyList<TerrainReadChunk> Chunks,
+    IReadOnlyList<OctreeChunkCoord>? Departures);

@@ -88,6 +88,15 @@ function MainMenu.Show()
             return fallback
         end
 
+        -- A fixed seed is the default; "Random" is the explicit opt-out. An empty
+        -- seed field also resolves to the fixed seed instead of generating one.
+        local function loadSeed()
+            if MainMenu._randomSeedToggle and MainMenu._randomSeedToggle.value then
+                return math.random(1, 999999)
+            end
+            return tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or 183694
+        end
+
         local worldRow = root:Row({ style = { width = "100%", height = 32, gap = 8 } })
         worldRow:Label({
             text = "World:",
@@ -105,9 +114,16 @@ function MainMenu.Show()
             style = { width = 58, height = 28, fontSize = 14, color = UI.Theme.text },
         })
         MainMenu._seedInput = seedRow:Input({
-            text = "1337",
-            placeholder = "1337",
+            text = "183694",
+            placeholder = "183694",
             style = { flexGrow = 1, height = 30 },
+        })
+        -- Only the input grows, so adding the toggle narrows it by the toggle's
+        -- width and the row keeps its original 100% length.
+        MainMenu._randomSeedToggle = seedRow:Toggle({
+            text = "Random",
+            value = false,
+            style = { width = 92, height = 30 },
         })
 
         local playBtn = root:Button({
@@ -116,8 +132,7 @@ function MainMenu.Show()
         })
         playBtn:On("Click", function()
             local wid = inputText(MainMenu._worldNameInput, "default")
-            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or 1337
-            Game.LoadWorld({ world_id = wid, seed = seed, new_world = false })
+            Game.LoadWorld({ world_id = wid, seed = loadSeed(), new_world = false })
         end)
 
         local newBtn = root:Button({
@@ -126,8 +141,7 @@ function MainMenu.Show()
         })
         newBtn:On("Click", function()
             local wid = inputText(MainMenu._worldNameInput, "default")
-            local seed = tonumber(MainMenu._seedInput and MainMenu._seedInput.text) or math.random(1, 999999)
-            Game.LoadWorld({ world_id = wid, seed = seed, new_world = true })
+            Game.LoadWorld({ world_id = wid, seed = loadSeed(), new_world = true })
         end)
 
         root:Label({

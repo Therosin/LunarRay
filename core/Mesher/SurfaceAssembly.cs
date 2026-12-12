@@ -159,7 +159,10 @@ internal static class SurfaceAssembly
                 foreach (var point in points)
                 {
                     var world = point + origin;
-                    if (!biome.ContainsKey((world, material)) && content.SampleBiome(world) is { } blend)
+                    if (biome.ContainsKey((world, material)))
+                        continue;
+                    if (metrics is not null) metrics.BiomeSamples++;
+                    if (content.SampleBiome(world) is { } blend)
                         biome[(world, material)] = new BiomeBlendPoint(world, material, blend);
                 }
             }

@@ -94,7 +94,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private IReadOnlyDictionary<string, BiomeAssetDefinition>? _streamBiomeCatalog;
     private TemplateCatalog? _streamTemplateCatalog;
     private StampCatalog? _streamStampCatalog;
-    private int _streamWorldSeed = 1337;
+    private int _streamWorldSeed = 183694;
     private BinaryProductStore? _persistentProductStore;
     private IPersistentTerrainProductStore? _persistentProductStoreAdapter;
     internal IPersistentTerrainProductStore? PersistentProductStore
@@ -630,99 +630,50 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         int PendingLoads,
         int PendingUploads,
         float Progress01,
-        bool IsReady);
+        bool IsReady)
+    {
+        public int PublishedChunks { get; init; }
+    }
+
+    // Only the loading screen opts in. Server/headless callers measure authoritative worlds.
+    internal bool WarmingTerrain { get; set; }
 
     public WorldWarmupProgress GetWarmupProgress(Vector3 focusPos, int maxRadius = 8)
     {
         if (!_multiChunkStreamingEnabled)
-            return new WorldWarmupProgress(true, 1, 1, 0, 0, 1f, true);
+            return new WorldWarmupProgress(true, 1, 1, 0, 0, 1f, true) { PublishedChunks = 1 };
 
-        float chunkSize = ChunkWorldSize;
-        var focusCoord = OctreeChunkCoord.FromWorldPosition(focusPos, chunkSize);
-        int radius = Math.Clamp(Math.Min(LoadRadius, maxRadius), 1, Math.Max(1, LoadRadius));
-        int minY = ClampVerticalStreaming ? MinStreamChunkY : focusCoord.Y - radius;
-        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focusCoord.Y + radius;
-        bool smartVerticalBand = _multiChunkStreamingEnabled && (maxY - minY) > 5 && _streamBiomeCatalog is not null;
+        var focus = OctreeChunkCoord.FromWorldPosition(focusPos, ChunkWorldSize);
+        int radius = Math.Clamp(maxRadius, 1, Math.Max(1, LoadRadius));
+        long radiusSq = ((long)radius * radius) + 1;
+        int y = ClampVerticalStreaming ? Math.Clamp(focus.Y, MinStreamChunkY, MaxStreamChunkY) : focus.Y;
+        bool playerLoaded = _chunkWorlds.ContainsKey(new OctreeChunkCoord(focus.X, y, focus.Z));
 
-        int focusBandMin = Math.Clamp(focusCoord.Y - 2, minY, maxY);
-        int focusBandMax = Math.Clamp(focusCoord.Y + 2, minY, maxY);
-        int seaChunkY = Math.Clamp((int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunkSize), minY, maxY);
-
-        int targetChunks = 0;
-        int loadedChunks = 0;
-        int readyRadius = Math.Clamp(Math.Max(ImmediateCoverageChunks, 2), 1, Math.Max(1, radius));
-        int readyTarget = 0;
-        int readyLoaded = 0;
-        for (int x = -radius; x <= radius; x++)
+        // Count the actual generation set once. It already unions surface, sea and cave bands.
+        // A provisional player band must never report 100% while column discovery is pending.
+        int target = 0, loaded = 0, published = 0;
+        foreach (var (coord, entry) in _chunkDemand)
         {
-            for (int z = -radius; z <= radius; z++)
-            {
-                if ((x * x) + (z * z) > (radius * radius) + 1)
-                    continue;
-
-                bool haveSurface = false;
-                int surfaceLo = minY, surfaceHi = maxY;
-                bool havePlayer = false;
-                int playerLo = Math.Clamp(focusBandMin, minY, maxY);
-                int playerHi = Math.Clamp(focusBandMax, minY, maxY);
-                if (smartVerticalBand)
-                {
-                    int colChunkX = focusCoord.X + x;
-                    int colChunkZ = focusCoord.Z + z;
-                    if (TryGetCachedColumnExtent(colChunkX, colChunkZ, minY, maxY, out var extent))
-                    {
-                        haveSurface = true;
-                        surfaceLo = Math.Clamp(extent.MinChunkY, minY, maxY);
-                        surfaceHi = Math.Clamp(extent.MaxChunkY, minY, maxY);
-                        havePlayer = (x * x) + (z * z) <= Math.Min(Math.Max(1, PlayerResidencyRadius) * Math.Max(1, PlayerResidencyRadius), (radius * radius) + 1);
-                    }
-                    else
-                    {
-                        bool immediate = ((x * x) + (z * z)) <= (long)ImmediateCoverageChunks * ImmediateCoverageChunks * 2;
-                        if (!immediate)
-                            continue;
-                        havePlayer = true;
-                    }
-                }
-                else
-                {
-                    haveSurface = true;
-                    surfaceLo = minY;
-                    surfaceHi = maxY;
-                }
-
-                if (haveSurface)
-                    CountRange(surfaceLo, surfaceHi);
-                if (havePlayer)
-                    CountRange(playerLo, playerHi);
-
-                void CountRange(int lo, int hi)
-                {
-                    for (int y = lo; y <= hi; y++)
-                    {
-                        targetChunks++;
-                        var coord = new OctreeChunkCoord(focusCoord.X + x, y, focusCoord.Z + z);
-                        bool resident = _chunkWorlds.ContainsKey(coord);
-                        if (resident)
-                            loadedChunks++;
-                        if (Math.Abs(x) <= readyRadius && Math.Abs(z) <= readyRadius)
-                        {
-                            readyTarget++;
-                            if (resident)
-                                readyLoaded++;
-                        }
-                    }
-                }
-            }
+            long dx = (long)coord.X - focus.X;
+            long dz = (long)coord.Z - focus.Z;
+            if (!entry.WorldDemand || Math.Abs(dx) > radius || Math.Abs(dz) > radius || ((dx * dx) + (dz * dz)) > radiusSq)
+                continue;
+            target++;
+            if (!_chunkWorlds.ContainsKey(coord))
+                continue;
+            loaded++;
+            // Warmup must count geometry that is actually current: a published entry that is
+            // stale or awaiting rebuild still shows the old seams and cannot gate play.
+            if (_surfaceRenderer?.IsPublishedFresh(coord) == true)
+                published++;
         }
-
-        var playerCoord = new OctreeChunkCoord(focusCoord.X, Math.Clamp(focusCoord.Y, minY, maxY), focusCoord.Z);
-        bool playerChunkLoaded = _chunkWorlds.ContainsKey(playerCoord);
-
-        float progress01 = targetChunks > 0 ? Math.Clamp((float)loadedChunks / targetChunks, 0f, 1f) : 1f;
-        bool nearCovered = readyTarget == 0 || readyLoaded >= readyTarget;
-        bool isReady = playerChunkLoaded && nearCovered;
-        return new WorldWarmupProgress(playerChunkLoaded, loadedChunks, targetChunks, PendingLoadCount, PendingUploadCount, progress01, isReady);
+        bool discovering = DemandDiscoveryPending || _demandRefreshForced || target == 0;
+        if (target == 0)
+            target = 1; // first update has yet to request the player chunk
+        float progress = WarmingTerrain ? (loaded + published) / (2f * target) : loaded / (float)target;
+        bool ready = !discovering && playerLoaded && loaded == target && (!WarmingTerrain || published == target);
+        return new WorldWarmupProgress(playerLoaded, loaded, target, target - loaded, PendingUploadCount,
+            discovering ? 0f : progress, ready) { PublishedChunks = published };
     }
 
     public int LoadedVertexCount => _surfaceRenderer?.PublishedVertices ?? 0;

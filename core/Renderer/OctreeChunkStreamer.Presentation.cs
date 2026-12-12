@@ -22,7 +22,7 @@ public sealed partial class OctreeChunkStreamer
     private long _lodPolicyRevision;
     private WorldContentRegistry? _surfaceRendererRegistry;
     private IPersistentTerrainProductStore? _surfaceRendererPersistentStore;
-    private SurfaceContentContext? _surfaceContentContext;
+    private volatile SurfaceContentContext? _surfaceContentContext;
     private int _surfaceContentValidationTick;
     private IBiomeProvider? _surfaceContentBiomeProvider;
     private IReadOnlyDictionary<string, BiomeAssetDefinition>? _surfaceContentCatalog;
@@ -301,6 +301,35 @@ public sealed partial class OctreeChunkStreamer
         _logger.LogInfo(sb.ToString());
     }
 
+    private bool IsAwaitingGeneration(OctreeChunkCoord coord)
+    {
+        if (_chunkWorlds.ContainsKey(coord))
+            return false;
+        // A generation that failed (or was cancelled) will not produce the neighbour this
+        // chunk is waiting for; do not let it defer the rest of the ring.
+        if (_streamingState.TryGetChunk(coord, out var record) && record.State == ChunkLifecycleState.Failed)
+            return false;
+        if (_chunkDemand.TryGetValue(coord, out var entry))
+            return entry.WorldDemand;
+
+        // A column whose surface extent has not been scanned yet has no demand entry at all,
+        // yet the provisional player band beside it is already demanded during warmup. Treat
+        // that coordinate as pending while discovery is in flight, bounded to the demand ring
+        // so an out-of-range neighbour never defers a boundary chunk. Once discovery settles,
+        // an absent coordinate is genuinely empty and no longer pending.
+        if (!DemandDiscoveryPending)
+            return false;
+        var focus = OctreeChunkCoord.FromWorldPosition(FocusPosition, ChunkWorldSize);
+        long dx = (long)coord.X - focus.X;
+        long dz = (long)coord.Z - focus.Z;
+        int radius = Math.Max(1, LoadRadius);
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focus.Y - radius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focus.Y + radius;
+        return coord.Y >= minY && coord.Y <= maxY
+            && Math.Abs(dx) <= radius && Math.Abs(dz) <= radius
+            && ((dx * dx) + (dz * dz)) <= ((long)radius * radius) + 1;
+    }
+
     internal bool IsSpawnTerrainPresented(Vector3 eye)
     {
         if (_surfaceRenderer is null || VisibleTriangleCount == 0)
@@ -318,6 +347,7 @@ public sealed partial class OctreeChunkStreamer
     public void UpdateFrustumVisibility(Camera3D camera, float aspect, float nearClip = 0.1f, float farClip = 1000f)
     {
         EntityRenderFrustum = EnableFrustumCulling ? ViewFrustum.FromCamera(camera, aspect, nearClip, farClip) : null;
+        SetDemandFrustum(EntityRenderFrustum.GetValueOrDefault(), EntityRenderFrustum.HasValue);
         if (!Raylib.IsWindowReady() || ContentRegistry is not { } registry)
             return;
 
@@ -365,20 +395,29 @@ public sealed partial class OctreeChunkStreamer
             _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        var chunks = ReadTerrainChunks();
+        var observation = ReadTerrainChanges(contextChanged);
         LastReadChunksMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (_lodManager is { } lodPolicy && ++_lodPruneTick % 120 == 0)
-            lodPolicy.Prune(chunks.Select(chunk => chunk.Coord));
+        {
+            var pruneKeys = _chunkWorlds.Keys.ToList();
+            if (!_multiChunkStreamingEnabled)
+                pruneKeys.Add(new OctreeChunkCoord(0, 0, 0));
+            lodPolicy.Prune(pruneKeys);
+        }
         long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        _surfaceRenderer!.Prepare(StreamEpoch, chunks, camera.Position, EntityRenderFrustum,
-            MathF.Max(1, LoadRadius) * ChunkWorldSize, workers: Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
-            MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>
+        int workers = WarmingTerrain ? Math.Clamp(Environment.ProcessorCount - 2, 2, 12)
+            : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        _surfaceRenderer!.WaitForNeighbor = WarmingTerrain ? IsAwaitingGeneration : null;
+        _surfaceRenderer.Prepare(StreamEpoch, observation, camera.Position, EntityRenderFrustum,
+            MathF.Max(1, LoadRadius) * ChunkWorldSize, workers,
+            WarmingTerrain ? Math.Max(24, MaxGpuUploadsPerTick) : MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>
             {
                 bool terrain = _columnSurfaceChunkYCache.TryGetValue((chunk.Coord.X, chunk.Coord.Z), out var surfaceExt)
                     && chunk.Coord.Y >= surfaceExt.MinChunkY && chunk.Coord.Y <= surfaceExt.MaxChunkY;
                 int waterY = (int)MathF.Floor(OctreeBiomeTerrainGenerator.SeaLevel / chunk.Region.Size);
                 return terrain || ShowWater && chunk.Coord.Y == waterY;
-            }, DemandSignature(camera, aspect, nearClip, farClip), ResidencyFingerprint);
+            }, DemandSignature(camera, aspect, nearClip, farClip),
+            OctreeChunkCoord.FromWorldPosition(FocusPosition, ChunkWorldSize), LoadRadius, UnloadHysteresisChunks, WarmingTerrain);
         LastPrepareMs = System.Diagnostics.Stopwatch.GetElapsedTime(prepareStart).TotalMilliseconds;
         LastGpuUploadCount = _surfaceRenderer.UploadedThisFrame;
         LastGpuUploadMs = _surfaceRenderer.LastUploadMs;
@@ -413,14 +452,14 @@ public sealed partial class OctreeChunkStreamer
         hash = hash * 0x100000001B3L ^ (long)MathF.Round(camera.FovY * 16f);
         // Projection and culling policy bound which chunks are creditable, so a window resize or
         // clip change must re-rank even when the camera has not moved.
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(aspect * 4096f);
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(nearClip * 4096f);
-        hash = hash * 0x100000001B3L ^ (long)MathF.Round(farClip * 16f);
+        hash = hash * 0x100000001B3L ^ aspect.GetHashCode();
+        hash = hash * 0x100000001B3L ^ nearClip.GetHashCode();
+        hash = hash * 0x100000001B3L ^ farClip.GetHashCode();
         hash = hash * 0x100000001B3L ^ (EnableFrustumCulling ? 1L : 0L);
         // F7/F8 and fixed-quality mutations happen outside the camera; this counter makes them
         // visible to the demand refresh without rebuilding every tick.
         hash = hash * 0x100000001B3L ^ _lodPolicyRevision;
-        return hash;
+        return hash * 0x100000001B3L ^ LoadRadius;
     }
 
     public void UpdateAtmosphere(Vector3 position, in AtmosphereSnapshot atmo, ShadowMapRenderer? shadows, PointLightManager? lights)
@@ -566,7 +605,10 @@ public sealed partial class OctreeChunkStreamer
         }
 
         foreach (var coord in _chunkWorlds.Keys)
+        {
             _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
+            RecordTerrainChange(coord);
+        }
     }
 
     /// <summary>
@@ -620,7 +662,10 @@ public sealed partial class OctreeChunkStreamer
     {
         _surfaceRenderer?.Dispose();
         _surfaceRenderer = null;
+        _terrainChanges.Clear();
+        _terrainReadChunks.Clear();
         _surfaceRendererRegistry = null;
+        _surfaceContentContext = null;
         _warmupGround = null;
         if (!Raylib.IsWindowReady())
             return;

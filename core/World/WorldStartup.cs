@@ -45,7 +45,7 @@ public interface IWorldRuntime
 public sealed class WorldStartupOptions
 {
     public string[] Biomes { get; init; } = [];
-    public int BiomeSeed { get; init; } = 1337;
+    public int BiomeSeed { get; init; } = 183694;
     public int BiomeRegionSize { get; init; } = 256;
 
     public int WorldHeight { get; init; } = 256;
