@@ -419,6 +419,39 @@ public class LuaState : IDisposable
             return _namespaces.TryGetValue(name, out ns!);
     }
 
+    /// <summary>Number of live script namespaces currently registered on this VM.</summary>
+    public int NamespaceCount
+    {
+        get { lock (_syncRoot) return _namespaces.Count; }
+    }
+
+    /// <summary>
+    /// Unregisters a namespace and its global handle. Session-owned namespaces (such as player
+    /// controller environments) call this when the session ends so script globals and callbacks do
+    /// not accumulate for the lifetime of the world host. Safe to call for names that are not
+    /// registered; the shared default namespace is never removed.
+    /// </summary>
+    public bool RemoveNamespace(string name)
+    {
+        EnsureNotDisposed();
+        EnsureLuaOnMainThread();
+        if (string.IsNullOrWhiteSpace(name)
+            || string.Equals(name, DefaultNamespaceName, StringComparison.Ordinal))
+            return false;
+
+        lock (_syncRoot)
+        {
+            if (!_namespaces.Remove(name, out var ns))
+                return false;
+
+            var main = ScriptOrThrow();
+            var registered = main.Globals.Get(name);
+            if (registered.Type == DataType.Table && ReferenceEquals(registered.Table, ns.Globals))
+                main.Globals.Set(name, DynValue.Nil);
+            return true;
+        }
+    }
+
     public LuaNamespaceScope UseNamespace(string name, out LuaNamespace ns)
     {
         ns = GetNamespace(name);

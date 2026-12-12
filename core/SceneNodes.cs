@@ -203,6 +203,8 @@ public sealed class PlayerNode : Node
     private EntityManager? _entityManager;
     private PlayerScriptHost? _scriptHost;
     private PlayerScriptContext? _scriptContext;
+    private string? _controllerNamespaceKey;
+    private int _controllerNamespaceGeneration;
     private float _stepSmoothOffset;
     private float _currentEyeHeight = 1.56f;
 
@@ -249,7 +251,7 @@ public sealed class PlayerNode : Node
     public bool IsSprinting { get; set; }
     public string ModeLabel { get; set; } = "Standing";
     public bool HasLuaScript => _scriptHost is not null && _scriptHost.IsLoaded;
-    public bool HasScriptedMovement => _scriptHost is { IsLoaded: true };
+    public bool HasScriptedMovement => _scriptHost is { HasOperationalUpdate: true };
     public bool SupportsStateSnapshot => _scriptHost is { SupportsStateSnapshot: true };
     public PlayerScriptContext ScriptContext => _scriptContext ??= new PlayerScriptContext(this);
 
@@ -303,7 +305,12 @@ public sealed class PlayerNode : Node
         StepHeight = settings.StepHeight;
     }
 
-    public void BindWorld(OctreeChunkStreamer? streamer, LuaState? lua = null, EngineSettings? settings = null, string? scriptPathOverride = null)
+    public void BindWorld(
+        OctreeChunkStreamer? streamer,
+        LuaState? lua = null,
+        EngineSettings? settings = null,
+        string? scriptPathOverride = null,
+        string? controllerNamespaceKey = null)
     {
         _streamer = streamer;
         if (settings is not null)
@@ -313,10 +320,18 @@ public sealed class PlayerNode : Node
 
         if (lua is not null)
         {
+            if (!string.IsNullOrWhiteSpace(controllerNamespaceKey))
+                _controllerNamespaceKey = controllerNamespaceKey.Trim();
+
+            // Each binding gets its own environment. PlayerId is a display name and is neither
+            // unique nor stable across sanitization, so the session-supplied key (plus a local
+            // generation) is what prevents two players or a reload from sharing controller state.
+            ReleaseScript();
             string scriptPath = !string.IsNullOrWhiteSpace(scriptPathOverride)
                 ? scriptPathOverride
                 : (settings?.PlayerScript ?? "Core/Player.lua");
-            _scriptHost = PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath);
+            string namespaceKey = $"{_controllerNamespaceKey ?? PlayerId}#{++_controllerNamespaceGeneration}";
+            _scriptHost = PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath, namespaceKey);
             _scriptHost?.InvokeInit(_scriptContext);
         }
 
@@ -324,16 +339,35 @@ public sealed class PlayerNode : Node
         RefreshFluidSensor();
     }
 
-    public bool BindLuaSource(LuaState lua, string sourceCode, string label = "player.lua")
+    public bool BindLuaSource(
+        LuaState lua,
+        string sourceCode,
+        string label = "player.lua",
+        string? controllerNamespaceKey = null)
     {
         _scriptContext ??= new PlayerScriptContext(this);
-        _scriptHost = PlayerScriptHost.TryLoadFromSource(lua, PlayerId, sourceCode, label);
+        if (!string.IsNullOrWhiteSpace(controllerNamespaceKey))
+            _controllerNamespaceKey = controllerNamespaceKey.Trim();
+
+        ReleaseScript();
+        string namespaceKey = $"{_controllerNamespaceKey ?? PlayerId}#{++_controllerNamespaceGeneration}";
+        _scriptHost = PlayerScriptHost.TryLoadFromSource(lua, PlayerId, sourceCode, label, namespaceKey);
         if (_scriptHost is null)
             return false;
 
         _scriptHost.InvokeInit(_scriptContext);
         _currentEyeHeight = TargetEyeHeight;
         return true;
+    }
+
+    /// <summary>
+    /// Releases the controller script and its private Lua namespace. Called after disconnect
+    /// callbacks have finished so session-owned script state does not accumulate in the host VM.
+    /// </summary>
+    public void ReleaseScript()
+    {
+        _scriptHost?.Dispose();
+        _scriptHost = null;
     }
 
     public void Step(PlayerInputSnapshot input, float dt)
@@ -343,14 +377,25 @@ public sealed class PlayerNode : Node
 
         _scriptContext ??= new PlayerScriptContext(this);
 
-        if (_scriptHost is not null && _scriptHost.IsLoaded)
+        bool hasOperationalController = _scriptHost is { HasOperationalUpdate: true };
+        bool updateFailed = false;
+        if (hasOperationalController)
         {
-            _scriptHost.InvokeUpdate(_scriptContext, input, dt);
+            if (!_scriptHost!.InvokeUpdate(_scriptContext, input, dt))
+                updateFailed = true;
         }
-        else
+
+        // Fallback only when no operational controller exists at step entry. If an update
+        // was attempted and failed part-way through, do not run the fallback this step,
+        // avoiding double movement from the partial scripted update.
+        if (!hasOperationalController)
         {
             // Minimal fallback only if no scripts/player.lua is mounted
             FallbackUpdate(input, dt);
+        }
+        else if (updateFailed)
+        {
+            // The controller disabled itself; later steps use the fallback via HasScriptedMovement.
         }
 
         // Smooth visual step-up damping and crouch eye-height interpolation
@@ -449,7 +494,7 @@ public sealed class PlayerNode : Node
             return;
         }
 
-        ApplyFluidProbe(OctreeCollider.SampleFluid(_streamer, Position, Height, _currentEyeHeight));
+        ApplyFluidProbe(OctreeCollider.SampleFluid(_streamer, Position, Height, TargetEyeHeight));
     }
 
     private void ApplyFluidProbe(FluidProbeResult fluid)

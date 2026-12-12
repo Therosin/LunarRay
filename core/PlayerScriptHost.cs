@@ -141,7 +141,7 @@ public sealed class PlayerScriptContext
 /// <summary>
 /// Compiles and hosts an external Lua entity script (e.g. scripts/player.lua) inside an isolated LuaNamespace.
 /// </summary>
-public sealed class PlayerScriptHost
+public sealed class PlayerScriptHost : IDisposable
 {
     private static readonly Logger _logger = new("PlayerScriptHost");
 
@@ -151,15 +151,23 @@ public sealed class PlayerScriptHost
     private bool _hasOnUpdate;
     private bool _hasCaptureState;
     private bool _hasRestoreState;
+    private bool _disposed;
 
     public string ScriptPath { get; }
-    public bool IsLoaded => _hasOnUpdate || _hasOnInit;
+    public string NamespaceName => _namespaceName;
+    public bool IsLoaded => !_disposed && (_hasOnUpdate || _hasOnInit);
 
     /// <summary>
     /// True when the controller can snapshot and restore its own simulation state, which is required
     /// for authoritative input replay after reconciliation.
     /// </summary>
     public bool SupportsStateSnapshot => _hasCaptureState && _hasRestoreState;
+
+    /// <summary>
+    /// True when the controller defines an operational on_update handler. Init-only or disabled
+    /// controllers are not operational movement controllers.
+    /// </summary>
+    public bool HasOperationalUpdate => _hasOnUpdate;
 
     private PlayerScriptHost(LuaState lua, string namespaceName, string scriptPath, bool hasOnInit, bool hasOnUpdate, bool hasCaptureState, bool hasRestoreState)
     {
@@ -172,36 +180,56 @@ public sealed class PlayerScriptHost
         _hasRestoreState = hasRestoreState;
     }
 
-    public static PlayerScriptHost? TryLoadFromVfs(LuaState lua, string playerId, string scriptPath = "Core/Player.lua")
+    public static PlayerScriptHost? TryLoadFromVfs(
+        LuaState lua,
+        string playerId,
+        string scriptPath = "Core/Player.lua",
+        string? namespaceKey = null)
     {
         if (lua is null || string.IsNullOrWhiteSpace(scriptPath))
             return null;
 
-        var scriptsVfs = LuaFSBinder.UseVFS("scripts");
-        if (scriptsVfs is null || !scriptsVfs.Exists(scriptPath))
+        try
         {
-            _logger.LogWarning($"Player script '{scriptPath}' not found in 'scripts' VFS.");
+            var scriptsVfs = LuaFSBinder.UseVFS("scripts");
+            if (scriptsVfs is null || !scriptsVfs.Exists(scriptPath))
+            {
+                _logger.LogWarning($"Player script '{scriptPath}' not found in 'scripts' VFS.");
+                return null;
+            }
+
+            string code = scriptsVfs.ReadAllText(scriptPath);
+            return TryLoadFromSource(lua, playerId, code, $"scripts/{scriptPath}", namespaceKey);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Player script '{scriptPath}' could not be read from 'scripts' VFS: {ex.Message}");
             return null;
         }
-
-        string code = scriptsVfs.ReadAllText(scriptPath);
-        return TryLoadFromSource(lua, playerId, code, $"scripts/{scriptPath}");
     }
 
     [LuaBindingGroup("Player script context")]
     [LuaBindingType(typeof(PlayerScriptContext))]
     [LuaBindingType(typeof(PlayerInputSnapshot))]
-    public static PlayerScriptHost? TryLoadFromSource(LuaState lua, string playerId, string sourceCode, string label = "player.lua")
+    public static PlayerScriptHost? TryLoadFromSource(
+        LuaState lua,
+        string playerId,
+        string sourceCode,
+        string label = "player.lua",
+        string? namespaceKey = null)
     {
         if (lua is null || string.IsNullOrWhiteSpace(sourceCode))
             return null;
 
+        string nsName = BuildNamespaceName(playerId, namespaceKey);
         try
         {
             lua.RegisterType<PlayerScriptContext>();
             lua.RegisterType<PlayerInputSnapshot>();
 
-            string nsName = Sanitize($"entity_{playerId}");
+            // Always start from a fresh environment: reusing globals from a previous load would
+            // leave stale callbacks (for example on_capture_state) visible to the replacement script.
+            lua.RemoveNamespace(nsName);
             var ns = lua.GetNamespace(nsName);
             ns.DoString(sourceCode, label);
 
@@ -210,6 +238,7 @@ public sealed class PlayerScriptHost
             if (!hasInit && !hasUpdate)
             {
                 _logger.LogWarning($"Player script '{label}' defines neither 'on_init' nor 'on_update'.");
+                lua.RemoveNamespace(nsName);
                 return null;
             }
 
@@ -221,6 +250,9 @@ public sealed class PlayerScriptHost
         }
         catch (Exception ex)
         {
+            // Roll back the partially-initialized namespace so a failed load cannot retain globals.
+            try { lua.RemoveNamespace(nsName); }
+            catch { /* Preserve the original load error. */ }
             _logger.LogError($"Failed to load player script '{label}': {ex.Message}");
             return null;
         }
@@ -228,7 +260,7 @@ public sealed class PlayerScriptHost
 
     public void InvokeInit(PlayerScriptContext ctx)
     {
-        if (!_hasOnInit)
+        if (_disposed || !_hasOnInit)
             return;
 
         try
@@ -244,7 +276,7 @@ public sealed class PlayerScriptHost
 
     public bool InvokeUpdate(PlayerScriptContext ctx, PlayerInputSnapshot input, float dt)
     {
-        if (!_hasOnUpdate)
+        if (_disposed || !_hasOnUpdate)
             return false;
 
         try
@@ -266,7 +298,7 @@ public sealed class PlayerScriptHost
     /// </summary>
     public Table? CaptureState(PlayerScriptContext ctx)
     {
-        if (!_hasCaptureState)
+        if (_disposed || !_hasCaptureState)
             return null;
 
         try
@@ -287,7 +319,7 @@ public sealed class PlayerScriptHost
     /// </summary>
     public bool RestoreState(PlayerScriptContext ctx, Table state)
     {
-        if (!_hasRestoreState || state is null)
+        if (_disposed || !_hasRestoreState || state is null)
             return false;
 
         try
@@ -303,8 +335,48 @@ public sealed class PlayerScriptHost
         }
     }
 
-    private static string Sanitize(string key)
+    /// <summary>
+    /// Releases this controller's private Lua namespace. Call after disconnect callbacks have run,
+    /// or when a load fails after the namespace was created.
+    /// </summary>
+    public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _hasOnInit = false;
+        _hasOnUpdate = false;
+        _hasCaptureState = false;
+        _hasRestoreState = false;
+
+        if (LuaMainThread.IsMainThread)
+        {
+            ReleaseNamespace();
+            return;
+        }
+
+        // Transport callbacks can arrive off the Lua thread. Queue the release in order after any
+        // pending leave callback instead of leaving the namespace registered until shutdown.
+        LuaMainThread.Post(ReleaseNamespace);
+    }
+
+    private void ReleaseNamespace()
+    {
+        try
+        {
+            _lua.RemoveNamespace(_namespaceName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Failed to release player script namespace '{_namespaceName}': {ex.Message}");
+        }
+    }
+
+    private static string BuildNamespaceName(string playerId, string? namespaceKey)
+    {
+        string key = string.IsNullOrWhiteSpace(namespaceKey)
+            ? $"entity_{playerId}"
+            : $"entity_{namespaceKey}";
         var chars = key.Select(static c => char.IsLetterOrDigit(c) || c == '_' ? c : '_').ToArray();
         return new string(chars);
     }
