@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -8,7 +8,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -1221,7 +1220,7 @@ public sealed partial class ServerWorldHost : IDisposable
             {
                 session.Node.Yaw += cmd.MouseDx * cmd.MouseSensitivity;
                 session.Node.Pitch = Math.Clamp(session.Node.Pitch
-                    + cmd.MouseDy * cmd.MouseSensitivity * (cmd.InvertY ? 1f : -1f), -1.52f, 1.52f);
+                    + (cmd.MouseDy * cmd.MouseSensitivity * (cmd.InvertY ? 1f : -1f)), -1.52f, 1.52f);
             }
             StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpHeld || jumpPressed);
         }
