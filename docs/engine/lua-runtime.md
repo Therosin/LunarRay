@@ -37,6 +37,40 @@ public void BindLua(LuaState lua) { /* register Example.Ping */ }
 maintained alongside the registrations; adding a runtime binding without its metadata
 will not automatically add it to either export.
 
+## Declaring structured table types
+
+Structured Lua tables are declared with attributes on a marker class; no CLR userdata
+type is required. Field types use LuaLS syntax, so unions, arrays, references to other
+declared names and optional or nullable values all work:
+
+```csharp
+[LuaTableSchema("RaycastOptions", "Raycast filters; both are true when omitted.")]
+[LuaTableField("includeTerrain", "boolean", Optional = true, Description = "Include terrain hits.")]
+[LuaTableField("includeEntities", "boolean", Optional = true)]
+internal static class RaycastOptionsSchema { }
+
+[LuaTableSchema("RaycastHit", "A successful terrain or entity raycast hit.")]
+[LuaTableField("kind", "'terrain'|'entity'")]
+[LuaTableField("entity", "EntityLuaHandle", Optional = true, Nullable = true)]
+[LuaTableField("path", "integer[]", Optional = true)]
+internal static class RaycastHitSchema { }
+```
+
+Reference a schema from a binding by name, adding `|nil` for a nullable result:
+
+```csharp
+[LuaBinding("World.RaycastFromCamera",
+    "maxDist?:number|nil;opts?:RaycastOptions|nil", "RaycastHit|nil", "raycast from camera.")]
+```
+
+Both exporters include the declarations: JSON gains a `schemas` array and LuaLS gains
+`---@class` / `---@field` blocks. `Optional = true` adds `?` to the field name,
+`Nullable = true` appends `|nil` to the type, and descriptions appear on the field.
+Duplicate schema or field names and unresolved type references fail the export with a
+diagnostic instead of silently emitting a broken stub. Schemas follow the same
+`--binding-scope` filter as functions; set `Scope = "sandbox"` on `[LuaTableSchema]`
+for restricted-VM tables. Keep `any` for values whose shape is genuinely dynamic.
+
 LunarRay uses a single **main-thread Lua VM** (`LuaState`) with **per-script /
 per-system environments** (`LuaScriptContainer`, exposed as namespaces).
 

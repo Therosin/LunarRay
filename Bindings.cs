@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MoonSharp.Interpreter;
 
 namespace LunarRay;
@@ -38,19 +39,44 @@ internal sealed class LuaMemberAttribute(string description) : Attribute
     public string? Returns { get; set; }
 }
 
+/// <summary>Declares a reusable, named structured Lua table independent of CLR userdata.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+internal sealed class LuaTableSchemaAttribute(string name, string? description = null) : Attribute
+{
+    public string Name { get; } = name;
+    public string Description { get; } = description ?? "";
+    public string Scope { get; set; } = "host";
+}
+
+/// <summary>Declares one field of a named Lua table schema using LuaLS type syntax.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true)]
+internal sealed class LuaTableFieldAttribute(string name, string type) : Attribute
+{
+    public string Name { get; } = name;
+    public string Type { get; } = type;
+    public bool Optional { get; set; }
+    public bool Nullable { get; set; }
+    public string? Description { get; set; }
+}
+
 internal static class Bindings
 {
-    private sealed record Parameter(string Name, string Type, bool Optional);
-    private sealed record Entry(string Name, string Description, Parameter[] Parameters, string Returns);
-    private sealed record Member(string Name, string Kind, string Type, Parameter[] Parameters, bool Writable, string Description);
-    private sealed record UserType(string Name, string ClrType, Member[] Members);
-    private sealed record Group(string Title, string Scope, string Owner, Entry[] Functions, UserType[] Types);
-    private sealed record Catalog(int SchemaVersion, string AssemblyVersion, Group[] Groups);
+    internal sealed record Parameter(string Name, string Type, bool Optional);
+    internal sealed record Entry(string Name, string Description, Parameter[] Parameters, string Returns);
+    internal sealed record Member(string Name, string Kind, string Type, Parameter[] Parameters, bool Writable, string Description);
+    internal sealed record UserType(string Name, string ClrType, Member[] Members);
+    internal sealed record Group(string Title, string Scope, string Owner, Entry[] Functions, UserType[] Types);
+    internal sealed record SchemaField(string Name, string Type, string Description, bool Optional);
+    internal sealed record TableSchema(string Name, string Description, SchemaField[] Fields);
+    internal sealed record Catalog(int SchemaVersion, string AssemblyVersion, Group[] Groups,
+        TableSchema[] Schemas, string[] Diagnostics);
 
-    private static Catalog Collect(string scope)
+    internal static Catalog Collect(string scope) => Collect(typeof(Bindings).Assembly, scope);
+
+    internal static Catalog Collect(Assembly assembly, string scope)
     {
         var groups = new List<Group>();
-        foreach (var type in typeof(Bindings).Assembly.GetTypes())
+        foreach (var type in assembly.GetTypes())
         {
             var members = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly).Cast<MethodBase>()
                 .Concat(type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static));
@@ -66,8 +92,60 @@ internal static class Bindings
                 groups.Add(new Group(group.Title, group.Scope, $"{type.FullName}.{member.Name}", entries, types));
             }
         }
-        return new Catalog(1, typeof(Bindings).Assembly.GetName().Version?.ToString() ?? "unknown",
-            groups.OrderBy(g => g.Title, StringComparer.Ordinal).ThenBy(g => g.Owner, StringComparer.Ordinal).ToArray());
+
+        var schemas = new List<TableSchema>();
+        foreach (var type in assembly.GetTypes())
+        {
+            var schema = type.GetCustomAttribute<LuaTableSchemaAttribute>();
+            if (schema is null || (scope != "all" && schema.Scope != scope)) continue;
+            var fields = type.GetCustomAttributes<LuaTableFieldAttribute>()
+                .OrderBy(f => f.Name, StringComparer.Ordinal)
+                .Select(f => new SchemaField(f.Name,
+                    f.Nullable && !f.Type.Contains("|nil", StringComparison.Ordinal) ? f.Type + "|nil" : f.Type,
+                    f.Description ?? "", f.Optional)).ToArray();
+            schemas.Add(new TableSchema(schema.Name, schema.Description ?? "", fields));
+        }
+
+        var orderedGroups = groups.OrderBy(g => g.Title, StringComparer.Ordinal)
+            .ThenBy(g => g.Owner, StringComparer.Ordinal).ToArray();
+        var orderedSchemas = schemas.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray();
+        var diagnostics = Diagnose(orderedGroups, orderedSchemas);
+        return new Catalog(2, assembly.GetName().Version?.ToString() ?? "unknown",
+            orderedGroups, orderedSchemas, diagnostics);
+    }
+
+    private static string[] Diagnose(Group[] groups, TableSchema[] schemas)
+    {
+        var diagnostics = new List<string>();
+        foreach (var duplicate in schemas.GroupBy(s => s.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
+            diagnostics.Add($"Duplicate Lua table schema '{duplicate.Key}'.");
+        foreach (var schema in schemas)
+        {
+            if (string.IsNullOrWhiteSpace(schema.Name))
+                diagnostics.Add("Lua table schema has an empty name.");
+            foreach (var duplicate in schema.Fields.GroupBy(f => f.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
+                diagnostics.Add($"Duplicate field '{duplicate.Key}' in Lua table schema '{schema.Name}'.");
+            foreach (var field in schema.Fields.Where(f => string.IsNullOrWhiteSpace(f.Name) || string.IsNullOrWhiteSpace(f.Type)))
+                diagnostics.Add($"Field in Lua table schema '{schema.Name}' has an empty name or type.");
+        }
+
+        var known = new HashSet<string>(schemas.Select(s => s.Name), StringComparer.Ordinal);
+        foreach (var type in groups.SelectMany(g => g.Types)) known.Add(type.Name);
+        var referenced = schemas.SelectMany(s => s.Fields.SelectMany(f => TypeReferences(f.Type)))
+            .Concat(groups.SelectMany(g => g.Functions.SelectMany(e =>
+                TypeReferences(e.Returns).Concat(e.Parameters.SelectMany(p => TypeReferences(p.Type))))));
+        foreach (var reference in referenced.Where(r => !known.Contains(r)).Distinct(StringComparer.Ordinal)
+                     .OrderBy(r => r, StringComparer.Ordinal))
+            diagnostics.Add($"Unresolved Lua type reference '{reference}'.");
+        return diagnostics.OrderBy(d => d, StringComparer.Ordinal).ToArray();
+    }
+
+    private static IEnumerable<string> TypeReferences(string type)
+    {
+        // Quoted string-literal unions such as 'Top'|'Bottom' are values, not type names.
+        string unquoted = Regex.Replace(type, @"'[^']*'|""[^""]*""", "");
+        foreach (Match match in Regex.Matches(unquoted, @"\b[A-Z][A-Za-z0-9_]*\b"))
+            yield return match.Value;
     }
 
     private static Parameter[] ParseParameters(string spec) => spec.Split(';', StringSplitOptions.RemoveEmptyEntries)
@@ -119,7 +197,9 @@ internal static class Bindings
         return type.Name;
     }
 
-    private static string LuaLs(Catalog catalog)
+    private static string Comment(string text) => text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+
+    internal static string LuaLs(Catalog catalog)
     {
         var b = new StringBuilder("---@meta\n-- Generated by LunarRay. Do not edit.\n\n");
         var entries = catalog.Groups.SelectMany(g => g.Functions).GroupBy(e => e.Name, StringComparer.Ordinal).Select(g => g.First()).ToArray();
@@ -132,6 +212,20 @@ internal static class Bindings
         foreach (string ns in namespaces.OrderBy(n => n.Count(c => c == '.')).ThenBy(n => n, StringComparer.Ordinal))
             b.Append(ns).Append(" = ").Append(ns).Append(" or {}\n");
         b.AppendLine();
+        foreach (var schema in catalog.Schemas)
+        {
+            if (schema.Description.Length > 0)
+                b.Append("--- ").AppendLine(Comment(schema.Description));
+            b.Append("---@class ").AppendLine(schema.Name);
+            foreach (var field in schema.Fields)
+            {
+                b.Append("---@field ").Append(field.Name).Append(field.Optional ? "? " : " ").Append(field.Type);
+                if (field.Description.Length > 0)
+                    b.Append(' ').Append(Comment(field.Description));
+                b.AppendLine();
+            }
+            b.AppendLine();
+        }
         foreach (var e in entries.OrderBy(e => e.Name, StringComparer.Ordinal))
         {
             b.Append("--- ").AppendLine(e.Description);
@@ -155,6 +249,9 @@ internal static class Bindings
         return b.ToString();
     }
 
+    internal static string ToJson(Catalog catalog) => JsonSerializer.Serialize(catalog,
+        new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
     /// <summary>Handles the headless export before engine settings, graphics or Lua are initialized.</summary>
     public static bool TryHandleCli(string[] args)
     {
@@ -176,7 +273,9 @@ internal static class Bindings
             }
             if (scope is not ("host" or "sandbox" or "all")) throw new ArgumentException("Scope must be host, sandbox, or all.");
             var catalog = Collect(scope);
-            string text = format == "json" ? JsonSerializer.Serialize(catalog, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }) : LuaLs(catalog);
+            if (catalog.Diagnostics.Length > 0)
+                throw new ArgumentException("Invalid Lua binding metadata: " + string.Join(" ", catalog.Diagnostics));
+            string text = format == "json" ? ToJson(catalog) : LuaLs(catalog);
             File.WriteAllText(output, text, new UTF8Encoding(false));
             Console.WriteLine($"Wrote {format} bindings to {Path.GetFullPath(output)} ({scope}).");
         }
