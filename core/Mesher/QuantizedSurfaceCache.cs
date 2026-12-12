@@ -290,8 +290,9 @@ public sealed class QuantizedSurfaceCache
                     // World IDs are monotonic incarnation IDs assigned by the owner. A worker
                     // completing late must never displace a newer world's or revision's data.
                     if (oldKey.Generation > key.Generation
-                        || oldKey.Generation == key.Generation && (oldKey.World > key.World
-                            || oldKey.World == key.World && oldKey.Revision > key.Revision))
+                        || (oldKey.Generation == key.Generation
+                            && (oldKey.World > key.World
+                                || (oldKey.World == key.World && oldKey.Revision > key.Revision))))
                     {
                         RemoveKeyLocked(key, countEviction: false, revision: false);
                         return;
