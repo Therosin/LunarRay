@@ -18,7 +18,11 @@ internal sealed class PersistentFileStore : LunarRay.Core.Renderer.IPersistentTe
 
     public PersistentFileStore(string path)
     {
-        _store = new BinaryProductStore(path, 512L * 1024 * 1024);
+        // The probe ticks synchronously and much faster than the durable writer (one fsync per
+        // batch), so the production default queue (32) rejects fire-and-forget product puts during
+        // a seed burst and silently leaves the file incomplete. A deeper lane lets seeding finish
+        // every product; the mixed read/write benchmark keeps the production default on purpose.
+        _store = new BinaryProductStore(path, 512L * 1024 * 1024, queueCapacity: 256);
     }
 
     public (long Hits, long Misses, long Writes) Metrics
@@ -41,8 +45,21 @@ internal sealed class PersistentFileStore : LunarRay.Core.Renderer.IPersistentTe
 
     public bool TryPut(byte[] key, byte[] value, out Task<bool> result)
     {
-        PutKeys.TryAdd(Convert.ToHexString(key), 0);
-        return _store.TryPut(key, value, out result);
+        string id = Convert.ToHexString(key);
+        bool admitted = _store.TryPut(key, value, out var inner);
+        // Record the key once the store reports a durable commit, not on admission: a rejected
+        // admission or a failed write never becomes a cache entry, so counting it would overstate
+        // what the next run can read back. ExecuteSynchronously keeps the bookkeeping complete by
+        // the time DisposeAsync (which drains the write lane) returns.
+        result = admitted
+            ? inner.ContinueWith(task =>
+            {
+                bool committed = task.Result;
+                if (committed) PutKeys.TryAdd(id, 0);
+                return committed;
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default)
+            : inner;
+        return admitted;
     }
 
     private async Task<byte[]?> Observe(Task<byte[]?> inner, string id)

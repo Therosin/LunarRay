@@ -9,7 +9,8 @@ using LunarRay.Core.World.Content;
 namespace LunarRay.Core.Materials;
 
 public sealed record BlockLookup(SurfaceOpacity Opacity, SurfaceFeatherMode Feather, bool BiomeBlend, bool IsFluid);
-public sealed record CoverLookup(SurfaceFeatherMode Feather, bool BiomeBlend, float FoliageDensity, int FoliageCount);
+public sealed record CoverLookup(SurfaceFeatherMode Feather, bool BiomeBlend, float FoliageDensity, int FoliageCount,
+    IReadOnlyList<FoliageScatterSpec> Foliage);
 
 public sealed class CapturedSurfaceContent : ISurfaceContent
 {
@@ -165,7 +166,8 @@ public sealed class SurfaceContentContext
         var blocks = registry?.Blocks.Select(kv => new KeyValuePair<string, BlockLookup>(
             kv.Key, new BlockLookup((SurfaceOpacity)kv.Value.ParsedOpacity, kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.IsFluid))).ToList();
         var covers = registry?.Covers.Select(kv => new KeyValuePair<string, CoverLookup>(
-            kv.Key, new CoverLookup(kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.FoliageDensity, kv.Value.Foliage.Count))).ToList();
+            kv.Key, new CoverLookup(kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.FoliageDensity, kv.Value.Foliage.Count,
+                CaptureFoliage(kv.Value)))).ToList();
 
         var comparer = CatalogComparer(biomeCatalog);
         var catalogSnapshot = biomeCatalog is null ? null : biomeCatalog.ToDictionary(
@@ -241,6 +243,24 @@ public sealed class SurfaceContentContext
             throw new InvalidOperationException("Surface content fingerprint is stale.");
     }
 
+    /// <summary>
+    /// Canonical, immutable projection of one cover's foliage entries. The renderer freezes the
+    /// same shape (texture string plus weight and scale) for its workers, so a change here is
+    /// exactly a change the cached products cannot reuse.
+    /// </summary>
+    private static IReadOnlyList<FoliageScatterSpec> CaptureFoliage(CoverDefinition cover)
+    {
+        if (cover.Foliage.Count == 0) return Array.Empty<FoliageScatterSpec>();
+        var entries = new List<FoliageScatterSpec>(cover.Foliage.Count);
+        foreach (var entry in cover.Foliage)
+        {
+            string? texture = entry.ResolveTexture();
+            if (string.IsNullOrWhiteSpace(texture)) continue;
+            entries.Add(new FoliageScatterSpec(texture.Trim(), entry.Weight, entry.MinScale, entry.MaxScale));
+        }
+        return entries;
+    }
+
     public bool IsValid() => IsCurrent();
 
     public string GetCurrentFingerprint() => _currentFingerprint();
@@ -256,7 +276,8 @@ public sealed class SurfaceContentContext
         var blocks = registry?.Blocks.Select(kv => new KeyValuePair<string, BlockLookup>(
             kv.Key, new BlockLookup((SurfaceOpacity)kv.Value.ParsedOpacity, kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.IsFluid))).ToList();
         var covers = registry?.Covers.Select(kv => new KeyValuePair<string, CoverLookup>(
-            kv.Key, new CoverLookup(kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.FoliageDensity, kv.Value.Foliage.Count))).ToList();
+            kv.Key, new CoverLookup(kv.Value.ParsedFeather, kv.Value.BiomeBlend, kv.Value.FoliageDensity, kv.Value.Foliage.Count,
+                CaptureFoliage(kv.Value)))).ToList();
         return FingerprintProjection(blocks, covers, biomeProvider, biomeCatalog, worldSeed, worldHeight, seaLevel);
     }
 
@@ -268,7 +289,7 @@ public sealed class SurfaceContentContext
     {
         using var ms = new MemoryStream();
         using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
-        w.Write("surface-content-v2");
+        w.Write("surface-content-v3");
         w.Write(worldHeight);
         w.Write(seaLevel);
         w.Write(worldSeed);
@@ -289,6 +310,15 @@ public sealed class SurfaceContentContext
                 var c = kv.Value;
                 w.Write(kv.Key); w.Write((int)c.Feather);
                 w.Write(c.BiomeBlend); w.Write(c.FoliageDensity); w.Write(c.FoliageCount);
+                // Entry contents, not just the count: editing a texture, weight or scale must
+                // change the fingerprint or the renderer keeps its stale capture.
+                foreach (var entry in c.Foliage)
+                {
+                    w.Write(entry.Texture);
+                    w.Write(entry.Weight);
+                    w.Write(entry.MinScale);
+                    w.Write(entry.MaxScale);
+                }
             }
         }
 

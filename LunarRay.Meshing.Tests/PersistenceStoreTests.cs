@@ -1252,14 +1252,17 @@ public class PersistenceStoreTests
     }
 
     [TestMethod]
-    public async Task BoundedQueueRejectsBeyondByteCap()
+    public async Task OversizedRecordIsRejectedByThePerRecordCap()
     {
         string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
         string path = Path.Combine(dir, "products.bin");
         try
         {
             await using var store = new BinaryProductStore(path, 128L * 1024 * 1024);
-            byte[] tooLarge = new byte[33 * 1024 * 1024]; // queue cap is 32 MB
+            // 33 MiB exceeds the 16 MiB per-record limit, so the submission is rejected before it
+            // can ever reach the queue. Aggregate pending-byte capping is covered by
+            // AggregatePendingWritesRespectByteLimit.
+            byte[] tooLarge = new byte[33 * 1024 * 1024];
             Assert.IsFalse(store.TryPut(Bytes("big"), tooLarge, out var rejected));
             Assert.IsFalse(await rejected);
             Assert.AreEqual(0L, store.PendingBytes);
@@ -1366,19 +1369,24 @@ public class PersistenceStoreTests
             byte[] old = new byte[600];
             Bytes("LRPROD06").CopyTo(old, 0);
             File.WriteAllBytes(path, old);
-            // Make the atomic replacement target unusable so the temp write
-            // fails; the store must leave the old file untouched and fail closed.
-            Directory.CreateDirectory(path + ".tmp");
-
-            await using (var store = new BinaryProductStore(path, 2048))
+            // No staging file exists; the replacement is interrupted right after its staging file
+            // is created, so ReplaceWithEmpty must discard the staging and leave the legacy file
+            // untouched. The fault is seeded through the constructor because initialization runs on
+            // a background task and a late property assignment would race it.
+            await using (var store = new BinaryProductStore(path, 2048, faultInjection: boundary =>
+            {
+                if (boundary == "after-staging-created") throw new IOException("injected");
+            }))
             {
                 Assert.IsTrue(store.TryGet(Bytes("a"), out var read));
                 Assert.IsNull(await read);
                 Assert.IsTrue(store.TryPut(Bytes("a"), Bytes("one"), out var put));
                 Assert.IsFalse(await put);
+                Assert.IsFalse(store.IsReady);
                 Assert.IsTrue(store.Metrics.Corruptions > 0);
             }
             CollectionAssert.AreEqual(old, File.ReadAllBytes(path));
+            Assert.IsFalse(File.Exists(path + ".tmp"));
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }

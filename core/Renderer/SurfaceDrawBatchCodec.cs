@@ -44,8 +44,8 @@ internal static class SurfaceDrawBatchCodec
             {
                 WriteVector3(writer, vertex.Position);
                 WriteVector3(writer, vertex.Normal);
-                writer.Write(vertex.UV.X);
-                writer.Write(vertex.UV.Y);
+                WriteFloat(writer, vertex.UV.X);
+                WriteFloat(writer, vertex.UV.Y);
             }
             WriteCount(writer, batch.Indices.Length, MaxIndices);
             if (batch.Indices.Length % 3 != 0)
@@ -69,7 +69,7 @@ internal static class SurfaceDrawBatchCodec
             if (batch.BlendWeights is { } weights)
             {
                 if (weights.Length != vertexCount) throw new InvalidDataException("Invalid blend weight count.");
-                foreach (float weight in weights) writer.Write(weight);
+                foreach (float weight in weights) WriteFloat(writer, weight);
             }
         }
         writer.Write(product.Stats.VisitedBranches);
@@ -80,7 +80,7 @@ internal static class SurfaceDrawBatchCodec
         foreach (var region in product.Foliage)
         {
             WriteString(writer, region.CoverId);
-            writer.Write(region.Density);
+            WriteDensity(writer, region.Density);
             WriteCount(writer, region.WorldContours.Count, MaxBatches);
             foreach (var contour in region.WorldContours)
             {
@@ -123,7 +123,7 @@ internal static class SurfaceDrawBatchCodec
                 var vertices = new SurfaceVertex[verticesCount];
                 for (int i = 0; i < vertices.Length; i++)
                     vertices[i] = new SurfaceVertex(ReadVector3(reader), ReadVector3(reader),
-                        new Vector2(reader.ReadSingle(), reader.ReadSingle()));
+                        new Vector2(ReadFloat(reader), ReadFloat(reader)));
                 int indexCount = ReadCount(reader, MaxIndices, 2);
                 if (indexCount % 3 != 0) throw new InvalidDataException("Indices must contain whole triangles.");
                 var indices = new ushort[indexCount];
@@ -145,7 +145,7 @@ internal static class SurfaceDrawBatchCodec
                 {
                     RequireRemaining(reader, (long)verticesCount * 4);
                     weights = new float[verticesCount];
-                    for (int i = 0; i < weights.Length; i++) weights[i] = reader.ReadSingle();
+                    for (int i = 0; i < weights.Length; i++) weights[i] = ReadFloat(reader);
                 }
                 result[b] = new SurfaceDrawBatch(material, vertices, indices, MaterialKey: key,
                     BlendMaterials: materials, BlendWeights: weights);
@@ -156,7 +156,7 @@ internal static class SurfaceDrawBatchCodec
             for (int i = 0; i < foliage.Length; i++)
             {
                 string? cover = ReadString(reader);
-                float density = reader.ReadSingle();
+                float density = ReadDensity(reader);
                 int contourCount = ReadCount(reader, MaxBatches, 4);
                 var contours = new IReadOnlyList<Vector3>[contourCount];
                 for (int j = 0; j < contours.Length; j++)
@@ -177,6 +177,8 @@ internal static class SurfaceDrawBatchCodec
 
     private static void WriteMaterial(BinaryWriter writer, SurfaceMaterial material)
     {
+        if (string.IsNullOrWhiteSpace(material.BaseId))
+            throw new InvalidDataException("Material requires a primary base identifier.");
         if ((uint)material.Face > 5 || (uint)material.Opacity > 2 || (uint)material.Feather > 2)
             throw new InvalidDataException("Invalid material descriptor.");
         WriteString(writer, material.BaseId);
@@ -197,8 +199,10 @@ internal static class SurfaceDrawBatchCodec
         string? effect = ReadString(reader);
         byte face = reader.ReadByte(), opacity = reader.ReadByte(), feather = reader.ReadByte();
         bool biome = ReadBool(reader);
+        if (string.IsNullOrWhiteSpace(baseId))
+            throw new InvalidDataException("Material requires a primary base identifier.");
         if (face > 5 || opacity > 2 || feather > 2) throw new InvalidDataException("Invalid material descriptor.");
-        return new SurfaceMaterial(baseId!, resource, cover, effect, (OctreeFace)face,
+        return new SurfaceMaterial(baseId, resource, cover, effect, (OctreeFace)face,
             (SurfaceOpacity)opacity, (SurfaceFeather)feather, biome);
     }
 
@@ -248,13 +252,39 @@ internal static class SurfaceDrawBatchCodec
         _ => throw new InvalidDataException("Invalid boolean in batch data."),
     };
 
+    private static void WriteFloat(BinaryWriter writer, float value)
+    {
+        if (!float.IsFinite(value)) throw new InvalidDataException("Non-finite surface batch geometry.");
+        writer.Write(value);
+    }
+
+    private static float ReadFloat(BinaryReader reader)
+    {
+        float value = reader.ReadSingle();
+        if (!float.IsFinite(value)) throw new InvalidDataException("Non-finite surface batch geometry.");
+        return value;
+    }
+
     private static void WriteVector3(BinaryWriter writer, Vector3 v)
     {
-        writer.Write(v.X); writer.Write(v.Y); writer.Write(v.Z);
+        WriteFloat(writer, v.X); WriteFloat(writer, v.Y); WriteFloat(writer, v.Z);
     }
 
     private static Vector3 ReadVector3(BinaryReader reader) =>
-        new(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        new(ReadFloat(reader), ReadFloat(reader), ReadFloat(reader));
+
+    private static void WriteDensity(BinaryWriter writer, float density)
+    {
+        if (!float.IsFinite(density) || density < 0f) throw new InvalidDataException("Invalid foliage density.");
+        writer.Write(density);
+    }
+
+    private static float ReadDensity(BinaryReader reader)
+    {
+        float density = reader.ReadSingle();
+        if (!float.IsFinite(density) || density < 0f) throw new InvalidDataException("Invalid foliage density.");
+        return density;
+    }
 
     private sealed class BoundedStream : MemoryStream
     {

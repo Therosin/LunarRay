@@ -48,7 +48,13 @@ public sealed class SurfaceContentBiomeTests
         }
         finally
         {
-            OctreeBiomeTerrainGenerator.ConfigureWorldScale(height, sea);
+            // Restore the exact captured scale. ConfigureWorldScale clamps to [128,512], which would
+            // leave the default 64 changed; assign directly and drop macro caches built under the
+            // temporary scale so global state is unchanged.
+            OctreeBiomeTerrainGenerator.WorldHeight = height;
+            OctreeBiomeTerrainGenerator.SeaLevel = sea;
+            BiomeMacroWorld.ClearCache();
+            CaveMacroWorld.ClearCache();
         }
     }
 }

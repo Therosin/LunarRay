@@ -85,6 +85,61 @@ public sealed class SurfaceDrawBatchCodecTests
     }
 
     [TestMethod]
+    public void RoundTripsFiniteGeometryThroughPublicSerializer()
+    {
+        var input = new SurfaceDrawBatch(Material, Vertices, [0, 1, 2],
+            BlendMaterials: [null, Material, Material with { ResourceId = null, EffectId = null }],
+            BlendWeights: [0f, .5f, 1f]);
+        byte[] bytes = SurfaceDrawBatchCodec.Serialize([input]);
+        var decodedAll = SurfaceDrawBatchCodec.Deserialize(bytes);
+        Assert.HasCount(1, decodedAll);
+        var decoded = decodedAll[0];
+        Assert.AreEqual(input.Material, decoded.Material);
+        CollectionAssert.AreEqual(input.Vertices, decoded.Vertices);
+        CollectionAssert.AreEqual(input.BlendWeights!, decoded.BlendWeights!);
+        CollectionAssert.AreEqual(input.BlendMaterials!, decoded.BlendMaterials!);
+    }
+
+    [TestMethod]
+    public void RejectsNonFiniteGeometryEvenWithValidChecksum()
+    {
+        var vertices = new[]
+        {
+            new SurfaceVertex(new Vector3(1234.5f, -678.25f, 9.75f), Vector3.UnitY, new Vector2(.1234f, .5678f)),
+        };
+        byte[] bytes = SurfaceDrawBatchCodec.Serialize([new SurfaceDrawBatch(Material, vertices, [])]);
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            SurfaceDrawBatchCodec.Deserialize(ReplaceFloat(bytes, 1234.5f, float.NaN)));
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            SurfaceDrawBatchCodec.Deserialize(ReplaceFloat(bytes, .5678f, float.PositiveInfinity)));
+    }
+
+    [TestMethod]
+    public void RejectsNonFiniteAndNegativeGeometryOnWrite()
+    {
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
+            [new SurfaceDrawBatch(Material,
+                [new SurfaceVertex(new Vector3(float.NaN, 0, 0), Vector3.UnitY, Vector2.Zero)], [])]));
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
+            [new SurfaceDrawBatch(Material, [new SurfaceVertex(Vector3.Zero, Vector3.UnitY, new Vector2(0, float.PositiveInfinity))], [])]));
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
+            [new SurfaceDrawBatch(Material, Vertices, [0, 1, 2], BlendWeights: [0f, float.NegativeInfinity, 0f])]));
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.SerializeProduct(
+            new SurfaceBatchProduct([], [new FoliageRegion("grass", -1f, [])], default)));
+    }
+
+    [TestMethod]
+    public void RejectsMaterialsWithoutPrimaryBaseIdentifier()
+    {
+        foreach (string? baseId in new[] { null, "", "  " })
+            Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
+                [new SurfaceDrawBatch(Material with { BaseId = baseId! }, Vertices, [0, 1, 2])]));
+        Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
+            [new SurfaceDrawBatch(Material, Vertices, [0, 1, 2],
+                BlendMaterials: [null, Material with { BaseId = "" }, Material], BlendWeights: [0f, 0f, 0f])]));
+    }
+
+    [TestMethod]
     public void RejectsInvalidGeometryAndAtlasProducts()
     {
         Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
@@ -95,5 +150,20 @@ public sealed class SurfaceDrawBatchCodecTests
             [new SurfaceDrawBatch(Material, Vertices, [0, 1, 2], AtlasPage: 0)]));
         Assert.ThrowsExactly<InvalidDataException>(() => SurfaceDrawBatchCodec.Serialize(
             [new SurfaceDrawBatch(Material, Vertices, [0, 1, 2], BlendWeights: [1f])]));
+    }
+
+    /// <summary>Rewrites one float inside a valid payload and refreshes the trailing checksum.</summary>
+    private static byte[] ReplaceFloat(byte[] bytes, float original, float replacement)
+    {
+        int payloadLength = bytes.Length - 32;
+        byte[] pattern = BitConverter.GetBytes(original);
+        int index = bytes.AsSpan(0, payloadLength).IndexOf(pattern);
+        Assert.IsTrue(index >= 0, "Expected the original geometry value in the payload.");
+        Assert.AreEqual(-1, bytes.AsSpan(index + 1, payloadLength - index - 1).IndexOf(pattern),
+            "The test value must occur exactly once so the corrupted byte offset is deterministic.");
+        byte[] result = (byte[])bytes.Clone();
+        BitConverter.GetBytes(replacement).CopyTo(result, index);
+        SHA256.HashData(result.AsSpan(0, payloadLength), result.AsSpan(payloadLength));
+        return result;
     }
 }

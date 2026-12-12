@@ -248,7 +248,11 @@ public sealed class BinaryProductStore : IAsyncDisposable
 
     private sealed class CheckpointJob : WriteJob { }
 
-    public BinaryProductStore(string path, long diskBudgetBytes, int queueCapacity = 32)
+    public BinaryProductStore(string path, long diskBudgetBytes, int queueCapacity = 32
+#if PERSISTENCE_TESTS
+        , Action<string>? faultInjection = null
+#endif
+    )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (diskBudgetBytes < HeaderSize + 2 * (RecordHeaderSize + 1 + 32)) throw new ArgumentOutOfRangeException(nameof(diskBudgetBytes));
@@ -257,6 +261,11 @@ public sealed class BinaryProductStore : IAsyncDisposable
         string ownerPath = OperatingSystem.IsWindows() ? this.path.ToUpperInvariant() : this.path;
         stagingOwner = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(ownerPath));
         this.diskBudgetBytes = diskBudgetBytes;
+#if PERSISTENCE_TESTS
+        // Seeded before any worker starts: initialization (and therefore the fault boundaries it
+        // crosses) can run on a background task immediately after construction.
+        FaultInjection = faultInjection;
+#endif
         readQueue = Channel.CreateBounded<ReadJob>(new BoundedChannelOptions(queueCapacity)
         {
             SingleReader = true,
@@ -926,7 +935,9 @@ public sealed class BinaryProductStore : IAsyncDisposable
             magic.AsSpan().SequenceEqual(SeventhMagic) ||
             magic.AsSpan().SequenceEqual(EighthMagic))
         {
-            ReplaceWithEmpty(gen);
+            // On failure the replacement publishes nothing, so the half-opened generation must be
+            // released here or its handles keep the file locked after the store is disposed.
+            if (!ReplaceWithEmpty(gen)) gen.Dispose();
             return;
         }
 
@@ -1051,9 +1062,9 @@ public sealed class BinaryProductStore : IAsyncDisposable
     /// <summary>
     /// Atomically replaces a known-incompatible disposable cache file with an empty LRPROD09
     /// generation. If replacement cannot be completed safely the old file is left untouched and
-    /// the store fails closed.
+    /// the store fails closed. Returns false when the caller must release the supplied generation.
     /// </summary>
-    private void ReplaceWithEmpty(FileGeneration oldGen)
+    private bool ReplaceWithEmpty(FileGeneration oldGen)
     {
         string temp = path + ".tmp";
         try
@@ -1077,12 +1088,14 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 FileShare.Read | FileShare.Delete);
             Interlocked.Exchange(ref diskUsageBytes, writer.Length);
             PublishGeneration(new FileGeneration(writer), new Dictionary<string, IndexEntry>(), HeaderSize, 1, 0);
+            return true;
         }
         catch
         {
             try { CleanupStaging(); } catch { }
             unusable = true;
             Interlocked.Increment(ref corruptions);
+            return false;
         }
     }
 

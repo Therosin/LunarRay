@@ -430,218 +430,333 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
 
 // H) persistent_cache_cold_vs_warm
 {
-    const string cachePath = "lunarray_probe_persistent_cache.bin";
-    var fullPath = Path.GetFullPath(cachePath);
-    try { File.Delete(fullPath); } catch { }
-
-    var chunks = new List<TerrainReadChunk>(48);
-    for (int i = 0; i < 48; i++) chunks.Add(SubdividedChunk(i));
-
-    string[] warmFoliageGets = [];
-    string[] warmFoliageHits = [];
-    Func<bool, Task<(double elapsedMs, double p95TickMs, int scheduled, long representations, long cacheHits, long cacheMisses, long quantMisses, long foliageBuilds, int drawables, int pending, long managedBytes, long workingSetBytes, long storeHits, long storeMisses, long storeWrites)>> run = async (useWarmStore) =>
+    // A fixed filename in the working directory let leftovers from an earlier (or interrupted)
+    // run seed the "cold" stage, so every run now owns its own directory.
+    string tempDir = Path.Combine(Path.GetTempPath(), "lunarray-probe-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tempDir);
+    try
     {
-        IPersistentTerrainProductStore? store = useWarmStore ? new PersistentFileStore(fullPath) : null;
-        long foliageBuilderCalls = 0;
-        long foliageApplied = 0;
-        var uploads = new List<Resource>();
-        using var work = Work(uploads,
-            quality: (_, _) => new RenderQuality(2, 1f),
-            foliage: (_, _, _) =>
-            {
-                Interlocked.Increment(ref foliageBuilderCalls);
-                return new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() };
-            },
-            applyFoliage: (_, _) =>
-            {
-                Interlocked.Increment(ref foliageApplied);
-                return true;
-            },
-            foliageDensity: 1f,
-            persistentStore: store,
-            contentFingerprint: "probe-content-v1",
-            foliageContentFingerprint: "probe-foliage-v1");
-        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
-        var tickTimes = new List<double>(128);
-        int ticks = 0;
-        bool Settled() => work.PendingCount == 0 && work.Drawables.Count() == chunks.Count
-            && Interlocked.Read(ref foliageApplied) >= chunks.Count;
-        var sw = Stopwatch.StartNew();
-        while (ticks < 400)
+        string cachePath = Path.Combine(tempDir, "cache.bin");
+        const int tickBudget = 400;
+        var buildTimeout = TimeSpan.FromSeconds(30);
+
+        var chunks = new List<TerrainReadChunk>(48);
+        for (int i = 0; i < 48; i++) chunks.Add(SubdividedChunk(i));
+
+        string[] warmFoliageGets = [];
+        string[] warmFoliageHits = [];
+
+        // A stage only counts as finished when it is genuinely idle: no pending work, every chunk
+        // drawn, every chunk's foliage applied, and every currently drawn representation (not just
+        // some retired one) carrying its foliage. The drawable check matters because a rebuild
+        // replaces the representation that was applied, so a global counter alone could declare a
+        // stage settled while its final representation still had no foliage.
+        bool Settled(TerrainRenderWork<Resource> work, Func<long> foliageApplied, HashSet<Resource> applied) =>
+            work.PendingCount == 0 && work.Drawables.Count() == chunks.Count
+            && foliageApplied() >= chunks.Count
+            && work.Drawables.All(d => applied.Contains(d.Graphics));
+
+        void ReportUnsettled(string stage, int ticks, int pending, int drawables, long foliageApplied) =>
+            Console.Error.WriteLine($"[baseline] persistent_cache stage={stage} FAILED unsettled ticks={ticks}/{tickBudget} pending={pending} drawables={drawables}/{chunks.Count} foliageApplied={foliageApplied}/{chunks.Count}");
+
+        async Task<(bool Settled, int Ticks, double ElapsedMs, double P95TickMs, long Scheduled, long Representations,
+            long CacheHits, long CacheMisses, long QuantMisses, long FoliageBuilds, long FoliageApplied,
+            int Drawables, int Pending, long ManagedBytes, long WorkingSetBytes,
+            long StoreHits, long StoreMisses, long StoreWrites)> Run(bool useWarmStore)
         {
-            var tsw = Stopwatch.StartNew();
-            work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
-            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
-            tsw.Stop();
-            tickTimes.Add(tsw.Elapsed.TotalMilliseconds);
-            ticks++;
-            if (Settled())
+            PersistentFileStore? probeStore = useWarmStore ? new PersistentFileStore(cachePath) : null;
+            long foliageBuilderCalls = 0;
+            long foliageApplied = 0;
+            var appliedResources = new HashSet<Resource>();
+            var uploads = new List<Resource>();
+            using var work = Work(uploads,
+                quality: (_, _) => new RenderQuality(2, 1f),
+                foliage: (_, _, _) =>
+                {
+                    Interlocked.Increment(ref foliageBuilderCalls);
+                    return new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() };
+                },
+                applyFoliage: (resource, _) =>
+                {
+                    appliedResources.Add(resource);
+                    Interlocked.Increment(ref foliageApplied);
+                    return true;
+                },
+                foliageDensity: 1f,
+                persistentStore: probeStore,
+                contentFingerprint: "probe-content-v1",
+                foliageContentFingerprint: "probe-foliage-v1");
+            work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
+            var tickTimes = new List<double>(128);
+            int ticks = 0;
+            bool settled = false;
+            var sw = Stopwatch.StartNew();
+            while (ticks < tickBudget)
             {
-                // one extra settle tick to flush persistent writes
+                var tsw = Stopwatch.StartNew();
                 work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
-                try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
-                break;
+                // No catch: an aggregate build failure or a wait timeout is a probe failure, and a
+                // thrown exception is a better outcome than a silently unsettled "successful" run.
+                await work.WaitForBuildsAsync().WaitAsync(buildTimeout);
+                tsw.Stop();
+                tickTimes.Add(tsw.Elapsed.TotalMilliseconds);
+                ticks++;
+                if (Settled(work, () => Interlocked.Read(ref foliageApplied), appliedResources))
+                {
+                    settled = true;
+                    break;
+                }
+            }
+            sw.Stop();
+            tickTimes.Sort();
+            double p95 = tickTimes.Count == 0 ? 0 : tickTimes[Math.Min(tickTimes.Count - 1, (int)(tickTimes.Count * 0.95))];
+            // Work-owned counters are snapshotted before Dispose() clears the draw list and caches.
+            int drawables = work.Drawables.Count();
+            int pending = work.PendingCount;
+            long scheduled = work.ScheduledBuilds;
+            long representations = work.RepresentationsBuilt;
+            long cacheHits = work.CacheHits;
+            long cacheMisses = work.CacheMisses;
+            long quantMisses = work.DerivedCache.Misses;
+            long builds = Interlocked.Read(ref foliageBuilderCalls);
+            long applied = Interlocked.Read(ref foliageApplied);
+            long managed = GC.GetTotalMemory(false);
+            long workingSet = Process.GetCurrentProcess().WorkingSet64;
+            // Stop the producers first so no store write is accepted after the store closes.
+            work.Dispose();
+            // DisposeAsync drains both store lanes (including fire-and-forget product writes that
+            // were still queued when the work graph settled), so counters are read afterwards.
+            (long Hits, long Misses, long Writes) storeMetrics = (0L, 0L, 0L);
+            if (probeStore is not null)
+            {
+                await probeStore.DisposeAsync();
+                storeMetrics = probeStore.Metrics;
+                warmFoliageGets = probeStore.GetKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
+                warmFoliageHits = probeStore.HitKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
+            }
+            return (settled, ticks, sw.Elapsed.TotalMilliseconds, p95, scheduled, representations, cacheHits,
+                cacheMisses, quantMisses, builds, applied, drawables, pending, managed, workingSet,
+                storeMetrics.Hits, storeMetrics.Misses, storeMetrics.Writes);
+        }
+
+        // Cold population run with no store: the baseline the warm run is compared against.
+        var cold = await Run(false);
+        if (!cold.Settled)
+        {
+            ReportUnsettled("cold", cold.Ticks, cold.Pending, cold.Drawables, cold.FoliageApplied);
+            return 1;
+        }
+
+        // Seed cache by running once with a store.
+        long seedFoliageApplied = 0;
+        (long Hits, long Misses, long Writes) seedMetrics;
+        string[] seedPutKeys;
+        {
+            var store = new PersistentFileStore(cachePath);
+            var uploads = new List<Resource>();
+            var seedAppliedResources = new HashSet<Resource>();
+            using var work = Work(uploads,
+                quality: (_, _) => new RenderQuality(2, 1f),
+                foliage: (_, _, _) => new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() },
+                applyFoliage: (resource, _) =>
+                {
+                    seedAppliedResources.Add(resource);
+                    Interlocked.Increment(ref seedFoliageApplied);
+                    return true;
+                },
+                foliageDensity: 1f,
+                persistentStore: store,
+                contentFingerprint: "probe-content-v1",
+                foliageContentFingerprint: "probe-foliage-v1");
+            work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
+            int seedTicks = 0;
+            bool seedSettled = false;
+            while (seedTicks < tickBudget)
+            {
+                work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+                await work.WaitForBuildsAsync().WaitAsync(buildTimeout);
+                seedTicks++;
+                if (Settled(work, () => Interlocked.Read(ref seedFoliageApplied), seedAppliedResources))
+                {
+                    seedSettled = true;
+                    break;
+                }
+            }
+            int seedPending = work.PendingCount;
+            int seedDrawables = work.Drawables.Count();
+            long seedApplied = Interlocked.Read(ref seedFoliageApplied);
+            work.Dispose();
+            // The seed stage is only useful if its products actually committed to disk, and only
+            // DisposeAsync drains the accepted writes, so both metrics and keys are read after it.
+            await store.DisposeAsync();
+            seedMetrics = store.Metrics;
+            seedPutKeys = store.PutKeys.Keys.ToArray();
+            if (!seedSettled)
+            {
+                ReportUnsettled("seed", seedTicks, seedPending, seedDrawables, seedApplied);
+                return 1;
+            }
+            if (seedMetrics.Writes <= 0 || seedPutKeys.Length == 0)
+            {
+                Console.Error.WriteLine($"[baseline] persistent_cache stage=seed FAILED committedWrites={seedMetrics.Writes} committedKeys={seedPutKeys.Length} (seed must commit products for the warm stage to hit)");
+                return 1;
             }
         }
-        sw.Stop();
-        tickTimes.Sort();
-        double p95 = tickTimes.Count == 0 ? 0 : tickTimes[Math.Min(tickTimes.Count - 1, (int)(tickTimes.Count * 0.95))];
-        var storeMetrics = store is PersistentFileStore pfs ? pfs.Metrics : (0L, 0L, 0L);
-        if (store is PersistentFileStore probeStore)
-        {
-            warmFoliageGets = probeStore.GetKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
-            warmFoliageHits = probeStore.HitKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
-        }
-        var result = (sw.Elapsed.TotalMilliseconds, p95, (int)work.ScheduledBuilds, work.RepresentationsBuilt,
-            work.CacheHits, work.CacheMisses, work.DerivedCache.Misses, Interlocked.Read(ref foliageBuilderCalls),
-            work.Drawables.Count(), work.PendingCount, GC.GetTotalMemory(false), Process.GetCurrentProcess().WorkingSet64,
-            storeMetrics.Item1, storeMetrics.Item2, storeMetrics.Item3);
-        if (store is IAsyncDisposable ad)
-        {
-            await ad.DisposeAsync();
-        }
-        return result;
-    };
+        long diskSize = File.Exists(cachePath) ? new FileInfo(cachePath).Length : 0;
 
-    // Cold population run (also seeds the persistent cache file for the warm run).
-    var cold = await run(false);
-    // Seed cache by running once with a store.
-    long seedFoliageApplied = 0;
-    (long Hits, long Misses, long Writes) seedMetrics;
-    string[] seedPutKeys;
-    {
-        var store = new PersistentFileStore(fullPath);
-        var uploads = new List<Resource>();
-        using var work = Work(uploads,
-            quality: (_, _) => new RenderQuality(2, 1f),
-            foliage: (_, _, _) => new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() },
-            applyFoliage: (_, _) =>
-            {
-                Interlocked.Increment(ref seedFoliageApplied);
-                return true;
-            },
-            foliageDensity: 1f,
-            persistentStore: store,
-            contentFingerprint: "probe-content-v1",
-            foliageContentFingerprint: "probe-foliage-v1");
-        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
-        for (int i = 0; i < 400; i++)
+        var warm = await Run(true);
+        if (!warm.Settled)
         {
-            work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
-            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
-            if (work.PendingCount == 0 && work.Drawables.Count() == chunks.Count
-                && Interlocked.Read(ref seedFoliageApplied) >= chunks.Count) break;
+            ReportUnsettled("warm", warm.Ticks, warm.Pending, warm.Drawables, warm.FoliageApplied);
+            return 1;
         }
-        seedMetrics = store.Metrics;
-        seedPutKeys = store.PutKeys.Keys.ToArray();
-        await store.DisposeAsync();
+        // Warm must be served from the seed file: persistent hits and no foliage rebuilds at all.
+        if (warm.StoreHits <= 0 || warm.FoliageBuilds != 0)
+        {
+            var seedFoliageKeys = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
+            int matchedSeedFoliage = warmFoliageGets.Count(seedFoliageKeys.Contains);
+            Console.Error.WriteLine($"[baseline] persistent_cache stage=warm FAILED persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} foliageBuilds={warm.FoliageBuilds} seedWrites={seedMetrics.Writes} seedFoliagePut={seedFoliageKeys.Count} warmFoliageGet={warmFoliageGets.Length} warmFoliageHit={warmFoliageHits.Length} matchedSeedPut={matchedSeedFoliage} (warm must hit the seed file and rebuild no foliage)");
+            return 1;
+        }
+        long diskSizeAfter = File.Exists(cachePath) ? new FileInfo(cachePath).Length : 0;
+
+        Console.WriteLine($"[baseline] persistent_cache cold elapsed_ms={cold.ElapsedMs:F1} p95_tick_ms={cold.P95TickMs:F3} ticks={cold.Ticks} scheduledBuilds={cold.Scheduled} representations={cold.Representations} cacheHits={cold.CacheHits} cacheMisses={cold.CacheMisses} quantMisses={cold.QuantMisses} foliageBuilds={cold.FoliageBuilds} foliageApplied={cold.FoliageApplied} drawables={cold.Drawables} pending={cold.Pending} managedMB={cold.ManagedBytes / 1048576.0:F1} workingSetMB={cold.WorkingSetBytes / 1048576.0:F1}");
+        Console.WriteLine($"[baseline] persistent_cache warm elapsed_ms={warm.ElapsedMs:F1} p95_tick_ms={warm.P95TickMs:F3} ticks={warm.Ticks} scheduledBuilds={warm.Scheduled} representations={warm.Representations} cacheHits={warm.CacheHits} cacheMisses={warm.CacheMisses} quantMisses={warm.QuantMisses} foliageBuilds={warm.FoliageBuilds} foliageApplied={warm.FoliageApplied} drawables={warm.Drawables} pending={warm.Pending} managedMB={warm.ManagedBytes / 1048576.0:F1} workingSetMB={warm.WorkingSetBytes / 1048576.0:F1}");
+        Console.WriteLine($"[baseline] persistent_cache avoided scheduledBuilds={cold.Scheduled - warm.Scheduled} persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} persistentStoreWrites={warm.StoreWrites} diskBytes={diskSizeAfter} (coldDiskBytes={diskSize})");
+        Console.WriteLine($"[baseline] persistent_cache seed store hits={seedMetrics.Hits} misses={seedMetrics.Misses} writes={seedMetrics.Writes} foliageApplied={seedFoliageApplied}");
+        {
+            var seedFoliage = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
+            int matched = warmFoliageGets.Count(seedFoliage.Contains);
+            Console.WriteLine($"[baseline] persistent_cache foliage keys seedPut={seedFoliage.Count} warmGet={warmFoliageGets.Length} warmHit={warmFoliageHits.Length} matchedSeedPut={matched}");
+            Console.WriteLine($"[baseline] persistent_cache seed put total={seedPutKeys.Length} T={seedPutKeys.Count(k => k.StartsWith("543A"))} F={seedFoliage.Count} Q={seedPutKeys.Count(k => k.StartsWith("513A"))} other={seedPutKeys.Count(k => !k.StartsWith("543A") && !k.StartsWith("463A") && !k.StartsWith("513A"))}");
+            if (matched == 0 && seedFoliage.Count > 0 && warmFoliageGets.Length > 0)
+                Console.WriteLine($"[baseline] persistent_cache foliage key examples seed={seedFoliage.First()[..48]} warm={warmFoliageGets[0][..48]}");
+        }
     }
-    long diskSize = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
-
-    var warm = await run(true);
-    long diskSizeAfter = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
-
-    Console.WriteLine($"[baseline] persistent_cache cold elapsed_ms={cold.elapsedMs:F1} p95_tick_ms={cold.p95TickMs:F3} scheduledBuilds={cold.scheduled} representations={cold.representations} cacheHits={cold.cacheHits} cacheMisses={cold.cacheMisses} quantMisses={cold.quantMisses} foliageBuilds={cold.foliageBuilds} drawables={cold.drawables} pending={cold.pending} managedMB={cold.managedBytes / 1048576.0:F1} workingSetMB={cold.workingSetBytes / 1048576.0:F1}");
-    Console.WriteLine($"[baseline] persistent_cache warm elapsed_ms={warm.elapsedMs:F1} p95_tick_ms={warm.p95TickMs:F3} scheduledBuilds={warm.scheduled} representations={warm.representations} cacheHits={warm.cacheHits} cacheMisses={warm.cacheMisses} quantMisses={warm.quantMisses} foliageBuilds={warm.foliageBuilds} drawables={warm.drawables} pending={warm.pending} managedMB={warm.managedBytes / 1048576.0:F1} workingSetMB={warm.workingSetBytes / 1048576.0:F1}");
-    Console.WriteLine($"[baseline] persistent_cache avoided scheduledBuilds={cold.scheduled - warm.scheduled} persistentStoreHits={warm.storeHits} persistentStoreMisses={warm.storeMisses} persistentStoreWrites={warm.storeWrites} diskBytes={diskSizeAfter} (coldDiskBytes={diskSize})");
-    Console.WriteLine($"[baseline] persistent_cache seed store hits={seedMetrics.Hits} misses={seedMetrics.Misses} writes={seedMetrics.Writes} foliageApplied={seedFoliageApplied}");
+    finally
     {
-        var seedFoliage = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
-        int matched = warmFoliageGets.Count(seedFoliage.Contains);
-        Console.WriteLine($"[baseline] persistent_cache foliage keys seedPut={seedFoliage.Count} warmGet={warmFoliageGets.Length} warmHit={warmFoliageHits.Length} matchedSeedPut={matched}");
-        Console.WriteLine($"[baseline] persistent_cache seed put total={seedPutKeys.Length} T={seedPutKeys.Count(k => k.StartsWith("543A"))} F={seedFoliage.Count} Q={seedPutKeys.Count(k => k.StartsWith("513A"))} other={seedPutKeys.Count(k => !k.StartsWith("543A") && !k.StartsWith("463A") && !k.StartsWith("513A"))}");
-        if (matched == 0 && seedFoliage.Count > 0 && warmFoliageGets.Length > 0)
-            Console.WriteLine($"[baseline] persistent_cache foliage key examples seed={seedFoliage.First()[..48]} warm={warmFoliageGets[0][..48]}");
+        try
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[baseline] persistent_cache cleanup failed dir={tempDir} error={ex.GetType().Name}: {ex.Message}");
+        }
     }
 }
 
 // I) persistent_mixed_read_write: does a write backlog delay reads?
 {
-    const string cachePath = "lunarray_probe_mixed_rw.bin";
-    string full = Path.GetFullPath(cachePath);
-    try { File.Delete(full); } catch { }
-
-    await using var store = new BinaryProductStore(full, 64L * 1024 * 1024);
-    await store.Initialization;
-
-    static byte[] Payload(int seed, int size)
+    // Own directory, deleted afterwards: the measured file must not linger next to a source tree
+    // or be shared with the cold/warm cache file above.
+    string tempDir = Path.Combine(Path.GetTempPath(), "lunarray-probe-mixed-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tempDir);
+    try
     {
-        var bytes = new byte[size];
-        new Random(seed).NextBytes(bytes);
-        return bytes;
-    }
-    static byte[] Key(string text) => System.Text.Encoding.UTF8.GetBytes(text);
-
-    const int KeyCount = 256;
-    for (int wave = 0; wave < KeyCount / 16; wave++)
-    {
-        var pending = new List<Task<bool>>(16);
-        for (int i = 0; i < 16; i++)
+        string full = Path.Combine(tempDir, "mixed.bin");
+        var store = new BinaryProductStore(full, 64L * 1024 * 1024);
+        try
         {
-            int id = wave * 16 + i;
-            if (!store.TryPut(Key("mix/" + id), Payload(id, 8 * 1024), out var put))
-                throw new InvalidOperationException("preload write rejected");
-            pending.Add(put);
-        }
-        foreach (var put in pending)
-            if (!await put) throw new InvalidOperationException("preload write failed");
-    }
+            await store.Initialization;
 
-    async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(int reads, Task? background)
-    {
-        var samples = new double[reads];
-        int misses = 0;
-        for (int i = 0; i < reads; i++)
-        {
-            long start = Stopwatch.GetTimestamp();
-            if (!store.TryGet(Key("mix/" + (i % KeyCount)), out var get))
-                throw new InvalidOperationException("read rejected");
-            var value = await get;
-            samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
-            if (value is null) misses++;
-        }
-        if (background is not null) await background;
-        Array.Sort(samples);
-        static double P(double[] values, double q) =>
-            values.Length == 0 ? 0 : values[Math.Min(values.Length - 1, (int)(values.Length * q))];
-        return (samples.Average(), P(samples, 0.95), P(samples, 0.99), misses);
-    }
-
-    var idle = await Measure(512, null);
-
-    // Render workers finish in bursts, so issue writes in waves: this is what a batch can coalesce.
-    var writer = Task.Run(async () =>
-    {
-        for (int wave = 0; wave < 12; wave++)
-        {
-            var pending = new List<Task<bool>>(16);
-            for (int i = 0; i < 16; i++)
+            static byte[] Payload(int seed, int size)
             {
-                int id = wave * 16 + i;
-                if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
-                    throw new InvalidOperationException("background write rejected");
-                pending.Add(put);
+                var bytes = new byte[size];
+                new Random(seed).NextBytes(bytes);
+                return bytes;
             }
-            foreach (var put in pending)
-                if (!await put) throw new InvalidOperationException("background write failed");
+            static byte[] Key(string text) => System.Text.Encoding.UTF8.GetBytes(text);
+
+            const int KeyCount = 256;
+            for (int wave = 0; wave < KeyCount / 16; wave++)
+            {
+                var pending = new List<Task<bool>>(16);
+                for (int i = 0; i < 16; i++)
+                {
+                    int id = wave * 16 + i;
+                    if (!store.TryPut(Key("mix/" + id), Payload(id, 8 * 1024), out var put))
+                        throw new InvalidOperationException("preload write rejected");
+                    pending.Add(put);
+                }
+                foreach (var put in pending)
+                    if (!await put) throw new InvalidOperationException("preload write failed");
+            }
+
+            async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(int reads, Task? background)
+            {
+                var samples = new double[reads];
+                int misses = 0;
+                for (int i = 0; i < reads; i++)
+                {
+                    long start = Stopwatch.GetTimestamp();
+                    if (!store.TryGet(Key("mix/" + (i % KeyCount)), out var get))
+                        throw new InvalidOperationException("read rejected");
+                    var value = await get;
+                    samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+                    if (value is null) misses++;
+                }
+                if (background is not null) await background;
+                Array.Sort(samples);
+                static double P(double[] values, double q) =>
+                    values.Length == 0 ? 0 : values[Math.Min(values.Length - 1, (int)(values.Length * q))];
+                return (samples.Average(), P(samples, 0.95), P(samples, 0.99), misses);
+            }
+
+            var idle = await Measure(512, null);
+
+            // Render workers finish in bursts, so issue writes in waves: this is what a batch can coalesce.
+            var writer = Task.Run(async () =>
+            {
+                for (int wave = 0; wave < 12; wave++)
+                {
+                    var pending = new List<Task<bool>>(16);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int id = wave * 16 + i;
+                        if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
+                            throw new InvalidOperationException("background write rejected");
+                        pending.Add(put);
+                    }
+                    foreach (var put in pending)
+                        if (!await put) throw new InvalidOperationException("background write failed");
+                }
+            });
+            var mixed = await Measure(512, writer);
+
+            // DisposeAsync drains both lanes. Reading metrics before that undercounts the commits
+            // the background writer already had in flight.
+            await store.DisposeAsync();
+            var m = store.Metrics;
+            static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+            static double PerOp(long ticks, long ops) => ops <= 0 ? 0 : Ms(ticks) / ops;
+            double perRecordMs = m.WriteBatchRecords <= 0 ? 0 : Ms(m.WriteExecTicks) / m.WriteBatchRecords;
+            Console.WriteLine($"[baseline] persistent_mixed idle avg_us={idle.AvgUs:F1} p95_us={idle.P95Us:F1} p99_us={idle.P99Us:F1} misses={idle.Misses}");
+            Console.WriteLine($"[baseline] persistent_mixed under_writes avg_us={mixed.AvgUs:F1} p95_us={mixed.P95Us:F1} p99_us={mixed.P99Us:F1} misses={mixed.Misses}");
+            Console.WriteLine($"[baseline] persistent_mixed store read_wait_ms={PerOp(m.ReadWaitTicks, m.ReadOperations):F3} read_exec_ms={PerOp(m.ReadExecTicks, m.ReadOperations):F3}"
+                + $" write_wait_ms={PerOp(m.WriteWaitTicks, m.WriteOperations):F3} write_exec_ms={PerOp(m.WriteExecTicks, m.WriteOperations):F3}"
+                + $" commit_ms={PerOp(m.WriteCommitTicks, m.WriteBatches):F3} batches={m.WriteBatches}"
+                + $" avg_batch={(m.WriteBatches <= 0 ? 0 : (double)m.WriteBatchRecords / m.WriteBatches):F1}"
+                + $" per_record_ms={perRecordMs:F2} disk_kb={store.DiskUsageBytes / 1024}");
         }
-    });
-    var mixed = await Measure(512, writer);
-
-    var m = store.Metrics;
-    static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
-    static double PerOp(long ticks, long ops) => ops <= 0 ? 0 : Ms(ticks) / ops;
-    double perRecordMs = m.WriteBatchRecords <= 0 ? 0 : Ms(m.WriteExecTicks) / m.WriteBatchRecords;
-    Console.WriteLine($"[baseline] persistent_mixed idle avg_us={idle.AvgUs:F1} p95_us={idle.P95Us:F1} p99_us={idle.P99Us:F1} misses={idle.Misses}");
-    Console.WriteLine($"[baseline] persistent_mixed under_writes avg_us={mixed.AvgUs:F1} p95_us={mixed.P95Us:F1} p99_us={mixed.P99Us:F1} misses={mixed.Misses}");
-    Console.WriteLine($"[baseline] persistent_mixed store read_wait_ms={PerOp(m.ReadWaitTicks, m.ReadOperations):F3} read_exec_ms={PerOp(m.ReadExecTicks, m.ReadOperations):F3}"
-        + $" write_wait_ms={PerOp(m.WriteWaitTicks, m.WriteOperations):F3} write_exec_ms={PerOp(m.WriteExecTicks, m.WriteOperations):F3}"
-        + $" commit_ms={PerOp(m.WriteCommitTicks, m.WriteBatches):F3} batches={m.WriteBatches}"
-        + $" avg_batch={(m.WriteBatches <= 0 ? 0 : (double)m.WriteBatchRecords / m.WriteBatches):F1}"
-        + $" per_record_ms={perRecordMs:F2} disk_kb={store.DiskUsageBytes / 1024}");
-
-    await store.DisposeAsync();
-    try { File.Delete(full); } catch { }
+        finally
+        {
+            await store.DisposeAsync();
+        }
+    }
+    finally
+    {
+        try
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[baseline] persistent_mixed cleanup failed dir={tempDir} error={ex.GetType().Name}: {ex.Message}");
+        }
+    }
 }
 
 Console.WriteLine("[baseline] done");

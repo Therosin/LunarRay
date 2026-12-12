@@ -1258,8 +1258,7 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 13 + (showSurface ? 1 : 0);
-        int ph = 8 + 20 + contentRows * lineH + 8;
+        int ph = DevHudPanelHeight(showSurface);
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
         Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
 
@@ -1347,6 +1346,18 @@ internal static class Program
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
     }
 
+    /// <summary>
+    /// Computed pixel height of the debug HUD panel: outer padding, header band and one line per
+    /// content row (the surface row only exists while a debug renderer is active). Overlays that
+    /// must sit below the panel reuse this instead of guessing a fixed offset.
+    /// </summary>
+    private static int DevHudPanelHeight(bool showSurface)
+    {
+        const int lineH = 15;
+        int contentRows = 13 + (showSurface ? 1 : 0);
+        return 8 + 20 + contentRows * lineH + 8;
+    }
+
     // Per-chunk lifecycle diagnostic: walks chunk cells along the camera ray (including cells with
     // no resident world) so a missing chunk can be inspected without an octree hit. F4 toggles,
     // F5 cycles the focus cell, F6 locks/unlocks the focused cell for monitoring while moving.
@@ -1373,7 +1384,13 @@ internal static class Program
         // Each chunk is its own block, word-wrapped to the measured INNER pixel width (so nothing
         // runs past the border) with a vertical gap between blocks.
         const int x = 8;
-        const int startY = 200;
+        // Derived from the HUD's own panel height (and its 8px panel origin) so the strip starts
+        // below the panel for both the 13-row and the 14-row (surface) layouts.
+        const int hudPanelY = 8;
+        const int hudBottomMargin = 8;
+        int startY = hudPanelY
+            + DevHudPanelHeight(streamer.DebugRenderer != DebugRendererMode.Off)
+            + hudBottomMargin;
         const int width = 300;
         const int padding = 8;
         const int rightPad = 8;
