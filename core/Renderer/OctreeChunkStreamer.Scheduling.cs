@@ -139,7 +139,7 @@ public sealed partial class OctreeChunkStreamer : Node
     private float _demandRefreshTimer;
     private volatile bool _demandRefreshForced = true;
     private long _cancelledChunkWorkCount;
-    private long _supersededChunkWorkCount;
+    private long _supersededChunkWorkCount = 0;
     private long _generationExecutionTicks;
     private int _generationCompletionCount;
     private int _generationDispatchedCount;

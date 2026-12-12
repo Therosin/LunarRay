@@ -12,17 +12,17 @@ public sealed class RegistrySurfaceContent(
     private readonly WorldContentRegistry? _registry = registry;
     public WorldContentRegistry? Registry => _registry;
 
-    public BlockSurface Block(string? id) => new((SurfaceOpacity)(registry?.ResolveOpacity(id) ?? VoxelOpacity.Opaque),
-        registry?.TryGetBlock(id, out var block) == true && block.IsFluid);
+    public BlockSurface Block(string? id) => new((SurfaceOpacity)(_registry?.ResolveOpacity(id) ?? VoxelOpacity.Opaque),
+        _registry?.TryGetBlock(id, out var block) == true && block.IsFluid);
 
     public SurfaceFeather Feather(string? block, string? resource, string? cover)
-        => (SurfaceFeather)(registry?.ResolveSurfaceFeather(block, resource, cover) ?? SurfaceFeatherMode.None);
+        => (SurfaceFeather)(_registry?.ResolveSurfaceFeather(block, resource, cover) ?? SurfaceFeatherMode.None);
 
     public bool AllowsBiomeBlend(string? block, string? resource, string? cover)
-        => registry?.AllowsBiomeBlend(block, resource, cover) == true;
+        => _registry?.AllowsBiomeBlend(block, resource, cover) == true;
 
     public float FoliageDensity(string? cover)
-        => registry?.TryGetCover(cover, out var definition) == true && definition.Foliage.Count > 0 ? definition.FoliageDensity : 0;
+        => _registry?.TryGetCover(cover, out var definition) == true && definition.Foliage.Count > 0 ? definition.FoliageDensity : 0;
 
     public BiomeSurfaceBlend? SampleBiome(Vector3 worldPosition) => sampleBiome?.Invoke(worldPosition);
 

@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LunarRay.Tests" />
+    <InternalsVisibleTo Include="LunarRay.Editor.Tests" />
     <InternalsVisibleTo Include="StreamingProbe" />
   </ItemGroup>
 
