@@ -27,7 +27,6 @@ internal sealed class PersistentFileStore : LunarRay.Core.Renderer.IPersistentTe
     internal bool ReadyState => _store.IsReady;
 
     /// <summary>Durable terrain products read back by the read lane (lane-tagged "T:" keys).</summary>
-    internal long TerrainHits => _store.TerrainProducts.Hits;
 
     /// <summary>Waits for every put continuation to finish recording its outcome.</summary>
     internal Task PendingObservers => Task.WhenAll(_observers.ToArray());

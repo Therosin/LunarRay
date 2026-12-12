@@ -444,7 +444,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         for (int i = 0; i < 48; i++) chunks.Add(SubdividedChunk(i));
 
         string[] warmFoliageGets = [];
-        long warmTerrainHits = 0;
+        long warmTerrainDecodes = 0;
         string[] warmFoliageHits = [];
 
         // A stage only counts as finished when it is genuinely idle: no pending work, every chunk
@@ -542,7 +542,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             {
                 await probeStore.DisposeAsync();
                 storeMetrics = probeStore.Metrics;
-                warmTerrainHits = probeStore.TerrainHits;
+                warmTerrainDecodes = work.PersistentTerrainDecodes;
                 warmFoliageGets = probeStore.GetKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
                 warmFoliageHits = probeStore.HitKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
             }
@@ -626,17 +626,17 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         }
         // Warm must be served from the seed file: a decoded terrain product plus no foliage rebuilds.
         // A foliage-only hit is not enough: the terrain can be rebuilt and still reuse foliage.
-        if (warmTerrainHits <= 0 || warm.StoreHits <= 0 || warm.FoliageBuilds != 0)
+        if (warmTerrainDecodes <= 0 || warm.FoliageBuilds != 0)
         {
             var seedFoliageKeys = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
             int matchedSeedFoliage = warmFoliageGets.Count(seedFoliageKeys.Contains);
-            Console.Error.WriteLine($"[baseline] persistent_cache stage=warm FAILED terrainHits={warmTerrainHits} persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} foliageBuilds={warm.FoliageBuilds} seedWrites={seedMetrics.Writes} seedFoliagePut={seedFoliageKeys.Count} warmFoliageGet={warmFoliageGets.Length} warmFoliageHit={warmFoliageHits.Length} matchedSeedPut={matchedSeedFoliage} (warm must reuse terrain products from the seed file and rebuild no foliage)");
+            Console.Error.WriteLine($"[baseline] persistent_cache stage=warm FAILED terrainDecodes={warmTerrainDecodes} persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} foliageBuilds={warm.FoliageBuilds} seedWrites={seedMetrics.Writes} seedFoliagePut={seedFoliageKeys.Count} warmFoliageGet={warmFoliageGets.Length} warmFoliageHit={warmFoliageHits.Length} matchedSeedPut={matchedSeedFoliage} (warm must reuse terrain products from the seed file and rebuild no foliage)");
             return 1;
         }
         long diskSizeAfter = File.Exists(cachePath) ? new FileInfo(cachePath).Length : 0;
 
         Console.WriteLine($"[baseline] persistent_cache cold elapsed_ms={cold.ElapsedMs:F1} p95_tick_ms={cold.P95TickMs:F3} ticks={cold.Ticks} scheduledBuilds={cold.Scheduled} representations={cold.Representations} cacheHits={cold.CacheHits} cacheMisses={cold.CacheMisses} quantMisses={cold.QuantMisses} foliageBuilds={cold.FoliageBuilds} foliageApplied={cold.FoliageApplied} drawables={cold.Drawables} pending={cold.Pending} managedMB={cold.ManagedBytes / 1048576.0:F1} workingSetMB={cold.WorkingSetBytes / 1048576.0:F1}");
-        Console.WriteLine($"[baseline] persistent_cache warm elapsed_ms={warm.ElapsedMs:F1} p95_tick_ms={warm.P95TickMs:F3} ticks={warm.Ticks} scheduledBuilds={warm.Scheduled} representations={warm.Representations} cacheHits={warm.CacheHits} cacheMisses={warm.CacheMisses} quantMisses={warm.QuantMisses} foliageBuilds={warm.FoliageBuilds} foliageApplied={warm.FoliageApplied} drawables={warm.Drawables} pending={warm.Pending} managedMB={warm.ManagedBytes / 1048576.0:F1} workingSetMB={warm.WorkingSetBytes / 1048576.0:F1}");
+        Console.WriteLine($"[baseline] persistent_cache warm elapsed_ms={warm.ElapsedMs:F1} terrainDecodes={warmTerrainDecodes} p95_tick_ms={warm.P95TickMs:F3} ticks={warm.Ticks} scheduledBuilds={warm.Scheduled} representations={warm.Representations} cacheHits={warm.CacheHits} cacheMisses={warm.CacheMisses} quantMisses={warm.QuantMisses} foliageBuilds={warm.FoliageBuilds} foliageApplied={warm.FoliageApplied} drawables={warm.Drawables} pending={warm.Pending} managedMB={warm.ManagedBytes / 1048576.0:F1} workingSetMB={warm.WorkingSetBytes / 1048576.0:F1}");
         Console.WriteLine($"[baseline] persistent_cache avoided scheduledBuilds={cold.Scheduled - warm.Scheduled} persistentStoreHits={warm.StoreHits} persistentStoreMisses={warm.StoreMisses} persistentStoreWrites={warm.StoreWrites} diskBytes={diskSizeAfter} (coldDiskBytes={diskSize})");
         Console.WriteLine($"[baseline] persistent_cache seed store hits={seedMetrics.Hits} misses={seedMetrics.Misses} writes={seedMetrics.Writes} foliageApplied={seedFoliageApplied}");
         {
@@ -699,16 +699,18 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                     if (!await put) throw new InvalidOperationException("preload write failed");
             }
 
-            async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(
+            async Task<(double AvgUs, double P95Us, double P99Us, int Misses, long Commits)> Measure(
                 int reads, Task? background, Task? writeAdmitted = null, Action? readsComplete = null)
             {
                 // Admission, not Task.Run ordering, is what puts the reader under load: samples only
                 // start once a write is already sitting in the store's write lane.
-                if (writeAdmitted is not null) await writeAdmitted;
                 var samples = new double[reads];
                 Exception? primary = null;
+                long commits = 0;
                 try
                 {
+                    if (writeAdmitted is not null) await writeAdmitted;
+                    long commitsBefore = store.WriteCommits;
                     for (int i = 0; i < reads; i++)
                     {
                         long start = Stopwatch.GetTimestamp();
@@ -721,6 +723,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                         if (value is null)
                             throw new InvalidOperationException($"mixed read miss at mix/{i % KeyCount} (preloaded, expected a hit)");
                     }
+                    commits = store.WriteCommits - commitsBefore;
                 }
                 catch (Exception ex)
                 {
@@ -742,7 +745,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                 Array.Sort(samples);
                 static double P(double[] values, double q) =>
                     values.Length == 0 ? 0 : values[Math.Min(values.Length - 1, (int)(values.Length * q))];
-                return (samples.Average(), P(samples, 0.95), P(samples, 0.99), 0);
+                return (samples.Average(), P(samples, 0.95), P(samples, 0.99), 0, commits);
             }
 
             var idle = await Measure(512, null);
@@ -752,7 +755,6 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             // only start with a write already admitted to the same store, and it keeps submitting
             // while the reads are sampled so at least one commit overlaps the measured window.
             int sampling = 1;
-            int committedWhileSampling = 0;
             var firstWriteAdmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var writer = Task.Run(async () =>
             {
@@ -775,11 +777,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                             pending.Add(put);
                         }
                         foreach (var put in pending)
-                        {
                             if (!await put) throw new InvalidOperationException("background write failed");
-                            if (Volatile.Read(ref sampling) != 0)
-                                Interlocked.Increment(ref committedWhileSampling);
-                        }
                     }
                 }
                 catch (Exception ex)
@@ -790,7 +788,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
                 }
             });
             var mixed = await Measure(512, writer, firstWriteAdmitted.Task, () => Volatile.Write(ref sampling, 0));
-            if (Volatile.Read(ref committedWhileSampling) == 0)
+            if (mixed.Commits == 0)
             {
                 Console.Error.WriteLine("[baseline] persistent_mixed FAILED no write committed while reads were sampled (mixed phase would report idle latency as under_writes)");
                 return 1;
@@ -804,7 +802,7 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             static double PerOp(long ticks, long ops) => ops <= 0 ? 0 : Ms(ticks) / ops;
             double perRecordMs = m.WriteBatchRecords <= 0 ? 0 : Ms(m.WriteExecTicks) / m.WriteBatchRecords;
             Console.WriteLine($"[baseline] persistent_mixed idle avg_us={idle.AvgUs:F1} p95_us={idle.P95Us:F1} p99_us={idle.P99Us:F1} misses={idle.Misses}");
-            Console.WriteLine($"[baseline] persistent_mixed under_writes avg_us={mixed.AvgUs:F1} p95_us={mixed.P95Us:F1} p99_us={mixed.P99Us:F1} misses={mixed.Misses}");
+            Console.WriteLine($"[baseline] persistent_mixed under_writes avg_us={mixed.AvgUs:F1} p95_us={mixed.P95Us:F1} p99_us={mixed.P99Us:F1} misses={mixed.Misses} commits={mixed.Commits}");
             Console.WriteLine($"[baseline] persistent_mixed store read_wait_ms={PerOp(m.ReadWaitTicks, m.ReadOperations):F3} read_exec_ms={PerOp(m.ReadExecTicks, m.ReadOperations):F3}"
                 + $" write_wait_ms={PerOp(m.WriteWaitTicks, m.WriteOperations):F3} write_exec_ms={PerOp(m.WriteExecTicks, m.WriteOperations):F3}"
                 + $" commit_ms={PerOp(m.WriteCommitTicks, m.WriteBatches):F3} batches={m.WriteBatches}"

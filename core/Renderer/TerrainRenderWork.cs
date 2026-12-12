@@ -491,6 +491,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         Array.Sort(copy);
         return copy[Math.Min(count - 1, (int)(count * 0.95))];
     }
+    private long _persistentTerrainDecodes;
+    internal long PersistentTerrainDecodes => Interlocked.Read(ref _persistentTerrainDecodes);
     internal long CacheHits { get; private set; }
     internal long CacheMisses { get; private set; }
     internal long CacheEvictions { get; private set; }
@@ -1613,6 +1615,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                                 Array.Empty<BiomeBlendPoint>(), Array.Empty<MeshRegion>(), product.Stats);
                             if (MeshDiagnostics.Enabled)
                                 job.EndTicks = Stopwatch.GetTimestamp();
+                            Interlocked.Increment(ref _persistentTerrainDecodes);
                             return new SurfaceReady(cachedSurface, product.Batches, 0, 0, 0, 0, metrics);
                         }
                     }

@@ -1277,6 +1277,58 @@ public class PersistenceStoreTests
     }
 
     [TestMethod]
+    public async Task FallbackPutReleasesItsReservationBeforeTheNextPutFinishes()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        var seedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var compactionStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSeed = new ManualResetEventSlim();
+        using var releaseCompaction = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await using var store = new BinaryProductStore(path, 1024, faultInjection: boundary =>
+            {
+                if (boundary == "before-commit-slot" && seedStarted.TrySetResult())
+                {
+                    if (!releaseSeed.Wait(timeout)) throw new TimeoutException();
+                }
+                if (boundary == "before-compaction-move")
+                {
+                    compactionStarted.TrySetResult();
+                    if (!releaseCompaction.Wait(timeout)) throw new TimeoutException();
+                }
+            });
+
+            Task<bool> second;
+            try
+            {
+                Assert.IsTrue(store.TryPut(Bytes("s"), [1], out var seed));
+                await seedStarted.Task.WaitAsync(timeout);
+                // Together these do not fit in the current generation. The first can append
+                // individually; the second must compact.
+                Assert.IsTrue(store.TryPut(Bytes("a"), new byte[8], out var first));
+                Assert.IsTrue(store.TryPut(Bytes("b"), new byte[8], out second));
+                releaseSeed.Set();
+                Assert.IsTrue(await seed.WaitAsync(timeout));
+                await compactionStarted.Task.WaitAsync(timeout);
+                Assert.IsTrue(await first.WaitAsync(timeout));
+                Assert.AreEqual(1, store.PendingOperations);
+                Assert.AreEqual((long)RecordSize(1, 8), store.PendingBytes);
+            }
+            finally
+            {
+                releaseSeed.Set();
+                releaseCompaction.Set();
+            }
+            Assert.IsTrue(await second.WaitAsync(timeout));
+            Assert.AreEqual(0L, store.PendingBytes);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
     public async Task CompactionIsAtomicAndBounded()
     {
         string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
@@ -1351,9 +1403,38 @@ public class PersistenceStoreTests
                 Assert.IsNull(await read);
                 Assert.IsTrue(store.TryPut(Bytes("a"), Bytes("one"), out var put));
                 Assert.IsFalse(await put);
-                Assert.IsTrue(store.Metrics.Corruptions > 0);
+                long corruptions = store.Metrics.Corruptions;
+                Assert.IsTrue(corruptions > 0);
+                Assert.IsTrue(store.TryCheckpoint(out var checkpoint));
+                Assert.IsFalse(await checkpoint);
+                Assert.IsTrue(store.TrySetDiskBudget(4096, out var resize));
+                Assert.IsFalse(await resize);
+                Assert.IsTrue(store.TryClear(out var clear));
+                Assert.IsFalse(await clear);
+                Assert.AreEqual(corruptions, store.Metrics.Corruptions);
             }
             CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task CheckpointRetriesTransientOpenFailure()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        try
+        {
+            Directory.CreateDirectory(path);
+            await using var store = new BinaryProductStore(path, 2048);
+            await store.Initialization;
+            Assert.IsFalse(store.IsReady);
+            Assert.AreEqual(0L, store.Metrics.Corruptions);
+
+            Directory.Delete(path);
+            Assert.IsTrue(store.TryCheckpoint(out var checkpoint));
+            Assert.IsTrue(await checkpoint);
+            Assert.IsTrue(store.IsReady);
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
@@ -1453,6 +1534,7 @@ public class PersistenceStoreTests
             await using var reopened = new BinaryProductStore(path, 4096);
             Assert.IsTrue(reopened.TryGet(Bytes("old"), out var read));
             Assert.IsNull(await read, "A cache whose replacement failed to reload must not serve products.");
+            await reopened.Initialization;
             Assert.IsTrue(reopened.Metrics.Corruptions > 0, "The reopen must report the invalid generation.");
             Assert.IsFalse(reopened.IsReady, "An invalid generation must not advertise itself as ready.");
         }

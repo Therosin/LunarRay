@@ -73,7 +73,10 @@ public sealed class BinaryProductStore : IAsyncDisposable
     private int commitSlot;
     private long diskBudgetBytes;
     private bool unusable;
+    // A confirmed invalid format or committed log is terminal for this store instance.
+    private bool openValidationFailed;
     private bool disposed;
+    private long writeCommits;
 
     private long accepted, rejected, hits, misses, writes, evictions, corruptions;
     private long readOperations, writeOperations, readBytes, writeBytes;
@@ -139,6 +142,9 @@ public sealed class BinaryProductStore : IAsyncDisposable
     public Task Initialization => initialization;
     /// <summary>True when initialization finished and the store did not fail closed.</summary>
     public bool IsReady => initialization.IsCompletedSuccessfully && Volatile.Read(ref generation) != null && !unusable;
+
+    // Advances at the disk commit boundary, before publication or task completion.
+    internal long WriteCommits => Interlocked.Read(ref writeCommits);
 
     public readonly record struct ProductCounters(long Hits, long Misses, long Writes);
     public ProductCounters TerrainProducts => LaneCounters(1);
@@ -606,7 +612,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
         bool ok = false;
         try
         {
-            EnsureOpen();
+            if (!openValidationFailed) EnsureOpen();
             if (unusable || Volatile.Read(ref generation) is null) { ok = false; }
             else if (job is ClearJob)
             {
@@ -693,6 +699,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
             // encoded because compression threw partway through the group.
             foreach (var job in puts)
             {
+                // Fallback puts release their own reservations before completing.
+                if (job.Completion.Task.IsCompleted) continue;
                 Interlocked.Decrement(ref pendingOperations);
                 ReleasePending(job.ReservedBytes);
             }
@@ -782,6 +790,8 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 Interlocked.Increment(ref writeBatchRecords);
             }
         }
+        Interlocked.Decrement(ref pendingOperations);
+        ReleasePending(job.ReservedBytes);
         job.Completion.TrySetResult(ok);
     }
 
@@ -815,6 +825,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
             gen.Writer.Write(MakeSlot(serial, pos), 0, SlotSize);
             InjectFault("after-commit-slot-write");
             gen.Writer.Flush(true);
+            Interlocked.Increment(ref writeCommits);
         }
         catch
         {
@@ -916,105 +927,71 @@ public sealed class BinaryProductStore : IAsyncDisposable
     /// </summary>
     private void EnsureOpen()
     {
-        if (Volatile.Read(ref generation) is not null || unusable && disposed) return;
+        if (Volatile.Read(ref generation) is not null || openValidationFailed || unusable && disposed)
+            return;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        // FileShare.Read lets the read lane open its own handle; FileShare.Delete keeps a
-        // compaction replacement from being blocked by a live reader.
-        var writer = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-            FileShare.Read | FileShare.Delete);
-        Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-        try { CleanupStaging(); }
-        catch
+        var gen = AcquireGeneration(FileMode.OpenOrCreate);
+        try
         {
-            try { writer.Dispose(); } catch { }
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
-            return;
-        }
-
-        FileGeneration gen;
-        try { gen = new FileGeneration(writer); }
-        catch
-        {
-            try { writer.Dispose(); } catch { }
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
-            return;
-        }
-
-        if (writer.Length == 0)
-        {
-            var empty = new Dictionary<string, IndexEntry>();
-            try
+            CleanupStaging();
+            if (gen.Writer.Length == 0)
             {
                 WriteHeaderEmpty(gen);
-                PublishGeneration(gen, empty, HeaderSize, 1, 0);
+                PublishGeneration(gen, new Dictionary<string, IndexEntry>(), HeaderSize, 1, 0);
+                return;
             }
-            catch
+
+            byte[] magic = new byte[8];
+            if (TryReadAt(gen.Writer.SafeFileHandle, 0, magic) &&
+                (magic.AsSpan().SequenceEqual(LegacyMagic) ||
+                 magic.AsSpan().SequenceEqual(FifthMagic) ||
+                 magic.AsSpan().SequenceEqual(PreviousMagic) ||
+                 magic.AsSpan().SequenceEqual(SeventhMagic) ||
+                 magic.AsSpan().SequenceEqual(EighthMagic)))
             {
-                // Publication owns the generation from here; on failure nothing adopted it.
-                gen.Dispose();
-                unusable = true;
-                Interlocked.Increment(ref corruptions);
+                ReplaceWithEmpty(gen);
+                return;
             }
-            return;
-        }
 
-        byte[] magic = new byte[8];
-        if (!TryReadAt(gen.Writer.SafeFileHandle, 0, magic))
-        {
-            gen.Dispose();
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
-            return;
-        }
-        if (magic.AsSpan().SequenceEqual(LegacyMagic) ||
-            magic.AsSpan().SequenceEqual(FifthMagic) ||
-            magic.AsSpan().SequenceEqual(PreviousMagic) ||
-            magic.AsSpan().SequenceEqual(SeventhMagic) ||
-            magic.AsSpan().SequenceEqual(EighthMagic))
-        {
-            // On failure the replacement publishes nothing, so the half-opened generation must be
-            // released here or its handles keep the file locked after the store is disposed.
-            if (!ReplaceWithEmpty(gen)) gen.Dispose();
-            return;
-        }
+            // Leave unknown formats untouched. A damaged committed record may have replaced an
+            // earlier value, so do not expose any entries if the committed log cannot be validated.
+            // A damaged latest checkpoint can roll back to the previous valid checkpoint.
+            if (!TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
+            {
+                MarkOpenValidationFailed();
+                return;
+            }
 
-        byte[] header = new byte[HeaderSize];
-        if (!TryReadAt(gen.Writer.SafeFileHandle, 0, header) || !header.AsSpan(0, 8).SequenceEqual(Magic))
-        {
-            // Unknown (including newer) version: leave the file untouched and fail closed rather
-            // than risking an incompatible rewrite.
-            gen.Dispose();
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
-            return;
+            // Leave any uncommitted tail in place; compaction measures headroom using the
+            // committed extent rather than the physical file length.
+            PublishGeneration(gen, loaded, committedEnd, serial, slot);
         }
+        finally
+        {
+            if (!ReferenceEquals(generation, gen)) gen.Dispose();
+        }
+    }
 
-        // Recover the highest valid slot. A damaged latest slot rolls back to the previous
-        // checkpoint, which may return an older product for the same key. Callers must include
-        // every dependency and product version in immutable content-addressed keys. The damaged
-        // write is not durable.
-        if (!TryFindCheckpoint(header, writer.Length, out long serial, out long committedEnd, out int slotIndex) ||
-            !TryScanCommitted(gen, committedEnd, out var loaded))
+    private void MarkOpenValidationFailed()
+    {
+        openValidationFailed = true;
+        unusable = true;
+        Interlocked.Increment(ref corruptions);
+    }
+
+    private FileGeneration AcquireGeneration(FileMode mode)
+    {
+        // The writer permits positional reads and allows the next generation to replace it.
+        var writer = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete);
+        try
         {
-            // A damaged committed record may have replaced an earlier value. Do not expose any
-            // earlier entry when the remaining committed log is unknown.
-            gen.Dispose();
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
-            return;
+            Interlocked.Exchange(ref diskUsageBytes, writer.Length);
+            return new FileGeneration(writer);
         }
-        // Any uncommitted tail from an interrupted append is deliberately left in place: recovery
-        // must not rewrite the file, and the previous checkpoint stays authoritative. Compaction
-        // measures headroom against the committed extent instead of the physical length so that
-        // tail cannot block space reclamation.
-        try { PublishGeneration(gen, loaded, committedEnd, serial, slotIndex); }
         catch
         {
-            gen.Dispose();
-            unusable = true;
-            Interlocked.Increment(ref corruptions);
+            try { writer.Dispose(); } catch { }
+            throw;
         }
     }
 
@@ -1110,9 +1087,9 @@ public sealed class BinaryProductStore : IAsyncDisposable
     /// <summary>
     /// Atomically replaces a known-incompatible disposable cache file with an empty LRPROD09
     /// generation. If replacement cannot be completed safely the old file is left untouched and
-    /// the store fails closed. Returns false when the caller must release the supplied generation.
+    /// the store fails closed. The caller releases the supplied generation.
     /// </summary>
-    private bool ReplaceWithEmpty(FileGeneration oldGen)
+    private void ReplaceWithEmpty(FileGeneration oldGen)
     {
         string temp = path + ".tmp";
         try
@@ -1132,10 +1109,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
             oldGen.Writer.Dispose();
             oldGen.Retire();
             File.Move(temp, path, overwrite: true);
-            var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
-                FileShare.Read | FileShare.Delete);
-            Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-            var fresh = new FileGeneration(writer);
+            var fresh = AcquireGeneration(FileMode.Open);
             try { PublishGeneration(fresh, new Dictionary<string, IndexEntry>(), HeaderSize, 1, 0); }
             catch
             {
@@ -1143,14 +1117,12 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 fresh.Dispose();
                 throw;
             }
-            return true;
         }
         catch
         {
             try { CleanupStaging(); } catch { }
             unusable = true;
             Interlocked.Increment(ref corruptions);
-            return false;
         }
     }
 
@@ -1356,6 +1328,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
             {
                 InjectFault("before-compaction-move");
                 File.Move(temp, path, true);
+                if (newKey is not null) Interlocked.Increment(ref writeCommits);
             }
             catch
             {
@@ -1367,20 +1340,20 @@ public sealed class BinaryProductStore : IAsyncDisposable
             FileGeneration newGen;
             try
             {
-                var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
-                    FileShare.Read | FileShare.Delete);
-                Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-                newGen = new FileGeneration(writer);
+                newGen = AcquireGeneration(FileMode.Open);
                 try
                 {
                     // Expose the replacement before the reload boundary so a reload failure is
                     // observed against the new bytes, matching the recovery contract.
                     indexLock.EnterWriteLock();
-                    try { file = writer; }
+                    try { file = newGen.Writer; }
                     finally { indexLock.ExitWriteLock(); }
                     InjectFault("before-replacement-reload");
                     if (!TryAdvanceIndex(newGen, out var loaded, out long committedEnd, out long serial, out int slot))
+                    {
+                        openValidationFailed = true;
                         throw new IOException("Replacement cache checkpoint is invalid.");
+                    }
                     PublishGeneration(newGen, loaded, committedEnd, serial, slot);
                 }
                 catch
@@ -1420,10 +1393,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
     {
         try
         {
-            var writer = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-                FileShare.Read | FileShare.Delete);
-            Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-            var gen = new FileGeneration(writer);
+            var gen = AcquireGeneration(FileMode.OpenOrCreate);
             try
             {
                 if (TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
@@ -1439,6 +1409,7 @@ public sealed class BinaryProductStore : IAsyncDisposable
                 throw;
             }
             gen.Dispose();
+            openValidationFailed = true;
             InvalidatePublishedGeneration();
         }
         catch
@@ -1514,22 +1485,22 @@ public sealed class BinaryProductStore : IAsyncDisposable
             }
             finally
             {
-                var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
-                    FileShare.Read | FileShare.Delete);
-                Interlocked.Exchange(ref diskUsageBytes, writer.Length);
-                var gen = new FileGeneration(writer);
-                if (TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
-                    PublishGeneration(gen, loaded, committedEnd, serial, slot);
-                else
+                FileGeneration? gen = null;
+                try
                 {
-                    gen.Dispose();
-                    // The old generation was retired before the move, so nothing valid is
-                    // published now: advertise the failure instead of a disposed handle.
-                    generation = null;
-                    file = null;
-                    unusable = true;
-                    Interlocked.Increment(ref corruptions);
-                    throw new IOException("Cleared cache checkpoint is invalid.");
+                    gen = AcquireGeneration(FileMode.Open);
+                    if (!TryAdvanceIndex(gen, out var loaded, out long committedEnd, out long serial, out int slot))
+                    {
+                        openValidationFailed = true;
+                        throw new IOException("Cleared cache checkpoint is invalid.");
+                    }
+                    PublishGeneration(gen, loaded, committedEnd, serial, slot);
+                }
+                catch
+                {
+                    gen?.Dispose();
+                    InvalidatePublishedGeneration();
+                    throw;
                 }
                 try { CleanupStaging(); } catch { unusable = true; }
             }

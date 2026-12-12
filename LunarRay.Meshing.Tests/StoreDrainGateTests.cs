@@ -13,8 +13,8 @@ public sealed class StoreDrainGateTests
     public async Task DrainsRunInOrderAndNeverOverlap()
     {
         var gate = new StoreDrainGate();
-        using var firstStarted = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int active = 0;
         int maxActive = 0;
         var order = new List<int>();
@@ -24,27 +24,33 @@ public sealed class StoreDrainGateTests
         {
             Interlocked.Increment(ref active);
             if (active > maxActive) maxActive = active;
-            firstStarted.Set();
-            await Task.Run(() => release.Wait(TimeSpan.FromSeconds(10)));
+            firstStarted.SetResult();
+            await release.Task;
             lock (orderLock) order.Add(1);
             Interlocked.Decrement(ref active);
         });
 
-        Assert.IsTrue(firstStarted.Wait(TimeSpan.FromSeconds(5)), "First drain did not start.");
-        var second = gate.Enqueue(async () =>
+        Task second;
+        try
         {
-            Interlocked.Increment(ref active);
-            if (active > maxActive) maxActive = active;
-            lock (orderLock) order.Add(2);
-            Interlocked.Decrement(ref active);
-            await Task.CompletedTask;
-        });
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second = gate.Enqueue(() =>
+            {
+                Interlocked.Increment(ref active);
+                if (active > maxActive) maxActive = active;
+                lock (orderLock) order.Add(2);
+                Interlocked.Decrement(ref active);
+                return Task.CompletedTask;
+            });
 
-        // The second drain must not start while the first is still running.
-        await Task.Delay(50);
-        lock (orderLock) Assert.IsFalse(order.Contains(2), "Second drain started before the first finished.");
-
-        release.Set();
+            // The second drain must not start while the first is still running.
+            await Task.Delay(50);
+            lock (orderLock) Assert.IsFalse(order.Contains(2), "Second drain started before the first finished.");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         await first.WaitAsync(TimeSpan.FromSeconds(10));
         await second.WaitAsync(TimeSpan.FromSeconds(10));
         await gate.Pending.WaitAsync(TimeSpan.FromSeconds(10));

@@ -200,18 +200,23 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         // Detach the previous store without blocking the caller, then open the replacement only
         // after every drain queued for this path (including a previous session's) has completed,
         // and only if no newer request superseded this one.
-        ClosePersistentProductStore();
-        if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
-            return;
-        string key = DrainKey(cachePath);
-        _persistentStorePath = key;
-        var gate = DrainGates.GetOrAdd(key, static _ => new StoreDrainGate());
-        long ticket = Interlocked.Read(ref _persistentStoreGeneration);
-        var previous = _persistentStoreDrain;
-        _persistentStoreDrain = Task.Run(async () =>
+        lock (_persistentStoreLock)
+        {
+            ClosePersistentProductStore();
+            if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
+                return;
+            cachePath = Path.GetFullPath(cachePath);
+            string key = DrainKey(cachePath);
+            _persistentStorePath = key;
+            var gate = DrainGates.GetOrAdd(key, static _ => new StoreDrainGate());
+            long ticket = _persistentStoreGeneration;
+            var previous = _persistentStoreDrain;
+            _persistentStoreDrain = gate.Enqueue(() => Task.Run(() => OpenAfterDrain(previous, ticket)));
+        }
+
+        async Task OpenAfterDrain(Task previous, long ticket)
         {
             try { await previous.ConfigureAwait(false); } catch { }
-            try { await gate.Pending.ConfigureAwait(false); } catch { }
             if (Interlocked.Read(ref _persistentStoreGeneration) != ticket) return;
             BinaryProductStore? store = null;
             try
@@ -260,7 +265,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
                     try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
                 }
             }
-        });
+        }
     }
 
     /// <summary>
@@ -269,26 +274,19 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     /// </summary>
     public void ClosePersistentProductStore()
     {
-        // Invalidate first: an in-flight open observes the new generation and aborts instead of
-        // attaching a store after caching was disabled or after the session closed.
-        Interlocked.Increment(ref _persistentStoreGeneration);
-        BinaryProductStore? store;
         lock (_persistentStoreLock)
         {
-            // Read and clear under the same lock publications take, so a store can never be
-            // published between the read and the clear and then leak without being drained.
-            store = _persistentProductStore;
+            // Invalidate any in-flight open. It owns disposal if it has not attached yet,
+            // and its gate entry stays pending until that disposal finishes.
+            Interlocked.Increment(ref _persistentStoreGeneration);
+            var store = _persistentProductStore;
             _persistentProductStore = null;
             _persistentProductStoreAdapter = null;
+            if (store is null)
+                return;
+            var gate = DrainGates.GetOrAdd(_persistentStorePath!, static _ => new StoreDrainGate());
+            _persistentStoreDrain = gate.Enqueue(() => Task.Run(() => store.DisposeAsync().AsTask()));
         }
-        if (store is null)
-            return;
-        // Enqueue on the shared path gate: a re-entered world on a new streamer waits for this
-        // drain before it opens the same file, and a directory reset sees it as pending work.
-        var gate = _persistentStorePath is { } key
-            ? DrainGates.GetOrAdd(key, static _ => new StoreDrainGate())
-            : new StoreDrainGate();
-        _persistentStoreDrain = gate.Enqueue(() => store.DisposeAsync().AsTask());
     }
 
     /// <summary>
@@ -297,8 +295,14 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     /// when the drain did not finish within the timeout, so callers can defer destructive work.
     /// </summary>
     public bool WaitForPersistentStoreDrain()
+        => WaitForStoreDrain(Volatile.Read(ref _persistentStoreDrain));
+
+    internal static bool WaitForPersistentStoreDrain(string cachePath)
+        => !DrainGates.TryGetValue(DrainKey(cachePath), out var gate) || WaitForStoreDrain(gate.Pending);
+
+    private static bool WaitForStoreDrain(Task drain)
     {
-        try { return _persistentStoreDrain.Wait(TimeSpan.FromSeconds(30)); }
+        try { return drain.Wait(TimeSpan.FromSeconds(30)); }
         catch { return false; }
     }
 

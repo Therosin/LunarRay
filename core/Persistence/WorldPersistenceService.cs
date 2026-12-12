@@ -251,6 +251,9 @@ public sealed class WorldPersistenceService
     public string GetWorldDirectory(string worldId)
         => Path.Combine(DataDirectory, "worlds", SanitizeWorldId(worldId));
 
+    private string GetPersistentCachePath(string worldId)
+        => Path.Combine(GetWorldDirectory(worldId), "cache.bin");
+
     public string GetWorldMetadataPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "world.json");
 
@@ -891,7 +894,7 @@ public sealed class WorldPersistenceService
             // streamer), so the local check is the enabled-and-budget guard.
             bool cacheOptedIn = PersistentCacheEnabled && PersistentCacheBudgetBytes > 0;
             _streamer?.OpenPersistentProductStore(
-                Path.Combine(ActiveWorldDirectory, "cache.bin"),
+                GetPersistentCachePath(WorldId),
                 PersistentCacheBudgetBytes,
                 cacheOptedIn);
 
@@ -945,8 +948,8 @@ public sealed class WorldPersistenceService
             // drain the cache before clearing runtime state, so a drain that is still pending aborts
             // the reset with a retryable error instead of leaving a half-wiped session behind.
             _streamer?.ClosePersistentProductStore();
-            bool drained = _streamer?.WaitForPersistentStoreDrain() ?? true;
-            if (Directory.Exists(worldDir) && !drained)
+            if (!OctreeChunkStreamer.WaitForPersistentStoreDrain(GetPersistentCachePath(targetWorldId)) ||
+                _streamer?.WaitForPersistentStoreDrain() == false)
             {
                 error = "The persistent terrain cache is still flushing to disk; retry the new game.";
                 _logger.LogWarning($"NewGame('{targetWorldId}') aborted: persistent cache drain still pending.");
