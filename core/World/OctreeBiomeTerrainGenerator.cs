@@ -879,8 +879,14 @@ public static class OctreeBiomeTerrainGenerator
         int worldZ,
         float slope,
         bool isExposedSurface,
-        int seed)
+        int seed,
+        float seaLevel = float.NaN,
+        int worldHeight = 0)
     {
+        if (float.IsNaN(seaLevel))
+            seaLevel = SeaLevel;
+        if (worldHeight == 0)
+            worldHeight = WorldHeight;
         BiomeAssetDefinition? biome = null;
         if (!catalog.TryGetValue(biomeName, out biome))
         {
@@ -907,7 +913,7 @@ public static class OctreeBiomeTerrainGenerator
         // 2. Sub-surface layer -> Sand only near/below sea level, Dirt inland
         if (depthBelowSurface >= 0.8f)
         {
-            if (surfaceHeight <= SeaLevel + 1.2f)
+            if (surfaceHeight <= seaLevel + 1.2f)
                 return new LayeredVoxelSpec("sand", null, null, "sand");
             return new LayeredVoxelSpec("dirt", null, null, "dirt");
         }
@@ -915,7 +921,7 @@ public static class OctreeBiomeTerrainGenerator
         // 3. Data-driven CryEngine-style SurfaceLayers (height band + slope band + smooth noise mask)
         if (biome is not null && biome.SurfaceLayers is { Count: > 0 })
         {
-            var matched = EvaluateSurfaceLayers(biome, surfaceHeight, worldX, minY, worldZ, slope, isExposedSurface, seed);
+            var matched = EvaluateSurfaceLayers(biome, surfaceHeight, worldX, minY, worldZ, slope, isExposedSurface, seed, seaLevel);
             if (matched.HasValue)
                 return matched.Value;
         }
@@ -925,9 +931,9 @@ public static class OctreeBiomeTerrainGenerator
                         + ((SmoothNoise2D(worldX * 0.075f, worldZ * 0.075f, seed ^ 0x19B7C4D) * 2f) - 1f) * 1.8f;
         bool isArctic = string.Equals(biome?.Category, "Arctic", StringComparison.OrdinalIgnoreCase);
         bool isAlpine = string.Equals(biome?.Category, "Alpine", StringComparison.OrdinalIgnoreCase);
-        float alpineOffset = WorldHeight >= 128 ? 46.0f : 20.5f;
-        float arcticOffset = WorldHeight >= 128 ? 14.0f : 5.0f;
-        float baseSnowLine = (isArctic ? (SeaLevel + arcticOffset) : (SeaLevel + alpineOffset)) + snowNoise;
+        float alpineOffset = worldHeight >= 128 ? 46.0f : 20.5f;
+        float arcticOffset = worldHeight >= 128 ? 14.0f : 5.0f;
+        float baseSnowLine = (isArctic ? (seaLevel + arcticOffset) : (seaLevel + alpineOffset)) + snowNoise;
         float slopeSnowPenalty = MathF.Max(0f, slope - 1.15f) * 14.0f;
         float effectiveSnowLine = baseSnowLine + slopeSnowPenalty;
 
@@ -939,10 +945,10 @@ public static class OctreeBiomeTerrainGenerator
             return new LayeredVoxelSpec("stone", cliffOre, cliffCover, "stone", OresEnabled: true);
         }
 
-        if (surfaceHeight <= SeaLevel + 1.15f)
+        if (surfaceHeight <= seaLevel + 1.15f)
         {
             float gravelNoise = SmoothNoise2D(worldX * 0.11f, worldZ * 0.11f, seed ^ 0x41C64E6D);
-            bool gravelPatch = gravelNoise > 0.72f && surfaceHeight < SeaLevel - 1.2f;
+            bool gravelPatch = gravelNoise > 0.72f && surfaceHeight < seaLevel - 1.2f;
             string beachBlock = gravelPatch ? "gravel" : "sand";
             return new LayeredVoxelSpec(beachBlock, null, null, beachBlock);
         }
@@ -982,8 +988,14 @@ public static class OctreeBiomeTerrainGenerator
         float worldZ,
         float slope,
         int seed,
+        float seaLevel = float.NaN,
+        int worldHeight = 0,
         List<BiomeWeight>? scratchWeights = null)
     {
+        if (float.IsNaN(seaLevel))
+            seaLevel = SeaLevel;
+        if (worldHeight == 0)
+            worldHeight = WorldHeight;
         if (biomeProvider is not IBiomeWeightProvider weightProvider || biomeCatalog is null || biomeCatalog.Count == 0)
             return default;
 
@@ -1021,7 +1033,9 @@ public static class OctreeBiomeTerrainGenerator
             worldZ: iz,
             slope: slope,
             isExposedSurface: true,
-            seed: seed);
+            seed: seed,
+            seaLevel: seaLevel,
+            worldHeight: worldHeight);
 
         string secondaryTopKey = LayeredTextureCompositor.ComposeKey(
             secondarySpec.BlockId,
@@ -1041,9 +1055,10 @@ public static class OctreeBiomeTerrainGenerator
         int worldZ,
         float slope,
         bool isExposedSurface,
-        int seed)
+        int seed,
+        float seaLevel)
     {
-        float seaRef = biome.RelativeToSeaLevel ? SeaLevel : 0f;
+        float seaRef = biome.RelativeToSeaLevel ? seaLevel : 0f;
         var layers = biome.SurfaceLayers;
 
         for (int i = 0; i < layers.Count; i++)

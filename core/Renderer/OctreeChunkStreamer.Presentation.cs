@@ -21,6 +21,12 @@ public sealed partial class OctreeChunkStreamer
     // invisible until the periodic backstop refresh.
     private long _lodPolicyRevision;
     private WorldContentRegistry? _surfaceRendererRegistry;
+    private IPersistentTerrainProductStore? _surfaceRendererPersistentStore;
+    private SurfaceContentContext? _surfaceContentContext;
+    private int _surfaceContentValidationTick;
+    private IBiomeProvider? _surfaceContentBiomeProvider;
+    private IReadOnlyDictionary<string, BiomeAssetDefinition>? _surfaceContentCatalog;
+    private int _surfaceContentWorldSeed;
     private readonly Vector4[] _lightPositions = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private readonly Vector4[] _lightColors = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private (Vector3 Eye, long Epoch, OctreeChunkCoord Ground)? _warmupGround;
@@ -319,11 +325,41 @@ public sealed partial class OctreeChunkStreamer
         if (_lodManager is { } lod)
             lod.CameraPosition = camera.Position;
 
-        if (_surfaceRenderer is null || !ReferenceEquals(registry, _surfaceRendererRegistry))
+        bool contextChanged = _surfaceRenderer is null
+            || !ReferenceEquals(registry, _surfaceRendererRegistry)
+            || !ReferenceEquals(PersistentProductStore, _surfaceRendererPersistentStore)
+            || !ReferenceEquals(_biomeProvider, _surfaceContentBiomeProvider)
+            || !ReferenceEquals(_streamBiomeCatalog, _surfaceContentCatalog)
+            || StreamWorldSeed != _surfaceContentWorldSeed
+            // Content fingerprints walk the whole registry/catalog, so validate them on a slow
+            // cadence rather than every frame. Reference checks above still catch replacements
+            // immediately; in-place mutation is picked up within this window and the captured
+            // fingerprint always describes exactly the content the workers consume.
+            || (_surfaceContentContext is not null
+                && ++_surfaceContentValidationTick % 30 == 0
+                && !_surfaceContentContext.IsCurrent());
+        if (contextChanged)
         {
             _surfaceRenderer?.Dispose();
             _surfaceRendererRegistry = registry;
-            _surfaceRenderer = new TerrainSurfaceRenderer(new RegistrySurfaceContent(registry, SampleBiomeSurface), _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry, RenderBudgets);
+            _surfaceRendererPersistentStore = PersistentProductStore;
+            _surfaceContentBiomeProvider = _biomeProvider;
+            _surfaceContentCatalog = _streamBiomeCatalog;
+            _surfaceContentWorldSeed = StreamWorldSeed;
+            SurfaceContentContext? captured = null;
+            if (registry is not null)
+            {
+                try { captured = SurfaceContentContext.Capture(registry, _biomeProvider, _streamBiomeCatalog, StreamWorldSeed); }
+                catch (ArgumentException) { captured = null; }
+            }
+            _surfaceContentContext = captured;
+            _surfaceRenderer = new TerrainSurfaceRenderer(
+                captured is null ? new RegistrySurfaceContent(registry, SampleBiomeSurface) : captured.Content,
+                _materials, _terrainShader, _textureCompositor, BaseRenderQuality, StreamWorldSeed, registry, RenderBudgets,
+                // Persistent products are only enabled when the immutable content capture succeeded:
+                // workers then see exactly the content described by the fingerprint in the cache key.
+                captured is null ? null : PersistentProductStore,
+                captured?.ContentFingerprint);
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
             _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
@@ -334,7 +370,7 @@ public sealed partial class OctreeChunkStreamer
         if (_lodManager is { } lodPolicy && ++_lodPruneTick % 120 == 0)
             lodPolicy.Prune(chunks.Select(chunk => chunk.Coord));
         long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        _surfaceRenderer.Prepare(StreamEpoch, chunks, camera.Position, EntityRenderFrustum,
+        _surfaceRenderer!.Prepare(StreamEpoch, chunks, camera.Position, EntityRenderFrustum,
             MathF.Max(1, LoadRadius) * ChunkWorldSize, workers: Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
             MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>
             {

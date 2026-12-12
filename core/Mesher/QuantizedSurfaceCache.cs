@@ -62,6 +62,9 @@ public sealed class QuantizedSurfaceCache
     private readonly ISurfaceContent _content;
     private readonly IQuantizationContent _quantizationContent;
     private readonly OctreeQuantizationOptions _options;
+    private readonly IQuantizedSurfaceProductStore? _store;
+    private readonly string? _fingerprint;
+    private int _pendingRead;
     private int _capacity;
     private readonly int _baseCapacity;
     private long _memoryBudgetBytes;
@@ -86,13 +89,15 @@ public sealed class QuantizedSurfaceCache
     private long _totalQuantizationTicks;
     private long _quantizationCount;
 
-    public QuantizedSurfaceCache(ISurfaceContent content, int capacity = 128, long memoryBudgetBytes = 0)
-        : this(content, new SurfaceQuantizationContent(content), new OctreeQuantizationOptions(), capacity, memoryBudgetBytes)
+    public QuantizedSurfaceCache(ISurfaceContent content, int capacity = 128, long memoryBudgetBytes = 0,
+        IQuantizedSurfaceProductStore? persistentStore = null, string? contentFingerprint = null)
+        : this(content, new SurfaceQuantizationContent(content), new OctreeQuantizationOptions(), capacity, memoryBudgetBytes, persistentStore, contentFingerprint)
     {
     }
 
     public QuantizedSurfaceCache(ISurfaceContent content, IQuantizationContent quantizationContent,
-        OctreeQuantizationOptions options, int capacity = 128, long memoryBudgetBytes = 0)
+        OctreeQuantizationOptions options, int capacity = 128, long memoryBudgetBytes = 0,
+        IQuantizedSurfaceProductStore? persistentStore = null, string? contentFingerprint = null)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(quantizationContent);
@@ -100,6 +105,8 @@ public sealed class QuantizedSurfaceCache
         _content = content;
         _quantizationContent = quantizationContent;
         _options = options;
+        _store = string.IsNullOrWhiteSpace(contentFingerprint) ? null : persistentStore;
+        _fingerprint = contentFingerprint;
         _baseCapacity = Math.Max(8, capacity);
         _memoryBudgetBytes = memoryBudgetBytes < 0 ? 0 : memoryBudgetBytes;
         _capacity = EffectiveCapacity(_baseCapacity, _memoryBudgetBytes);
@@ -114,8 +121,9 @@ public sealed class QuantizedSurfaceCache
             : Math.Max(baseCapacity, (int)Math.Min(int.MaxValue, Math.Max(256, bytes / SafetyEntryBytes)));
 
     public SurfaceOctree Get(OctreeChunkCoord coord, long revision, MeshRegion region,
-        SurfaceOctree source, int level, CancellationToken cancellation = default)
-        => Get(coord, 0, revision, region, source, level, 0, cancellation);
+        SurfaceOctree source, int level, CancellationToken cancellation = default,
+        QuantizedSurfaceReadBudget? readBudget = null)
+        => Get(coord, 0, revision, region, source, level, 0, cancellation, readBudget);
 
     /// <summary>
     /// Same as the generation-less overload, but keyed additionally by <paramref name="generation"/>
@@ -124,7 +132,8 @@ public sealed class QuantizedSurfaceCache
     /// source hits; a replaced world or a restarted epoch can never alias an older derived tree.
     /// </summary>
     public SurfaceOctree Get(OctreeChunkCoord coord, long generation, long revision, MeshRegion region,
-        SurfaceOctree source, int level, long world = 0, CancellationToken cancellation = default)
+        SurfaceOctree source, int level, long world = 0, CancellationToken cancellation = default,
+        QuantizedSurfaceReadBudget? readBudget = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         level = OctreeQuantizer.ClampLevel(level);
@@ -140,6 +149,7 @@ public sealed class QuantizedSurfaceCache
             Entry? entry = TryResolve(existing, key);
             if (entry is not null && entry.Source.Region.Equals(region))
             {
+                cancellation.ThrowIfCancellationRequested();
                 entry.LastUse = Interlocked.Increment(ref _clock);
                 Touch(key);
                 Interlocked.Increment(ref _hits);
@@ -150,7 +160,7 @@ public sealed class QuantizedSurfaceCache
 
         Interlocked.Increment(ref _misses);
         var lazy = _entries.GetOrAdd(key, _ => new Lazy<Entry>(
-            () => Build(key, region, source, level, CancellationToken.None),
+            () => BuildPersistent(key, region, source, level, readBudget),
             LazyThreadSafetyMode.ExecutionAndPublication));
         var built = TryResolve(lazy, key);
         if (built is null || !built.Source.Region.Equals(region))
@@ -164,6 +174,73 @@ public sealed class QuantizedSurfaceCache
         Register(key, lazy, built);
         cancellation.ThrowIfCancellationRequested();
         return built.Result;
+    }
+
+    // Get is synchronous: callers enabling persistence must invoke it only on mesh workers.
+    // The optional deadline is shared by all lookups within the calling worker job.
+    private Entry BuildPersistent(Key key, MeshRegion region, SurfaceOctree source, int level,
+        QuantizedSurfaceReadBudget? readBudget)
+    {
+        byte[]? persistentKey = null;
+        if (_store is not null)
+        {
+            try
+            {
+                persistentKey = QuantizedSurfaceKey.ToBytes(key.Coord, region, source, level, _options, _fingerprint!);
+                if (Interlocked.CompareExchange(ref _pendingRead, 1, 0) == 0)
+                {
+                    Task<byte[]?>? task = null;
+                    try
+                    {
+                        if (_store.TryGet(persistentKey, out task))
+                        {
+                            _ = task.ContinueWith(t =>
+                            {
+                                if (t.IsFaulted) _ = t.Exception;
+                                Interlocked.Exchange(ref _pendingRead, 0);
+                            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                            var wait = readBudget?.Remaining ?? TimeSpan.Zero;
+                            if ((task.IsCompleted || (wait > TimeSpan.Zero && task.Wait(wait))) &&
+                                task.GetAwaiter().GetResult() is { } bytes)
+                            {
+                                var decoded = QuantizedSurfaceCodec.Deserialize(bytes, _content);
+                                if (decoded.Region.Equals(region))
+                                    return new Entry(source, decoded, Interlocked.Increment(ref _clock),
+                                        QuantizedSurfaceCodec.EstimateResidentBytes(decoded));
+                            }
+                        }
+                        else
+                            Interlocked.Exchange(ref _pendingRead, 0);
+                    }
+                    catch
+                    {
+                        if (task is null) Interlocked.Exchange(ref _pendingRead, 0);
+                        throw;
+                    }
+                }
+            }
+            catch (Exception) { /* Cache errors are misses. */ }
+        }
+
+        var entry = Build(key, region, source, level, CancellationToken.None);
+        if (_store is not null && persistentKey is not null)
+        {
+            try
+            {
+                var payload = QuantizedSurfaceCodec.Serialize(entry.Result);
+                if (_store.TryPut(persistentKey, payload, out var task))
+                    Observe(task);
+            }
+            catch (Exception) { /* Best-effort persistence. */ }
+        }
+        return entry;
+    }
+
+    private static void Observe(Task task)
+    {
+        _ = task.ContinueWith(static t => { _ = t.Exception; },
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private void Register(Key key, Lazy<Entry> lazy, Entry entry)

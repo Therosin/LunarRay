@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using LunarRay.Core.Mesher;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
 
@@ -179,6 +181,14 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private readonly Queue<(T Graphics, long CpuBytes, long GpuBytes)> _retired = new();
     private readonly List<Published> _drawables = [];
     private readonly ISurfaceContent _content;
+    private readonly IPersistentTerrainProductStore? _persistentStore;
+    private static readonly ConditionalWeakTable<SurfaceOctree, Lazy<string>> _snapshotHashCache = new();
+    private static string CachedSnapshotHash(SurfaceOctree snapshot)
+        => _snapshotHashCache.GetValue(snapshot, s => new Lazy<string>(
+            () => TerrainPersistentIdentity.HashSnapshot(s), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    private readonly string? _contentFingerprint;
+    private readonly int _worldSeed;
+    private readonly string? _foliageContentFingerprint;
     private readonly Func<SurfaceMesh, IReadOnlyList<SurfaceDrawBatch>, IReadOnlyDictionary<string, FoliageMeshData>?, T> _upload;
     private readonly Func<T, IReadOnlyDictionary<string, FoliageMeshData>, bool>? _applyFoliage;
     private readonly Action<Exception> _onError;
@@ -278,9 +288,17 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliageBuilder = null,
         Func<T, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
         TerrainRenderBudgets? budgets = null,
-        Func<T, (long Cpu, long Gpu)>? measure = null)
+        Func<T, (long Cpu, long Gpu)>? measure = null,
+        IPersistentTerrainProductStore? persistentStore = null,
+        string? contentFingerprint = null,
+        int worldSeed = 1337,
+        string? foliageContentFingerprint = null)
     {
         _content = content;
+        _persistentStore = persistentStore;
+        _contentFingerprint = string.IsNullOrWhiteSpace(contentFingerprint) ? null : contentFingerprint;
+        _worldSeed = worldSeed;
+        _foliageContentFingerprint = string.IsNullOrWhiteSpace(foliageContentFingerprint) ? null : foliageContentFingerprint;
         _upload = upload;
         _onError = onError;
         _qualityFor = qualityFor ?? ((_, _) => RenderQuality.Default);
@@ -289,7 +307,19 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _measure = measure;
         _budgets = budgets ?? TerrainRenderBudgets.Default;
         _derived = new QuantizedSurfaceCache(content,
-            memoryBudgetBytes: Math.Max(8L * 1024 * 1024, _budgets.QuantizedCacheBytes));
+            memoryBudgetBytes: Math.Max(8L * 1024 * 1024, _budgets.QuantizedCacheBytes),
+            persistentStore: persistentStore is not null && _contentFingerprint is not null
+                ? new QuantizedProductStoreAdapter(persistentStore)
+                : null,
+            contentFingerprint: _contentFingerprint);
+    }
+
+    /// <summary>Adapts the renderer's bounded product store to the quantized surface lane.</summary>
+    private sealed class QuantizedProductStoreAdapter(IPersistentTerrainProductStore store)
+        : IQuantizedSurfaceProductStore
+    {
+        public bool TryGet(byte[] key, out Task<byte[]?> result) => store.TryGet(key, out result);
+        public bool TryPut(byte[] key, byte[] value, out Task<bool> result) => store.TryPut(key, value, out result);
     }
 
     internal IReadOnlyList<Published> Drawables => _drawables;
@@ -1385,10 +1415,59 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             DensityBucket = densityBucket,
         };
         var builder = _foliageBuilder!;
-        job.FoliageTask = Task.Run(() =>
+        job.FoliageTask = Task.Run(async () =>
         {
+            byte[]? keyBytes = null;
+            if (_persistentStore is { } persistentStore
+                && _foliageContentFingerprint is { } foliageFingerprint)
+            {
+                try
+                {
+                    string key = FoliagePersistentIdentity.BuildKey(regions, origin, densityBucket,
+                        _worldSeed, foliageFingerprint, "v1");
+                    keyBytes = Encoding.UTF8.GetBytes("F:" + key);
+                    if (persistentStore.TryGet(keyBytes, out var getTask))
+                    {
+                        byte[]? cachedBytes = await getTask.ConfigureAwait(false);
+                        if (cachedBytes is not null)
+                        {
+                            var cachedData = FoliageMeshDataCodec.Deserialize(cachedBytes);
+                            token.ThrowIfCancellationRequested();
+                            return new FoliageReady(cachedData);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Cache failures, including malformed payloads, are misses.
+                }
+            }
+
             var data = builder(regions, origin, density);
             token.ThrowIfCancellationRequested();
+
+            if (data is not null && keyBytes is not null && _persistentStore is { } persistentStore2)
+            {
+                try
+                {
+                    byte[] payload = FoliageMeshDataCodec.Serialize(data);
+                    if (persistentStore2.TryPut(keyBytes, payload, out var putTask))
+                    {
+                        _ = putTask.ContinueWith(t =>
+                        {
+                            if (t.IsFaulted && t.Exception is not null)
+                            {
+                                var ignored = t.Exception;
+                            }
+                        }, TaskContinuationOptions.OnlyOnFaulted);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Persistence is best-effort; publication must not depend on it.
+                }
+            }
+
             return new FoliageReady(data);
         }, token);
         _jobs.Add(job);
@@ -1451,6 +1530,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             sourceWorldIds[i] = WorldId(sources[i].World);
 
         bool smoothNormals = _smoothNormals;
+        bool streamedMode = _streamed;
         var stamp = new Stamp(_epoch, ChunkStamp.Of(target, targetWorldId), adjacent, quality, neighborQualities, _streamed, smoothNormals);
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
@@ -1468,15 +1548,61 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             QueuedTicks = queuedTicks,
             SnapshotTicks = snapshotTicks,
         };
-        job.SurfaceTask = Task.Run(() =>
+        job.SurfaceTask = Task.Run(async () =>
         {
             long startTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             if (MeshDiagnostics.Enabled)
                 job.StartTicks = startTicks;
+
+            string? persistentKey = null;
+            byte[]? persistentKeyBytes = null;
+            if (_persistentStore is { } persistentStore && _contentFingerprint is { } persistentFingerprint)
+            {
+                try
+                {
+                    string sourceHash = CachedSnapshotHash(targetSnapshot);
+                    var identityNeighbors = new List<TerrainIdentityNeighbor>(sources.Length);
+                    for (int i = 0; i < sources.Length; i++)
+                    {
+                        var source = sources[i];
+                        string? neighborHash = source.Source is null ? null : CachedSnapshotHash(source.Source);
+                        identityNeighbors.Add(new TerrainIdentityNeighbor(NeighborOffsets[i], neighborHash, source.Region,
+                            source.Quality, false));
+                    }
+                    persistentKey = TerrainPersistentIdentity.BuildKey(coord, regionTarget, sourceHash, identityNeighbors,
+                        quality, smoothNormals, streamedMode, persistentFingerprint, "v1",
+                        TerrainIdentityQuantization.FromOptions(new OctreeQuantizationOptions()));
+                    persistentKeyBytes = Encoding.UTF8.GetBytes("T:" + persistentKey);
+                    if (persistentStore.TryGet(persistentKeyBytes, out var getTask))
+                    {
+                        byte[]? cachedBytes = await getTask.ConfigureAwait(false);
+                        if (cachedBytes is not null)
+                        {
+                            var product = SurfaceDrawBatchCodec.DeserializeProduct(cachedBytes);
+                            token.ThrowIfCancellationRequested();
+                            var cachedSurface = new SurfaceMesh(Array.Empty<SurfaceSection>(),
+                                product.Foliage.ToList(), Array.Empty<FeatherBoundary>(),
+                                Array.Empty<BiomeBlendPoint>(), Array.Empty<MeshRegion>(), product.Stats);
+                            if (MeshDiagnostics.Enabled)
+                                job.EndTicks = Stopwatch.GetTimestamp();
+                            return new SurfaceReady(cachedSurface, product.Batches, 0, 0, 0, 0, metrics);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                }
+            }
+
             long quantizeBefore = MeshDiagnostics.Enabled ? derived.Quantizations : 0;
             long quantizeStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+            // One deadline covers every persistent quantized lookup in this job, so a slow or
+            // contended store can delay a worker by at most this long before it builds in memory.
+            var quantizedReadBudget = _persistentStore is not null && _contentFingerprint is not null
+                ? new QuantizedSurfaceReadBudget(TimeSpan.FromMilliseconds(100))
+                : null;
             var targetSurface = derived.Get(coord, generation, revisionTarget, regionTarget, targetSnapshot,
-                quality.EffectiveQuantizationLevel, targetWorldId, token);
+                quality.EffectiveQuantizationLevel, targetWorldId, token, quantizedReadBudget);
             var neighbors = new MeshNeighbor[sources.Length];
             for (int i = 0; i < sources.Length; i++)
             {
@@ -1484,7 +1610,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 var snapshot = source.Source is null
                     ? null
                     : derived.Get(source.Coord, generation, source.Revision, source.Region, source.Source,
-                        source.Quality.EffectiveQuantizationLevel, sourceWorldIds[i], token);
+                        source.Quality.EffectiveQuantizationLevel, sourceWorldIds[i], token, quantizedReadBudget);
                 neighbors[i] = new MeshNeighbor(source.Region, snapshot,
                     TessellationScale: source.Source is null ? 1f : source.Quality.EffectiveTessellationScale);
             }
@@ -1498,6 +1624,25 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             long convertStart = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             var batches = SurfaceDrawBatches.Convert(surface, regionTarget.Origin, metrics: metrics);
             long convertTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() - convertStart : 0;
+            if (persistentKeyBytes is not null && _persistentStore is { } persistentStore2)
+            {
+                try
+                {
+                    var product = new SurfaceBatchProduct(batches.ToArray(), surface.Foliage.ToArray(), surface.Stats);
+                    byte[] payload = SurfaceDrawBatchCodec.SerializeProduct(product);
+                    if (persistentStore2.TryPut(persistentKeyBytes, payload, out var putTask))
+                    {
+                        _ = putTask.ContinueWith(t =>
+                        {
+                            if (t.IsFaulted && t.Exception is not null)
+                                _ = t.Exception;
+                        }, TaskContinuationOptions.OnlyOnFaulted);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                }
+            }
             if (MeshDiagnostics.Enabled)
                 job.EndTicks = Stopwatch.GetTimestamp();
             return new SurfaceReady(surface, batches, meshTicks, quantizeTicks, quantizeMisses, convertTicks, metrics);

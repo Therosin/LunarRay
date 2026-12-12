@@ -30,9 +30,10 @@ using LunarRay.Core.World.Streaming;
 using LunarRay;
 using Raylib_cs;
 using LunarRay.Core.World;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World.Editor;
 using LunarRay.Core.Mesher;
-
+using LunarRay.Persistence;
 namespace LunarRay.Core.Renderer;
 
 /// <summary>Renderer-only diagnostic stages cycled by one key. Triangle edges are the wireframe stage.</summary>
@@ -94,6 +95,19 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private TemplateCatalog? _streamTemplateCatalog;
     private StampCatalog? _streamStampCatalog;
     private int _streamWorldSeed = 1337;
+    private BinaryProductStore? _persistentProductStore;
+    private IPersistentTerrainProductStore? _persistentProductStoreAdapter;
+    internal IPersistentTerrainProductStore? PersistentProductStore
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return null;
+            if (_persistentProductStoreAdapter is null)
+                _persistentProductStoreAdapter = new BinaryProductStoreAdapter(_persistentProductStore);
+            return _persistentProductStoreAdapter;
+        }
+    }
     private float _streamTerrainQuantization;
     private bool _streamGeometryCleanup = true;
     private float _streamGeometryCleanupStrength = 1f;
@@ -157,6 +171,57 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
     public long StreamEpoch => Interlocked.Read(ref _streamEpoch);
     public int StreamWorldSeed => _streamWorldSeed;
+
+    private sealed class BinaryProductStoreAdapter(BinaryProductStore store) : IPersistentTerrainProductStore
+    {
+        public bool TryGet(byte[] key, out Task<byte[]?> result) => store.TryGet(key, out result);
+        public bool TryPut(byte[] key, byte[] value, out Task<bool> result) => store.TryPut(key, value, out result);
+    }
+
+    public void OpenPersistentProductStore(string cachePath, long diskBudgetBytes, bool localWorld)
+    {
+        ClosePersistentProductStore();
+        if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
+            return;
+        try
+        {
+            _persistentProductStore = new BinaryProductStore(cachePath, diskBudgetBytes);
+        }
+        catch
+        {
+            _persistentProductStore = null;
+        }
+    }
+
+    public void ClosePersistentProductStore()
+    {
+        if (_persistentProductStore is null)
+            return;
+        try { _persistentProductStore.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        catch { }
+        _persistentProductStore = null;
+        _persistentProductStoreAdapter = null;
+    }
+
+    /// <summary>
+    /// Queues a best-effort space-reclaiming checkpoint on the store worker. Non-blocking: disk work
+    /// never runs on the calling (owner) thread. Safe to call periodically.
+    /// </summary>
+    public void RequestPersistentCheckpoint()
+    {
+        if (_persistentProductStore is not { } store)
+            return;
+        try
+        {
+            if (store.TryCheckpoint(out var task))
+            {
+                _ = task.ContinueWith(static t => { _ = t.Exception; },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+        catch { }
+    }
     public IReadOnlyDictionary<string, BiomeAssetDefinition>? StreamBiomeCatalog => _streamBiomeCatalog;
     public int StreamChunkDepth => _streamChunkDepth;
 
@@ -186,6 +251,70 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public string PipelineSummary => _surfaceRenderer?.DescribePipeline() ?? "-";
     /// <summary>Render-product cache counters (representations, hits, evictions, bytes).</summary>
     public string CacheSummary => _surfaceRenderer?.DescribeCache() ?? "-";
+
+    /// <summary>
+    /// Thread-safe snapshot of the persistent product store metrics (accepted/rejected/hit/miss/write/eviction/corruption).
+    /// Reading it performs only in-memory atomic reads; it never touches disk or the store worker queue.
+    /// Null when no persistent product store is open.
+    /// </summary>
+    public BinaryProductStore.StoreMetrics? PersistentCacheMetrics
+        => _persistentProductStore is null ? null : _persistentProductStore.Metrics;
+
+    /// <summary>Compatibility alias for <see cref="PersistentCacheMetrics"/>.</summary>
+    public BinaryProductStore.StoreMetrics? PersistentProductStoreMetrics => PersistentCacheMetrics;
+
+    /// <summary>Developer HUD line for the persistent product cache; uses only existing in-memory metrics.</summary>
+    public string PersistentCacheSummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return "persistent cache n/a";
+            var m = _persistentProductStore.Metrics;
+            return $"persistent hit {m.Hits} miss {m.Misses} rej {m.Rejected}"
+                + $" | acc {m.Accepted} writes {m.Writes} evict {m.Evictions} corrupt {m.Corruptions}";
+        }
+    }
+
+    /// <summary>
+    /// Second persistent-cache HUD line: disk usage against budget, queue pressure, resident index
+    /// metadata and average read/write cost. Pure in-memory reads, no disk access.
+    /// </summary>
+    public string PersistentCacheDetail
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var store = _persistentProductStore;
+            static double PerOp(long ticks, long operations) => operations <= 0
+                ? 0
+                : ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / operations;
+            var m = store.Metrics;
+            return $"pcache disk {store.DiskUsageBytes / 1048576.0:F0}/{store.DiskBudgetBytes / 1048576.0:F0} MB"
+                + $" q {store.PendingOperations} {store.PendingBytes / 1024.0:F0} KB"
+                + $" meta {store.ResidentMetadataBytes / 1024.0:F0} KB"
+                + $" | r {PerOp(m.ReadTicks, m.ReadOperations):F2} ms w {PerOp(m.WriteTicks, m.WriteOperations):F2} ms";
+        }
+    }
+
+    /// <summary>Third persistent-cache HUD line: per-product hit/write breakdown.</summary>
+    public string PersistentProductSummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var store = _persistentProductStore;
+            var t = store.TerrainProducts;
+            var q = store.QuantizedProducts;
+            var f = store.FoliageProducts;
+            return $"pcache products terrain {t.Hits}/{t.Writes} quantized {q.Hits}/{q.Writes} foliage {f.Hits}/{f.Writes} (hit/write)";
+        }
+    }
+
+    /// <summary>Compatibility alias for <see cref="PersistentCacheSummary"/>.</summary>
+    public string PersistentProductCacheSummary => PersistentCacheSummary;
     /// <summary>Per-build attribution; empty unless mesh diagnostics are compiled in and enabled.</summary>
     public string BuildSummary => _surfaceRenderer?.DescribeBuild() ?? "-";
 

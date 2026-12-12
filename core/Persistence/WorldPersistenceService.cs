@@ -199,6 +199,8 @@ public sealed class WorldPersistenceService
     public WorldStartupOptions? ActiveWorldOptions => _worldOptions;
 
     public string DataDirectory { get; }
+    public bool PersistentCacheEnabled { get; set; } = true;
+    public long PersistentCacheBudgetBytes { get; set; } = 1024L * 1024 * 1024;
     public string WorldId { get; private set; }
     public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
     public event Action<string, bool>? OnWorldLoaded;
@@ -765,6 +767,8 @@ public sealed class WorldPersistenceService
             if (!isNewGame)
                 ImportLegacyGameKeys(targetWorldId);
 
+            _streamer?.ClosePersistentProductStore();
+
             WorldId = targetWorldId;
 
             // Clear transient runtime state cleanly before restoring
@@ -867,6 +871,8 @@ public sealed class WorldPersistenceService
                 }
             }
 
+            _streamer?.OpenPersistentProductStore(Path.Combine(ActiveWorldDirectory, "cache.bin"), PersistentCacheBudgetBytes, PersistentCacheEnabled);
+
             _logger.LogInfo($"Loaded world '{WorldId}' (entities={_entities?.Count ?? 0}, wires={_io?.WireCount ?? 0}, sandboxes={_sandboxes?.Count ?? 0}, isNewGame={isNewGame}).");
             NotifyWorldLoaded(WorldId, isNewGame);
             return true;
@@ -921,6 +927,8 @@ public sealed class WorldPersistenceService
             _playerData?.ClearAll();
             _atmosphere?.ResetOverrides();
             _gameKeys?.ClearAll();
+
+            _streamer?.ClosePersistentProductStore();
 
             string worldDir = ActiveWorldDirectory;
             if (Directory.Exists(worldDir))

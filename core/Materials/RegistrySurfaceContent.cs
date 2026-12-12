@@ -9,6 +9,9 @@ namespace LunarRay.Core.Materials;
 public sealed class RegistrySurfaceContent(
     WorldContentRegistry? registry, Func<Vector3, BiomeSurfaceBlend?>? sampleBiome = null) : ISurfaceContent
 {
+    private readonly WorldContentRegistry? _registry = registry;
+    public WorldContentRegistry? Registry => _registry;
+
     public BlockSurface Block(string? id) => new((SurfaceOpacity)(registry?.ResolveOpacity(id) ?? VoxelOpacity.Opaque),
         registry?.TryGetBlock(id, out var block) == true && block.IsFluid);
 

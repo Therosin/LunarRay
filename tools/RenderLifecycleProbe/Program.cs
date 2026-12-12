@@ -8,13 +8,16 @@ using LunarRay.Core.World.Streaming;
 static TerrainRenderWork<Resource> Work(List<Resource> uploads, Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null,
     Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliage = null,
     Func<Resource, IReadOnlyDictionary<string, FoliageMeshData>, bool>? applyFoliage = null,
-    TerrainRenderBudgets? budgets = null, Func<Resource, (long Cpu, long Gpu)>? measure = null, float foliageDensity = 0f)
+    TerrainRenderBudgets? budgets = null, Func<Resource, (long Cpu, long Gpu)>? measure = null, float foliageDensity = 0f,
+    IPersistentTerrainProductStore? persistentStore = null, string? contentFingerprint = null,
+    string? foliageContentFingerprint = null)
     => new(new Content(foliageDensity), (surface, _, _) =>
     {
         var resource = new Resource(surface.Stats.Triangles);
         uploads.Add(resource);
         return resource;
-    }, _ => { }, quality, foliage, applyFoliage, budgets, measure);
+    }, _ => { }, quality, foliage, applyFoliage, budgets, measure, persistentStore, contentFingerprint, 1337,
+        foliageContentFingerprint);
 
 static TerrainReadChunk Chunk(int x, EditableOctreeWorld world) =>
     new(new OctreeChunkCoord(x, 0, 0), new MeshRegion(new Vector3(x, 0, 0), 1), world, 0);
@@ -34,6 +37,12 @@ static FoliageMeshData MakeFoliage()
     d.Vertices.Add(Vector3.Zero);
     d.Vertices.Add(new Vector3(1, 0, 0));
     d.Vertices.Add(new Vector3(0, 1, 0));
+    d.Normals.Add(Vector3.UnitY);
+    d.Normals.Add(Vector3.UnitY);
+    d.Normals.Add(Vector3.UnitY);
+    d.UVs.Add(Vector2.Zero);
+    d.UVs.Add(Vector2.Zero);
+    d.UVs.Add(Vector2.Zero);
     d.Indices.Add(0);
     d.Indices.Add(1);
     d.Indices.Add(2);
@@ -415,6 +424,133 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
             y + ((i & 2) != 0 ? half : 0),
             z + ((i & 4) != 0 ? half : 0),
             depth - 1, cx, cz);
+    }
+}
+
+// H) persistent_cache_cold_vs_warm
+{
+    const string cachePath = "lunarray_probe_persistent_cache.bin";
+    var fullPath = Path.GetFullPath(cachePath);
+    try { File.Delete(fullPath); } catch { }
+
+    var chunks = new List<TerrainReadChunk>(48);
+    for (int i = 0; i < 48; i++) chunks.Add(SubdividedChunk(i));
+
+    string[] warmFoliageGets = [];
+    string[] warmFoliageHits = [];
+    Func<bool, Task<(double elapsedMs, double p95TickMs, int scheduled, long representations, long cacheHits, long cacheMisses, long quantMisses, long foliageBuilds, int drawables, int pending, long managedBytes, long workingSetBytes, long storeHits, long storeMisses, long storeWrites)>> run = async (useWarmStore) =>
+    {
+        IPersistentTerrainProductStore? store = useWarmStore ? new PersistentFileStore(fullPath) : null;
+        long foliageBuilderCalls = 0;
+        long foliageApplied = 0;
+        var uploads = new List<Resource>();
+        using var work = Work(uploads,
+            quality: (_, _) => new RenderQuality(2, 1f),
+            foliage: (_, _, _) =>
+            {
+                Interlocked.Increment(ref foliageBuilderCalls);
+                return new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() };
+            },
+            applyFoliage: (_, _) =>
+            {
+                Interlocked.Increment(ref foliageApplied);
+                return true;
+            },
+            foliageDensity: 1f,
+            persistentStore: store,
+            contentFingerprint: "probe-content-v1",
+            foliageContentFingerprint: "probe-foliage-v1");
+        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
+        var tickTimes = new List<double>(128);
+        int ticks = 0;
+        bool Settled() => work.PendingCount == 0 && work.Drawables.Count() == chunks.Count
+            && Interlocked.Read(ref foliageApplied) >= chunks.Count;
+        var sw = Stopwatch.StartNew();
+        while (ticks < 400)
+        {
+            var tsw = Stopwatch.StartNew();
+            work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            tsw.Stop();
+            tickTimes.Add(tsw.Elapsed.TotalMilliseconds);
+            ticks++;
+            if (Settled())
+            {
+                // one extra settle tick to flush persistent writes
+                work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+                try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                break;
+            }
+        }
+        sw.Stop();
+        tickTimes.Sort();
+        double p95 = tickTimes.Count == 0 ? 0 : tickTimes[Math.Min(tickTimes.Count - 1, (int)(tickTimes.Count * 0.95))];
+        var storeMetrics = store is PersistentFileStore pfs ? pfs.Metrics : (0L, 0L, 0L);
+        if (store is PersistentFileStore probeStore)
+        {
+            warmFoliageGets = probeStore.GetKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
+            warmFoliageHits = probeStore.HitKeys.Keys.Where(k => k.StartsWith("463A")).ToArray();
+        }
+        var result = (sw.Elapsed.TotalMilliseconds, p95, (int)work.ScheduledBuilds, work.RepresentationsBuilt,
+            work.CacheHits, work.CacheMisses, work.DerivedCache.Misses, Interlocked.Read(ref foliageBuilderCalls),
+            work.Drawables.Count(), work.PendingCount, GC.GetTotalMemory(false), Process.GetCurrentProcess().WorkingSet64,
+            storeMetrics.Item1, storeMetrics.Item2, storeMetrics.Item3);
+        if (store is IAsyncDisposable ad)
+        {
+            await ad.DisposeAsync();
+        }
+        return result;
+    };
+
+    // Cold population run (also seeds the persistent cache file for the warm run).
+    var cold = await run(false);
+    // Seed cache by running once with a store.
+    long seedFoliageApplied = 0;
+    (long Hits, long Misses, long Writes) seedMetrics;
+    string[] seedPutKeys;
+    {
+        var store = new PersistentFileStore(fullPath);
+        var uploads = new List<Resource>();
+        using var work = Work(uploads,
+            quality: (_, _) => new RenderQuality(2, 1f),
+            foliage: (_, _, _) => new Dictionary<string, FoliageMeshData> { ["grass"] = MakeFoliage() },
+            applyFoliage: (_, _) =>
+            {
+                Interlocked.Increment(ref seedFoliageApplied);
+                return true;
+            },
+            foliageDensity: 1f,
+            persistentStore: store,
+            contentFingerprint: "probe-content-v1",
+            foliageContentFingerprint: "probe-foliage-v1");
+        work.SetFoliagePolicy(true, 1f, Vector3.Zero, 1000f);
+        for (int i = 0; i < 400; i++)
+        {
+            work.Tick(1, chunks, _ => 0f, workerLimit: 4, uploadLimit: 8, releaseLimit: 12);
+            try { await work.WaitForBuildsAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            if (work.PendingCount == 0 && work.Drawables.Count() == chunks.Count
+                && Interlocked.Read(ref seedFoliageApplied) >= chunks.Count) break;
+        }
+        seedMetrics = store.Metrics;
+        seedPutKeys = store.PutKeys.Keys.ToArray();
+        await store.DisposeAsync();
+    }
+    long diskSize = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
+
+    var warm = await run(true);
+    long diskSizeAfter = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
+
+    Console.WriteLine($"[baseline] persistent_cache cold elapsed_ms={cold.elapsedMs:F1} p95_tick_ms={cold.p95TickMs:F3} scheduledBuilds={cold.scheduled} representations={cold.representations} cacheHits={cold.cacheHits} cacheMisses={cold.cacheMisses} quantMisses={cold.quantMisses} foliageBuilds={cold.foliageBuilds} drawables={cold.drawables} pending={cold.pending} managedMB={cold.managedBytes / 1048576.0:F1} workingSetMB={cold.workingSetBytes / 1048576.0:F1}");
+    Console.WriteLine($"[baseline] persistent_cache warm elapsed_ms={warm.elapsedMs:F1} p95_tick_ms={warm.p95TickMs:F3} scheduledBuilds={warm.scheduled} representations={warm.representations} cacheHits={warm.cacheHits} cacheMisses={warm.cacheMisses} quantMisses={warm.quantMisses} foliageBuilds={warm.foliageBuilds} drawables={warm.drawables} pending={warm.pending} managedMB={warm.managedBytes / 1048576.0:F1} workingSetMB={warm.workingSetBytes / 1048576.0:F1}");
+    Console.WriteLine($"[baseline] persistent_cache avoided scheduledBuilds={cold.scheduled - warm.scheduled} persistentStoreHits={warm.storeHits} persistentStoreMisses={warm.storeMisses} persistentStoreWrites={warm.storeWrites} diskBytes={diskSizeAfter} (coldDiskBytes={diskSize})");
+    Console.WriteLine($"[baseline] persistent_cache seed store hits={seedMetrics.Hits} misses={seedMetrics.Misses} writes={seedMetrics.Writes} foliageApplied={seedFoliageApplied}");
+    {
+        var seedFoliage = seedPutKeys.Where(k => k.StartsWith("463A")).ToHashSet();
+        int matched = warmFoliageGets.Count(seedFoliage.Contains);
+        Console.WriteLine($"[baseline] persistent_cache foliage keys seedPut={seedFoliage.Count} warmGet={warmFoliageGets.Length} warmHit={warmFoliageHits.Length} matchedSeedPut={matched}");
+        Console.WriteLine($"[baseline] persistent_cache seed put total={seedPutKeys.Length} T={seedPutKeys.Count(k => k.StartsWith("543A"))} F={seedFoliage.Count} Q={seedPutKeys.Count(k => k.StartsWith("513A"))} other={seedPutKeys.Count(k => !k.StartsWith("543A") && !k.StartsWith("463A") && !k.StartsWith("513A"))}");
+        if (matched == 0 && seedFoliage.Count > 0 && warmFoliageGets.Length > 0)
+            Console.WriteLine($"[baseline] persistent_cache foliage key examples seed={seedFoliage.First()[..48]} warm={warmFoliageGets[0][..48]}");
     }
 }
 

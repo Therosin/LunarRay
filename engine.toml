@@ -51,6 +51,7 @@ max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1
 # what the camera actually requested, so raising/lowering them never changes what is rendered.
 terrain_cache_cpu_mb = 192          # retained CPU budget for inactive chunk representations (16..4096)
 terrain_cache_gpu_mb = 192          # retained GPU budget for inactive chunk representations (16..4096)
+terrain_persistent_cache_mb = 1024  # persistent terrain product cache budget for local worlds; 0 disables
 terrain_quantized_cache_mb = 96     # shared quantized-surface tree working set (8..2048)
 terrain_max_representations_per_chunk = 4  # cached LOD/seam variants kept per chunk (1..16)
 foliage_builds_per_tick = 2         # foliage products composed per frame (0..16)
