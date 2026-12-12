@@ -88,6 +88,18 @@ public sealed class ServerMovementAuthorityTests
 
         public void Move(MultiplayerClientSession client, float forward, float right, bool jump = false, bool sprint = false, bool jumpPressed = false, float yaw = 0f)
         {
+            // Fast test loops can outrun asynchronous chunk generation on slower CI hosts.
+            // Wait for the same collision readiness gate used by the real server before sending
+            // the next command, so the test continues exercising the controller across chunks.
+            long peerId = client.LocalJoinInfo!.PeerId;
+            var watch = Stopwatch.StartNew();
+            while (!Host.IsPlayerChunkLoaded(peerId) && watch.ElapsedMilliseconds < 10000)
+            {
+                Pump();
+                client.Pump();
+                Thread.Sleep(1);
+            }
+            Assert.IsTrue(Host.IsPlayerChunkLoaded(peerId), "Player collision chunks did not load during movement.");
             client.SendInput(forward, right, yaw, 0f, jump, sprint, crouch: false, dt: StepDt, jumpPressed: jumpPressed);
             Network.PumpAll();
             Host.Tick(StepDt);
@@ -138,6 +150,31 @@ public sealed class ServerMovementAuthorityTests
             else if (landed && player.Velocity.Y > 0f) return;
         }
         Assert.Fail("Holding jump should trigger another jump after landing.");
+    }
+
+    [TestMethod]
+    public void NativeFallback_ClientAndServerAgreeWhileCrouching()
+    {
+        using var fixture = new Fixture();
+        using var client = fixture.Connect("FallbackMatch", out long peerId);
+        var server = fixture.PlayerOf(peerId);
+        server.ReleaseScript();
+        fixture.Host.Tick(1f);
+        var predicted = new PlayerNode("predicted");
+        predicted.BindWorld(fixture.Host.Streamer, settings: fixture.Settings, loadController: false);
+        predicted.ApplyAuthoritativeMovementState(server.Position, server.Velocity, server.Yaw, server.Pitch, MovementFlags(server));
+        var input = new PlayerInputSnapshot { forward = 1f, crouch_down = true };
+        for (int i = 0; i < 20; i++)
+        {
+            client.SendInput(1f, 0f, predicted.Yaw, predicted.Pitch, false, false, true, StepDt);
+            fixture.Network.PumpAll();
+            fixture.Host.Tick(StepDt);
+            client.Pump();
+            predicted.Step(input, StepDt);
+            Assert.AreEqual(predicted.Velocity.X, server.Velocity.X, 0.001f);
+            Assert.AreEqual(predicted.Position.X, server.Position.X, 0.001f);
+        }
+        Assert.AreEqual(fixture.Settings.WalkSpeed * 0.52f, HorizontalSpeed(server), 0.01f);
     }
 
     [TestMethod]

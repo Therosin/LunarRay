@@ -203,7 +203,7 @@ public sealed class PlayerNode : Node
     private EntityManager? _entityManager;
     private PlayerScriptHost? _scriptHost;
     private PlayerScriptContext? _scriptContext;
-    private string? _controllerNamespaceKey;
+    private readonly string _controllerInstanceId = Guid.NewGuid().ToString("N");
     private int _controllerNamespaceGeneration;
     private float _stepSmoothOffset;
     private float _currentEyeHeight = 1.56f;
@@ -323,7 +323,9 @@ public sealed class PlayerNode : Node
         LuaState? lua = null,
         EngineSettings? settings = null,
         string? scriptPathOverride = null,
-        string? controllerNamespaceKey = null)
+        string? controllerNamespaceKey = null,
+        string? controllerSource = null,
+        bool loadController = true)
     {
         _streamer = streamer;
         if (settings is not null)
@@ -332,19 +334,16 @@ public sealed class PlayerNode : Node
         _scriptContext ??= new PlayerScriptContext(this);
 
         if (lua is not null)
-        {
-            if (!string.IsNullOrWhiteSpace(controllerNamespaceKey))
-                _controllerNamespaceKey = controllerNamespaceKey.Trim();
-
-            // Each binding gets its own environment. PlayerId is a display name and is neither
-            // unique nor stable across sanitization, so the session-supplied key (plus a local
-            // generation) is what prevents two players or a reload from sharing controller state.
             ReleaseScript();
+        if (lua is not null && loadController)
+        {
             string scriptPath = !string.IsNullOrWhiteSpace(scriptPathOverride)
                 ? scriptPathOverride
                 : (settings?.PlayerScript ?? "Core/Player.lua");
-            string namespaceKey = $"{_controllerNamespaceKey ?? PlayerId}#{++_controllerNamespaceGeneration}";
-            _scriptHost = PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath, namespaceKey);
+            string namespaceKey = $"{_controllerInstanceId}_{++_controllerNamespaceGeneration}_{controllerNamespaceKey ?? PlayerId}";
+            _scriptHost = controllerSource is null
+                ? PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath, namespaceKey)
+                : PlayerScriptHost.TryLoadFromSource(lua, PlayerId, controllerSource, $"scripts/{scriptPath}", namespaceKey);
             _scriptHost?.InvokeInit(_scriptContext);
         }
 
@@ -359,11 +358,8 @@ public sealed class PlayerNode : Node
         string? controllerNamespaceKey = null)
     {
         _scriptContext ??= new PlayerScriptContext(this);
-        if (!string.IsNullOrWhiteSpace(controllerNamespaceKey))
-            _controllerNamespaceKey = controllerNamespaceKey.Trim();
-
         ReleaseScript();
-        string namespaceKey = $"{_controllerNamespaceKey ?? PlayerId}#{++_controllerNamespaceGeneration}";
+        string namespaceKey = $"{_controllerInstanceId}_{++_controllerNamespaceGeneration}_{controllerNamespaceKey ?? PlayerId}";
         _scriptHost = PlayerScriptHost.TryLoadFromSource(lua, PlayerId, sourceCode, label, namespaceKey);
         if (_scriptHost is null)
             return false;
@@ -445,7 +441,8 @@ public sealed class PlayerNode : Node
             stepHeight,
             IsGrounded,
             dt,
-            _entityManager);
+            _entityManager,
+            eyeHeight: TargetEyeHeight);
 
         Position = result.Position;
         Velocity = result.Velocity;
@@ -568,9 +565,10 @@ public sealed class PlayerNode : Node
         var wish = (flatFwd * input.forward) + (flatRight * input.strafe);
         if (wish.LengthSquared() > 1f) wish = Vector3.Normalize(wish);
 
-        float spd = WalkSpeed * (input.sprint_down ? MathF.Min(SprintMultiplier, 1.75f) : 1f);
+        float spd = WalkSpeed * (input.sprint_down ? SprintMultiplier : 1f);
+        if (input.crouch_down) spd *= 0.52f;
         float vy = Velocity.Y - (Gravity * dt);
-        if (IsGrounded && input.jump_pressed)
+        if (IsGrounded && (input.jump_down || input.jump_pressed))
             vy = MathF.Sqrt(2f * Gravity * JumpHeight);
 
         Velocity = new Vector3(wish.X * spd, vy, wish.Z * spd);

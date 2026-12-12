@@ -305,6 +305,7 @@ public sealed class ServerControllerNamespaceTests
     [TestMethod]
     public void ReloadedController_UsesFreshNamespaceAndFailedLoadReleasesIt()
     {
+        LuaMainThread.MarkMainThread();
         using var lua = new LuaState();
         int baseline = lua.NamespaceCount;
         var player = new PlayerNode("ReloadProbe");

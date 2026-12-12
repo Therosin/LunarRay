@@ -142,6 +142,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
     public NetExposeRuntime NetRuntime { get; }
     public PlayerIdentity Identity => _identity;
     public WorldJoinResponse? LocalJoinInfo { get; private set; }
+    public string? VerifiedControllerSource { get; private set; }
     public IReadOnlyDictionary<uint, SyncEntityState> PlayerStates => _playerStates;
     public IReadOnlyDictionary<uint, string> PlayerNames => _playerNames;
 
@@ -366,26 +367,31 @@ public sealed partial class MultiplayerClientSession : IDisposable
 
             string controllerPath = parsed.ControllerPath?.Trim() ?? string.Empty;
             string controllerHash = parsed.ControllerHash?.Trim() ?? string.Empty;
-            if (controllerPath.Length == 0 || controllerHash.Length == 0)
+            if (parsed.NativeFallback)
             {
-                RejectJoin(
-                    "Server did not provide authoritative player-controller verification; " +
-                    "refusing to enable prediction.");
+                VerifiedControllerSource = null;
             }
-
-            string localHash = GameBootConfig.ComputeScriptHash(controllerPath);
-            if (localHash.Length == 0)
+            else
             {
-                RejectJoin(
-                    $"Authoritative player controller '{controllerPath}' is unavailable in the local scripts VFS; " +
-                    "refusing to enable prediction.");
-            }
+                if (controllerPath.Length == 0 || controllerHash.Length == 0)
+                    RejectJoin("Server did not provide authoritative player-controller verification; refusing to enable prediction.");
 
-            if (!string.Equals(localHash, controllerHash, StringComparison.OrdinalIgnoreCase))
-            {
-                RejectJoin(
-                    $"Player controller content mismatch for '{controllerPath}'; " +
-                    "local and server hashes differ. Refusing to enable prediction.");
+                string? source = GameBootConfig.ReadScriptSource(controllerPath);
+                string localHash = GameBootConfig.HashScriptSource(source);
+                if (localHash.Length == 0)
+                {
+                    RejectJoin(
+                        $"Authoritative player controller '{controllerPath}' is unavailable in the local scripts VFS; " +
+                        "refusing to enable prediction.");
+                }
+
+                if (!string.Equals(localHash, controllerHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    RejectJoin(
+                        $"Player controller content mismatch for '{controllerPath}'; " +
+                        "local and server hashes differ. Refusing to enable prediction.");
+                }
+                VerifiedControllerSource = source;
             }
 
             LocalJoinInfo = parsed;

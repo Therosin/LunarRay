@@ -379,7 +379,7 @@ public sealed class NetworkProtocolCompatibilityTests
     [TestMethod]
     public void BinaryFrameVersion_IsBumpedAndLegacyFramesAreRejected()
     {
-        Assert.AreEqual(4, BinarySyncStream.ProtocolVersion);
+        Assert.AreEqual(5, BinarySyncStream.ProtocolVersion);
 
         var state = new SyncEntityState
         {
@@ -400,7 +400,7 @@ public sealed class NetworkProtocolCompatibilityTests
         };
 
         byte[] frame = BinarySyncStream.Encode([state]);
-        Assert.AreEqual((byte)4, frame[0]);
+        Assert.AreEqual((byte)5, frame[0]);
         var decoded = BinarySyncStream.Decode(frame);
         Assert.HasCount(1, decoded);
         Assert.AreEqual(12u, decoded[0].AckSequence!.Value);
@@ -408,7 +408,7 @@ public sealed class NetworkProtocolCompatibilityTests
         Assert.AreEqual(1.75f, decoded[0].Height!.Value);
         Assert.AreEqual(1.56f, decoded[0].EyeHeight!.Value);
 
-        frame[0] = 1;
+        frame[0] = 4;
         Assert.ThrowsExactly<InvalidDataException>(() => BinarySyncStream.Decode(frame));
     }
 }

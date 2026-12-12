@@ -167,8 +167,8 @@ public sealed partial class ServerWorldHost
         public Table GetInput()
         {
             var session = Session;
-            var input = session.LatestInput;
-            bool fresh = input is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+            var input = session.IsStepping ? session.StepInput : session.ReceivedLatestInput;
+            bool fresh = input is not null && (session.IsStepping || session.TimeSinceLastInputSec <= StaleInputTimeoutSec);
             var table = new Table(_host.Lua.Global.Script);
             table.Set("forward", DynValue.NewNumber(fresh ? Math.Clamp(input!.MoveForward, -1f, 1f) : 0));
             table.Set("right", DynValue.NewNumber(fresh ? Math.Clamp(input!.MoveRight, -1f, 1f) : 0));

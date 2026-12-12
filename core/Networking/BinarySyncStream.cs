@@ -45,7 +45,7 @@ public sealed class SyncEntityState
 public sealed class BinarySyncStream : IDisposable
 {
     /// <summary>Shared wire protocol version for join negotiation and binary movement frames.</summary>
-    public const int ProtocolVersion = 4;
+    public const int ProtocolVersion = 5;
     public const byte FrameVersion = ProtocolVersion;
     public const int MaxFrameBytes = 256 * 1024;
     private const ushort FullFieldMask = 0x03FF; // X|Y|Z|Yaw|Pitch|Flags|AckSequence|VelocityTriple|Height|EyeHeight

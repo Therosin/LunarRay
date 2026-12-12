@@ -250,6 +250,26 @@ public sealed class ServerNetworkSnapshotTests
         };
 
     [TestMethod]
+    public void IdleStep_SendsOwnerSnapshotsWithoutRemoteDeltas()
+    {
+        string scriptsDir = WriteController("NoOp.lua", NoOpController);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/NoOp.lua" });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+            using var alice = fixture.Connect("IdleAlice");
+            using var bob = fixture.Connect("IdleBob");
+            fixture.Host.Tick(1f);
+            fixture.Sent.Clear();
+            fixture.Host.Tick(StepDt);
+            Assert.HasCount(2, fixture.Sent.Where(s => s.EventName == ServerWorldHost.OwnerPlayerSyncStreamName).ToArray());
+            Assert.IsEmpty(fixture.Sent.Where(s => s.EventName == ServerWorldHost.PlayerSyncStreamName
+                && s.Target == fixture.Network.Server.EverybodyPeerId).ToArray());
+        }
+        finally { RestorePackageScripts(scriptsDir); }
+    }
+
+    [TestMethod]
     public void Diff_ReplicatesControllerDefinedBodyDimensions()
     {
         var baseline = State();

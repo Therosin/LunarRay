@@ -1045,7 +1045,9 @@ internal static class Program
                             break;
                     }
                 }
-                bool correctedThisFrame = false;
+                predictionVisualOffset *= MathF.Exp(-14f * dt);
+                if (predictionVisualOffset.LengthSquared() < 1e-6f)
+                    predictionVisualOffset = Vector3.Zero;
                 if (session.ClientSession is { } netClient)
                 {
                     AdvanceBounded(dt, playerInput, cmd => netClient.SendCommand(cmd));
@@ -1069,7 +1071,6 @@ internal static class Program
                             authState.Flags ?? 0,
                             authState.Height,
                             authState.EyeHeight);
-                        correctedThisFrame = reconciled;
                         // Only a real correction may rewrite the visual offset; duplicate/outdated
                         // server steps must not reset the smoothing already in flight.
                         if (reconciled)
@@ -1085,15 +1086,6 @@ internal static class Program
                 else
                 {
                     AdvanceBounded(dt, playerInput, send: null);
-                }
-
-                // Decay the visual smoothing only on frames without a correction, so successive
-                // corrections can accumulate continuity instead of being immediately damped.
-                if (!correctedThisFrame)
-                {
-                    predictionVisualOffset *= MathF.Exp(-14f * dt);
-                    if (predictionVisualOffset.LengthSquared() < 1e-6f)
-                        predictionVisualOffset = Vector3.Zero;
                 }
 
                 var presentedFeet = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
@@ -2047,10 +2039,14 @@ internal static class Program
                 : bootConfig.PlayerScript;
             if (remoteJoin is not null)
             {
+                player.Position = new Vector3(remoteJoin.InitX ?? remoteJoin.SpawnX, remoteJoin.InitY ?? remoteJoin.SpawnY, remoteJoin.InitZ ?? remoteJoin.SpawnZ);
+                player.Yaw = remoteJoin.InitYaw ?? remoteJoin.Yaw;
+                player.Pitch = remoteJoin.InitPitch ?? remoteJoin.Pitch;
+                player.BindWorld(streamerNode, lua, remoteJoin.MovementTuning!.ApplyTo(engineSettings), playerScriptPath,
+                    controllerSource: remoteClient!.VerifiedControllerSource, loadController: !remoteJoin.NativeFallback);
                 player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
                 player.Yaw = remoteJoin.Yaw;
                 player.Pitch = remoteJoin.Pitch;
-                player.BindWorld(streamerNode, lua, remoteJoin.MovementTuning!.ApplyTo(engineSettings), playerScriptPath);
             }
             else
             {

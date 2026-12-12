@@ -76,28 +76,32 @@ public sealed class GameBootConfig
     /// controller content. Returns empty when the script is unavailable.
     /// </summary>
     public static string ComputeScriptHash(string scriptPath)
+        => HashScriptSource(ReadScriptSource(scriptPath));
+
+    public static string HashScriptSource(string? source)
+        => source is null ? string.Empty : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+
+    public static string? ReadScriptSource(string scriptPath)
     {
         if (string.IsNullOrWhiteSpace(scriptPath))
-            return string.Empty;
+            return null;
 
         var vfs = LuaFSBinder.UseVFS("scripts");
         if (vfs is null)
-            return string.Empty;
+            return null;
 
         string path = scriptPath.Trim();
         try
         {
             if (!vfs.Exists(path))
-                return string.Empty;
+                return null;
 
-            string source = vfs.ReadAllText(path);
-            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(source));
-            return Convert.ToHexString(hash).ToLowerInvariant();
+            return vfs.ReadAllText(path);
         }
         catch (Exception ex)
         {
             _logger.LogWarning($"Could not hash player controller '{path}': {ex.Message}");
-            return string.Empty;
+            return null;
         }
     }
 

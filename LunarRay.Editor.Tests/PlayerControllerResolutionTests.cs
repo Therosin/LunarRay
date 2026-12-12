@@ -215,6 +215,55 @@ public sealed class PlayerControllerResolutionTests
     }
 
     [TestMethod]
+    public void MissingController_NegotiatesNativeFallback()
+    {
+        using var fixture = new Fixture(TestLua.ScriptsRoot,
+            settings => settings with { PlayerScript = "Core/DoesNotExist.lua" });
+        using var client = fixture.Connect("Fallback");
+        var join = client.Session.LocalJoinInfo!;
+        Assert.IsTrue(join.NativeFallback);
+        Assert.IsTrue(string.IsNullOrEmpty(join.ControllerHash));
+        Assert.IsNull(client.Session.VerifiedControllerSource);
+        Assert.IsFalse(fixture.Host.Players.Values.Single().Node.HasScriptedMovement);
+    }
+
+    [TestMethod]
+    public void Join_UsesCapturedSourceAndPreInitTransform()
+    {
+        const string controller = """
+            local initial = 0
+            function on_init(player)
+                initial = player.x
+                player.x = player.x + 1
+            end
+            function on_update(player, input, dt) player.mode_label = tostring(initial) end
+            """;
+        string root = WriteScripts("return { game = { player_script = 'Core/Custom.lua' } }", "Custom.lua", controller);
+        try
+        {
+            using var fixture = new Fixture(root);
+            using var client = fixture.Connect("PreInit");
+            var join = client.Session.LocalJoinInfo!;
+            Assert.AreEqual(join.InitX!.Value + 1f, join.SpawnX);
+            Assert.AreEqual(controller, client.Session.VerifiedControllerSource);
+            File.WriteAllText(Path.Combine(root, "Core", "Custom.lua"), "error('replacement')");
+            LuaMainThread.MarkMainThread();
+            using var lua = new LuaState();
+            var player = new PlayerNode("client") { Position = new(join.InitX.Value, join.InitY!.Value, join.InitZ!.Value) };
+            player.BindWorld(null, lua, controllerSource: client.Session.VerifiedControllerSource);
+            Assert.AreEqual(join.SpawnX, player.Position.X);
+            player.Step(new PlayerInputSnapshot(), 1f / 60f);
+            Assert.AreEqual(fixture.Host.Players.Values.Single().Node.Position.X, player.Position.X);
+            Assert.IsTrue(player.HasScriptedMovement);
+        }
+        finally
+        {
+            RestorePackageScripts();
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    [TestMethod]
     public void ClientRejectsControllerContentMismatch()
     {
         LuaMainThread.MarkMainThread();

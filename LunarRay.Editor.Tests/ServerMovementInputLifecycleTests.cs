@@ -362,6 +362,32 @@ public sealed class ServerMovementInputLifecycleTests
     }
 
     [TestMethod]
+    public void NewlyReceivedInput_RemainsFreshDuringLongCatchupTick()
+    {
+        string scriptsDir = WriteController("NoOp.lua", NoOpController);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/NoOp.lua" });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+            using var client = fixture.Connect("CatchupInput");
+            fixture.Host.Lua.Execute("""
+                probe = {}
+                Server.On("player.before_step", function(evt)
+                    probe[#probe + 1] = evt.player:GetInput().forward
+                end)
+                """);
+            client.Session.SendInput(0.75f, 0f, 0f, 0f, false, false, false, StepDt);
+            fixture.Host.Tick(0.4f);
+            var probe = fixture.Host.Lua.Execute("return probe").Table;
+            Assert.IsNotNull(probe);
+            Assert.IsGreaterThan(1, probe.Length);
+            for (int i = 1; i <= probe.Length; i++)
+                Assert.AreEqual(0.75, probe.Get(i).Number, 0.001);
+        }
+        finally { RestorePackageScripts(scriptsDir); }
+    }
+
+    [TestMethod]
     public void BeforeStep_SeesSelectedCommandsAimAndHeldInput()
     {
         string scriptsDir = WriteController("NoOp.lua", NoOpController);

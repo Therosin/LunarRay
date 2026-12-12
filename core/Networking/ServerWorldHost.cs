@@ -93,7 +93,10 @@ public sealed record WorldJoinResponse(
     int ProtocolVersion = 1,
     string? ControllerPath = null,
     string? ControllerHash = null,
-    MovementTuning? MovementTuning = null);
+    MovementTuning? MovementTuning = null,
+    bool NativeFallback = false,
+    float? InitX = null, float? InitY = null, float? InitZ = null,
+    float? InitYaw = null, float? InitPitch = null);
 
 public sealed record PlayerInputCommand(
     uint Sequence,
@@ -146,6 +149,10 @@ public sealed class ServerPlayerSession
     public required PlayerNode Node { get; init; }
     public required string ControllerPath { get; init; }
     public required string ControllerHash { get; init; }
+    public bool NativeFallback { get; init; }
+    public Vector3 InitPosition { get; init; }
+    public float InitYaw { get; init; }
+    public float InitPitch { get; init; }
     public uint LastAckedSequence { get; set; }
 
     /// <summary>
@@ -160,8 +167,9 @@ public sealed class ServerPlayerSession
 
     public PlayerInputCommand? ReceivedLatestInput => _latestInput;
     public PlayerInputCommand? StepInput => _stepInput;
-    internal void BeginStep(PlayerInputCommand? input) => _stepInput = input;
-    internal void EndStep() => _stepInput = null;
+    public bool IsStepping { get; private set; }
+    internal void BeginStep(PlayerInputCommand? input) { _stepInput = input; IsStepping = true; }
+    internal void EndStep() { _stepInput = null; IsStepping = false; }
 
     public Queue<QueuedPlayerInput> InputQueue { get; } = new();
     public uint LastProcessedSequence { get; set; }
@@ -178,6 +186,7 @@ public sealed class ServerPlayerSession
     public bool PendingFlyToggle { get; set; }
 
     public float TimeSinceLastInputSec { get; set; }
+    public double LastInputReceivedAtSec { get; set; }
     public SyncEntityState? LastSyncedState { get; set; }
     public bool IsClientReady { get; set; }
     public float PendingReadyElapsedSec { get; set; }
@@ -741,7 +750,10 @@ public sealed partial class ServerWorldHost : IDisposable
         // Resolve once from the same boot configuration the graphical client uses, then bind that
         // exact path and advertise its content hash for client-side prediction verification.
         string controllerPath = _bootConfig.PlayerScript;
-        string controllerHash = GameBootConfig.ComputeScriptHash(controllerPath);
+        string? controllerSource = GameBootConfig.ReadScriptSource(controllerPath);
+        string controllerHash = GameBootConfig.HashScriptSource(controllerSource);
+        var initPosition = playerNode.Position;
+        float initYaw = playerNode.Yaw, initPitch = playerNode.Pitch;
 
         playerNode.BindEntityManager(EntityManager);
         playerNode.BindWorld(
@@ -749,12 +761,14 @@ public sealed partial class ServerWorldHost : IDisposable
             Lua,
             _settings,
             scriptPathOverride: controllerPath,
-            controllerNamespaceKey: $"session_{netId}");
+            controllerNamespaceKey: $"session_{netId}",
+            controllerSource: controllerSource,
+            loadController: controllerSource is not null);
         if (!playerNode.HasScriptedMovement)
         {
             _networkLogger.LogWarning(
                 $"Player movement for '{safeName}' is using the engine fallback controller; " +
-                $"'{controllerPath}' could not be loaded from the trusted server scripts VFS.");
+                $"'{controllerPath}' has no operational update.");
         }
 
         PlayersRoot.AddChild(playerNode);
@@ -773,6 +787,10 @@ public sealed partial class ServerWorldHost : IDisposable
             Node = playerNode,
             ControllerPath = controllerPath,
             ControllerHash = controllerHash,
+            NativeFallback = !playerNode.HasLuaScript,
+            InitPosition = initPosition,
+            InitYaw = initYaw,
+            InitPitch = initPitch,
         };
         _players[msg.SenderPeerId] = session;
         EmitServerEvent("player.spawned", PlayerEvent(session));
@@ -873,6 +891,7 @@ public sealed partial class ServerWorldHost : IDisposable
         }
 
         session.TimeSinceLastInputSec = 0f;
+        session.LastInputReceivedAtSec = _worldElapsedSec;
         session.LastAckedSequence = cmd.Sequence;
     }
 
@@ -1003,12 +1022,13 @@ public sealed partial class ServerWorldHost : IDisposable
                 continue;
             }
 
-            session.TimeSinceLastInputSec += elapsedDt;
+            session.TimeSinceLastInputSec = session.ReceivedLatestInput is null
+                ? float.PositiveInfinity
+                : (float)Math.Max(0, _worldElapsedSec - session.LastInputReceivedAtSec);
         }
 
-        // Player movement is authoritative but fixed-rate: the server consumes exactly one queued
-        // client input per movement step and never adopts a client-supplied dt. A step without an
-        // input advances nothing, so sequence-numbered prediction stays replayable.
+        // Player movement is authoritative but fixed-rate: each step consumes at most one queued
+        // client input and never adopts a client-supplied dt. Inputless steps still advance physics.
         float stepDt = MovementStepDt;
         _movementAccumulator = MathF.Min(_movementAccumulator + elapsedDt, stepDt * MaxMovementStepsPerTick);
         int maxSteps = Math.Max(1, (int)MathF.Ceiling(_movementAccumulator / stepDt));
@@ -1194,7 +1214,6 @@ public sealed partial class ServerWorldHost : IDisposable
                 flyToggle = true;
         }
 
-        if (session.Node.HasScriptedMovement)
         {
             var snapshot = new PlayerInputSnapshot
             {
@@ -1214,56 +1233,9 @@ public sealed partial class ServerWorldHost : IDisposable
             };
             session.Node.Step(snapshot, stepDt);
         }
-        else
-        {
-            if (hasQueuedInput && cmd is { Captured: true })
-            {
-                session.Node.Yaw += cmd.MouseDx * cmd.MouseSensitivity;
-                session.Node.Pitch = Math.Clamp(session.Node.Pitch
-                    + (cmd.MouseDy * cmd.MouseSensitivity * (cmd.InvertY ? 1f : -1f)), -1.52f, 1.52f);
-            }
-            StepPlayerFallback(session, stepDt, fwdInput, rightInput, sprint, crouch, jumpHeld || jumpPressed);
-        }
 
         session.EndStep();
         EmitServerEvent("player.stepped", PlayerEvent(session, stepDt));
-    }
-
-    /// <summary>
-    /// Explicit engine fallback used only when the trusted player controller script cannot be loaded.
-    /// It is a simplified model, never silently selected during normal multiplayer operation.
-    /// </summary>
-    private static void StepPlayerFallback(
-        ServerPlayerSession session,
-        float stepDt,
-        float fwdInput,
-        float rightInput,
-        bool sprint,
-        bool crouch,
-        bool jump)
-    {
-        float cosYaw = MathF.Cos(session.Node.Yaw);
-        float sinYaw = MathF.Sin(session.Node.Yaw);
-        var forwardXZ = new Vector3(cosYaw, 0f, sinYaw);
-        var rightXZ = new Vector3(-sinYaw, 0f, cosYaw);
-
-        var moveDir = (forwardXZ * fwdInput) + (rightXZ * rightInput);
-        if (moveDir.LengthSquared() > 1f)
-            moveDir = Vector3.Normalize(moveDir);
-
-        float speed = session.Node.WalkSpeed * (sprint ? session.Node.SprintMultiplier : 1f);
-        if (crouch) speed *= 0.52f;
-
-        var vel = session.Node.Velocity;
-        vel.X = moveDir.X * speed;
-        vel.Z = moveDir.Z * speed;
-        if (jump && session.Node.IsGrounded)
-            vel.Y = MathF.Sqrt(2f * session.Node.Gravity * session.Node.JumpHeight);
-        else
-            vel.Y -= session.Node.Gravity * stepDt;
-
-        session.Node.Velocity = vel;
-        session.Node.MoveAndSlide(stepDt, session.Node.StepHeight);
     }
 
     private void HandlePeerDisconnected(long peerId)
@@ -1321,8 +1293,12 @@ public sealed partial class ServerWorldHost : IDisposable
             }
 
             var delta = BinarySyncStream.Diff(p.LastSyncedState, current, step: 0.005f);
-            if (delta is not null)
+            if (delta is not null && (delta.X.HasValue || delta.Y.HasValue || delta.Z.HasValue
+                || delta.Yaw.HasValue || delta.Pitch.HasValue || delta.Flags.HasValue
+                || delta.Vx.HasValue || delta.Height.HasValue || delta.EyeHeight.HasValue))
             {
+                delta.AckSequence = current.AckSequence;
+                delta.ServerStep = current.ServerStep;
                 remoteBatch.Add(delta);
                 p.LastSyncedState = BinarySyncStream.MergeEmitted(p.LastSyncedState, delta);
             }
@@ -1391,7 +1367,9 @@ public sealed partial class ServerWorldHost : IDisposable
         BinarySyncStream.ProtocolVersion,
         s.ControllerPath,
         s.ControllerHash,
-        MovementTuning.FromSettings(_settings));
+        MovementTuning.FromSettings(_settings),
+        s.NativeFallback,
+        s.InitPosition.X, s.InitPosition.Y, s.InitPosition.Z, s.InitYaw, s.InitPitch);
 
     private void SavePlayerTransform(ServerPlayerSession s)
     {

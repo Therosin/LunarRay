@@ -231,6 +231,7 @@ public sealed class PlayerScriptHost : IDisposable
             // leave stale callbacks (for example on_capture_state) visible to the replacement script.
             lua.RemoveNamespace(nsName);
             var ns = lua.GetNamespace(nsName);
+            using var scope = lua.OwnNamespaceResources(nsName);
             ns.DoString(sourceCode, label);
 
             bool hasInit = ns.IsFunction("on_init");
@@ -265,6 +266,7 @@ public sealed class PlayerScriptHost : IDisposable
 
         try
         {
+            using var scope = _lua.OwnNamespaceResources(_namespaceName);
             _lua.CallFunction("on_init", _namespaceName, ctx);
         }
         catch (Exception ex)
@@ -281,6 +283,7 @@ public sealed class PlayerScriptHost : IDisposable
 
         try
         {
+            using var scope = _lua.OwnNamespaceResources(_namespaceName);
             _lua.CallFunction("on_update", _namespaceName, ctx, input, dt);
             return true;
         }
@@ -303,6 +306,7 @@ public sealed class PlayerScriptHost : IDisposable
 
         try
         {
+            using var scope = _lua.OwnNamespaceResources(_namespaceName);
             var value = _lua.CallFunction("on_capture_state", _namespaceName, ctx);
             return value.Type == DataType.Table ? value.Table : null;
         }
@@ -324,6 +328,7 @@ public sealed class PlayerScriptHost : IDisposable
 
         try
         {
+            using var scope = _lua.OwnNamespaceResources(_namespaceName);
             _lua.CallFunction("on_restore_state", _namespaceName, ctx, state);
             return true;
         }
