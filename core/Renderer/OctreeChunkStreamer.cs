@@ -178,29 +178,70 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         public bool TryPut(byte[] key, byte[] value, out Task<bool> result) => store.TryPut(key, value, out result);
     }
 
+    private long _persistentStoreGeneration;
+    private Task _persistentStoreDrain = Task.CompletedTask;
+
     public void OpenPersistentProductStore(string cachePath, long diskBudgetBytes, bool localWorld)
     {
+        // Detach the previous store without blocking the caller, then open the replacement only
+        // after its drain completes and only if no newer request superseded this one.
         ClosePersistentProductStore();
         if (!localWorld || string.IsNullOrWhiteSpace(cachePath))
             return;
-        try
+        long ticket = Interlocked.Read(ref _persistentStoreGeneration);
+        var previous = _persistentStoreDrain;
+        _persistentStoreDrain = Task.Run(async () =>
         {
-            _persistentProductStore = new BinaryProductStore(cachePath, diskBudgetBytes);
-        }
-        catch
-        {
-            _persistentProductStore = null;
-        }
+            try { await previous.ConfigureAwait(false); } catch { }
+            if (Interlocked.Read(ref _persistentStoreGeneration) != ticket) return;
+            try
+            {
+                var store = new BinaryProductStore(cachePath, diskBudgetBytes);
+                if (Interlocked.Read(ref _persistentStoreGeneration) != ticket)
+                {
+                    try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
+                    return;
+                }
+                _persistentProductStore = store;
+                _persistentProductStoreAdapter = new BinaryProductStoreAdapter(store);
+                // A lowered budget reopens at the new cap; ask the store to reclaim space if the
+                // committed generation can fit. It is a no-op when the file is already small, and
+                // never truncates or hides committed products when it cannot fit.
+                if (store.DiskUsageBytes > diskBudgetBytes / 2)
+                    store.SetDiskBudget(diskBudgetBytes);
+            }
+            catch
+            {
+                // Cache is optional; a failed open leaves the session without persistence.
+            }
+        });
     }
 
+    /// <summary>
+    /// Detaches the store and drains it on a background task. Never blocks the calling (frame)
+    /// thread, so lowering or disabling the cache cannot freeze rendering.
+    /// </summary>
     public void ClosePersistentProductStore()
     {
-        if (_persistentProductStore is null)
-            return;
-        try { _persistentProductStore.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-        catch { }
+        Interlocked.Increment(ref _persistentStoreGeneration);
+        var store = _persistentProductStore;
         _persistentProductStore = null;
         _persistentProductStoreAdapter = null;
+        if (store is null)
+            return;
+        _persistentStoreDrain = Task.Run(async () =>
+        {
+            try { await store.DisposeAsync().ConfigureAwait(false); } catch { }
+        });
+    }
+
+    /// <summary>
+    /// Blocks until the detached store has fully closed. Only for teardown paths that must release
+    /// the file handle (for example before deleting or replacing a world directory).
+    /// </summary>
+    public void WaitForPersistentStoreDrain()
+    {
+        try { _persistentStoreDrain.Wait(TimeSpan.FromSeconds(30)); } catch { }
     }
 
     /// <summary>
@@ -263,6 +304,9 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     /// <summary>Compatibility alias for <see cref="PersistentCacheMetrics"/>.</summary>
     public BinaryProductStore.StoreMetrics? PersistentProductStoreMetrics => PersistentCacheMetrics;
 
+    /// <summary>Store index reconstruction finished without failing closed. Diagnostic only: misses remain the fallback.</summary>
+    public bool PersistentStoreReady => _persistentProductStore?.IsReady ?? false;
+
     /// <summary>Developer HUD line for the persistent product cache; uses only existing in-memory metrics.</summary>
     public string PersistentCacheSummary
     {
@@ -291,10 +335,31 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
                 ? 0
                 : ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / operations;
             var m = store.Metrics;
+            double init = m.InitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             return $"pcache disk {store.DiskUsageBytes / 1048576.0:F0}/{store.DiskBudgetBytes / 1048576.0:F0} MB"
-                + $" q {store.PendingOperations} {store.PendingBytes / 1024.0:F0} KB"
+                + $" wq {store.PendingOperations} {store.PendingBytes / 1024.0:F0} KB rq {store.PendingReads}"
                 + $" meta {store.ResidentMetadataBytes / 1024.0:F0} KB"
-                + $" | r {PerOp(m.ReadTicks, m.ReadOperations):F2} ms w {PerOp(m.WriteTicks, m.WriteOperations):F2} ms";
+                + $" | init {init:F0} ms {(store.IsReady ? "ready" : "pending")}";
+        }
+    }
+
+    /// <summary>
+    /// Fourth persistent-cache HUD line: lane scheduling cost. Queue wait is separated from
+    /// execution so head-of-line blocking is visible at a glance.
+    /// </summary>
+    public string PersistentLatencySummary
+    {
+        get
+        {
+            if (_persistentProductStore is null)
+                return string.Empty;
+            var m = _persistentProductStore.Metrics;
+            static double Ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            static double PerOp(long ticks, long operations) => operations <= 0 ? 0 : Ms(ticks) / operations;
+            double batch = m.WriteBatches <= 0 ? 0 : (double)m.WriteBatchRecords / m.WriteBatches;
+            return $"pcache r q{PerOp(m.ReadWaitTicks, m.ReadOperations):F2} ex{PerOp(m.ReadExecTicks, m.ReadOperations):F2} (pk {m.ReadQueuePeak})"
+                + $" w q{PerOp(m.WriteWaitTicks, m.WriteOperations):F2} ex{PerOp(m.WriteExecTicks, m.WriteOperations):F2} (pk {m.WriteQueuePeak})"
+                + $" | commit {PerOp(m.WriteCommitTicks, m.WriteBatches):F2} ms batch {batch:F1} compact {Ms(m.CompactionTicks):F0} ms";
         }
     }
 

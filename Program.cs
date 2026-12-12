@@ -1258,7 +1258,7 @@ internal static class Program
         int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + 2 * colW, tx3 = tx0 + 3 * colW;
         const int lineH = 15, small = 13;
         bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
-        int contentRows = 12 + (showSurface ? 1 : 0);
+        int contentRows = 13 + (showSurface ? 1 : 0);
         int ph = 8 + 20 + contentRows * lineH + 8;
         Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
         Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
@@ -1325,6 +1325,8 @@ internal static class Program
         Raylib.DrawText(streamer?.PersistentCacheSummary ?? "persistent cache n/a", tx0, y, small, cGrey);
         y += lineH;
         Raylib.DrawText(streamer?.PersistentCacheDetail ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentLatencySummary ?? string.Empty, tx0, y, small, cGrey);
         y += lineH;
         Raylib.DrawText(streamer?.PersistentProductSummary ?? string.Empty, tx0, y, small, cGrey);
         y += lineH;

@@ -1310,6 +1310,32 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         }
     }
 
+    /// <summary>
+    /// Bounds an admitted persistent read. A slow or blocked store must not hold a worker slot or
+    /// delay streaming, so a read that misses the deadline is observed as a cache miss and the
+    /// job continues with its in-memory build. Cancellation still exits the job.
+    /// </summary>
+    private static async Task<byte[]?> AwaitPersistentProduct(Task<byte[]?> task, CancellationToken token)
+    {
+        const int DeadlineMs = 250;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var timeout = Task.Delay(DeadlineMs, deadline.Token);
+        var completed = await Task.WhenAny(task, timeout).ConfigureAwait(false);
+        if (completed == task)
+        {
+            deadline.Cancel();
+            return await task.ConfigureAwait(false);
+        }
+        token.ThrowIfCancellationRequested();
+        ObserveOrphanedProduct(task);
+        return null;
+    }
+
+    private static void ObserveOrphanedProduct(Task task) =>
+        _ = task.ContinueWith(static t => { _ = t.Exception; },
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
     private void ScheduleFoliage(bool refresh)
     {
         if (_applyFoliage is null || _foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
@@ -1428,7 +1454,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                     keyBytes = Encoding.UTF8.GetBytes("F:" + key);
                     if (persistentStore.TryGet(keyBytes, out var getTask))
                     {
-                        byte[]? cachedBytes = await getTask.ConfigureAwait(false);
+                        byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token).ConfigureAwait(false);
                         if (cachedBytes is not null)
                         {
                             var cachedData = FoliageMeshDataCodec.Deserialize(cachedBytes);
@@ -1575,7 +1601,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                     persistentKeyBytes = Encoding.UTF8.GetBytes("T:" + persistentKey);
                     if (persistentStore.TryGet(persistentKeyBytes, out var getTask))
                     {
-                        byte[]? cachedBytes = await getTask.ConfigureAwait(false);
+                        byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token).ConfigureAwait(false);
                         if (cachedBytes is not null)
                         {
                             var product = SurfaceDrawBatchCodec.DeserializeProduct(cachedBytes);

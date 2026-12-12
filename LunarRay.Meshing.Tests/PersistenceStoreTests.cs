@@ -1434,5 +1434,233 @@ public class PersistenceStoreTests
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
+
+    [TestMethod]
+    public async Task ReadsCompleteWhileAWriteBatchIsBlockedBeforeCommit()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await using var store = new BinaryProductStore(path, 1 << 20);
+            byte[] committed = Bytes("committed-value");
+            Assert.IsTrue(store.TryPut(Bytes("stable"), committed, out var seed));
+            Assert.IsTrue(await seed);
+
+            store.FaultInjection = boundary =>
+            {
+                if (boundary != "before-commit-slot") return;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
+            };
+            Assert.IsTrue(store.TryPut(Bytes("queued"), new byte[512], out var blocked));
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(30)), "Write lane did not reach the commit boundary.");
+
+            // The read lane must not queue behind the blocked write.
+            Assert.IsTrue(store.TryGet(Bytes("stable"), out var read));
+            var value = await read.WaitAsync(TimeSpan.FromSeconds(5));
+            CollectionAssert.AreEqual(committed, value);
+
+            release.Set();
+            Assert.IsTrue(await blocked.WaitAsync(TimeSpan.FromSeconds(30)));
+            store.FaultInjection = null;
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task ReadersObserveOnlyThePreviousCheckpointUntilTheBatchCommits()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await using var store = new BinaryProductStore(path, 1 << 20);
+            byte[] first = Bytes("first");
+            byte[] second = Bytes("second");
+            Assert.IsTrue(store.TryPut(Bytes("key"), first, out var seed));
+            Assert.IsTrue(await seed);
+
+            store.FaultInjection = boundary =>
+            {
+                if (boundary != "before-commit-slot") return;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
+            };
+            Assert.IsTrue(store.TryPut(Bytes("key"), second, out var blocked));
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(30)));
+
+            // The replacement is appended but not committed: readers must still see the old value.
+            Assert.IsTrue(store.TryGet(Bytes("key"), out var read));
+            CollectionAssert.AreEqual(first, await read.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            release.Set();
+            Assert.IsTrue(await blocked.WaitAsync(TimeSpan.FromSeconds(30)));
+            store.FaultInjection = null;
+
+            Assert.IsTrue(store.TryGet(Bytes("key"), out var after));
+            CollectionAssert.AreEqual(second, await after.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task QueuedPutsShareASingleDurableCommitCheckpoint()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await using var store = new BinaryProductStore(path, 1 << 20);
+            store.FaultInjection = boundary =>
+            {
+                if (boundary != "before-commit-slot") return;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
+            };
+            Assert.IsTrue(store.TryPut(Bytes("seed"), new byte[64], out var seedPut));
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(30)), "Write lane did not reach the commit boundary.");
+
+            var queued = new List<Task<bool>>();
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.IsTrue(store.TryPut(Bytes("batch" + i), new byte[64], out var put));
+                queued.Add(put);
+            }
+
+            release.Set();
+            Assert.IsTrue(await seedPut.WaitAsync(TimeSpan.FromSeconds(30)));
+            foreach (var put in queued) Assert.IsTrue(await put.WaitAsync(TimeSpan.FromSeconds(30)));
+            store.FaultInjection = null;
+
+            var metrics = store.Metrics;
+            Assert.AreEqual(9L, metrics.WriteBatchRecords, "Every record must be accounted for.");
+            Assert.IsTrue(metrics.WriteBatches <= 2,
+                $"Nine writes should share one commit after the blocked seed (batches={metrics.WriteBatches}).");
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task ReadsStayCorrectWhileCompactionReplacesTheGeneration()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            await using var store = new BinaryProductStore(path, 2048);
+            byte[] stable = new byte[200];
+            new Random(7).NextBytes(stable);
+            Assert.IsTrue(store.TryPut(Bytes("stable"), stable, out var seed));
+            Assert.IsTrue(await seed);
+
+            var failures = new List<string>();
+            int reads = 0;
+            int misses = 0;
+            var reader = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    Assert.IsTrue(store.TryGet(Bytes("stable"), out var read));
+                    var value = await read.ConfigureAwait(false);
+                    // A miss is a legitimate fallback while the file generation is being replaced
+                    // or after eviction; a value, however, must always be the committed one.
+                    if (value is null) { Interlocked.Increment(ref misses); continue; }
+                    if (!value.AsSpan().SequenceEqual(stable))
+                    {
+                        lock (failures) failures.Add($"len {value.Length}");
+                        return;
+                    }
+                    Interlocked.Increment(ref reads);
+                }
+            });
+
+            // Force repeated compaction/generation replacement while the reader is running.
+            for (int i = 0; i < 24; i++)
+            {
+                Assert.IsTrue(store.TryPut(Bytes("k" + i), new byte[200], out var put));
+                Assert.IsTrue(await put.WaitAsync(TimeSpan.FromSeconds(30)));
+            }
+            stop.Cancel();
+            await reader.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.IsTrue(store.Metrics.Evictions > 0, "The workload should have compacted at least once.");
+            Assert.IsTrue(reads > 0, "The concurrent reader did not complete a read.");
+            lock (failures) Assert.AreEqual(0, failures.Count, string.Join(",", failures));
+
+            // A record committed last must be readable and byte-identical after generation churn.
+            byte[] tail = new byte[200];
+            new Random(9).NextBytes(tail);
+            Assert.IsTrue(store.TryPut(Bytes("tail"), tail, out var last));
+            Assert.IsTrue(await last.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.IsTrue(store.TryGet(Bytes("tail"), out var final));
+            CollectionAssert.AreEqual(tail, await final.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task DisposeWithOutstandingOperationsCompletesEveryCaller()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        try
+        {
+            var store = new BinaryProductStore(path, 1 << 20);
+            var writes = new List<Task<bool>>();
+            for (int i = 0; i < 16; i++)
+            {
+                Assert.IsTrue(store.TryPut(Bytes("d" + i), new byte[256], out var put));
+                writes.Add(put);
+            }
+            var reads = new List<Task<byte[]?>>();
+            for (int i = 0; i < 4; i++)
+            {
+                Assert.IsTrue(store.TryGet(Bytes("d" + i), out var get));
+                reads.Add(get);
+            }
+
+            await store.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            foreach (var write in writes) await write.WaitAsync(TimeSpan.FromSeconds(5));
+            foreach (var read in reads) await read.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    public async Task ClearWithOutstandingReadsLeavesNoStaleValues()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-products-" + Guid.NewGuid());
+        string path = Path.Combine(dir, "products.bin");
+        try
+        {
+            await using var store = new BinaryProductStore(path, 1 << 20);
+            Assert.IsTrue(store.TryPut(Bytes("k"), Bytes("v"), out var put));
+            Assert.IsTrue(await put);
+            Assert.IsTrue(store.TryGet(Bytes("k"), out var before));
+            CollectionAssert.AreEqual(Bytes("v"), await before.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            var pendingReads = new List<Task<byte[]?>>();
+            for (int i = 0; i < 4; i++)
+            {
+                Assert.IsTrue(store.TryGet(Bytes("k"), out var get));
+                pendingReads.Add(get);
+            }
+            Assert.IsTrue(store.TryClear(out var clear));
+            Assert.IsTrue(await clear.WaitAsync(TimeSpan.FromSeconds(15)));
+            foreach (var get in pendingReads) await get.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.IsTrue(store.TryGet(Bytes("k"), out var after));
+            Assert.IsNull(await after.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
 }
 #endif

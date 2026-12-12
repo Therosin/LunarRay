@@ -4,6 +4,7 @@ using LunarRay.Core.Mesher;
 using LunarRay.Core.Renderer;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
+using LunarRay.Persistence;
 
 static TerrainRenderWork<Resource> Work(List<Resource> uploads, Func<OctreeChunkCoord, MeshRegion, RenderQuality>? quality = null,
     Func<IReadOnlyList<FoliageRegion>, Vector3, float, IReadOnlyDictionary<string, FoliageMeshData>?>? foliage = null,
@@ -552,6 +553,95 @@ static void BenchFill(EditableOctreeNode node, int x, int y, int z, int depth, i
         if (matched == 0 && seedFoliage.Count > 0 && warmFoliageGets.Length > 0)
             Console.WriteLine($"[baseline] persistent_cache foliage key examples seed={seedFoliage.First()[..48]} warm={warmFoliageGets[0][..48]}");
     }
+}
+
+// I) persistent_mixed_read_write: does a write backlog delay reads?
+{
+    const string cachePath = "lunarray_probe_mixed_rw.bin";
+    string full = Path.GetFullPath(cachePath);
+    try { File.Delete(full); } catch { }
+
+    await using var store = new BinaryProductStore(full, 64L * 1024 * 1024);
+    await store.Initialization;
+
+    static byte[] Payload(int seed, int size)
+    {
+        var bytes = new byte[size];
+        new Random(seed).NextBytes(bytes);
+        return bytes;
+    }
+    static byte[] Key(string text) => System.Text.Encoding.UTF8.GetBytes(text);
+
+    const int KeyCount = 256;
+    for (int wave = 0; wave < KeyCount / 16; wave++)
+    {
+        var pending = new List<Task<bool>>(16);
+        for (int i = 0; i < 16; i++)
+        {
+            int id = wave * 16 + i;
+            if (!store.TryPut(Key("mix/" + id), Payload(id, 8 * 1024), out var put))
+                throw new InvalidOperationException("preload write rejected");
+            pending.Add(put);
+        }
+        foreach (var put in pending)
+            if (!await put) throw new InvalidOperationException("preload write failed");
+    }
+
+    async Task<(double AvgUs, double P95Us, double P99Us, int Misses)> Measure(int reads, Task? background)
+    {
+        var samples = new double[reads];
+        int misses = 0;
+        for (int i = 0; i < reads; i++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            if (!store.TryGet(Key("mix/" + (i % KeyCount)), out var get))
+                throw new InvalidOperationException("read rejected");
+            var value = await get;
+            samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            if (value is null) misses++;
+        }
+        if (background is not null) await background;
+        Array.Sort(samples);
+        static double P(double[] values, double q) =>
+            values.Length == 0 ? 0 : values[Math.Min(values.Length - 1, (int)(values.Length * q))];
+        return (samples.Average(), P(samples, 0.95), P(samples, 0.99), misses);
+    }
+
+    var idle = await Measure(512, null);
+
+    // Render workers finish in bursts, so issue writes in waves: this is what a batch can coalesce.
+    var writer = Task.Run(async () =>
+    {
+        for (int wave = 0; wave < 12; wave++)
+        {
+            var pending = new List<Task<bool>>(16);
+            for (int i = 0; i < 16; i++)
+            {
+                int id = wave * 16 + i;
+                if (!store.TryPut(Key("mix/w" + id), Payload(5000 + id, 12 * 1024), out var put))
+                    throw new InvalidOperationException("background write rejected");
+                pending.Add(put);
+            }
+            foreach (var put in pending)
+                if (!await put) throw new InvalidOperationException("background write failed");
+        }
+    });
+    var mixed = await Measure(512, writer);
+
+    var m = store.Metrics;
+    static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+    static double PerOp(long ticks, long ops) => ops <= 0 ? 0 : Ms(ticks) / ops;
+    double perRecordMs = m.WriteBatchRecords <= 0 ? 0 : Ms(m.WriteExecTicks) / m.WriteBatchRecords;
+    Console.WriteLine($"[baseline] persistent_mixed idle avg_us={idle.AvgUs:F1} p95_us={idle.P95Us:F1} p99_us={idle.P99Us:F1} misses={idle.Misses}");
+    Console.WriteLine($"[baseline] persistent_mixed under_writes avg_us={mixed.AvgUs:F1} p95_us={mixed.P95Us:F1} p99_us={mixed.P99Us:F1} misses={mixed.Misses}");
+    Console.WriteLine($"[baseline] persistent_mixed store read_wait_ms={PerOp(m.ReadWaitTicks, m.ReadOperations):F3} read_exec_ms={PerOp(m.ReadExecTicks, m.ReadOperations):F3}"
+        + $" write_wait_ms={PerOp(m.WriteWaitTicks, m.WriteOperations):F3} write_exec_ms={PerOp(m.WriteExecTicks, m.WriteOperations):F3}"
+        + $" commit_ms={PerOp(m.WriteCommitTicks, m.WriteBatches):F3} batches={m.WriteBatches}"
+        + $" avg_batch={(m.WriteBatches <= 0 ? 0 : (double)m.WriteBatchRecords / m.WriteBatches):F1}"
+        + $" per_record_ms={perRecordMs:F2} disk_kb={store.DiskUsageBytes / 1024}");
+
+    await store.DisposeAsync();
+    try { File.Delete(full); } catch { }
 }
 
 Console.WriteLine("[baseline] done");

@@ -767,7 +767,8 @@ public sealed class WorldPersistenceService
             if (!isNewGame)
                 ImportLegacyGameKeys(targetWorldId);
 
-            _streamer?.ClosePersistentProductStore();
+            // The cache handle is intentionally left open until the new world's store replaces it:
+            // a load that fails must not leave the session running without persistence.
 
             WorldId = targetWorldId;
 
@@ -932,7 +933,11 @@ public sealed class WorldPersistenceService
 
             string worldDir = ActiveWorldDirectory;
             if (Directory.Exists(worldDir))
+            {
+                // The directory cannot be deleted until the cache handle is released.
+                _streamer?.WaitForPersistentStoreDrain();
                 Directory.Delete(worldDir, recursive: true);
+            }
 
             string keysPath = GetGameKeysPath();
             if (File.Exists(keysPath))
