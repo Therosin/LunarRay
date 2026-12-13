@@ -157,7 +157,9 @@ function subdivideGeometry(l){
     u=(dx+u)/2;w=(dz+w)/2;
     const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
     return [p[0]*2-dx,p[1],p[2]*2-dz].map(cleanNum);
-   });if(!normalCorners(child))next.set(cellKey(x*2+dx,z*2+dz),child);
+   });
+   if(!validateCellCorners(child))return null;
+   if(!normalCorners(child))next.set(cellKey(x*2+dx,z*2+dz),child);
   }
  }return next;
 }
@@ -340,12 +342,19 @@ function draw(){
  }
  function shapedCell(y,i,j,mat){
   const corners=worldCorners(y,i,j);
+  const lerp3=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
   for(let f=0;f<6;f++){const def=FACE_DEFS[f],q=def.ids.map(k=>corners[k]);if(sharedFace(y,i,j,f,q))continue;
-   for(const ids of [[0,1,2],[0,2,3]]){
-    const a=q[ids[0]],b=q[ids[1]],c=q[ids[2]],u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
-    const n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
-    if(n[0]*si*cp+n[1]*sp+n[2]*co*cp<=1e-9)continue;
-    face([a,b,c],y,def.light,mat,i,j,f,true);
+   const [A,B,C,D]=q,warp=Math.hypot(A[0]-B[0]+C[0]-D[0],A[1]-B[1]+C[1]-D[1],A[2]-B[2]+C[2]-D[2])*.25;
+   const seg=warp<=1e-5?1:warp>.08?4:2,pt=(u,v)=>lerp3(lerp3(A,B,u),lerp3(D,C,u),v);
+   for(let iu=0;iu<seg;iu++)for(let iv=0;iv<seg;iv++){
+    const u0=iu/seg,u1=(iu+1)/seg,v0=iv/seg,v1=(iv+1)/seg;
+    const sub=[pt(u0,v0),pt(u1,v0),pt(u1,v1),pt(u0,v1)];
+    for(const ids of [[0,1,2],[0,2,3]]){
+     const a=sub[ids[0]],b=sub[ids[1]],c=sub[ids[2]],u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
+     const n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+     if(n[0]*si*cp+n[1]*sp+n[2]*co*cp<=1e-9)continue;
+     face([a,b,c],y,def.light,mat,i,j,f,true);
+    }
    }
   }
  }
@@ -463,7 +472,7 @@ $('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;panX=panY=0;hover=null;showGr
 $('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
 $('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
 $('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
-$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const geom=subdivideGeometry(l);l.geometry=geom;clearGeo();l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
+$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const geom=subdivideGeometry(l);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;clearGeo();l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
 $('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
@@ -475,17 +484,15 @@ $('presets').onchange=e=>{const k=e.target.value;if(k&&confirm('Replace the curr
 function parseSize(v){const m=v.match(/^\[\s*(\d+)\s*,\s*(\d+)\s*\]$/);if(!m)throw Error('Expected gridsize: [X, Z]');const a=[+m[1],+m[2]];if(a.some(n=>n<1||n>MAX))throw Error('Grid dimensions must be 1–64');return a}
 function scalar(v){v=v.trim();if(v.startsWith('"'))return JSON.parse(v);if(v.startsWith("'")&&v.endsWith("'"))return v.slice(1,-1).replace(/''/g,"'");return v}
 function parseModel(source){
- const sourceLines=source.replace(/^\uFEFF/,'').split(/\r?\n/),geoStart=sourceLines.findIndex(line=>/^CornerGeometry:\s*$/.test(line));
- const geometryLines=geoStart<0?[]:sourceLines.splice(geoStart+1);
- if(geoStart>=0)sourceLines.pop();
- source=sourceLines.join('\n');
- let nextBase=[...base],nextBrushes=new Map(),result=[],section='',current=null,reading=false,hasBrushes=false;
+ let nextBase=[...base],nextBrushes=new Map(),result=[],section='',current=null,reading=false,hasBrushes=false,hasGeo=false,geometryLines=[];
  const seenBrush=new Set(),seenLayers=new Set();
  for(const raw of source.replace(/^\uFEFF/,'').split(/\r?\n/)){
  const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('# ')||line.trim()==='---')continue;
- if(/^gridsize:\s*/.test(line)){nextBase=parseSize(line.slice(9).trim());if(nextBase.some(n=>n>32))throw Error('Base limit is 32');continue}
+ if(/^gridsize:\s*/.test(line)){nextBase=parseSize(line.slice(9).trim());if(nextBase.some(n=>n>32))throw Error('Base limit is 32');section='';reading=false;continue}
  if(/^brushes:\s*$/.test(line)){section='brushes';reading=false;hasBrushes=true;continue}
  if(/^Layers:\s*$/.test(line)){section='layers';reading=false;continue}
+ if(/^CornerGeometry:\s*$/.test(line)){if(hasGeo)throw Error('Duplicate CornerGeometry section');section='geometry';reading=false;hasGeo=true;continue}
+ if(section==='geometry'){geometryLines.push(raw);continue}
  if(section==='brushes'){
  const m=line.match(/^  (\d+):\s*(.+)$/);if(!m)throw Error('Invalid brush definition: '+line.trim());const id=Number(m[1]);
  if(!Number.isSafeInteger(id)||seenBrush.has(id))throw Error('Invalid or duplicate brush ID '+m[1]);seenBrush.add(id);
@@ -519,7 +526,7 @@ function parseModel(source){
  for(const r of data)for(const id of r)if(id&&!nextBrushes.has(id))throw Error(l.name+' references undefined brush '+id);
  return {id:l.id,name:String(l.name),rows:data};
  });
- if(geoStart>=0){
+ if(hasGeo){
   let l=null,key=null,c=null,expectCorners=false;const seen=new Set();
   function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);if(!validateCellCorners(c))throw Error('Invalid or folded corner geometry for '+key);const [x,z]=key.split(',').map(Number);setCorners(l,x,z,c);key=null;c=null}
   for(const raw of geometryLines){const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('#'))continue;

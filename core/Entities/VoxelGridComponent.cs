@@ -717,26 +717,57 @@ public sealed class VoxelGridComponent : IDisposable
 
     private void RecomputeContentBounds()
     {
-        if (_occupiedCells.Count == 0)
+        _renderDeformation = null;
+
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        bool anySolid = false;
+
+        CollectBounds(World.Root, Vector3.Zero, RootSize);
+
+        if (!anySolid)
         {
             ContentMinVoxel = Vector3.Zero;
             ContentMaxVoxel = Vector3.One;
             return;
         }
 
-        int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
-        int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
-        foreach (var c in _occupiedCells)
-        {
-            if (c.X < minX) minX = c.X;
-            if (c.Y < minY) minY = c.Y;
-            if (c.Z < minZ) minZ = c.Z;
-            if (c.X + 1 > maxX) maxX = c.X + 1;
-            if (c.Y + 1 > maxY) maxY = c.Y + 1;
-            if (c.Z + 1 > maxZ) maxZ = c.Z + 1;
-        }
+        ContentMinVoxel = min;
+        ContentMaxVoxel = max;
 
-        ContentMinVoxel = new Vector3(minX, minY, minZ);
-        ContentMaxVoxel = new Vector3(maxX, maxY, maxZ);
+        void CollectBounds(EditableOctreeNode node, Vector3 leafMin, float leafSize)
+        {
+            if (node.IsInternal)
+            {
+                float half = leafSize * 0.5f;
+                for (byte i = 0; i < 8; i++)
+                {
+                    var childMin = leafMin + new Vector3(
+                        (i & 1) != 0 ? half : 0f,
+                        (i & 2) != 0 ? half : 0f,
+                        (i & 4) != 0 ? half : 0f);
+                    CollectBounds(node.GetChildOrThrow(i), childMin, half);
+                }
+                return;
+            }
+
+            if (node.LeafState != OctreeCellState.Solid)
+                return;
+
+            anySolid = true;
+            if (!node.HasAnyGeometryDeformation)
+            {
+                min = Vector3.Min(min, leafMin);
+                max = Vector3.Max(max, leafMin + new Vector3(leafSize));
+                return;
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = OctreeCellGeometry.Corner(node, leafMin, leafSize, (OctreeCorner)i);
+                min = Vector3.Min(min, corner);
+                max = Vector3.Max(max, corner);
+            }
+        }
     }
 }

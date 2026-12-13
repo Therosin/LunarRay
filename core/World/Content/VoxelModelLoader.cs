@@ -293,6 +293,8 @@ public static class VoxelModelLoader
                                 x0 + (sc.X * cellSpanX),
                                 y + sc.Y,
                                 z0 + (sc.Z * cellSpanZ));
+                            if (!float.IsFinite(cornerPos.X) || !float.IsFinite(cornerPos.Y) || !float.IsFinite(cornerPos.Z))
+                                throw new FormatException($"Layer '{layer.Name}' cell '{ix},{iz}' produced non-finite world corner.");
                             worldCorners[k] = cornerPos;
                             minBound = Vector3.Min(minBound, cornerPos);
                             maxBound = Vector3.Max(maxBound, cornerPos);
@@ -342,9 +344,14 @@ public static class VoxelModelLoader
                                             d == 0 ? w0 : w1);
                                         Vector3 subDefault = subOrigin + (step * new Vector3(a, b, d));
                                         Vector3 disp = (target - subDefault) / step;
+                                        if (!float.IsFinite(disp.X) || !float.IsFinite(disp.Y) || !float.IsFinite(disp.Z))
+                                            throw new FormatException($"Layer '{layer.Name}' cell '{ix},{iz}' produced non-finite corner displacement.");
                                         if (disp.LengthSquared() > 1e-12f)
                                             leaf.AddCornerDisplacement((OctreeCorner)(i ^ 2), disp);
                                     }
+
+                                    if (leaf.HasAnyGeometryDeformation)
+                                        ValidateDeformedLeaf(leaf, subOrigin, step, layer.Name, ix, iz);
                                 }
                                 filledCount++;
                             }
@@ -458,6 +465,7 @@ public static class VoxelModelLoader
         else
         {
             node.ForceLeafState(OctreeCellState.Solid);
+            node.ClearCornerDisplacements();
             node.SetLayeredState(brush.BlockId, brush.ResourceId, brush.CoverId, brush.EffectId);
         }
 
@@ -569,7 +577,8 @@ public static class VoxelModelLoader
                 if (cornerList[i] is not IList<object> coords || coords.Count != 3 ||
                     !TryParseFiniteFloat(coords[0], out float px) ||
                     !TryParseFiniteFloat(coords[1], out float py) ||
-                    !TryParseFiniteFloat(coords[2], out float pz))
+                    !TryParseFiniteFloat(coords[2], out float pz) ||
+                    MathF.Abs(px) > 1e6f || MathF.Abs(py) > 1e6f || MathF.Abs(pz) > 1e6f)
                 {
                     throw new FormatException($"Layer '{layer.Name}' cell '{cx},{cz}' has invalid corner position at index {i}.");
                 }
@@ -587,6 +596,46 @@ public static class VoxelModelLoader
         }
 
         return result;
+    }
+
+    private static void ValidateDeformedLeaf(
+        EditableOctreeNode leaf,
+        Vector3 origin,
+        float size,
+        string layerName,
+        int cellX,
+        int cellZ)
+    {
+        var patches = new OctreeCellGeometry.SurfacePatch[6];
+        for (int f = 0; f < patches.Length; f++)
+            patches[f] = OctreeCellGeometry.Face(leaf, origin, size, (OctreeFace)f);
+
+        if (OctreeCellGeometry.IsVerticalCell(patches[0], patches[1]))
+        {
+            var top = patches[0];
+            var bottom = patches[1];
+            if (top.A.Y < bottom.A.Y || top.B.Y < bottom.D.Y || top.C.Y < bottom.C.Y || top.D.Y < bottom.B.Y)
+                throw new FormatException($"Layer '{layerName}' cell '{cellX},{cellZ}' has crossed heightfield surfaces.");
+            return;
+        }
+
+        var center = Vector3.Zero;
+        for (int i = 0; i < 8; i++)
+            center += OctreeCellGeometry.Corner(leaf, origin, size, (OctreeCorner)i) / 8f;
+
+        for (int f = 0; f < patches.Length; f++)
+        {
+            var patch = patches[f];
+            for (int u = 0; u <= 2; u++)
+            for (int v = 0; v <= 2; v++)
+            {
+                float s = u / 2f;
+                float t = v / 2f;
+                var normal = patch.Normal(s, t);
+                if (Vector3.Dot(normal, patch.Point(s, t) - center) < -1e-9f * size * size * size)
+                    throw new FormatException($"Layer '{layerName}' cell '{cellX},{cellZ}' has folded or non-star-shaped geometry on face {(OctreeFace)f}.");
+            }
+        }
     }
 
     private static Vector3 SampleTrilinear(Vector3[] corners, float u, float v, float w)
