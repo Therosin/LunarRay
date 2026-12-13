@@ -103,7 +103,7 @@ const cellCorners=(l,x,z)=>l.geometry?.get(cellKey(x,z))||DEFAULT_CORNERS;
 const cleanNum=v=>Math.round(v*1e7)/1e7||0;
 function validateCellCorners(c){
  if(!Array.isArray(c)||c.length!==8)return false;
- for(const p of c){if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||Math.abs(v)>1e6))return false}
+ for(const p of c){if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1))return false}
  const sameCol=(a,b)=>c[a][0]===c[b][0]&&c[a][2]===c[b][2];
  const isVertical=c[2][0]<c[3][0]&&c[2][2]<c[6][2]&&c[2][0]===c[6][0]&&c[3][0]===c[7][0]&&c[2][2]===c[3][2]&&c[6][2]===c[7][2]&&sameCol(2,0)&&sameCol(6,4)&&sameCol(7,5)&&sameCol(3,1);
  if(isVertical)return c[2][1]>=c[0][1]&&c[6][1]>=c[4][1]&&c[7][1]>=c[5][1]&&c[3][1]>=c[1][1];
@@ -124,21 +124,35 @@ function validateCellCorners(c){
 }
 const gcd=(a,b)=>{a=Math.abs(a);b=Math.abs(b);while(b){const t=a%b;a=b;b=t}return Math.max(1,a)};
 const isPow2=n=>n>0&&(n&(n-1))===0;
-function validateCellForLayer(gw,gd,x,z,c,baseSize=base){
+const nextPow2=v=>{let p=1;while(p<v)p<<=1;return p};
+function layerHeightForDims(gw,gd,baseSize=base){
+ const maxScale=Math.max(gw/Math.max(1,baseSize[0]),gd/Math.max(1,baseSize[1]));
+ return maxScale<=1?1:1/nextPow2(Math.round(maxScale));
+}
+function layerHeight(l,baseSize=base){const [gw,gd]=size(l);return layerHeightForDims(gw,gd,baseSize)}
+function layerYSpans(ls=layers,baseSize=base){
+ let y=0;const spans=ls.map(l=>{const h=layerHeight(l,baseSize),y0=y;y+=h;return [y0,y,h]});
+ return {spans,total:y};
+}
+function layerY0(idx,ls=layers,baseSize=base){let y=0;for(let i=0;i<idx;i++)y+=layerHeight(ls[i],baseSize);return y}
+function minPow2Align(val){for(let p=1;p<=64;p<<=1)if(Math.abs(val*p-Math.round(val*p))<1e-5)return p;return 0}
+function validateCellForLayer(gw,gd,x,z,c,baseSize=base,y0=0){
  if(!validateCellCorners(c))return false;
  const denomX=gw/gcd(Math.max(1,baseSize[0]),gw),denomZ=gd/gcd(Math.max(1,baseSize[1]),gd);
- if(!isPow2(denomX)||!isPow2(denomZ)||Math.max(denomX,denomZ)>64)return false;
- const subFactor=Math.max(denomX,denomZ),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd),step=1/subFactor;
- if(subFactor===1&&Math.abs(cellSpanX-1)<1e-6&&Math.abs(cellSpanZ-1)<1e-6)return true;
- const x0=x*cellSpanX,z0=z*cellSpanZ,x1=(x+1)*cellSpanX,z1=(z+1)*cellSpanZ;
- const W=c.map(p=>[x0+p[0]*cellSpanX,p[1],z0+p[2]*cellSpanZ]);
+ const lh=layerHeightForDims(gw,gd,baseSize),ySub=Math.round(1/lh),yAlign=minPow2Align(y0);
+ if(!isPow2(denomX)||!isPow2(denomZ)||!yAlign||Math.max(ySub,yAlign,denomX,denomZ)>64)return false;
+ const subFactor=Math.max(ySub,yAlign,denomX,denomZ),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd),step=1/subFactor;
+ if(Math.abs(cellSpanX-step)<1e-6&&Math.abs(cellSpanZ-step)<1e-6&&Math.abs(lh-step)<1e-6)return true;
+ const x0=x*cellSpanX,z0=z*cellSpanZ,x1=(x+1)*cellSpanX,z1=(z+1)*cellSpanZ,y1=y0+lh;
+ const W=c.map(p=>[x0+p[0]*cellSpanX,y0+p[1]*lh,z0+p[2]*cellSpanZ]);
  const sample=(u,v,w)=>{const p=[0,0,0];for(let i=0;i<8;i++){const wt=((i&1)?u:1-u)*(((i>>1)&1)?v:1-v)*(((i>>2)&1)?w:1-w);for(let k=0;k<3;k++)p[k]+=W[i][k]*wt}return p};
  const startSubX=Math.floor(x0/step+1e-4),endSubX=Math.max(startSubX+1,Math.ceil(x1/step-1e-4));
+ const startSubY=Math.floor(y0/step+1e-4),endSubY=Math.max(startSubY+1,Math.ceil(y1/step-1e-4));
  const startSubZ=Math.floor(z0/step+1e-4),endSubZ=Math.max(startSubZ+1,Math.ceil(z1/step-1e-4));
- for(let sz=startSubZ;sz<endSubZ;sz++)for(let sx=startSubX;sx<endSubX;sx++)for(let sy=0;sy<subFactor;sy++){
+ for(let sz=startSubZ;sz<endSubZ;sz++)for(let sx=startSubX;sx<endSubX;sx++)for(let sy=startSubY;sy<endSubY;sy++){
   const ox=sx*step,oy=sy*step,oz=sz*step;
   const u0=Math.max(0,Math.min(1,(ox-x0)/cellSpanX)),u1=Math.max(0,Math.min(1,(ox+step-x0)/cellSpanX));
-  const v0=Math.max(0,Math.min(1,oy)),v1=Math.max(0,Math.min(1,oy+step));
+  const v0=Math.max(0,Math.min(1,(oy-y0)/lh)),v1=Math.max(0,Math.min(1,(oy+step-y0)/lh));
   const w0=Math.max(0,Math.min(1,(oz-z0)/cellSpanZ)),w1=Math.max(0,Math.min(1,(oz+step-z0)/cellSpanZ));
   const slice=DEFAULT_CORNERS.map((_,i)=>{
    const a=i&1,b=(i>>1)&1,d=(i>>2)&1,pt=sample(a?u1:u0,b?v1:v0,d?w1:w0);
@@ -153,8 +167,8 @@ function setCorners(l,x,z,c){
  (l.geometry??=new Map()).set(k,rounded);
 }
 function worldCorners(y,x,z){
- const l=layers[y],[gw,gd]=size(l),sx=base[0]/gw,sz=base[1]/gd;
- return cellCorners(l,x,z).map(p=>[(x+p[0])*sx,y+p[1],(z+p[2])*sz]);
+ const l=layers[y],[gw,gd]=size(l),sx=base[0]/gw,sy=layerHeight(l),sz=base[1]/gd,y0=layerY0(y);
+ return cellCorners(l,x,z).map(p=>[(x+p[0])*sx,y0+p[1]*sy,(z+p[2])*sz]);
 }
 function hasGeometry(y,x,z){return !!layers[y]?.geometry?.has(cellKey(x,z))}
 let geoSelection=null,geoHover=null,pickFaces=[],geoProject=null;
@@ -171,11 +185,11 @@ function selectionAxis(sel){
  return axis==='normal'?{axis:FACE_DEFS[sel.face].axis,sign:FACE_DEFS[sel.face].sign}:{axis:Number(axis),sign:1};
 }
 function applyDisplacement(sel,original,axis,delta){
- const c=copyCorners(original),[gw,gd]=size(layers[sel.y]);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(-1e6,Math.min(1e6,c[i][axis]+delta)));
- if(!validateCellForLayer(gw,gd,sel.x,sel.z,c)){status('Blocked: cell geometry cannot fold, invert, or produce invalid octree slices');return false}
+ const c=copyCorners(original),[gw,gd]=size(layers[sel.y]);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(0,Math.min(1,c[i][axis]+delta)));
+ if(!validateCellForLayer(gw,gd,sel.x,sel.z,c,base,layerY0(sel.y))){status('Blocked: cell geometry cannot fold, invert, or leave [0..1] cell bounds');return false}
  setCorners(layers[sel.y],sel.x,sel.z,c);sync(false);return true;
 }
-function subdivideGeometry(l){
+function subdivideGeometry(l,y0=0){
  const old=l.geometry;if(!old?.size)return new Map();const next=new Map(),[gw,gd]=size(l);
  for(const [key,c] of old){const [x,z]=key.split(',').map(Number);
   for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++){
@@ -184,10 +198,26 @@ function subdivideGeometry(l){
     const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
     return [p[0]*2-dx,p[1],p[2]*2-dz].map(cleanNum);
    });
-   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child))return null;
+   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child,base,y0))return null;
    if(!normalCorners(child))next.set(cellKey(x*2+dx,z*2+dz),child);
   }
  }return next;
+}
+function subdivideLayerCubic(l,y0=0){
+ const old=l.geometry,bottomGeom=new Map(),topGeom=new Map();if(!old?.size)return {bottomGeom,topGeom};
+ const [gw,gd]=size(l),newH=layerHeightForDims(gw*2,gd*2);
+ for(const [key,c] of old){const [x,z]=key.split(',').map(Number);
+  for(let dy=0;dy<2;dy++)for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++){
+   const child=DEFAULT_CORNERS.map(([u,v,w])=>{
+    u=(dx+u)/2;v=(dy+v)/2;w=(dz+w)/2;
+    const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
+    return [p[0]*2-dx,p[1]*2-dy,p[2]*2-dz].map(cleanNum);
+   });
+   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child,base,y0+dy*newH))return null;
+   if(!normalCorners(child))(dy?topGeom:bottomGeom).set(cellKey(x*2+dx,z*2+dz),child);
+  }
+ }
+ return {bottomGeom,topGeom};
 }
 function geometryYaml(){
  const entries=layers.filter(l=>l.geometry?.size);if(!entries.length)return '';
@@ -222,11 +252,12 @@ pagoda:{name:'The Jade Pagoda',base:[19,19],height:16,high:[0,5,6,10,11,13,14,15
  if(y===14)return B(box(x,z,0,0,2.7,2.7)||p(4,.5),p(4,.5)?4:3);
  return B(ell(x,z,0,0,.85,.85)||ell(x,z,0,0,1.5,.6)||ell(x,z,0,0,.6,1.5),4);
 },decorate(layers){
- const set=(y,f,fn)=>{const l=layers[y],[gw,gd]=size(l);for(let z=0;z<gd;z++)for(let x=0;x<gw;x++){if(!l.rows[z][x])continue;const wx=(x+.5)/f-9.5,wz=(z+.5)/f-9.5,c=copyCorners(DEFAULT_CORNERS);if(fn(l,x,z,wx,wz,c)&&validateCellCorners(c))setCorners(l,x,z,c)}};
- set(1,1,(l,x,z,wx,wz,c)=>{if(Math.abs(wx)>=2.2||wz<=6.5||l.rows[z+1]?.[x])return false;c[6][1]=.25;c[7][1]=.25;return true});
- for(const [y,ref] of [[6,13.4],[11,10.6],[14,7.3]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4)return false;for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(1.5,.75+Math.max(0,(Math.abs(cx)+Math.abs(cz)-ref)*.55)))}return true});
- for(const [y,thresh] of [[5,5.5],[10,4.2],[13,2.8]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4||Math.abs(wx)<=thresh||Math.abs(wz)<=thresh)return false;for(let i=0;i<8;i++){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5,t=Math.min(1,Math.max(0,(Math.abs(cx)+Math.abs(cz)-thresh*2)*.35)),bot=cleanNum(t*.2);c[i][1]=(i>>1)&1?cleanNum(Math.max(bot+.25,1+t*.45)):bot}return true});
- set(15,2,(l,x,z,wx,wz,c)=>{for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.max(.25,1.75-Math.hypot(cx,cz)*.85))}return true});
+ const ys=layerYSpans(layers,base).spans;
+ const set=(y,f,fn)=>{const l=layers[y],[gw,gd]=size(l),y0=ys[y][0];for(let z=0;z<gd;z++)for(let x=0;x<gw;x++){if(!l.rows[z][x])continue;const wx=(x+.5)/f-9.5,wz=(z+.5)/f-9.5,c=copyCorners(DEFAULT_CORNERS);if(fn(l,x,z,wx,wz,c)&&validateCellForLayer(gw,gd,x,z,c,base,y0))setCorners(l,x,z,c)}};
+ set(0,2,(l,x,z,wx,wz,c)=>{if(Math.abs(wx)>=2.5||wz<=8||l.rows[z+1]?.[x])return false;c[6][1]=.25;c[7][1]=.25;return true});
+ for(const [y,ref] of [[6,13.4],[11,10.6],[14,7.3]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4)return false;for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(1,Math.max(.35,.35+Math.max(0,(Math.abs(cx)+Math.abs(cz)-ref)*.55))))}return true});
+ for(const [y,thresh] of [[5,5.5],[10,4.2],[13,2.8]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4||Math.abs(wx)<=thresh||Math.abs(wz)<=thresh)return false;for(let i=0;i<8;i++)if(!((i>>1)&1)){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(.35,Math.max(0,(Math.abs(cx)+Math.abs(cz)-thresh*2)*.15)))}return true});
+ set(15,2,(l,x,z,wx,wz,c)=>{for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(1,Math.max(.2,1-Math.hypot(cx,cz)*.55)))}return true});
 }},
 cathedral:{name:'Gothic Cathedral',base:[23,27],height:16,high:[4,5,6,12,13,14,15],labels:['Foundation','Threshold','Lower masonry','Pillars','Window bases','Lancet windows','Window arches','Cornice','Nave roof I','Nave roof II','Nave ridge','Belfries','Tower crowns','Spire base','Spire taper','Finials'],shape(x,z,y){
  const a=Math.abs(x),tower=(r,t=0)=>[-6.5,6.5].some(cx=>box(x,z,cx,8.5,r,r)&&(!t||!box(x,z,cx,8.5,r-t,r-t)));
@@ -325,8 +356,9 @@ $('brush-name').onkeydown=e=>{if(e.key==='Enter')$('rename').click()};
 document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(/^[1-8]$/.test(e.key)){chooseBrush(+e.key);e.preventDefault()}});
 function updateCounts(){$('count').textContent=layers.reduce((n,l)=>n+l.rows.reduce((s,r)=>s+r.filter(Boolean).length,0),0).toLocaleString()+' filled cells'}
 function updateControls(){
- const [w,d]=size(layers[active]);$('dimensions').textContent=base[0]+' × '+layers.length+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d;$('active-info').textContent='Y'+active+' · '+w+' × '+d;
- $('subdivide').disabled=w*2>MAX||d*2>MAX;$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
+ const [w,d]=size(layers[active]),totalH=cleanNum(layerYSpans().total);$('dimensions').textContent=base[0]+' × '+totalH+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d;$('active-info').textContent='Y'+active+' · '+w+' × '+d;
+ const splitsY=layerHeightForDims(w*2,d*2)<layerHeightForDims(w,d);
+ $('subdivide').disabled=w*2>MAX||d*2>MAX||(splitsY&&layers.length>=128);$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
  $('layers').replaceChildren();for(let i=layers.length-1;i>=0;i--){const o=document.createElement('option');o.value=i;o.textContent='Y'+i+' · '+layers[i].name;$('layers').append(o)}$('layers').value=active;
  $('ghost').classList.toggle('active',ghost);$('isolate').classList.toggle('active',isolated);$('grid').classList.toggle('active',showGrid);updateCounts();updateCoords();
 }
@@ -339,11 +371,12 @@ function requestDraw(full=true){sceneDirty=sceneDirty||full;if(!frame)frame=requ
 const sceneBuffer=document.createElement('canvas'),sc=sceneBuffer.getContext('2d');
 function draw(){
  const r=canvas.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,2);if(!r.width||!r.height||!layers.length)return;
- const W=r.width,H=r.height,[w,d]=base,h=layers.length,pw=Math.round(W*ratio),ph=Math.round(H*ratio);
+ const {spans:ys,total:totalH}=layerYSpans();
+ const W=r.width,H=r.height,[w,d]=base,h=totalH,pw=Math.round(W*ratio),ph=Math.round(H*ratio);
  if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph;sceneBuffer.width=pw;sceneBuffer.height=ph;sceneDirty=true}
  const co=Math.cos(yaw),si=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
  const scale=Math.min((W-48)/(Math.abs(co)*w+Math.abs(si)*d),(H-100)/Math.max(.1,cp*h+sp*(Math.abs(si)*w+Math.abs(co)*d)))*zoom;
- view={W,H,w,d,h,co,si,cp,sp,scale};
+ view={W,H,w,d,h,co,si,cp,sp,scale,activeY:ys[active][1]};
  function P(x,y,z){x-=w/2;y-=h/2;z-=d/2;const u=co*x-si*z,v=si*x+co*z;return {x:W/2+panX+u*scale,y:H/2+panY+(v*sp-y*cp)*scale,depth:v*cp+y*sp}}
  geoProject=P;
  function path(c,p){c.beginPath();p.forEach((v,i)=>i?c.lineTo(v.x,v.y):c.moveTo(v.x,v.y));c.closePath()}
@@ -352,7 +385,7 @@ function draw(){
  sc.setTransform(ratio,0,0,ratio,0,0);sc.clearRect(0,0,W,H);
  sc.strokeStyle='#667483';sc.globalAlpha=.22;sc.lineWidth=.65;
  for(let x=0;x<=w;x++)line(sc,P(x,0,0),P(x,0,d));for(let z=0;z<=d;z++)line(sc,P(0,0,z),P(w,0,z));sc.globalAlpha=1;
- const faces=[],visible=y=>y>=0&&y<h&&(!isolated||y===active);
+ const faces=[],visible=y=>y>=0&&y<layers.length&&(!isolated||y===active);
  function face(coords,y,light,mat,i,j,f,triangle=false){const p=coords.map(v=>P(...v));faces.push({p,y,light,mat,x:i,z:j,f,dep:p.reduce((s,q)=>s+q.depth,0)/p.length,triangle})}
  const near=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<1e-6);
  const equalFace=(a,b)=>a.every(p=>b.some(q=>near(p,q)));
@@ -390,17 +423,17 @@ function draw(){
   const q=worldCorners(y,i,j),def=FACE_DEFS[f],orig=DEFAULT_CORNERS;
   return !def.ids.every(k=>cellCorners(layers[y],i,j)[k].every((v,a)=>Math.abs(v-orig[k][a])<1e-7));
  }
- for(let y=0;y<h;y++){
- if(!visible(y))continue;const l=layers[y],[gw,gd]=size(l),sx=w/gw,sz=d/gd;
+ for(let y=0;y<layers.length;y++){
+ if(!visible(y))continue;const l=layers[y],[gw,gd]=size(l),sx=w/gw,sz=d/gd,[y0,Y]=ys[y];
  const filled=(i,j)=>i>=0&&i<gw&&j>=0&&j<gd&&l.rows[j][i]!==0;
  for(let j=0;j<gd;j++)for(let i=0;i<gw;i++){
  if(!filled(i,j))continue;
- const mat=l.rows[j][i],x=i*sx,z=j*sz,X=(i+1)*sx,Z=(j+1)*sz,Y=y+1;
+ const mat=l.rows[j][i],x=i*sx,z=j*sz,X=(i+1)*sx,Z=(j+1)*sz;
  if(hasGeometry(y,i,j)){shapedCell(y,i,j,mat);continue}
- if(co>1e-5&&cp>1e-5&&neighborOpen(y,i,j+1,4))face([[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],y,1,mat,i,j,5);
- if(co<-1e-5&&cp>1e-5&&neighborOpen(y,i,j-1,5))face([[x,y,z],[x,Y,z],[X,Y,z],[X,y,z]],y,1,mat,i,j,4);
- if(si>1e-5&&cp>1e-5&&neighborOpen(y,i+1,j,0))face([[X,y,z],[X,Y,z],[X,Y,Z],[X,y,Z]],y,2,mat,i,j,1);
- if(si<-1e-5&&cp>1e-5&&neighborOpen(y,i-1,j,1))face([[x,y,z],[x,y,Z],[x,Y,Z],[x,Y,z]],y,2,mat,i,j,0);
+ if(co>1e-5&&cp>1e-5&&neighborOpen(y,i,j+1,4))face([[x,y0,Z],[X,y0,Z],[X,Y,Z],[x,Y,Z]],y,1,mat,i,j,5);
+ if(co<-1e-5&&cp>1e-5&&neighborOpen(y,i,j-1,5))face([[x,y0,z],[x,Y,z],[X,Y,z],[X,y0,z]],y,1,mat,i,j,4);
+ if(si>1e-5&&cp>1e-5&&neighborOpen(y,i+1,j,0))face([[X,y0,z],[X,Y,z],[X,Y,Z],[X,y0,Z]],y,2,mat,i,j,1);
+ if(si<-1e-5&&cp>1e-5&&neighborOpen(y,i-1,j,1))face([[x,y0,z],[x,y0,Z],[x,Y,Z],[x,Y,z]],y,2,mat,i,j,0);
  if(!visible(y+1)||(ghost&&y===active)){face([[x,Y,z],[X,Y,z],[X,Y,Z],[x,Y,Z]],y,0,mat,i,j,3);continue}
  const above=layers[y+1],[aw,ad]=size(above),ax=w/aw,az=d/ad,xs=[x,X],zs=[z,Z],eps=1e-8;
  for(let k=Math.floor(x/ax)+1;k*ax<X-eps;k++)if(k*ax>x+eps)xs.push(k*ax);
@@ -411,12 +444,12 @@ function draw(){
  faces.sort((a,b)=>a.dep-b.dep);pickFaces=faces;
  const cached=new Map();for(const f of faces){const key=f.mat*3+f.light;if(!cached.has(key))cached.set(key,shading(f.mat,f.light));sc.globalAlpha=ghost&&f.y>active?.14:1;sc.fillStyle=cached.get(key);sc.strokeStyle='#11161c88';sc.lineWidth=.45;path(sc,f.p);sc.fill();if(!f.triangle)sc.stroke()}
  sc.globalAlpha=1;
- const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
+ const [gw,gd]=size(layers[active]),Y=ys[active][1],sx=w/gw,sz=d/gd;
  if(showGrid){sc.strokeStyle='#72c5b7';sc.globalAlpha=.55;sc.lineWidth=.7;for(let x=0;x<=gw;x++)line(sc,P(x*sx,Y,0),P(x*sx,Y,d));for(let z=0;z<=gd;z++)line(sc,P(0,Y,z*sz),P(w,Y,z*sz));sc.globalAlpha=1;sc.lineWidth=1.4;path(sc,[P(0,Y,0),P(w,Y,0),P(w,Y,d),P(0,Y,d)]);sc.stroke()}
  sceneDirty=false;
  }
  ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,pw,ph);ctx.drawImage(sceneBuffer,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);
- const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
+ const [gw,gd]=size(layers[active]),Y=ys[active][1],sx=w/gw,sz=d/gd;
  if(hover&&!isGeometry()&&mode!=='orbit'&&mode!=='pan'){const {x,z}=hover;if(x>=0&&x<gw&&z>=0&&z<gd){const p=[P(x*sx,Y,z*sz),P((x+1)*sx,Y,z*sz),P((x+1)*sx,Y,(z+1)*sz),P(x*sx,Y,(z+1)*sz)];ctx.globalAlpha=.65;ctx.fillStyle=mode==='erase'||pointer?.button===2?'#f07878':color(brush);path(ctx,p);ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}}
  if(isGeometry()){
  const drawMark=(sel,selected)=>{if(!sel||!layers[sel.y]?.rows[sel.z]?.[sel.x])return;const corners=worldCorners(sel.y,sel.x,sel.z).map(v=>P(...v)),pts=sel.ids.map(i=>corners[i]);
@@ -431,7 +464,7 @@ function draw(){
  const ac=$('axes').getContext('2d');ac.clearRect(0,0,60,60);ac.font='10px sans-serif';ac.textAlign='center';ac.lineWidth=2;for(const [n,x,y,c] of [['X',co,si*sp,'#e47575'],['Z',-si,co*sp,'#78a9e9'],['Y',0,-cp,'#72c38a']]){ac.strokeStyle=ac.fillStyle=c;ac.beginPath();ac.moveTo(30,30);ac.lineTo(30+x*20,30+y*20);ac.stroke();ac.fillText(n,30+x*25,33+y*25)}
 }
 function axisScreen(sel,a,sign=1){
- if(!geoProject)return {x:0,y:0};const [gw,gd]=size(layers[sel.y]),v=[0,0,0];v[a]=[base[0]/gw,1,base[1]/gd][a]*sign;
+ if(!geoProject)return {x:0,y:0};const l=layers[sel.y],[gw,gd]=size(l),v=[0,0,0];v[a]=[base[0]/gw,layerHeight(l),base[1]/gd][a]*sign;
  const p=geoProject(0,0,0),q=geoProject(...v);return {x:q.x-p.x,y:q.y-p.y};
 }
 function pickGeometry(e){
@@ -452,7 +485,7 @@ function pickGeometry(e){
  }
  return null;
 }
-function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2-panX)/v.scale,q=(e.clientY-r.top-v.H/2-panY)/v.scale,dep=(q+(active+1-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
+function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2-panX)/v.scale,q=(e.clientY-r.top-v.H/2-panY)/v.scale,dep=(q+(v.activeY-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
 function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;if(!val)layers[active].geometry?.delete(cellKey(x,z));changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
 function updateNav(temporary=null){
  const v=temporary||(mode==='orbit'?'rotate':mode==='pan'?'pan':'edit');
@@ -497,8 +530,8 @@ $('fit').onclick=()=>{yaw=-.65;pitch=.53;zoom=1;panX=panY=0;hover=null;$('view-l
 $('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;panX=panY=0;hover=null;showGrid=true;$('view-label').textContent='Top orthographic';updateControls();requestDraw()};
 $('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
 $('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
-$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}for(const l of layers){if(!l.geometry?.size)continue;const [gw,gd]=size(l);for(const [k,c] of l.geometry){const [x,z]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,x,z,c,v)){status('Cannot change base: existing CornerGeometry would become invalid for that grid ratio');return}}}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
-$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const geom=subdivideGeometry(l);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;clearGeo();l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
+$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}const baseYs=layerYSpans(layers,v).spans;for(let idx=0;idx<layers.length;idx++){const l=layers[idx];if(!l.geometry?.size)continue;const [gw,gd]=size(l),y0=baseYs[idx][0];for(const [k,c] of l.geometry){const [x,z]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,x,z,c,v,y0)){status('Cannot change base: existing CornerGeometry would become invalid for that grid ratio');return}}}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
+$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
 $('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
@@ -553,16 +586,17 @@ function parseModel(source){
  return {id:l.id,name:String(l.name),rows:data};
  });
  if(hasGeo){
-  let l=null,key=null,c=null,expectCorners=false;const seen=new Set();
-  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase))throw Error('Invalid or folded corner geometry for '+key);setCorners(l,x,z,c);key=null;c=null}
+  const nextYSpans=layerYSpans(nextLayers,nextBase).spans;
+  let l=null,lIdx=-1,key=null,c=null,expectCorners=false;const seen=new Set();
+  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase,nextYSpans[lIdx][0]))throw Error('Invalid or folded corner geometry for '+key);setCorners(l,x,z,c);key=null;c=null}
   for(const raw of geometryLines){const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('#'))continue;
    let m=line.match(/^  ([A-Za-z0-9_.-]+):\s*$/);
-   if(m){finish();l=nextLayers.find(v=>v.id===m[1]);if(!l||seen.has(l.id))throw Error('Unknown or duplicate geometry layer '+m[1]);seen.add(l.id);continue}
+   if(m){finish();lIdx=nextLayers.findIndex(v=>v.id===m[1]);l=lIdx>=0?nextLayers[lIdx]:null;if(!l||seen.has(l.id))throw Error('Unknown or duplicate geometry layer '+m[1]);seen.add(l.id);continue}
    m=line.match(/^    ["']?(\d+,\d+)["']?:\s*$/);
    if(m){finish();if(!l)throw Error('Geometry requires a layer');const [x,z]=m[1].split(',').map(Number);key=cellKey(x,z);if(!l.rows[z]?.[x])throw Error('Geometry refers to an empty or missing cell '+key);if(seen.has(l.id+':'+key))throw Error('Duplicate geometry cell '+key);seen.add(l.id+':'+key);c=[];expectCorners=true;continue}
    if(/^      corners:\s*$/.test(line)&&key!==null&&expectCorners){expectCorners=false;continue}
    m=line.match(/^        - (\[.*\])$/);
-   if(m&&key!==null&&!expectCorners){const p=JSON.parse(m[1]);if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||Math.abs(v)>1e6))throw Error('Invalid corner position for '+key);c.push(p);if(c.length>8)throw Error('Too many corners for '+key);continue}
+   if(m&&key!==null&&!expectCorners){const p=JSON.parse(m[1]);if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1))throw Error('Invalid corner position for '+key);c.push(p);if(c.length>8)throw Error('Too many corners for '+key);continue}
    throw Error('Unsupported geometry line: '+line.trim());
   }finish();
  }

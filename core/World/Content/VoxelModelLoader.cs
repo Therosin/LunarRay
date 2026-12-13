@@ -234,7 +234,18 @@ public static class VoxelModelLoader
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(brushes);
 
-        int maxDim = Math.Max(minRootSize, Math.Max(model.BaseWidth, Math.Max(model.BaseDepth, model.Height)));
+        var layerSpans = new (float Y0, float Height, int YSub)[model.Layers.Count];
+        float totalHeight = 0f;
+        for (int i = 0; i < model.Layers.Count; i++)
+        {
+            var l = model.Layers[i];
+            int ySub = ComputeLayerVerticalSubdivision(l.Width, l.Depth, model.BaseWidth, model.BaseDepth);
+            float lh = 1f / ySub;
+            layerSpans[i] = (totalHeight, lh, ySub);
+            totalHeight += lh;
+        }
+
+        int maxDim = Math.Max(minRootSize, Math.Max(model.BaseWidth, Math.Max(model.BaseDepth, Math.Max(1, (int)MathF.Ceiling(totalHeight)))));
         int rootSize = NextPowerOfTwo(Math.Max(1, maxDim));
         int baseDepth = BitOperations.Log2((uint)rootSize);
 
@@ -245,27 +256,31 @@ public static class VoxelModelLoader
         var minBound = new Vector3(float.PositiveInfinity);
         var maxBound = new Vector3(float.NegativeInfinity);
 
-        for (int y = 0; y < model.Layers.Count; y++)
+        for (int layerIdx = 0; layerIdx < model.Layers.Count; layerIdx++)
         {
-            var layer = model.Layers[y];
+            var layer = model.Layers[layerIdx];
+            var (y0, lh, ySub) = layerSpans[layerIdx];
+            float y1 = y0 + lh;
+            int yAlign = MinPowerOfTwoAlign(y0);
             bool layerHasDeformation = layer.CornerGeometry is { Count: > 0 };
             int subFactor;
             if (layerHasDeformation)
             {
                 int denomX = layer.Width / Gcd(Math.Max(1, model.BaseWidth), layer.Width);
                 int denomZ = layer.Depth / Gcd(Math.Max(1, model.BaseDepth), layer.Depth);
-                if (!IsPowerOfTwo(denomX) || !IsPowerOfTwo(denomZ) || Math.Max(denomX, denomZ) > 64)
+                if (!IsPowerOfTwo(denomX) || !IsPowerOfTwo(denomZ) || yAlign <= 0 ||
+                    Math.Max(Math.Max(ySub, yAlign), Math.Max(denomX, denomZ)) > 64)
                 {
                     throw new FormatException(
-                        $"Layer '{layer.Name}' has CornerGeometry with unsupported grid ratio {layer.Width}x{layer.Depth} for base {model.BaseWidth}x{model.BaseDepth}; deformed layers require power-of-two cell alignment.");
+                        $"Layer '{layer.Name}' has CornerGeometry with unsupported grid ratio or Y alignment ({layer.Width}x{layer.Depth} at y={y0} for base {model.BaseWidth}x{model.BaseDepth}); deformed layers require power-of-two cell alignment.");
                 }
-                subFactor = Math.Max(denomX, denomZ);
+                subFactor = Math.Max(Math.Max(ySub, yAlign), Math.Max(denomX, denomZ));
             }
             else
             {
                 int factorX = Math.Max(1, (int)MathF.Round((float)layer.Width / Math.Max(1, model.BaseWidth)));
                 int factorZ = Math.Max(1, (int)MathF.Round((float)layer.Depth / Math.Max(1, model.BaseDepth)));
-                subFactor = NextPowerOfTwo(Math.Max(factorX, factorZ));
+                subFactor = Math.Max(Math.Max(ySub, yAlign > 0 ? yAlign : 1), NextPowerOfTwo(Math.Max(factorX, factorZ)));
             }
             int subDepth = baseDepth + BitOperations.Log2((uint)subFactor);
             float cellSpanX = (float)model.BaseWidth / Math.Max(1, layer.Width);
@@ -295,9 +310,9 @@ public static class VoxelModelLoader
                     float x1 = (ix + 1) * cellSpanX;
                     float z1 = (iz + 1) * cellSpanZ;
 
-                    // Stamp across the full [x0..x1] x [y..y+1] x [z0..z1] footprint at subDepth
-                    // so coarser layers (e.g. 1x1 inside a 2x2 base grid) and asymmetric X/Z resolutions
-                    // fill their entire horizontal extent without gaps.
+                    // Stamp across the full [x0..x1] x [y0..y1] x [z0..z1] cubic footprint at subDepth
+                    // so subdivided layers stay cubic (1/subFactor tall) and coarse/asymmetric layers
+                    // fill their entire extent without gaps.
                     Vector3[]? worldCorners = null;
                     if (layer.CornerGeometry is not null && layer.CornerGeometry.TryGetValue((ix, iz), out var studioCorners))
                     {
@@ -307,7 +322,7 @@ public static class VoxelModelLoader
                             var sc = studioCorners[k];
                             var cornerPos = new Vector3(
                                 x0 + (sc.X * cellSpanX),
-                                y + sc.Y,
+                                y0 + (sc.Y * lh),
                                 z0 + (sc.Z * cellSpanZ));
                             if (!float.IsFinite(cornerPos.X) || !float.IsFinite(cornerPos.Y) || !float.IsFinite(cornerPos.Z))
                                 throw new FormatException($"Layer '{layer.Name}' cell '{ix},{iz}' produced non-finite world corner.");
@@ -318,13 +333,15 @@ public static class VoxelModelLoader
                     }
                     else
                     {
-                        minBound = Vector3.Min(minBound, new Vector3(x0, y, z0));
-                        maxBound = Vector3.Max(maxBound, new Vector3(x1, y + 1f, z1));
+                        minBound = Vector3.Min(minBound, new Vector3(x0, y0, z0));
+                        maxBound = Vector3.Max(maxBound, new Vector3(x1, y1, z1));
                     }
 
                     int maxSubCoord = rootSize * subFactor;
                     int startSubX = Math.Clamp((int)MathF.Floor((x0 / step) + 1e-4f), 0, maxSubCoord - 1);
                     int endSubX = Math.Clamp((int)MathF.Ceiling((x1 / step) - 1e-4f), startSubX + 1, maxSubCoord);
+                    int startSubY = Math.Clamp((int)MathF.Floor((y0 / step) + 1e-4f), 0, maxSubCoord - 1);
+                    int endSubY = Math.Clamp((int)MathF.Ceiling((y1 / step) - 1e-4f), startSubY + 1, maxSubCoord);
                     int startSubZ = Math.Clamp((int)MathF.Floor((z0 / step) + 1e-4f), 0, maxSubCoord - 1);
                     int endSubZ = Math.Clamp((int)MathF.Ceiling((z1 / step) - 1e-4f), startSubZ + 1, maxSubCoord);
 
@@ -334,17 +351,17 @@ public static class VoxelModelLoader
                         for (int sx = startSubX; sx < endSubX; sx++)
                         {
                             float sampleX = Math.Clamp((sx + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
-                            for (int sy = 0; sy < subFactor; sy++)
+                            for (int sy = startSubY; sy < endSubY; sy++)
                             {
-                                float sampleY = Math.Clamp(y + ((sy + 0.5f) * step), 0.0001f, rootSize - 0.0001f);
+                                float sampleY = Math.Clamp((sy + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
                                 var leaf = SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
                                 if (worldCorners is not null)
                                 {
-                                    var subOrigin = new Vector3(sx * step, y + (sy * step), sz * step);
+                                    var subOrigin = new Vector3(sx * step, sy * step, sz * step);
                                     float u0 = Math.Clamp((subOrigin.X - x0) / cellSpanX, 0f, 1f);
                                     float u1 = Math.Clamp((subOrigin.X + step - x0) / cellSpanX, 0f, 1f);
-                                    float v0 = Math.Clamp(sy * step, 0f, 1f);
-                                    float v1 = Math.Clamp((sy + 1) * step, 0f, 1f);
+                                    float v0 = Math.Clamp((subOrigin.Y - y0) / lh, 0f, 1f);
+                                    float v1 = Math.Clamp((subOrigin.Y + step - y0) / lh, 0f, 1f);
                                     float w0 = Math.Clamp((subOrigin.Z - z0) / cellSpanZ, 0f, 1f);
                                     float w1 = Math.Clamp((subOrigin.Z + step - z0) / cellSpanZ, 0f, 1f);
 
@@ -382,7 +399,7 @@ public static class VoxelModelLoader
         if (filledCount == 0)
         {
             minBound = Vector3.Zero;
-            maxBound = new Vector3(model.BaseWidth, Math.Max(1, model.Height), model.BaseDepth);
+            maxBound = new Vector3(model.BaseWidth, MathF.Max(1f, totalHeight), model.BaseDepth);
         }
 
         return new BuiltVoxelOctree(world, rootSize, baseDepth, minBound, maxBound, filledCount);
@@ -500,6 +517,22 @@ public static class VoxelModelLoader
         node.TryMergeUniformChildren();
     }
 
+    private static int ComputeLayerVerticalSubdivision(int layerW, int layerD, int baseW, int baseD)
+    {
+        float maxScale = MathF.Max((float)layerW / Math.Max(1, baseW), (float)layerD / Math.Max(1, baseD));
+        return maxScale <= 1f ? 1 : NextPowerOfTwo((int)MathF.Round(maxScale));
+    }
+
+    private static int MinPowerOfTwoAlign(float value)
+    {
+        for (int p = 1; p <= 64; p <<= 1)
+        {
+            if (MathF.Abs((value * p) - MathF.Round(value * p)) < 1e-5f)
+                return p;
+        }
+        return 0;
+    }
+
     private static int Gcd(int a, int b)
     {
         a = Math.Abs(a);
@@ -609,7 +642,7 @@ public static class VoxelModelLoader
                     !TryParseFiniteFloat(coords[0], out float px) ||
                     !TryParseFiniteFloat(coords[1], out float py) ||
                     !TryParseFiniteFloat(coords[2], out float pz) ||
-                    MathF.Abs(px) > 1e6f || MathF.Abs(py) > 1e6f || MathF.Abs(pz) > 1e6f)
+                    px < 0f || px > 1f || py < 0f || py > 1f || pz < 0f || pz > 1f)
                 {
                     throw new FormatException($"Layer '{layer.Name}' cell '{cx},{cz}' has invalid corner position at index {i}.");
                 }

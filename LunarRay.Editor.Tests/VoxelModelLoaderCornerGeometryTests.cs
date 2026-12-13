@@ -37,7 +37,7 @@ public sealed class VoxelModelLoaderCornerGeometryTests
     [TestMethod]
     public void VoxelModelLoader_CornerGeometry_MapsCornersCorrectly_UpdatesBounds_AndMeshesCleanly()
     {
-        // 1x1 cell with AssetStudio top corner index 2 ([0,1,0] -> [0,1.5,0]) and bottom corner index 0 ([0,0,0] -> [-0.25,0,0])
+        // 1x1 cell with AssetStudio top corner index 2 ([0,1,0] -> [0,0.5,0]) and bottom corner index 0 ([0,0,0] -> [0.25,0,0])
         const string v2Yaml = """
             gridsize: [1, 1]
             brushes:
@@ -52,9 +52,9 @@ public sealed class VoxelModelLoaderCornerGeometryTests
               layer_0:
                 "0,0":
                   corners:
-                    - [-0.25, 0, 0]
+                    - [0.25, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.5, 0]
+                    - [0, 0.5, 0]
                     - [1, 1, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
@@ -73,21 +73,17 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         // AssetStudio corner 2 (x=0, y=1, z=0) -> OctreeCorner.TopLeftFront (0)
         var topLeftFrontDisp = leaf.GetCornerDisplacement(OctreeCorner.TopLeftFront);
         Assert.AreEqual(0f, topLeftFrontDisp.X, 1e-5f);
-        Assert.AreEqual(0.5f, topLeftFrontDisp.Y, 1e-5f);
+        Assert.AreEqual(-0.5f, topLeftFrontDisp.Y, 1e-5f);
         Assert.AreEqual(0f, topLeftFrontDisp.Z, 1e-5f);
 
         // AssetStudio corner 0 (x=0, y=0, z=0) -> OctreeCorner.BottomLeftFront (2)
         var bottomLeftFrontDisp = leaf.GetCornerDisplacement(OctreeCorner.BottomLeftFront);
-        Assert.AreEqual(-0.25f, bottomLeftFrontDisp.X, 1e-5f);
+        Assert.AreEqual(0.25f, bottomLeftFrontDisp.X, 1e-5f);
         Assert.AreEqual(0f, bottomLeftFrontDisp.Y, 1e-5f);
         Assert.AreEqual(0f, bottomLeftFrontDisp.Z, 1e-5f);
 
-        Assert.AreEqual(-0.25f, built.ContentMin.X, 1e-5f);
-        Assert.AreEqual(0f, built.ContentMin.Y, 1e-5f);
-        Assert.AreEqual(0f, built.ContentMin.Z, 1e-5f);
-        Assert.AreEqual(1f, built.ContentMax.X, 1e-5f);
-        Assert.AreEqual(1.5f, built.ContentMax.Y, 1e-5f);
-        Assert.AreEqual(1f, built.ContentMax.Z, 1e-5f);
+        Assert.AreEqual(Vector3.Zero, built.ContentMin);
+        Assert.AreEqual(Vector3.One, built.ContentMax);
 
         var contentRegistry = new WorldContentRegistry();
         contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
@@ -96,9 +92,9 @@ public sealed class VoxelModelLoaderCornerGeometryTests
     }
 
     [TestMethod]
-    public void VoxelModelLoader_CornerGeometryOnSubdividedLayer_TrilinearlySlicesAndMeshesCleanly()
+    public void VoxelModelLoader_CornerGeometryOnSubdividedLayer_IsCubicAndMeshesCleanly()
     {
-        // Base 1x1, layer 2x2 (subFactor=2): each cell is 0.5 x 1.0 x 0.5 stacked vertically as 2 sub-voxels
+        // Base 1x1, layer 2x2 (subFactor=2): each cell is a single 0.5 x 0.5 x 0.5 cubic octree leaf.
         const string subdividedV2Yaml = """
             gridsize: [1, 1]
             brushes:
@@ -126,12 +122,67 @@ public sealed class VoxelModelLoaderCornerGeometryTests
 
         var model = VoxelModelLoader.ParseYaml(subdividedV2Yaml);
         var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
-        Assert.AreEqual(2, built.FilledCellCount);
+        Assert.AreEqual(1, built.FilledCellCount, "2x2 subdivided cell should stamp a single 0.5x0.5x0.5 cubic leaf.");
+        Assert.AreEqual(0f, built.ContentMin.Y, 1e-5f);
+        Assert.AreEqual(0.5f, built.ContentMax.X, 1e-5f);
+        Assert.AreEqual(0.5f, built.ContentMax.Y, 1e-5f);
+        Assert.AreEqual(0.5f, built.ContentMax.Z, 1e-5f);
 
         var contentRegistry = new WorldContentRegistry();
         contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
         var mesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, contentRegistry);
-        Assert.IsGreaterThan(0, mesh.Stats.Triangles, "Subdivided deformed layer should mesh cleanly without fold errors.");
+        Assert.IsGreaterThan(0, mesh.Stats.Triangles, "Subdivided deformed cubic layer should mesh cleanly.");
+    }
+
+    [TestMethod]
+    public void VoxelModelLoader_MixedResolutionLayers_StackAtCubicLayerHeights()
+    {
+        // Layer 0 (1x1): height=1.0 -> y=[0..1.0]
+        // Layer 1 (2x2): height=0.5 -> y=[1.0..1.5]
+        // Layer 2 (2x2): height=0.5 -> y=[1.5..2.0]
+        const string mixedYaml = """
+            gridsize: [1, 1]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [1, 1]
+                content: |
+                  03
+              layer_1:
+                gridsize: [2, 2]
+                content: |
+                  03:00
+                  00:00
+              layer_2:
+                gridsize: [2, 2]
+                content: |
+                  03:00
+                  00:00
+            CornerGeometry:
+              layer_2:
+                "0,0":
+                  corners:
+                    - [0, 0, 0]
+                    - [1, 0, 0]
+                    - [0, 1, 0]
+                    - [1, 0.5, 0]
+                    - [0, 0, 1]
+                    - [1, 0, 1]
+                    - [0, 1, 1]
+                    - [1, 0.5, 1]
+            """;
+
+        var model = VoxelModelLoader.ParseYaml(mixedYaml);
+        var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
+        Assert.AreEqual(0f, built.ContentMin.Y, 1e-5f);
+        Assert.AreEqual(2f, built.ContentMax.Y, 1e-5f);
+
+        var contentRegistry = new WorldContentRegistry();
+        contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
+        var mesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, contentRegistry);
+        Assert.IsGreaterThan(0, mesh.Stats.Triangles);
     }
 
     [TestMethod]
@@ -211,6 +262,7 @@ public sealed class VoxelModelLoaderCornerGeometryTests
     [TestMethod]
     public void VoxelGridComponent_CreateFromBuiltOctree_PreservesDeformedBounds()
     {
+        // All left corners shifted to X=0.25 and all top corners lowered to Y=0.75 (strictly within [0,1]^3).
         const string v2Yaml = """
             gridsize: [1, 1]
             brushes:
@@ -225,35 +277,35 @@ public sealed class VoxelModelLoaderCornerGeometryTests
               layer_0:
                 "0,0":
                   corners:
-                    - [-0.25, 0, 0]
+                    - [0.25, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.5, 0]
-                    - [1, 1, 0]
-                    - [0, 0, 1]
+                    - [0.25, 0.75, 0]
+                    - [1, 0.75, 0]
+                    - [0.25, 0, 1]
                     - [1, 0, 1]
-                    - [0, 1, 1]
-                    - [1, 1, 1]
+                    - [0.25, 0.75, 1]
+                    - [1, 0.75, 1]
             """;
 
         var model = VoxelModelLoader.ParseYaml(v2Yaml);
         var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
         var grid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale: 1f, enforceConnectivity: false);
 
-        Assert.AreEqual(-0.25f, grid.ContentMinVoxel.X, 1e-5f);
+        Assert.AreEqual(0.25f, grid.ContentMinVoxel.X, 1e-5f);
         Assert.AreEqual(0f, grid.ContentMinVoxel.Y, 1e-5f);
         Assert.AreEqual(0f, grid.ContentMinVoxel.Z, 1e-5f);
         Assert.AreEqual(1f, grid.ContentMaxVoxel.X, 1e-5f);
-        Assert.AreEqual(1.5f, grid.ContentMaxVoxel.Y, 1e-5f);
+        Assert.AreEqual(0.75f, grid.ContentMaxVoxel.Y, 1e-5f);
         Assert.AreEqual(1f, grid.ContentMaxVoxel.Z, 1e-5f);
 
         var (localSize, _) = grid.ComputeEntityLocalBounds();
-        Assert.AreEqual(1.25f, localSize.X, 1e-5f);
-        Assert.AreEqual(1.5f, localSize.Y, 1e-5f);
+        Assert.AreEqual(0.75f, localSize.X, 1e-5f);
+        Assert.AreEqual(0.75f, localSize.Y, 1e-5f);
         Assert.AreEqual(1f, localSize.Z, 1e-5f);
     }
 
     [TestMethod]
-    public void VoxelModelLoader_InvalidOrOversizedCornerGeometry_ThrowsFormatException()
+    public void VoxelModelLoader_InvalidOrOutOfBoundsCornerGeometry_ThrowsFormatException()
     {
         const string crossedHeightfield = """
             gridsize: [1, 1]
@@ -269,9 +321,9 @@ public sealed class VoxelModelLoaderCornerGeometryTests
               layer_0:
                 "0,0":
                   corners:
-                    - [0, 0, 0]
+                    - [0, 0.8, 0]
                     - [1, 0, 0]
-                    - [0, -0.5, 0]
+                    - [0, 0.2, 0]
                     - [1, 1, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
@@ -295,15 +347,15 @@ public sealed class VoxelModelLoaderCornerGeometryTests
                   corners:
                     - [0, 0, 0]
                     - [1, 0, 0]
-                    - [1.5, 1, 0.5]
-                    - [1, 1, 0]
+                    - [0.9, 0.9, 0.9]
+                    - [0.1, 0.9, 0.9]
                     - [0, 0, 1]
                     - [1, 0, 1]
                     - [0, 1, 1]
                     - [1, 1, 1]
             """;
 
-        const string oversizedCoordinate = """
+        const string aboveOneCoordinate = """
             gridsize: [1, 1]
             brushes:
               0: null
@@ -317,7 +369,31 @@ public sealed class VoxelModelLoaderCornerGeometryTests
               layer_0:
                 "0,0":
                   corners:
-                    - [1000001, 0, 0]
+                    - [0, 0, 0]
+                    - [1, 0, 0]
+                    - [0, 1.25, 0]
+                    - [1, 1, 0]
+                    - [0, 0, 1]
+                    - [1, 0, 1]
+                    - [0, 1, 1]
+                    - [1, 1, 1]
+            """;
+
+        const string belowZeroCoordinate = """
+            gridsize: [1, 1]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [1, 1]
+                content: |
+                  03
+            CornerGeometry:
+              layer_0:
+                "0,0":
+                  corners:
+                    - [-0.1, 0, 0]
                     - [1, 0, 0]
                     - [0, 1, 0]
                     - [1, 1, 0]
@@ -334,7 +410,8 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         var foldedModel = VoxelModelLoader.ParseYaml(foldedNonVertical);
         Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.BuildOctree(foldedModel, brushes));
 
-        Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.ParseYaml(oversizedCoordinate));
+        Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.ParseYaml(aboveOneCoordinate));
+        Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.ParseYaml(belowZeroCoordinate));
     }
 
     [TestMethod]
@@ -357,22 +434,22 @@ public sealed class VoxelModelLoaderCornerGeometryTests
                   corners:
                     - [0, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.2, 0]
-                    - [1, 1.2, 0]
+                    - [0, 0.7, 0]
+                    - [1, 0.7, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
-                    - [0, 1.2, 1]
-                    - [1, 1.2, 1]
+                    - [0, 0.7, 1]
+                    - [1, 0.7, 1]
                 "1,0":
                   corners:
                     - [0, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.3, 0]
-                    - [1, 1.3, 0]
+                    - [0, 0.8, 0]
+                    - [1, 0.8, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
-                    - [0, 1.3, 1]
-                    - [1, 1.3, 1]
+                    - [0, 0.8, 1]
+                    - [1, 0.8, 1]
             """;
 
         var brushes = new BrushRegistry();
@@ -383,15 +460,15 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         var x1Node = built.World.Root.GetChildOrThrow(0).GetChildOrThrow(1);
         Assert.IsTrue(x1Node.IsInternal, "subFactor=2 should subdivide x=[1..2] into 0.5-unit leaves.");
 
-        // Child 2 = x:[1.0..1.5], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (0,0) (top Y=1.2 => dispY=(1.2-1.0)/0.5=0.4).
+        // Child 2 = x:[1.0..1.5], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (0,0) (top Y=0.7 => dispY=(0.7-1.0)/0.5=-0.6).
         var leftHalfLeaf = x1Node.GetChildOrThrow(2);
         Assert.AreEqual(OctreeNodeKind.Solid, leftHalfLeaf.Kind);
-        Assert.AreEqual(0.4f, leftHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
+        Assert.AreEqual(-0.6f, leftHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
 
-        // Child 3 = x:[1.5..2.0], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (1,0) (top Y=1.3 => dispY=(1.3-1.0)/0.5=0.6).
+        // Child 3 = x:[1.5..2.0], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (1,0) (top Y=0.8 => dispY=(0.8-1.0)/0.5=-0.4).
         var rightHalfLeaf = x1Node.GetChildOrThrow(3);
         Assert.AreEqual(OctreeNodeKind.Solid, rightHalfLeaf.Kind);
-        Assert.AreEqual(0.6f, rightHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
+        Assert.AreEqual(-0.4f, rightHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
 
         var contentRegistry = new WorldContentRegistry();
         contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
@@ -415,12 +492,12 @@ public sealed class VoxelModelLoaderCornerGeometryTests
                   corners:
                     - [0, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.2, 0]
-                    - [1, 1.2, 0]
+                    - [0, 0.8, 0]
+                    - [1, 0.8, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
-                    - [0, 1.2, 1]
-                    - [1, 1.2, 1]
+                    - [0, 0.8, 1]
+                    - [1, 0.8, 1]
             """;
 
         const string unrepresentableUndeformed = """
@@ -444,9 +521,9 @@ public sealed class VoxelModelLoaderCornerGeometryTests
     }
 
     [TestMethod]
-    public void VoxelGridComponent_TryRaycast_ProtrudingDeformedLeaf_ReportsOwningHitCell()
+    public void VoxelGridComponent_TryRaycast_SlopedDeformedLeaf_ReportsOwningHitCell()
     {
-        const string protrudingYaml = """
+        const string slopedYaml = """
             gridsize: [1, 1]
             brushes:
               0: null
@@ -462,24 +539,23 @@ public sealed class VoxelModelLoaderCornerGeometryTests
                   corners:
                     - [0, 0, 0]
                     - [1, 0, 0]
-                    - [0, 1.5, 0]
+                    - [0, 0.5, 0]
                     - [1, 1, 0]
                     - [0, 0, 1]
                     - [1, 0, 1]
-                    - [0, 1.5, 1]
+                    - [0, 0.5, 1]
                     - [1, 1, 1]
             """;
 
-        var model = VoxelModelLoader.ParseYaml(protrudingYaml);
+        var model = VoxelModelLoader.ParseYaml(slopedYaml);
         var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
         var grid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale: 1f, enforceConnectivity: false);
 
-        // Model origin offset is (-0.5, 0, -0.5), so octree x=0.1 maps to world x=-0.4.
-        // Ray hitting the protruding wedge horizontally at Y=1.25 must resolve to owning cell (0, 0, 0).
+        // Model origin offset is (-0.5, 0, -0.5), so octree x=0.2 maps to world x=-0.3.
         bool hitSide = grid.TryRaycastLocal(
             Vector3.Zero,
             0f,
-            new Vector3(-5f, 1.25f, 0f),
+            new Vector3(-5f, 0.25f, 0f),
             Vector3.UnitX,
             20f,
             out var sideHit);
@@ -487,11 +563,10 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         Assert.IsTrue(hitSide);
         Assert.AreEqual(new VoxelGridCell(0, 0, 0), sideHit.HitCell);
 
-        // Ray hitting the sloped top at world x=-0.4 (octree u=0.1 => Y=1.45) must also resolve to (0, 0, 0).
         bool hitTop = grid.TryRaycastLocal(
             Vector3.Zero,
             0f,
-            new Vector3(-0.4f, 5f, 0f),
+            new Vector3(-0.3f, 5f, 0f),
             -Vector3.UnitY,
             20f,
             out var topHit);
