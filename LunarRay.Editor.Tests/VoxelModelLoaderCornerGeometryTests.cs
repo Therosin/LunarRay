@@ -623,4 +623,58 @@ public sealed class VoxelModelLoaderCornerGeometryTests
             Assert.IsGreaterThan(0, mesh.Stats.Triangles, $"{name} should mesh into triangles.");
         }
     }
+
+    [TestMethod]
+    public void VoxelModelLoader_CoarseCubicLayers_StampSingleLargeOctreeLeaves()
+    {
+        const string coarseCubicYaml = """
+            gridsize: [16, 16]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [4, 4]
+                content: |
+                  03:00:00:00
+                  00:00:00:00
+                  00:00:00:00
+                  00:00:00:00
+              layer_1:
+                gridsize: [8, 8]
+                content: |
+                  03:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+                  00:00:00:00:00:00:00:00
+            CornerGeometry:
+              layer_0:
+                "0,0":
+                  corners:
+                    - [0, 0, 0]
+                    - [1, 0, 0]
+                    - [0, 0.5, 0]
+                    - [1, 1, 0]
+                    - [0, 0, 1]
+                    - [1, 0, 1]
+                    - [0, 1, 1]
+                    - [1, 1, 1]
+            """;
+
+        var model = VoxelModelLoader.ParseYaml(coarseCubicYaml);
+        var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
+
+        Assert.AreEqual(2, built.FilledCellCount, "4u cell + 2u cell should stamp 2 single octree leaves.");
+        Assert.AreEqual(Vector3.Zero, built.ContentMin);
+        Assert.AreEqual(new Vector3(4f, 6f, 4f), built.ContentMax);
+
+        var contentRegistry = new WorldContentRegistry();
+        contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
+        var mesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, contentRegistry);
+        Assert.IsGreaterThan(0, mesh.Stats.Triangles, "Coarse 4u and 2u cubic leaves should mesh cleanly.");
+    }
 }

@@ -234,14 +234,13 @@ public static class VoxelModelLoader
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(brushes);
 
-        var layerSpans = new (float Y0, float Height, int YSub)[model.Layers.Count];
+        var layerSpans = new (float Y0, float Height)[model.Layers.Count];
         float totalHeight = 0f;
         for (int i = 0; i < model.Layers.Count; i++)
         {
             var l = model.Layers[i];
-            int ySub = ComputeLayerVerticalSubdivision(l.Width, l.Depth, model.BaseWidth, model.BaseDepth);
-            float lh = 1f / ySub;
-            layerSpans[i] = (totalHeight, lh, ySub);
+            float lh = ComputeLayerCellHeight(l.Width, l.Depth, model.BaseWidth, model.BaseDepth);
+            layerSpans[i] = (totalHeight, lh);
             totalHeight += lh;
         }
 
@@ -259,33 +258,32 @@ public static class VoxelModelLoader
         for (int layerIdx = 0; layerIdx < model.Layers.Count; layerIdx++)
         {
             var layer = model.Layers[layerIdx];
-            var (y0, lh, ySub) = layerSpans[layerIdx];
+            var (y0, lh) = layerSpans[layerIdx];
             float y1 = y0 + lh;
-            int yAlign = MinPowerOfTwoAlign(y0);
+            float cellSpanX = (float)model.BaseWidth / Math.Max(1, layer.Width);
+            float cellSpanZ = (float)model.BaseDepth / Math.Max(1, layer.Depth);
             bool layerHasDeformation = layer.CornerGeometry is { Count: > 0 };
-            int subFactor;
-            if (layerHasDeformation)
+
+            float step;
+            int targetDepth;
+            if (TryFindCoarsestAlignedLeafSize(cellSpanX, lh, cellSpanZ, y0, rootSize, out float alignedStep, out int depthOffset))
             {
-                int denomX = layer.Width / Gcd(Math.Max(1, model.BaseWidth), layer.Width);
-                int denomZ = layer.Depth / Gcd(Math.Max(1, model.BaseDepth), layer.Depth);
-                if (!IsPowerOfTwo(denomX) || !IsPowerOfTwo(denomZ) || yAlign <= 0 ||
-                    Math.Max(Math.Max(ySub, yAlign), Math.Max(denomX, denomZ)) > 64)
-                {
-                    throw new FormatException(
-                        $"Layer '{layer.Name}' has CornerGeometry with unsupported grid ratio or Y alignment ({layer.Width}x{layer.Depth} at y={y0} for base {model.BaseWidth}x{model.BaseDepth}); deformed layers require power-of-two cell alignment.");
-                }
-                subFactor = Math.Max(Math.Max(ySub, yAlign), Math.Max(denomX, denomZ));
+                step = alignedStep;
+                targetDepth = Math.Clamp(baseDepth + depthOffset, 0, baseDepth + 3);
+            }
+            else if (layerHasDeformation)
+            {
+                throw new FormatException(
+                    $"Layer '{layer.Name}' has CornerGeometry with unsupported grid ratio or Y alignment ({layer.Width}x{layer.Depth} at y={y0} for base {model.BaseWidth}x{model.BaseDepth}); deformed layers require power-of-two cell alignment.");
             }
             else
             {
                 int factorX = Math.Max(1, (int)MathF.Round((float)layer.Width / Math.Max(1, model.BaseWidth)));
                 int factorZ = Math.Max(1, (int)MathF.Round((float)layer.Depth / Math.Max(1, model.BaseDepth)));
-                subFactor = Math.Max(Math.Max(ySub, yAlign > 0 ? yAlign : 1), NextPowerOfTwo(Math.Max(factorX, factorZ)));
+                int subFactor = NextPowerOfTwo(Math.Max(factorX, factorZ));
+                step = 1f / subFactor;
+                targetDepth = baseDepth + BitOperations.Log2((uint)subFactor);
             }
-            int subDepth = baseDepth + BitOperations.Log2((uint)subFactor);
-            float cellSpanX = (float)model.BaseWidth / Math.Max(1, layer.Width);
-            float cellSpanZ = (float)model.BaseDepth / Math.Max(1, layer.Depth);
-            float step = 1f / subFactor;
 
             for (int iz = 0; iz < layer.Depth; iz++)
             {
@@ -337,7 +335,7 @@ public static class VoxelModelLoader
                         maxBound = Vector3.Max(maxBound, new Vector3(x1, y1, z1));
                     }
 
-                    int maxSubCoord = rootSize * subFactor;
+                    int maxSubCoord = Math.Max(1, (int)MathF.Round(rootSize / step));
                     int startSubX = Math.Clamp((int)MathF.Floor((x0 / step) + 1e-4f), 0, maxSubCoord - 1);
                     int endSubX = Math.Clamp((int)MathF.Ceiling((x1 / step) - 1e-4f), startSubX + 1, maxSubCoord);
                     int startSubY = Math.Clamp((int)MathF.Floor((y0 / step) + 1e-4f), 0, maxSubCoord - 1);
@@ -354,7 +352,7 @@ public static class VoxelModelLoader
                             for (int sy = startSubY; sy < endSubY; sy++)
                             {
                                 float sampleY = Math.Clamp((sy + 0.5f) * step, 0.0001f, rootSize - 0.0001f);
-                                var leaf = SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
+                                var leaf = SetVoxelAtDepth(world.Root, rootSize, targetDepth, sampleX, sampleY, sampleZ, spec);
                                 if (worldCorners is not null)
                                 {
                                     var subOrigin = new Vector3(sx * step, sy * step, sz * step);
@@ -517,36 +515,55 @@ public static class VoxelModelLoader
         node.TryMergeUniformChildren();
     }
 
-    private static int ComputeLayerVerticalSubdivision(int layerW, int layerD, int baseW, int baseD)
+    private static float ComputeLayerCellHeight(int layerW, int layerD, int baseW, int baseD)
     {
-        float maxScale = MathF.Max((float)layerW / Math.Max(1, baseW), (float)layerD / Math.Max(1, baseD));
-        return maxScale <= 1f ? 1 : NextPowerOfTwo((int)MathF.Round(maxScale));
+        float spanX = (float)baseW / Math.Max(1, layerW);
+        float spanZ = (float)baseD / Math.Max(1, layerD);
+        return MathF.Min(spanX, spanZ);
     }
 
-    private static int MinPowerOfTwoAlign(float value)
+    private static bool TryFindCoarsestAlignedLeafSize(
+        float cellSpanX,
+        float lh,
+        float cellSpanZ,
+        float y0,
+        int rootSize,
+        out float step,
+        out int depthOffset)
     {
-        for (int p = 1; p <= 64; p <<= 1)
+        static bool IsAligned(float value, float s)
         {
-            if (MathF.Abs((value * p) - MathF.Round(value * p)) < 1e-5f)
-                return p;
+            float ratio = value / s;
+            return MathF.Abs(ratio - MathF.Round(ratio)) < 1e-4f;
         }
-        return 0;
-    }
 
-    private static int Gcd(int a, int b)
-    {
-        a = Math.Abs(a);
-        b = Math.Abs(b);
-        while (b != 0)
+        // Try LunarRay's valid octree grid sizes from WorldEditLimits: { 4, 2, 1, 0.5, 0.25, 0.125 }.
+        for (int sInt = Math.Min(4, rootSize); sInt >= 1; sInt >>= 1)
         {
-            int t = a % b;
-            a = b;
-            b = t;
+            float s = sInt;
+            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s))
+            {
+                step = s;
+                depthOffset = -BitOperations.Log2((uint)sInt);
+                return true;
+            }
         }
-        return Math.Max(1, a);
-    }
 
-    private static bool IsPowerOfTwo(int v) => v > 0 && (v & (v - 1)) == 0;
+        for (int shift = 1; shift <= 3; shift++)
+        {
+            float s = 1f / (1 << shift);
+            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s))
+            {
+                step = s;
+                depthOffset = shift;
+                return true;
+            }
+        }
+
+        step = 1f;
+        depthOffset = 0;
+        return false;
+    }
 
     public static int NextPowerOfTwo(int v)
     {

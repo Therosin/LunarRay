@@ -65,8 +65,8 @@ body.embedded textarea{min-height:300px}
 <div class="palette" id="palette"></div>
 <div class="toolbar"><div id="brush-preview" class="brush-preview"></div><select id="brush-select" aria-label="All registered brushes"></select><button id="add-brush">+ Brush</button><span class="sep"></span><input id="brush-name" aria-label="Brush name"><button id="rename">Rename</button></div>
 <div class="toolbar"><span class="muted">Visibility</span><button id="ghost" class="active">Ghost above</button><button id="isolate">Isolate</button><button id="grid">Grid</button><span class="sep"></span><span id="active-info" class="muted"></span><button id="fill">Fill</button><button id="clear-layer">Clear</button></div>
-<div class="toolbar"><span class="muted">Resolution</span><button id="subdivide">⊞ Subdivide ×2</button><button id="reset-layer">Reset layer</button><span class="warning">No subdivision undo. Reset clears the entire layer.</span></div>
-<div class="toolbar"><span class="muted">Base grid</span><label for="bx">X</label><input id="bx" type="number" min="1" max="32" value="19"><label for="bz">Z</label><input id="bz" type="number" min="1" max="32" value="19"><button id="base-apply">Apply</button><button id="new-model">New</button><span class="spacer"></span><select id="presets" aria-label="Load a premade model"><option value="">Load preset…</option><option value="pagoda">The Jade Pagoda</option><option value="cathedral">Gothic Cathedral</option><option value="citadel">Floating Citadel</option><option value="gate">Lunar Gateway</option><option value="starship">Asterion Starship</option></select></div>
+<div class="toolbar"><span class="muted">Resolution</span><button id="subdivide">⊞ Subdivide ×2</button><button id="coarsen">⊟ Coarsen ÷2</button><button id="reset-layer">Reset layer</button><span class="warning">Reset clears the entire layer.</span></div>
+<div class="toolbar"><span class="muted">Base grid</span><label for="bx">X</label><input id="bx" type="number" min="1" max="32" value="16"><label for="bz">Z</label><input id="bz" type="number" min="1" max="32" value="16"><button id="base-apply">Apply</button><button id="new-model">New</button><span class="spacer"></span><select id="presets" aria-label="Load a premade model"><option value="">Load preset…</option><option value="pagoda">The Jade Pagoda</option><option value="cathedral">Gothic Cathedral</option><option value="citadel">Floating Citadel</option><option value="gate">Lunar Gateway</option><option value="starship">Asterion Starship</option></select></div>
 <div class="hint">LMB paint or drag · RMB erase · MMB / Alt+LMB rotate · Shift+MMB pan · Wheel zoom · E/H/R tools · 1–8 quick brushes</div>
 </section>
 <section class="panel">
@@ -122,12 +122,9 @@ function validateCellCorners(c){
  }
  return true;
 }
-const gcd=(a,b)=>{a=Math.abs(a);b=Math.abs(b);while(b){const t=a%b;a=b;b=t}return Math.max(1,a)};
-const isPow2=n=>n>0&&(n&(n-1))===0;
-const nextPow2=v=>{let p=1;while(p<v)p<<=1;return p};
+const VALID_CELL_SIZES=[4,2,1,.5,.25,.125],MIN_CELL_SIZE=VALID_CELL_SIZES[VALID_CELL_SIZES.length-1];
 function layerHeightForDims(gw,gd,baseSize=base){
- const maxScale=Math.max(gw/Math.max(1,baseSize[0]),gd/Math.max(1,baseSize[1]));
- return maxScale<=1?1:1/nextPow2(Math.round(maxScale));
+ return Math.min(baseSize[0]/Math.max(1,gw),baseSize[1]/Math.max(1,gd));
 }
 function layerHeight(l,baseSize=base){const [gw,gd]=size(l);return layerHeightForDims(gw,gd,baseSize)}
 function layerYSpans(ls=layers,baseSize=base){
@@ -135,13 +132,16 @@ function layerYSpans(ls=layers,baseSize=base){
  return {spans,total:y};
 }
 function layerY0(idx,ls=layers,baseSize=base){let y=0;for(let i=0;i<idx;i++)y+=layerHeight(ls[i],baseSize);return y}
-function minPow2Align(val){for(let p=1;p<=64;p<<=1)if(Math.abs(val*p-Math.round(val*p))<1e-5)return p;return 0}
+function findCoarsestAlignedStep(cellSpanX,lh,cellSpanZ,y0){
+ const aligned=(v,s)=>Math.abs(v/s-Math.round(v/s))<1e-4;
+ for(const s of VALID_CELL_SIZES)if(aligned(cellSpanX,s)&&aligned(lh,s)&&aligned(cellSpanZ,s)&&aligned(y0,s))return s;
+ return 0;
+}
 function validateCellForLayer(gw,gd,x,z,c,baseSize=base,y0=0){
  if(!validateCellCorners(c))return false;
- const denomX=gw/gcd(Math.max(1,baseSize[0]),gw),denomZ=gd/gcd(Math.max(1,baseSize[1]),gd);
- const lh=layerHeightForDims(gw,gd,baseSize),ySub=Math.round(1/lh),yAlign=minPow2Align(y0);
- if(!isPow2(denomX)||!isPow2(denomZ)||!yAlign||Math.max(ySub,yAlign,denomX,denomZ)>64)return false;
- const subFactor=Math.max(ySub,yAlign,denomX,denomZ),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd),step=1/subFactor;
+ const lh=layerHeightForDims(gw,gd,baseSize),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd);
+ const step=findCoarsestAlignedStep(cellSpanX,lh,cellSpanZ,y0);
+ if(!step)return false;
  if(Math.abs(cellSpanX-step)<1e-6&&Math.abs(cellSpanZ-step)<1e-6&&Math.abs(lh-step)<1e-6)return true;
  const x0=x*cellSpanX,z0=z*cellSpanZ,x1=(x+1)*cellSpanX,z1=(z+1)*cellSpanZ,y1=y0+lh;
  const W=c.map(p=>[x0+p[0]*cellSpanX,y0+p[1]*lh,z0+p[2]*cellSpanZ]);
@@ -356,9 +356,9 @@ $('brush-name').onkeydown=e=>{if(e.key==='Enter')$('rename').click()};
 document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(/^[1-8]$/.test(e.key)){chooseBrush(+e.key);e.preventDefault()}});
 function updateCounts(){$('count').textContent=layers.reduce((n,l)=>n+l.rows.reduce((s,r)=>s+r.filter(Boolean).length,0),0).toLocaleString()+' filled cells'}
 function updateControls(){
- const [w,d]=size(layers[active]),totalH=cleanNum(layerYSpans().total);$('dimensions').textContent=base[0]+' × '+totalH+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d;$('active-info').textContent='Y'+active+' · '+w+' × '+d;
- const splitsY=layerHeightForDims(w*2,d*2)<layerHeightForDims(w,d);
- $('subdivide').disabled=w*2>MAX||d*2>MAX||(splitsY&&layers.length>=128);$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
+ const [w,d]=size(layers[active]),totalH=cleanNum(layerYSpans().total),cs=cleanNum(layerHeight(layers[active]));$('dimensions').textContent=base[0]+' × '+totalH+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d+' ('+cs+'u)';$('active-info').textContent='Y'+active+' · '+w+' × '+d+' · '+cs+'u';
+ const newH=layerHeightForDims(w*2,d*2),splitsY=newH<layerHeightForDims(w,d);
+ $('subdivide').disabled=w*2>MAX||d*2>MAX||newH<MIN_CELL_SIZE-1e-6||(splitsY&&layers.length>=128);$('coarsen').disabled=w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6;$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
  $('layers').replaceChildren();for(let i=layers.length-1;i>=0;i--){const o=document.createElement('option');o.value=i;o.textContent='Y'+i+' · '+layers[i].name;$('layers').append(o)}$('layers').value=active;
  $('ghost').classList.toggle('active',ghost);$('isolate').classList.toggle('active',isolated);$('grid').classList.toggle('active',showGrid);updateCounts();updateCoords();
 }
@@ -531,14 +531,21 @@ $('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;panX=panY=0;hover=null;showGr
 $('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
 $('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
 $('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}const baseYs=layerYSpans(layers,v).spans;for(let idx=0;idx<layers.length;idx++){const l=layers[idx];if(!l.geometry?.size)continue;const [gw,gd]=size(l),y0=baseYs[idx][0];for(const [k,c] of l.geometry){const [x,z]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,x,z,c,v,y0)){status('Cannot change base: existing CornerGeometry would become invalid for that grid ratio');return}}}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
-$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
-$('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
+function defaultLayerGrid(baseSize=base){
+ return baseSize[0]%4===0&&baseSize[1]%4===0?[baseSize[0]/4,baseSize[1]/4]:[...baseSize];
+}
+$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<MIN_CELL_SIZE-1e-6)return;if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
+$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2,nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);const testYs=layerYSpans(testLayers,base).spans;for(let idx=0;idx<testLayers.length;idx++){const item=testLayers[idx];if(!item.geometry?.size)continue;const [gw,gd]=size(item),y0=testYs[idx][0];for(const [k,c] of item.geometry){const [cx,cz]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,cx,cz,c,base,y0)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}}}if(l.geometry?.size&&!confirm('Coarsen this layer by 2×? Corner deformations on this layer will be reset.'))return;l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
+$('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;const [gw,gd]=defaultLayerGrid();layers[active].rows=rows(gw,gd);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
-$('add-layer').onclick=()=>{if(layers.length>=128)return;clearGeo();layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(...base)});active++;hover=null;showGrid=true;sync()};
+$('add-layer').onclick=()=>{if(layers.length>=128)return;clearGeo();const [gw,gd]=defaultLayerGrid();layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(gw,gd)});active++;hover=null;showGrid=true;sync()};
 $('copy-layer').onclick=()=>{if(layers.length>=128)return;const l=layers[active];clearGeo();layers.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r]),geometry:new Map([...(l.geometry||[])].map(([k,c])=>[k,copyCorners(c)]))});active++;hover=null;showGrid=true;sync()};
 $('delete-layer').onclick=()=>{if(layers.length>1&&confirm('Delete the active layer?')){clearGeo();layers.splice(active,1);active=Math.min(active,layers.length-1);hover=null;sync()}};
-$('new-model').onclick=()=>{if(!confirm('Replace the current model with a blank layer?'))return;clearGeo();layers=[{id:'layer_0',name:'Foundation',rows:rows(...base)}];active=0;hover=null;zoom=1;panX=panY=0;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync()};
+function newBlankModel(){
+ clearGeo();base=[16,16];layers=[{id:'layer_0',name:'Layer 0',rows:rows(4,4)}];active=0;hover=null;zoom=1;panX=panY=0;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync();
+}
+$('new-model').onclick=()=>{if(!confirm('Replace the current model with a blank layer?'))return;newBlankModel()};
 $('presets').onchange=e=>{const k=e.target.value;if(k&&confirm('Replace the current model with this preset?'))loadPreset(k);e.target.value=''};
 function parseSize(v){const m=v.match(/^\[\s*(\d+)\s*,\s*(\d+)\s*\]$/);if(!m)throw Error('Expected gridsize: [X, Z]');const a=[+m[1],+m[2]];if(a.some(n=>n<1||n>MAX))throw Error('Grid dimensions must be 1–64');return a}
 function scalar(v){v=v.trim();if(v.startsWith('"'))return JSON.parse(v);if(v.startsWith("'")&&v.endsWith("'"))return v.slice(1,-1).replace(/''/g,"'");return v}
@@ -612,6 +619,6 @@ $('import').onclick=()=>$('file-input').click();
 $('file-input').onchange=async e=>{const f=e.target.files[0];if(f){try{const s=await f.text();$('yaml').value=s;dirtyYaml=true;applyYaml(s,f.name.replace(/\.(yaml|yml)$/i,''))}catch(err){status(err.message)}}e.target.value=''};
 $('export').onclick=()=>{if(dirtyYaml&&!applyYaml($('yaml').value))return;const blob=new Blob([yaml()],{type:'text/yaml;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=($('model-name').textContent.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'model')+'.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('YAML exported')};
 new ResizeObserver(()=>requestDraw()).observe(canvas);
-loadPreset('pagoda');
+newBlankModel();
 </script>
 </body></html>
