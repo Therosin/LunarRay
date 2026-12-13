@@ -574,4 +574,53 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         Assert.IsTrue(hitTop);
         Assert.AreEqual(new VoxelGridCell(0, 0, 0), topHit.HitCell);
     }
+
+    [TestMethod]
+    public void VoxelModelLoader_AllBundledPropModels_ParseBuildAndMeshAtExpectedHeights()
+    {
+        string? dir = AppContext.BaseDirectory;
+        string? propsDir = null;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            string candidate = Path.Combine(dir, "package", "Assets", "Prefabs", "Props");
+            if (Directory.Exists(candidate))
+            {
+                propsDir = candidate;
+                break;
+            }
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.IsNotNull(propsDir, "Could not locate package/Assets/Prefabs/Props from test base directory.");
+
+        var expectedHeights = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["boulder.yml"] = 3f,
+            ["mossy_boulder.yml"] = 3f,
+            ["reed_clump.yml"] = 3f,
+            ["shrub.yml"] = 3f,
+            ["cactus.yml"] = 5f,
+            ["dead_tree.yml"] = 5f,
+            ["oak_tree.yml"] = 7f,
+            ["pine_tree.yml"] = 8f,
+        };
+
+        var brushes = new BrushRegistry();
+        var files = Directory.GetFiles(propsDir, "*.yml");
+        Assert.HasCount(expectedHeights.Count, files);
+
+        foreach (string file in files)
+        {
+            string name = Path.GetFileName(file);
+            float expectedY = expectedHeights[name];
+            var model = VoxelModelLoader.ParseYaml(File.ReadAllText(file));
+            var built = VoxelModelLoader.BuildOctree(model, brushes);
+
+            Assert.AreEqual(0f, built.ContentMin.Y, 1e-5f, $"{name} should start at Y=0.");
+            Assert.AreEqual(expectedY, built.ContentMax.Y, 1e-5f, $"{name} height mismatch after cubic layer migration.");
+
+            var mesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, null);
+            Assert.IsGreaterThan(0, mesh.Stats.Triangles, $"{name} should mesh into triangles.");
+        }
+    }
 }
