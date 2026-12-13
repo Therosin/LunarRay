@@ -44,7 +44,7 @@ the 3D pass so Lua builders and tools can show crisp placement previews:
 | `World.Preview.GetState()` | `-> table?` |
 
 Also available: `World.IsEditMode() -> bool` and `World.SetEditMode(active)`, so Lua
-hotbars and builders can yield cleanly while the terrain editor (<kbd>B</kbd>) is active.
+hotbars and builders can yield cleanly while the terrain editor (<kbd>F2</kbd>) is active.
 The preview renderer has a single shared slot; only the active mode should write to it.
 
 ## Bundled Lua modules built on `PlayerData`

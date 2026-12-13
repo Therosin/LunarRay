@@ -91,6 +91,8 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
         (KeyboardKey.Tab, "Tab", false),
     ];
 
+    // KeyDown is a general LunarUI event, including keys used by rebindable UI actions.
+    private static readonly HashSet<KeyboardKey> AllUiKeys = new(Enum.GetValues<KeyboardKey>());
     private readonly List<string> _keyScratch = new(8);
     private readonly StringBuilder _textScratch = new(32);
     private readonly ScissorStack _scissors = new();
@@ -277,6 +279,19 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
                 var (key, name, allowRepeat) = UiKeys[i];
                 if (Raylib.IsKeyPressed(key) || (allowRepeat && Raylib.IsKeyPressedRepeat(key)))
                     _keyScratch.Add(name);
+            }
+
+            // Forward other pressed keys too. Text still arrives through the Unicode queue;
+            // this lets focused widgets react to non-text keys without hard-coded actions.
+            foreach (var key in AllUiKeys)
+            {
+                bool listed = false;
+                for (int i = 0; i < UiKeys.Length; i++)
+                {
+                    if (UiKeys[i].Key == key) { listed = true; break; }
+                }
+                if (!listed && key != KeyboardKey.Null && Raylib.IsKeyPressed(key))
+                    _keyScratch.Add(key.ToString());
             }
 
             // Drain Raylib Unicode character queue for smooth text typing

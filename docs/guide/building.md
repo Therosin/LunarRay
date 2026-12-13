@@ -5,22 +5,22 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-LunarRay ships an opt-in Lua building and player-progression pack (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
+LunarRay ships independent opt-in Lua building and inventory systems (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
 
 ::: tip 100% opt-in & Lua-configured
-Remove `require("Core.Build").Init()` from `Scripts/main.lua` to start from a blank slate, or
-extend `Core.Build.Catalog` from your own game scripts without touching C#.
+Enable `require("Core.BuildSystem").Init()` and `require("Core.InventorySystem").Init()` independently in `Scripts/main.lua`. Both use the same persisted hotbar. Extend `Core.Build.Catalog` and register inventory items with `Core.InventorySystem.RegisterItem(...)` from your own scripts.
 :::
 
 ## Default controls
 
 | Input | Action | What happens |
 |---|---|---|
-| <kbd>1</kbd>–<kbd>9</kbd> or scroll | Hotbar slot | Select active buildable, device, tool, or item (pauses automatically in sculpt mode <kbd>B</kbd> or Texture Mode <kbd>T</kbd>) |
+| <kbd>1</kbd>–<kbd>9</kbd> or scroll | Hotbar slot | Select active buildable, device, tool, or item (pauses automatically in sculpt mode <kbd>F2</kbd> or Texture Mode <kbd>T</kbd>) |
 | <kbd>Q</kbd> | `build_rotate` | Rotate placement preview 90° clockwise |
 | Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or equip gear |
 | Right click | `build_remove` | Remove targeted voxel grid block or deconstruct targeted entity (checks `configure` access) |
-| <kbd>I</kbd> | `toggle_inventory` | Open/close the resizable **Build Library & Character/Inventory** window |
+| <kbd>I</kbd> | `toggle_inventory` | Open/close the inventory and character window |
+| <kbd>B</kbd> | `toggle_build` | Open/close the build library |
 | <kbd>T</kbd> | Texture Mode | Toggle Cube 2 / Sauerbraten-style live surface texturing & UV alignment mode |
 
 ## Cube 2 / Sauerbraten Texture Mode (<kbd>T</kbd>)
@@ -77,10 +77,11 @@ Catalog.Register({
 })
 ```
 
-Registering equippable gear with stat bonuses works the same way:
+Register equippable gear with the independent inventory system:
 
 ```lua
-Catalog.Register({
+local InventorySystem = require("Core.InventorySystem")
+InventorySystem.RegisterItem({
   id = "helmet_mk2",
   name = "Mk.II Visor",
   shortLabel = "HLM",
@@ -105,5 +106,26 @@ catalog [category]
 give grid_stone 32
 buildmode survival
 ```
+
+Both systems can be enabled separately. The inventory owns item definitions, equipment, stats,
+and optional starter gear; the builder owns placeable definitions and placement. The shared
+hotbar keeps its saved slots when either system is disabled. For example:
+
+```lua
+local InventorySystem = require("Core.InventorySystem")
+local BuildSystem = require("Core.BuildSystem")
+
+InventorySystem.Init({ starterGear = false })
+BuildSystem.Init({ creativeMode = false })
+```
+
+`starterGear = false` leaves the starting inventory to your game. The builder checks
+`Core.Inventory` only for placeables with a `cost` in survival mode. Existing inventory,
+equipment, stats, and hotbar data keep their saved sections. The previous `build_pack`
+starter-gear marker is still respected.
+
+The terrain editor now defaults to F2 because B opens the build library. If an older
+configuration still binds both actions to B, the builder moves the editor binding to F2
+for that session. You can change the bindings in Settings.
 
 Next: [PlayerData & 3D Preview API](/lua/playerdata) · [Saves & InitialData](/guide/persistence).

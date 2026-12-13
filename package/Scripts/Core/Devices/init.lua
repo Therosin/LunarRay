@@ -26,20 +26,28 @@ function Devices.Init(opts)
     WiringTool._defaultReach = reach
     WiringTool._autoHideRange = autoHideRange
 
+    local function gameplayAvailable()
+        return not (Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked())
+    end
+
     if Input and Input.RegisterPressAction then
         table.insert(Devices._unsubs, Input.RegisterPressAction("interact", function()
+            if not gameplayAvailable() then return false end
             local ok = WiringTool.InteractAtCrosshair(actorId, reach)
             return ok == true
         end))
         table.insert(Devices._unsubs, Input.RegisterPressAction("wire_toggle", function()
+            if not gameplayAvailable() then return false end
             local ok = WiringTool.ToggleNetworkAtCrosshair(actorId, reach)
             return ok == true
         end))
         table.insert(Devices._unsubs, Input.RegisterPressAction("wire_select", function()
+            if not gameplayAvailable() then return false end
             local ok = WiringTool.SelectSourceAtCrosshair(actorId, reach)
             return ok == true
         end))
         table.insert(Devices._unsubs, Input.RegisterPressAction("wire_connect", function()
+            if not gameplayAvailable() then return false end
             local ok = WiringTool.ConnectTargetAtCrosshair(actorId, reach)
             return ok == true
         end))

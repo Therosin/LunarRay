@@ -43,7 +43,7 @@ and Alt can overlap without fighting each other. See [Tokens](/lua/state#tokens)
 
 ## Editing
 
-Press <kbd>B</kbd> to toggle **edit mode**. A compact editor panel appears and the
+Press <kbd>F2</kbd> to toggle **edit mode**. A compact editor panel appears and the
 crosshair turns cyan; a grid selection is drawn in the world. Full walkthrough:
 [The in-game editor](/guide/editor).
 

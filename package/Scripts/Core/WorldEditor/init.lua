@@ -356,6 +356,7 @@ function WorldEditor.Update()
 
     -- Toggle is handled here so the module owns no permanent key handlers.
     if not paused and not suppressed and not textInput
+        and not (Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked())
         and Input and Input.WasPressed and Input.WasPressed("toggle_edit") then
         WorldEditor.Toggle()
     end
@@ -515,7 +516,7 @@ function WorldEditor.Update()
                 effect = binding("edit_subdivide", "G"),
                 undo = binding("edit_undo", "Ctrl+Z"),
                 redo = binding("edit_redo", "Ctrl+Y"),
-                exit = binding("toggle_edit", "B"),
+                exit = binding("toggle_edit", "F2"),
             },
             target = Selection.Describe(WorldEditor._selection),
             status = status,

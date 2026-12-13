@@ -122,7 +122,7 @@ The default mapping is preserved:
 | <kbd>G</kbd> | Cycle surface effect |
 | <kbd>1</kbd>–<kbd>8</kbd> | Quick-slot brush |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
-| <kbd>B</kbd> | Enter/leave edit mode |
+| <kbd>F2</kbd> | Enter/leave edit mode |
 
 Key hints in the panel (Face, Corner, Cover, Effect, Undo, Redo, Exit) come from
 `Input.GetBinding(...)`, so they follow `engine.toml` rebinds immediately. `Scroll` and

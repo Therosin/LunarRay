@@ -297,7 +297,7 @@ public sealed class KeyBindingRegistry
 
     public float GetMouseWheelMove() => _backend.GetMouseWheelMove();
 
-    /// <summary>Manually invokes press handlers registered for a specific action (e.g. toggle_console while typing).</summary>
+    /// <summary>Manually invokes press handlers registered for a specific action.</summary>
     public bool TriggerActionPress(string action)
     {
         if (string.IsNullOrWhiteSpace(action))

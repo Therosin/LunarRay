@@ -10,7 +10,7 @@
 --]]
 
 -- Build/Catalog.lua
--- Lua-driven library of placeable buildables, voxel grid blocks, devices, tools, and equippable items.
+-- Lua-driven library of placeable buildables, voxel grid blocks, devices, and tools.
 -- Everything is registered, instanced, and configured purely in Lua — zero C# item/recipe hardcoding.
 
 local Catalog = {
@@ -172,7 +172,7 @@ function Catalog.SyncBrushes()
     return Catalog
 end
 
---- Populates a starter catalog of buildable grid blocks, bundled devices, tools, and example equippable gear.
+--- Populates a starter catalog of buildable grid blocks, bundled devices and tools.
 --- Game authors may call Catalog.Clear() or add/replace any entry from their own scripts.
 function Catalog.RegisterDefaultPack()
     if Catalog._defaultsLoaded then
@@ -265,30 +265,6 @@ function Catalog.RegisterDefaultPack()
         kind = "tool",
         color = { r = 225, g = 90, b = 90, a = 255 },
         description = "Removes targeted voxel grid blocks or deconstructs entities",
-    })
-
-    -- 4. Example Equippable Gear (demonstrates persisted PlayerData equipment & stats!)
-    Catalog.Register({
-        id = "suit_lunar",
-        name = "Lunar Exosuit",
-        shortLabel = "SUIT",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "armor",
-        stats = { armor = 20, max_hp = 25 },
-        color = { r = 135, g = 175, b = 245, a = 255 },
-        description = "Equippable exosuit (+20 Armor, +25 Max HP)",
-    })
-    Catalog.Register({
-        id = "tool_plasma_wrench",
-        name = "Plasma Wrench",
-        shortLabel = "WRN",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "mainhand",
-        stats = { build_speed = 15, reach_bonus = 2 },
-        color = { r = 245, g = 180, b = 85, a = 255 },
-        description = "Equippable engineer wrench (+15 Build Speed, +2 Reach)",
     })
 
     return Catalog

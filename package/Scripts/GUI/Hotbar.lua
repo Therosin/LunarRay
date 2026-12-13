@@ -10,11 +10,10 @@
 --]]
 
 -- GUI/Hotbar.lua
--- Retained LunarUI 9-slot bottom-center game hotbar HUD backed by Core.Hotbar, Core.Build.Catalog, and Core.Inventory.
+-- Retained LunarUI 9-slot HUD backed by Core.Hotbar and a supplied item resolver.
 
 local UI = require("lib.LunarUI")
 local HotbarData = require("Core.Hotbar")
-local Catalog = require("Core.Build.Catalog")
 local Inventory = require("Core.Inventory")
 
 local HotbarUI = {
@@ -30,7 +29,8 @@ local SLOT_SIZE = 56
 local SLOT_GAP = 6
 local BAR_PAD = 6
 
-function HotbarUI.Init(actorId)
+function HotbarUI.Init(actorId, resolve)
+    HotbarUI._resolve = resolve or HotbarUI._resolve or function() return nil end
     HotbarUI._actorId = (type(actorId) == "string" and actorId ~= "") and actorId or "player:Player01"
     if HotbarUI._root and not HotbarUI._root.destroyed then
         HotbarUI.Refresh()
@@ -180,27 +180,28 @@ function HotbarUI.Refresh()
         local ui = HotbarUI._slotPanels[i]
         if ui then
             local itemId = HotbarData.GetSlot(actor, i)
-            local entry = itemId and Catalog.Get(itemId) or nil
+            local entry = itemId and HotbarUI._resolve(itemId) or nil
             local isActive = (i == activeIdx)
-            if isActive then activeEntry = entry end
+            if isActive and itemId then activeEntry = { name = (entry and entry.name) or itemId, category = entry and entry.category } end
 
+            local color = entry and entry.color or nil
             ui.panel:SetStyle({
                 borderColor = isActive and UI.Theme.accent or UI.Theme.border,
                 borderWidth = isActive and 2 or 1,
-                background = entry and UI.Color(
-                    math.floor((entry.color.r or 120) * 0.30 + 18),
-                    math.floor((entry.color.g or 120) * 0.30 + 22),
-                    math.floor((entry.color.b or 120) * 0.30 + 30),
+                background = color and UI.Color(
+                    math.floor((color.r or 120) * 0.30 + 18),
+                    math.floor((color.g or 120) * 0.30 + 22),
+                    math.floor((color.b or 120) * 0.30 + 30),
                     235) or UI.Color(24, 30, 42, 220),
             })
 
             local hasIcon = entry ~= nil and type(entry.icon) == "string" and entry.icon ~= ""
             ui.icon:SetTexture(hasIcon and entry.icon or "")
             ui.icon:SetVisible(hasIcon)
-            ui.badge:SetText(hasIcon and "" or (entry and entry.shortLabel or "-"))
+            ui.badge:SetText(hasIcon and "" or (entry and (entry.shortLabel or (entry.name or itemId):sub(1, 4):upper()) or (itemId and itemId:sub(1, 4):upper() or "-")))
             ui.badge:SetVisible(not hasIcon)
             if entry then
-                local qty = Inventory.Count(actor, entry.id)
+                local qty = Inventory.Count(actor, itemId)
                 ui.count:SetText(qty > 0 and ("x" .. tostring(qty)) or "")
             else
                 ui.count:SetText("")
@@ -209,11 +210,13 @@ function HotbarUI.Refresh()
     end
 
     if HotbarUI._titleLabel then
+        local buildKey = (Input and Input.GetBinding and Input.GetBinding("toggle_build")) or "B"
+        local inventoryKey = (Input and Input.GetBinding and Input.GetBinding("toggle_inventory")) or "I"
         if activeEntry then
-            HotbarUI._titleLabel:SetText(string.format("[%d] %s  (%s)  |  Q: Rotate  I: Library",
-                activeIdx, activeEntry.name, activeEntry.category))
+            HotbarUI._titleLabel:SetText(string.format("[%d] %s  (%s)  |  %s: Build  %s: Inventory",
+                activeIdx, activeEntry.name, activeEntry.category or "Item", buildKey, inventoryKey))
         else
-            HotbarUI._titleLabel:SetText(string.format("[%d] Empty Slot  |  Press I to open Build Library", activeIdx))
+            HotbarUI._titleLabel:SetText(string.format("[%d] Empty Slot  |  %s: Build  %s: Inventory", activeIdx, buildKey, inventoryKey))
         end
     end
 end

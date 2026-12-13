@@ -945,17 +945,6 @@ internal static class Program
             {
                 KeyBindingManager.Update();
             }
-            else if (!isPaused)
-            {
-                if (KeyBindingManager.WasPressed("toggle_console"))
-                {
-                    KeyBindingManager.TriggerActionPress("toggle_console");
-                }
-                else if (!screenOverlay.ConsumedTextInput && KeyBindingManager.WasPressed("toggle_inventory"))
-                {
-                    KeyBindingManager.TriggerActionPress("toggle_inventory");
-                }
-            }
 
             // --- Mode & diagnostic toggles ---
             if (!suppressGameplayKeys)

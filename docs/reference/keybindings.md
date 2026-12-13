@@ -32,7 +32,7 @@ All actions live in `[keybindings]`. Defaults:
 
 | Action | Default | Function |
 |---|---|---|
-| `toggle_edit` | `B` | Enter/leave edit mode |
+| `toggle_edit` | `F2` | Enter/leave edit mode |
 | `edit_undo` | `Ctrl+Z` | Undo |
 | `edit_redo` | `Ctrl+Y` | Redo |
 | `edit_subdivide` | `G` | Cycle surface effect (default game) |
@@ -46,9 +46,10 @@ All actions live in `[keybindings]`. Defaults:
 
 | Action | Default | Function |
 |---|---|---|
-| `toggle_inventory` | `I` | Open/close Build Library, Inventory & Character window |
+| `toggle_inventory` | `I` | Open/close inventory and character window |
+| `toggle_build` | `B` | Open/close Build Library |
 | `build_rotate` | `Q` | Rotate active build preview 90° |
-| `build_place` | `MouseLeft` | Place active hotbar buildable / equip item |
+| `build_place` | `MouseLeft` | Place active hotbar buildable or use an inventory item |
 | `build_remove` | `MouseRight` | Remove targeted grid voxel or deconstruct entity |
 
 ## Devices & wiring
@@ -137,5 +138,5 @@ home for bindings; runtime changes last for the session.
   is locked, and the pointer is not over UI (`Screen.IsPointerOverUI()`). It registers no
   permanent key handlers, and its panel hints use `Input.GetBinding(...)`.
 - `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
-- When gameplay input is suppressed by a UI token, movement and editor actions stop, but
-  `toggle_console` is still delivered so the console can be closed while typing.
+- When gameplay input is suppressed by a UI token, action handlers and player input stop.
+  The console uses its focused text field's LunarUI key events to close while typing.

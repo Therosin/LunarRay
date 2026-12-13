@@ -204,8 +204,21 @@ function Console.Init(opts)
                 self:SetText("", true)
                 Console.Execute(text)
             end,
+            -- The focused text field receives UI events while gameplay actions are suppressed.
+            TextInput = function(_, e)
+                if Input and Input.WasPressed and Input.WasPressed("toggle_console") then
+                    e:PreventDefault()
+                    if not Console._openingKey then Console.Close() end
+                end
+            end,
             KeyDown = function(_, e)
-                if e.key == "Escape" then
+                local binding = Input and Input.GetBinding and Input.GetBinding("toggle_console")
+                local key = binding and binding:match("([^+]+)$")
+                if key == "KpEnter" then key = "Enter" end
+                if key == e.key and Input.WasPressed and Input.WasPressed("toggle_console") then
+                    e:PreventDefault()
+                    if Console._openingKey then Console._openingKey = false else Console.Close() end
+                elseif e.key == "Escape" then
                     Console.Close()
                 end
             end,
@@ -251,6 +264,7 @@ function Console.Init(opts)
 
     if opts.bindKey ~= false and Input and Input.RegisterPressAction then
         Console._unsubKey = Input.RegisterPressAction("toggle_console", function()
+            if not Console.IsOpen() then Console._openingKey = true end
             Console.Toggle()
             return true
         end, 100)
@@ -270,6 +284,7 @@ function Console.Destroy()
     end
     Console._logBox = nil
     Console._input = nil
+    Console._openingKey = false
     Console._initialized = false
 end
 
