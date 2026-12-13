@@ -14,7 +14,7 @@ way to prove a world-pipeline change did not break determinism.
 ```sh
 dotnet test LunarRay.sln --configuration Release
 
-for suite in tests/lua/*.lua; do lua "$suite" || exit; done
+(for suite in tests/lua/*.lua; do lua "$suite" || exit; done)
 
 dotnet run --project LunarRay.csproj -- --phase1-validate
 dotnet run --project LunarRay.csproj -- --phase2-validate

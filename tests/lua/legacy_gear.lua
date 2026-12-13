@@ -214,6 +214,22 @@ assert(inventorySystem.GetItem('Replace_Gear') == replacement)
 catalog.Register({ id = 'REPLACE_GEAR', kind = 'entity' })
 assert(not inventorySystem.GetItem('replace_gear'), 'replacing gear with a placeable must retract it')
 
+-- Direct registration can take over a previously forwarded canonical ID.
+catalog.Register({ id = '  Takeover_Gear  ', kind = 'item' })
+local takeover = { id = ' Takeover_Gear ', kind = 'item' }
+inventorySystem.RegisterItem(takeover)
+assert(inventorySystem.GetItem('takeover_gear') == takeover)
+assert(inventorySystem.GetItem('Takeover_Gear') == takeover)
+assert(catalog.Unregister('takeover_gear'))
+assert(inventorySystem.GetItem(' Takeover_Gear ') == takeover)
+assert(takeover.id == ' Takeover_Gear ', 'registry normalization must not rewrite the spec ID')
+local lowercase = { id = 'case_exact' }
+local mixedCase = { id = 'Case_Exact' }
+inventorySystem.RegisterItem(lowercase)
+inventorySystem.RegisterItem(mixedCase)
+assert(inventorySystem.GetItem('case_exact') == lowercase and inventorySystem.GetItem('Case_Exact') == mixedCase,
+    'exact IDs retain precedence for independently registered definitions')
+
 -- Neither an independent replacement nor another casing belongs to the catalog.
 local shared = { id = 'owned_gear', kind = 'item' }
 catalog.Register(shared)

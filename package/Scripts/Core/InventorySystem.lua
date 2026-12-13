@@ -18,10 +18,19 @@ local InventoryUI = require("GUI.Inventory")
 local InventorySystem = { Inventory = Inventory, Stats = Stats, UI = InventoryUI, _items = {}, _catalogItems = {}, _unsubs = {} }
 -- Item definitions come from two paths: a game registering directly, and the legacy catalog
 -- bridge, which forwards (or adopts, after this module loads) the catalog entry.
+local function trimId(id)
+    return type(id) == "string" and id:match("^%s*(.-)%s*$") or nil
+end
 function InventorySystem.RegisterItem(spec)
-    assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Item needs an id")
-    InventorySystem._items[spec.id] = spec
-    InventorySystem._catalogItems[spec.id] = nil
+    local raw = type(spec) == "table" and trimId(spec.id)
+    assert(raw and raw ~= "", "Item needs an id")
+    local canonical = raw:lower()
+    if InventorySystem._catalogItems[canonical] then
+        InventorySystem._items[canonical] = nil
+        InventorySystem._catalogItems[canonical] = nil
+    end
+    -- Keep exact legacy lookups without changing the spec or owned stack keys.
+    InventorySystem._items[raw] = spec
     return spec
 end
 -- Track the catalog entry, not just the spec: an independent re-registration can
@@ -41,14 +50,13 @@ function InventorySystem.UnregisterCatalogItem(entry)
     end
 end
 function InventorySystem.GetItem(id)
-    if type(id) ~= "string" then return nil end
-    local item = InventorySystem._items[id]
+    local raw = trimId(id)
+    if not raw or raw == "" then return nil end
+    local canonical = raw:lower()
+    local item = InventorySystem._items[raw] or InventorySystem._items[canonical]
     if item then return item end
-    -- Catalog ids are normalized to lowercase, and hotbar slots store that form; legacy packs
-    -- that registered mixed-case ids must still resolve.
-    local lower = id:lower()
     for key, spec in pairs(InventorySystem._items) do
-        if type(key) == "string" and key:lower() == lower then return spec end
+        if key:lower() == canonical then return spec end
     end
     return nil
 end

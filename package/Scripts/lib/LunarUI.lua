@@ -94,8 +94,14 @@ function Element:SetStyle(s)
     if layoutChanged then UI.InvalidateLayout() end
     return self
 end
+local function expireInactiveDismissCaptures()
+    if Screen and Screen.__ExpireInactiveDismissCaptures then Screen.__ExpireInactiveDismissCaptures() end
+end
 function Element:SetVisible(v)
-    if self.visible~=v then self.visible=v; UI.InvalidateLayout() end
+    if self.visible~=v then
+        self.visible=v; UI.InvalidateLayout()
+        if not v then expireInactiveDismissCaptures() end
+    end
     return self
 end
 function Element:SetEnabled(v)
@@ -123,13 +129,15 @@ function Element:Add(child)
     assert(not child.parent and not child.destroyed and not self.destroyed,'hierarchy changed during removal')
     if child.name then assert(not self:Get(child.name),'duplicate child name') end
     self.children[#self.children+1]=child
-    child.parent=self; UI.InvalidateLayout(); child:Emit('Added',{parent=self}); return child
+    child.parent=self; UI.InvalidateLayout(); expireInactiveDismissCaptures()
+    child:Emit('Added',{parent=self}); return child
 end
 function Element:Remove(child)
     if type(child)=='string' then child=self:Get(child) end
     if not child or child.parent~=self then return nil end
     for i,v in ipairs(self.children) do if v==child then table.remove(self.children,i); break end end
-    child.parent=nil; UI.InvalidateLayout(); child:Emit('Removed',{parent=self}); return child
+    child.parent=nil; UI.InvalidateLayout(); expireInactiveDismissCaptures()
+    child:Emit('Removed',{parent=self}); return child
 end
 function Element:Clear(destroy)
     for _,child in ipairs(array(self.children)) do
@@ -141,7 +149,8 @@ function Element:Destroy()
     if self.destroyed or self._destroying then return end
     self._destroying=true
     if self.parent then self.parent:Remove(self) end
-    self:Clear(true); self.destroyed=true; self:Emit('Destroyed'); self._listeners={}; self._destroying=false
+    self:Clear(true); self.destroyed=true; expireInactiveDismissCaptures()
+    self:Emit('Destroyed'); self._listeners={}; self._destroying=false
 end
 -- Event hooks (OnClick etc.) use normal inheritance. Listeners are independent and additive.
 function Element:On(name,fn)
@@ -366,6 +375,8 @@ function Context:Init(o)
     self.draw=o.renderer or UI.Raylib(o.screen,o.types); self.hover=nil; self.capture=nil; self.focus=nil
     self.mouseX=0; self.mouseY=0; self.down=false; self._clip=nil
     self.dismissCaptures=o.dismissCaptures
+    self.suppressFrameText=o.suppressFrameText
+    self.isConsoleCloseToggleActive=o.isConsoleCloseToggleActive
 end
 function Context:Box(r,s)
     if s.background then self.draw.fill(r,s.background) end
@@ -494,6 +505,10 @@ function Context:CancelPointer()
     end
     self.down=false
 end
+local function primaryKey(key)
+    return key and (key:match('([^+]+)$') or key):lower()
+end
+
 function Context:Update(roots,viewport,input)
     input=input or {}
     self.viewport=viewport
@@ -568,11 +583,21 @@ function Context:Update(roots,viewport,input)
             suppressKey=dismiss.key
         end
     end
-    local suppressText=suppressKey~=nil and dismiss.printable==true
-
-    if active(self.focus,roots) and input.text and input.text~='' and not suppressText then self.focus:Emit('TextInput',{text=input.text,context=self},true) end
+    local suppressText=(suppressKey~=nil and dismiss.printable==true)
+        or (self.suppressFrameText and self.suppressFrameText())
+    local text=input.text
+    if not suppressText and text and text~='' and active(self.focus,roots) then
+        local graveReserved=dismissReserved and primaryKey(dismiss.key)=='grave'
+        if input.consoleToggleGrave and not graveReserved and self.isConsoleCloseToggleActive
+            and self.isConsoleCloseToggleActive() then
+            -- Drop one character produced by Grave; keep the rest of the text queue.
+            text=text:gsub('[`~]','',1)
+        end
+        if text~='' then self.focus:Emit('TextInput',{text=text,context=self},true) end
+    end
+    suppressKey=primaryKey(suppressKey)
     for _,key in ipairs(input.keys or {}) do
-        if suppressKey~=nil and key==suppressKey then
+        if suppressKey~=nil and primaryKey(key)==suppressKey then
             -- The dismiss intent owns this key this frame.
         elseif active(self.focus,roots) then
             self.focus:Emit('KeyDown',{key=key,context=self},true)

@@ -610,6 +610,7 @@ internal static class Program
             long frameStart = Stopwatch.GetTimestamp();
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
             KeyBindingManager.BeginFrame();
+            screenOverlay.BeginFrame();
 
             // Owner-thread reopen of persistent cache after a settings budget change.
             if (pendingPersistentCacheReopen && pendingPersistentCacheSession is not null)
@@ -933,8 +934,11 @@ internal static class Program
                 }
             }
 
+            bool consoleToggleGrave = !isPaused && KeyBindingManager.TryGetBinding("toggle_console", out var consoleChord)
+                && consoleChord.Key == KeyboardKey.Grave && KeyBindingManager.WasPressed("toggle_console");
             var inputSession = session;
-            var uiInput = screenOverlay.ProcessInput(screenOverlay.CursorGate.IsActive, dismissPressed, dismissChord);
+            var uiInput = screenOverlay.ProcessInput(screenOverlay.CursorGate.IsActive, dismissPressed, dismissChord,
+                consoleToggleGrave);
             // UI click callbacks may unload the world (PauseMenu → Return to Menu/Quit).
             // Do not continue this frame with disposed session locals.
             if (quitRequested || !ReferenceEquals(session, inputSession)

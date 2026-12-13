@@ -535,7 +535,8 @@ public sealed class ScreenOverlay
                 Callback = fn.Function,
                 Owner = owner is not null && !owner.IsNil() ? owner : null,
             };
-            _dismissCaptures.Add(capture);
+            if (IsCaptureOwnerActive(capture.Owner))
+                _dismissCaptures.Add(capture);
             return DynValue.NewCallback((_, _) =>
             {
                 _dismissCaptures.Remove(capture);
@@ -543,6 +544,8 @@ public sealed class ScreenOverlay
             });
         }));
         lua.RegisterFunction("Screen.__TryDismissCaptures", new Func<bool>(TryDismissCaptures));
+        lua.RegisterFunction("Screen.__ExpireInactiveDismissCaptures", new Action(ExpireInactiveDismissCaptures));
+        lua.RegisterFunction("Screen.__SuppressFrameText", new Func<bool>(() => _suppressCharInputThisFrame));
 
         lua.RegisterFunction("Screen.GetClipboard", new Func<string>(() =>
             Raylib.IsWindowReady() ? (Raylib.GetClipboardText_() ?? string.Empty) : string.Empty));
@@ -618,13 +621,18 @@ public sealed class ScreenOverlay
         ConsumedPointer = false;
     }
 
+    // Action dispatch can request focus after ProcessInput already ran. That frame's
+    // text has been polled; do not carry the focus request into the next poll.
+    public void BeginFrame() => _suppressCharInputThisFrame = false;
+
     /// <summary>
     /// Runs the retained UI input pass at the frame's normal input point, before gameplay
     /// action dispatch. Dismissal is resolved inside the same pass as pointer/text/key
     /// routing, so focus and editing state are current-frame. Returns whether UI consumed
     /// the dismiss intent and whether its chord must be claimed from action dispatch.
     /// </summary>
-    public ScreenUiInputResult ProcessInput(bool cursorUnlocked, bool dismissPressed, InputChord? dismissChord)
+    public ScreenUiInputResult ProcessInput(bool cursorUnlocked, bool dismissPressed, InputChord? dismissChord,
+        bool consoleToggleGrave = false)
     {
         // On unlocked -> locked transition, cancel active drags/hovers cleanly BEFORE polling
         // so dragged windows never jump to off-screen coordinates, and clear non-text button focus.
@@ -636,22 +644,18 @@ public sealed class ScreenOverlay
         }
         _lastCursorUnlocked = cursorUnlocked;
 
-        if (_lua is null || _uiRoots.Count == 0 || !EnsureUiContextReady() || _uiInputFn is null)
-        {
-            ClearConsumedInput();
-            ClearFocus();
-            return ScreenUiInputResult.None;
-        }
-
-        var script = _lua.Global.Script;
+        ExpireInactiveDismissCaptures();
         var rootsTable = BuildRootsTable();
-        if (rootsTable is null)
+        if (rootsTable is null || !EnsureUiContextReady() || _uiInputFn is null)
         {
             ClearConsumedInput();
             ClearFocus();
-            return ScreenUiInputResult.None;
+            return dismissPressed && TryDismissCaptures()
+                ? ScreenUiInputResult.None with { DismissHandled = true, DismissReserved = true }
+                : ScreenUiInputResult.None;
         }
 
+        var script = rootsTable.OwnerScript;
         var viewport = new Table(script)
         {
             ["x"] = 0,
@@ -662,8 +666,6 @@ public sealed class ScreenOverlay
 
         bool pollKeyboard = cursorUnlocked || ConsumedTextInput;
         var polled = _backend.PollUiInput(pointerEnabled: cursorUnlocked, keyboardEnabled: pollKeyboard);
-        bool suppressText = _suppressCharInputThisFrame;
-        _suppressCharInputThisFrame = false;
 
         var keysTable = new Table(script);
         for (int i = 0; i < polled.Keys.Count; i++)
@@ -693,7 +695,8 @@ public sealed class ScreenOverlay
             ["released"] = polled.Released,
             ["wheel"] = polled.Wheel,
             ["keys"] = keysTable,
-            ["text"] = suppressText ? string.Empty : polled.Text,
+            ["text"] = polled.Text,
+            ["consoleToggleGrave"] = consoleToggleGrave,
             ["dismiss"] = dismissTable,
         };
 
@@ -729,7 +732,8 @@ public sealed class ScreenOverlay
 
         ClearConsumedInput();
         ClearFocus();
-        return ScreenUiInputResult.None;
+        // Lua may have already acted on this press before failing.
+        return ScreenUiInputResult.None with { DismissReserved = dismissPressed };
     }
 
     private void ClearConsumedInput()
@@ -867,12 +871,18 @@ public sealed class ScreenOverlay
     /// </summary>
     private bool TryDismissCaptures()
     {
-        for (int i = _dismissCaptures.Count - 1; i >= 0; i--)
+        if (_dismissCaptures.Count == 0)
+            return false;
+
+        var snapshot = _dismissCaptures.ToArray();
+        for (int i = snapshot.Length - 1; i >= 0; i--)
         {
-            var capture = _dismissCaptures[i];
+            var capture = snapshot[i];
+            if (!_dismissCaptures.Contains(capture))
+                continue;
             if (!IsCaptureOwnerActive(capture.Owner))
             {
-                _dismissCaptures.RemoveAt(i);
+                _dismissCaptures.Remove(capture);
                 continue;
             }
 
@@ -883,12 +893,12 @@ public sealed class ScreenOverlay
             }
             catch (ScriptRuntimeException ex)
             {
-                _dismissCaptures.RemoveAt(i);
+                _dismissCaptures.Remove(capture);
                 _logger.LogError($"Screen dismiss capture Lua error: {ex.DecoratedMessage}");
             }
             catch (Exception ex)
             {
-                _dismissCaptures.RemoveAt(i);
+                _dismissCaptures.Remove(capture);
                 _logger.LogError($"Screen dismiss capture exception: {ex.Message}");
             }
         }
@@ -938,6 +948,9 @@ public sealed class ScreenOverlay
         return false;
     }
 
+    private void ExpireInactiveDismissCaptures()
+        => _dismissCaptures.RemoveAll(capture => !IsCaptureOwnerActive(capture.Owner));
+
     private Table? BuildRootsTable()
     {
         if (_lua is null)
@@ -974,6 +987,11 @@ public sealed class ScreenOverlay
                 local ctx = UI.Context({
                     screen = Screen,
                     dismissCaptures = function() return Screen.__TryDismissCaptures() end,
+                    suppressFrameText = function() return Screen.__SuppressFrameText() end,
+                    isConsoleCloseToggleActive = function()
+                        local ok, console = pcall(require, 'GUI.Console')
+                        return ok and type(console) == 'table' and console._unsubKey and console.IsOpen()
+                    end,
                 })
                 return {
                     input = function(roots, viewport, input) return ctx:Input(roots, viewport, input) end,
@@ -1019,12 +1037,7 @@ public sealed class ScreenOverlay
             if (ReferenceEquals(_uiRoots[i].Table, root.Table))
             {
                 _uiRoots.RemoveAt(i);
-                for (int c = _dismissCaptures.Count - 1; c >= 0; c--)
-                {
-                    var owner = _dismissCaptures[c].Owner;
-                    if (owner is { Type: DataType.Table } && ReferenceEquals(owner.Table, root.Table))
-                        _dismissCaptures.RemoveAt(c);
-                }
+                ExpireInactiveDismissCaptures();
                 return true;
             }
         }

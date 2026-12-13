@@ -85,7 +85,7 @@ public sealed class UiDismissTests
         {
             if (cache.TryGetValue(name, out var cached))
                 return cached;
-            string relative = name.Replace('.', '/') + ".lua";
+            string relative = name == "GUI.Console" ? "GUI/Console/init.lua" : name.Replace('.', '/') + ".lua";
             var module = lua.Global.DoString(TestLua.ReadScript(relative), "require:" + name);
             cache[name] = module;
             return module;
@@ -93,6 +93,137 @@ public sealed class UiDismissTests
         overlay = new ScreenOverlay(backend ?? new NoopScreenBackend());
         overlay.BindLua(lua);
         return lua;
+    }
+
+    [TestMethod]
+    public void RootlessCapturesCanMutateAndFailWithoutLosingTheNextCapture()
+    {
+        using var lua = NewHostLua(out var overlay);
+        lua.Global.DoString("""
+            calls = ''
+            local lower = Screen.PushDismissCapture(function() calls = calls .. 'lower'; return true end)
+            local upper
+            upper = Screen.PushDismissCapture(function()
+                upper()
+                calls = calls .. 'upper '
+                error('capture failed after unsubscribing')
+            end)
+            release = lower
+            """);
+
+        var escape = InputChord.FromKey(KeyboardKey.Escape);
+        Assert.IsTrue(Input(overlay, true, escape).DismissHandled);
+        Assert.AreEqual("upper lower", lua.Global.GetValue("calls").String);
+        lua.Global.DoString("release()");
+        Assert.AreEqual(UiDismissOutcome.Pause, Decide(true, Input(overlay, true, escape)));
+    }
+
+    [TestMethod]
+    public void HiddenAndRestoredAncestorDoesNotReviveCapture()
+    {
+        using var lua = NewHostLua(out var overlay);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            local root = UI.Panel({})
+            local window = root:Add(UI.Window({}))
+            Screen.AddRoot(root)
+            calls = 0
+            Screen.PushDismissCapture(function() calls = calls + 1; return true end, window)
+            root:SetVisible(false)
+            root:SetVisible(true)
+            window:On('Closed', function() closed = true end)
+            """);
+
+        Assert.IsTrue(Input(overlay, true, InputChord.FromKey(KeyboardKey.Escape)).DismissHandled);
+        Assert.AreEqual(0d, lua.Global.GetValue("calls").Number);
+        Assert.IsTrue(lua.Global.GetValue("closed").Boolean);
+    }
+
+    [TestMethod]
+    public void DismissalErrorAfterClosingDoesNotFallBackToPause()
+    {
+        using var lua = NewHostLua(out var overlay);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            window = UI.Window({})
+            Screen.AddRoot(window)
+            window:On('Closed', function() error('failed after hiding window') end)
+            """);
+
+        Assert.AreEqual(UiDismissOutcome.UiConsumed,
+            Decide(true, Input(overlay, true, InputChord.FromKey(KeyboardKey.Escape))));
+        Assert.IsFalse(lua.Global.GetValue("window").Table.Get("visible").Boolean);
+    }
+
+    [TestMethod]
+    public void FocusSuppressesOnlyTheRequestingFramesText()
+    {
+        var backend = new ScriptedScreenBackend();
+        using var lua = NewHostLua(out var overlay, backend);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            local window = UI.Window({})
+            field = window:Input({})
+            Screen.AddRoot(window)
+            """);
+        overlay.BeginFrame();
+        lua.Global.DoString("Screen.Focus(field)");
+        backend.Text = "`";
+        overlay.ProcessInput(true, false, null);
+        Assert.AreEqual("", lua.Global.GetValue("field").Table.Get("text").String);
+
+        // The action dispatch phase runs after the UI pass.
+        lua.Global.DoString("Screen.Focus(field)");
+        overlay.BeginFrame();
+        backend.Text = "a";
+        overlay.ProcessInput(true, false, null);
+        Assert.AreEqual("a", lua.Global.GetValue("field").Table.Get("text").String);
+    }
+
+    [TestMethod]
+    public void ConsoleClosingGraveIsFilteredWithoutDiscardingOtherText()
+    {
+        var backend = new ScriptedScreenBackend();
+        using var lua = NewHostLua(out var overlay, backend);
+        lua.Global.DoString("""
+            Input = { RegisterPressAction = function() return function() end end }
+            local Console = require('GUI.Console')
+            Console.Init({ visible = true })
+            field = Console._input
+            Screen.Focus(field)
+            """);
+
+        overlay.BeginFrame();
+        backend.Text = "a`b";
+        overlay.ProcessInput(true, false, null, consoleToggleGrave: true);
+        Assert.AreEqual("ab", lua.Global.GetValue("field").Table.Get("text").String);
+
+        overlay.BeginFrame();
+        backend.Text = "`";
+        var result = overlay.ProcessInput(true, true, InputChord.FromKey(KeyboardKey.Grave), consoleToggleGrave: true);
+        Assert.IsTrue(result.DismissReserved, "the text editor reserves a shared printable dismiss chord");
+        Assert.AreEqual("ab`", lua.Global.GetValue("field").Table.Get("text").String);
+    }
+
+    [TestMethod]
+    public void ConsumedDismissSuppressesCommandAliasForTheSamePrimaryKey()
+    {
+        var backend = new ScriptedScreenBackend();
+        using var lua = NewHostLua(out var overlay, backend);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            local window = UI.Window({})
+            local field = window:Input({})
+            Screen.AddRoot(window)
+            Screen.Focus(field)
+            Screen.PushDismissCapture(function() return true end)
+            calls = ''
+            field:On('KeyDown', function(_, e) calls = calls .. e.key end)
+            """);
+        backend.Keys.AddRange(["Ctrl+V", "Left"]);
+
+        Assert.IsTrue(Input(overlay, true, InputChord.FromKey(KeyboardKey.V, ctrl: true)).DismissHandled);
+        Assert.AreEqual("Left", lua.Global.GetValue("calls").String);
     }
 
     [TestMethod]
@@ -791,7 +922,11 @@ public sealed class UiDismissTests
 
     private static ScreenUiInputResult Input(ScreenOverlay overlay, bool pressed, InputChord? chord,
         bool cursorUnlocked = true)
-        => overlay.ProcessInput(cursorUnlocked, pressed, chord);
+    {
+        var result = overlay.ProcessInput(cursorUnlocked, pressed, chord);
+        overlay.BeginFrame();
+        return result;
+    }
 
     private static UiDismissOutcome Decide(bool pressed, ScreenUiInputResult result,
         bool paused = false, bool gameplaySuppressed = false)
