@@ -5,37 +5,58 @@
 <title>Voxel Layer Studio</title>
 <style>
 :root{color-scheme:dark;--bg:#15191f;--panel:#20262e;--canvas:#11161c;--edge:#353e49;--text:#e4e9ef;--muted:#98a4b2;--accent:#72c5b7}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);font:13px system-ui,sans-serif;color:var(--text)}
-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--edge)}h1{font-size:17px;margin:0;font-weight:650}small,.muted{color:var(--muted);font-size:12px}
-.workspace{display:grid;grid-template-columns:minmax(0,3fr) minmax(260px,1fr);gap:8px;padding:8px;min-height:calc(100dvh - 54px)}
-.panel{border:1px solid var(--edge);border-radius:8px;min-width:0;overflow:hidden;background:var(--panel);display:flex;flex-direction:column}
-.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px;border-bottom:1px solid var(--edge)}
-button,select,input{font:inherit;color:var(--text);background:#272f39;border:1px solid var(--edge);border-radius:5px;padding:6px 9px;min-width:0}button,select{cursor:pointer}button:hover{background:#394653}button.active{border-color:var(--accent);background:#25413e;color:#d6fcf3}button:disabled{opacity:.4;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.spacer{flex:1}.sep{height:22px;border-left:1px solid var(--edge)}input[type=number]{width:60px}.scene{position:relative;background:var(--canvas);flex:1;min-height:440px;overflow:hidden}#viewport{width:100%;height:100%;position:absolute;inset:0;display:block;cursor:crosshair;touch-action:none}
-.overlay{position:absolute;background:#20262ee8;border:1px solid var(--edge);padding:8px 10px;border-radius:6px;pointer-events:none;max-width:45%}.overlay.controls{pointer-events:auto;max-width:48%;width:225px}.overlay select{width:100%}.overhead{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:6px}.overlay div+div{margin-top:3px}
-.palette{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;padding:8px}.brush{padding:4px;display:flex;flex-direction:column;gap:3px;min-width:0}.swatch{height:30px;border-radius:3px;display:grid;place-items:center;text-shadow:0 1px 3px #000;color:white;font-weight:700}.brushname{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px}.brush.active{outline:2px solid var(--accent);outline-offset:-1px}.brush-preview{width:24px;height:24px;border-radius:4px;border:1px solid var(--edge)}#brush-select{flex:1;max-width:340px}#brush-name{flex:1;min-width:110px;max-width:260px}
-.warning{color:#d6af70;font-size:11px}textarea{flex:1;min-height:360px;width:100%;background:#14191f;color:#c8e3dd;border:0;padding:12px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre;resize:none;tab-size:2;overflow:auto}
-#status{padding:8px;min-height:34px;overflow-wrap:anywhere}.hint{padding:8px;font-size:11px;color:var(--muted)}#file-input{display:none}#axes{width:60px;height:60px;display:block}
-@media(max-width:1150px){.workspace{grid-template-columns:1fr}.scene{min-height:55vh}textarea{min-height:350px}.overlay.controls{width:170px}.palette{gap:3px}.brushname{font-size:9px}}
-body.embedded header{display:none}
-body.embedded .workspace{min-height:100dvh;height:100dvh}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:11.5px system-ui,sans-serif;color:var(--text)}
+small,.muted{color:var(--muted);font-size:10.5px}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:6px}
+.panel{border:1px solid var(--edge);border-radius:7px;min-width:0;overflow:hidden;background:var(--panel);display:flex;flex-direction:column}
+.editor-panel{height:calc(100dvh - 12px);min-height:520px}
+.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;border-bottom:1px solid var(--edge)}
+button,select,input{font:inherit;color:var(--text);background:#272f39;border:1px solid var(--edge);border-radius:4px;padding:3px 7px;min-width:0}button,select{cursor:pointer}button:hover{background:#394653}button.active{border-color:var(--accent);background:#25413e;color:#d6fcf3}button:disabled{opacity:.4;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.spacer{flex:1}.sep{height:18px;border-left:1px solid var(--edge)}input[type=number]{width:52px}.scene{position:relative;background:var(--canvas);flex:1 1 0;min-height:200px;overflow:hidden}#viewport{width:100%;height:100%;position:absolute;inset:0;display:block;cursor:crosshair;touch-action:none}
+.overlay{position:absolute;background:#20262ee8;border:1px solid var(--edge);padding:5px 8px;border-radius:5px;pointer-events:none;max-width:45%}.overlay.controls{pointer-events:auto;max-width:48%;width:196px}.overlay select{width:100%}.overhead{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:4px}.overlay div+div{margin-top:2px}
+.palette{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;padding:5px 7px}.brush{padding:3px;display:flex;flex-direction:column;gap:2px;min-width:0}.swatch{height:22px;border-radius:3px;display:grid;place-items:center;text-shadow:0 1px 3px #000;color:white;font-weight:700;font-size:11px}.brushname{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px}.brush.active{outline:2px solid var(--accent);outline-offset:-1px}.brush-preview{width:20px;height:20px;border-radius:4px;border:1px solid var(--edge)}#brush-select{flex:1;max-width:340px}#brush-name{flex:1;min-width:110px;max-width:260px}
+.warning{color:#d6af70;font-size:10px}textarea{flex:1;min-height:340px;width:100%;background:#14191f;color:#c8e3dd;border:0;padding:10px;font:11.5px/1.45 ui-monospace,Consolas,monospace;white-space:pre;resize:none;tab-size:2;overflow:auto}
+#status{padding:6px 8px;min-height:28px;overflow-wrap:anywhere}.hint{padding:4px 7px;font-size:10px;color:var(--muted)}#file-input{display:none}#axes{width:50px;height:50px;display:block}
+@media(max-width:1150px){.workspace{grid-template-columns:1fr}textarea{min-height:320px}.overlay.controls{width:170px}.palette{gap:3px}.brushname{font-size:9px}}
+body.embedded .workspace{height:auto}
 body.embedded .panel{min-height:0}
-body.embedded .scene{min-height:260px}
-body.embedded .toolbar{padding:6px 8px;gap:5px}
-body.embedded .palette{padding:6px 8px}
-body.embedded .swatch{height:24px}
-body.embedded textarea{min-height:0}
-@media(max-width:1150px){body.embedded .workspace{height:auto}.scene{min-height:50vh}body.embedded textarea{min-height:320px}}
+body.embedded .toolbar{padding:4px 7px;gap:4px}
+body.embedded .palette{padding:4px 7px}
+body.embedded .swatch{height:20px}
+body.embedded textarea{min-height:300px}
+@media(max-width:1150px){body.embedded .workspace{height:auto}body.embedded textarea{min-height:300px}}
+.geometry-panel{position:absolute;left:8px;top:76px;z-index:3;width:min(210px,calc(100% - 16px));background:#20262ef5;border:1px solid #465765;border-radius:6px;box-shadow:0 6px 22px #0006;overflow:hidden;touch-action:none}
+.geometry-title{display:flex;align-items:center;gap:6px;padding:5px 8px;background:#2b353f;cursor:move;user-select:none}.geometry-title strong{flex:1}.geometry-title button{padding:1px 6px}
+.geometry-body{padding:6px;display:grid;gap:5px}.geometry-body[hidden]{display:none}.geo-row{display:flex;gap:4px;align-items:center}.geo-row button{flex:1;padding:3px 4px}.geo-row select{flex:1;padding:3px 4px}.geo-row label{white-space:nowrap}.geo-icon{display:block;font-size:14px;line-height:16px}.geo-status{font-size:10px;min-height:24px;color:var(--muted)}.geometry-panel button:focus-visible{outline-offset:-2px}
+.nav-tools{position:absolute;top:7px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;z-index:4;padding:3px;background:#20262ef5;border:1px solid #465765;border-radius:6px;box-shadow:0 4px 15px #0006}
+.nav-tools button{width:28px;height:26px;display:grid;place-items:center;padding:3px;background:transparent;border-color:transparent}.nav-tools button.active{background:#25413e;border-color:var(--accent);color:#d6fcf3}.nav-tools svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;fill:none}.nav-tools .sep{height:18px;opacity:.8}
 </style>
 </head><body>
 <script>if(new URLSearchParams(location.search).get('embed')==='1')document.body.classList.add('embedded');</script>
-<header><div><h1>Voxel Layer Studio</h1><small>Layer-based prefab authoring · LunarRay brush palettes</small></div><small>Offline editor</small></header>
 <main class="workspace">
-<section class="panel">
+<section class="panel editor-panel">
 <div class="toolbar"><strong>Viewport</strong><button id="paint" class="active">Paint</button><button id="erase">Erase</button><button id="orbit">Orbit</button><span class="sep"></span><button id="rot-left" aria-label="Rotate left">↶</button><button id="rot-right" aria-label="Rotate right">↷</button><button id="zoom-out">−</button><button id="zoom-in">+</button><button id="fit">Fit</button><button id="top">Top</button><span class="spacer"></span><span id="view-label" class="muted">Orthographic</span></div>
 <div class="scene">
 <canvas id="viewport" tabindex="0" aria-label="3D voxel layer editor"></canvas>
+<div class="nav-tools" role="toolbar" aria-label="Viewport navigation">
+<button id="nav-edit" class="active" aria-label="Edit (E)" title="Edit (E)" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="m4 3 16 10-8 1-3 7z"/></svg></button><span class="sep"></span>
+<button id="nav-pan" aria-label="Pan (H)" title="Pan (H) · Shift + middle mouse" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button><span class="sep"></span>
+<button id="nav-rotate" aria-label="Rotate (R)" title="Rotate (R) · Middle mouse or Alt + left mouse" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M20 8a8 8 0 1 0 0 9M20 3v5h-5"/><ellipse cx="12" cy="12" rx="3" ry="8" transform="rotate(35 12 12)"/></svg></button>
+</div>
 <div class="overlay" style="top:9px;left:9px"><strong id="model-name">The Jade Pagoda</strong><div id="dimensions" class="muted"></div><div id="count" class="muted"></div></div>
+<div id="geometry-panel" class="geometry-panel" aria-label="Geometry editing tools">
+<div id="geometry-title" class="geometry-title"><span aria-hidden="true">⠿</span><strong>Geometry</strong><button id="geo-collapse" aria-label="Collapse geometry tools" aria-expanded="true">−</button></div>
+<div id="geometry-body" class="geometry-body">
+<div class="geo-row" aria-label="Selection type">
+<button id="geo-block" class="active" title="Return to voxel painting"><span class="geo-icon">▣</span>Block</button>
+<button id="vertex" title="Move one corner"><span class="geo-icon">◇</span>Vertex</button>
+<button id="edge" title="Move two edge corners"><span class="geo-icon">╱</span>Edge</button>
+<button id="face" title="Move four face corners"><span class="geo-icon">▱</span>Face</button>
+</div>
+<div class="geo-row"><label for="geo-axis" class="muted">Axis</label><select id="geo-axis"><option value="normal">Face axis</option><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select><label for="geo-snap" class="muted">Snap</label><select id="geo-snap"><option value="0.125">1/8</option><option value="0.25">1/4</option><option value="0.5">1/2</option><option value="1">1</option><option value="0">Off</option></select></div>
+<div class="geo-row"><button id="geo-minus" disabled>− Push</button><button id="geo-plus" disabled>+ Pull</button><button id="geo-reset" disabled>Reset cell</button></div>
+<div id="geo-status" class="geo-status" aria-live="polite">Block mode · existing paint and erase tools.</div>
+</div></div>
 <div class="overlay controls" style="top:9px;right:9px"><div class="overhead"><span class="muted">Active layer</span><button id="add-layer">+ Layer</button></div><select id="layers" aria-label="Active layer"></select><div style="display:flex;gap:4px;flex-wrap:wrap"><button id="layer-up">↑</button><button id="layer-down">↓</button><button id="copy-layer">Copy</button><button id="delete-layer">Delete</button></div></div>
 <div class="overlay" style="bottom:9px;left:9px"><div id="coords"></div><div id="grid-size" class="muted"></div><div id="hover-material" class="muted"></div></div>
 <div class="overlay" style="bottom:9px;right:9px;padding:3px"><canvas id="axes" width="60" height="60" aria-label="World axes"></canvas></div>
@@ -44,9 +65,9 @@ body.embedded textarea{min-height:0}
 <div class="palette" id="palette"></div>
 <div class="toolbar"><div id="brush-preview" class="brush-preview"></div><select id="brush-select" aria-label="All registered brushes"></select><button id="add-brush">+ Brush</button><span class="sep"></span><input id="brush-name" aria-label="Brush name"><button id="rename">Rename</button></div>
 <div class="toolbar"><span class="muted">Visibility</span><button id="ghost" class="active">Ghost above</button><button id="isolate">Isolate</button><button id="grid">Grid</button><span class="sep"></span><span id="active-info" class="muted"></span><button id="fill">Fill</button><button id="clear-layer">Clear</button></div>
-<div class="toolbar"><span class="muted">Resolution</span><button id="subdivide">⊞ Subdivide ×2</button><button id="reset-layer">Reset layer</button><span class="warning">No subdivision undo. Reset clears the entire layer.</span></div>
-<div class="toolbar"><span class="muted">Base grid</span><label for="bx">X</label><input id="bx" type="number" min="1" max="32" value="19"><label for="bz">Z</label><input id="bz" type="number" min="1" max="32" value="19"><button id="base-apply">Apply</button><button id="new-model">New</button><span class="spacer"></span><select id="presets" aria-label="Load a premade model"><option value="">Load preset…</option><option value="pagoda">The Jade Pagoda</option><option value="cathedral">Gothic Cathedral</option><option value="citadel">Floating Citadel</option><option value="gate">Lunar Gateway</option><option value="starship">Asterion Starship</option></select></div>
-<div class="hint">LMB paint or drag · RMB erase · MMB / Alt+LMB orbit · Wheel zoom · 1–8 quick brushes</div>
+<div class="toolbar"><span class="muted">Resolution</span><button id="subdivide">⊞ Subdivide ×2</button><button id="coarsen">⊟ Coarsen ÷2</button><button id="reset-layer">Reset layer</button><span class="warning">Reset clears the entire layer.</span></div>
+<div class="toolbar"><span class="muted">Base grid</span><label for="bx">X</label><input id="bx" type="number" min="1" max="32" value="16"><label for="bz">Z</label><input id="bz" type="number" min="1" max="32" value="16"><button id="base-apply">Apply</button><button id="new-model">New</button><span class="spacer"></span><select id="presets" aria-label="Load a premade model"><option value="">Load preset…</option><option value="pagoda">The Jade Pagoda</option><option value="cathedral">Gothic Cathedral</option><option value="citadel">Floating Citadel</option><option value="gate">Lunar Gateway</option><option value="starship">Asterion Starship</option></select></div>
+<div class="hint">LMB paint or drag · RMB erase · MMB / Alt+LMB rotate · Shift+MMB pan · Wheel zoom · E/H/R tools · 1–8 quick brushes</div>
 </section>
 <section class="panel">
 <div class="toolbar"><strong>layers.yaml</strong><span class="spacer"></span><span id="yaml-size" class="muted"></span></div>
@@ -63,6 +84,162 @@ const quickColors=['#76a565','#936244','#929faf','#d18b45','#e7cc8c','#70513c','
 let brushes=new Map(names.map((n,i)=>[i+1,n])),brush=3,base=[19,19],layers=[],active=0;
 let yaw=-.65,pitch=.53,zoom=1,ghost=true,isolated=false,showGrid=false,mode='paint',hover=null,pointer=null,view=null;
 let dirtyYaml=false,frame=0,sceneDirty=true;
+let panX=0,panY=0,lastEditMode='paint';
+const DEFAULT_CORNERS=Array.from({length:8},(_,i)=>[i&1,(i>>1)&1,(i>>2)&1]);
+// Corner index = x + 2*y + 4*z. Faces wind outwards.
+const FACE_DEFS=[
+ {ids:[0,4,6,2],axis:0,sign:-1,light:2},
+ {ids:[1,3,7,5],axis:0,sign:1,light:2},
+ {ids:[0,1,5,4],axis:1,sign:-1,light:0},
+ {ids:[2,6,7,3],axis:1,sign:1,light:0},
+ {ids:[0,2,3,1],axis:2,sign:-1,light:1},
+ {ids:[4,5,7,6],axis:2,sign:1,light:1}
+];
+const isGeometry=()=>['vertex','edge','face'].includes(mode);
+const isFluidBrush=spec=>['water','lava'].includes(spec?.split('+').map(t=>t.trim()).find(Boolean)?.toLowerCase());
+const cellKey=(x,z)=>x+','+z;
+const normalCorners=c=>c.every((p,i)=>p.every((v,a)=>Math.abs(v-DEFAULT_CORNERS[i][a])<1e-7));
+const copyCorners=c=>c.map(p=>p.slice());
+const cellCorners=(l,x,z)=>l.geometry?.get(cellKey(x,z))||DEFAULT_CORNERS;
+const cleanNum=v=>Math.round(v*1e7)/1e7||0;
+function validateCellCorners(c){
+ if(!Array.isArray(c)||c.length!==8)return false;
+ for(const p of c){if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1))return false}
+ const sameCol=(a,b)=>c[a][0]===c[b][0]&&c[a][2]===c[b][2];
+ const isVertical=c[2][0]<c[3][0]&&c[2][2]<c[6][2]&&c[2][0]===c[6][0]&&c[3][0]===c[7][0]&&c[2][2]===c[3][2]&&c[6][2]===c[7][2]&&sameCol(2,0)&&sameCol(6,4)&&sameCol(7,5)&&sameCol(3,1);
+ if(isVertical)return c[2][1]>=c[0][1]&&c[6][1]>=c[4][1]&&c[7][1]>=c[5][1]&&c[3][1]>=c[1][1];
+ const center=[0,0,0];for(const p of c){center[0]+=p[0]/8;center[1]+=p[1]/8;center[2]+=p[2]/8}
+ const lerp3=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+ const sub3=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+ for(const def of FACE_DEFS){
+  const A=c[def.ids[0]],B=c[def.ids[1]],C=c[def.ids[2]],D=c[def.ids[3]];
+  const ba=sub3(B,A),cd=sub3(C,D),da=sub3(D,A),cb=sub3(C,B);
+  for(let iu=0;iu<=2;iu++)for(let iv=0;iv<=2;iv++){
+   const u=iu/2,v=iv/2,pt=lerp3(lerp3(A,B,u),lerp3(D,C,u),v);
+   const du=lerp3(ba,cd,v),dv=lerp3(da,cb,u);
+   const nx=du[1]*dv[2]-du[2]*dv[1],ny=du[2]*dv[0]-du[0]*dv[2],nz=du[0]*dv[1]-du[1]*dv[0];
+   if(nx*(pt[0]-center[0])+ny*(pt[1]-center[1])+nz*(pt[2]-center[2])<-1e-9)return false;
+  }
+ }
+ return true;
+}
+const VALID_CELL_SIZES=[4,2,1,.5,.25,.125],MIN_CELL_SIZE=VALID_CELL_SIZES[VALID_CELL_SIZES.length-1];
+function layerHeightForDims(gw,gd,baseSize=base){
+ return Math.min(baseSize[0]/Math.max(1,gw),baseSize[1]/Math.max(1,gd));
+}
+function layerHeight(l,baseSize=base){const [gw,gd]=size(l);return layerHeightForDims(gw,gd,baseSize)}
+function layerYSpans(ls=layers,baseSize=base){
+ let y=0;const spans=ls.map(l=>{const h=layerHeight(l,baseSize),y0=y;y+=h;return [y0,y,h]});
+ return {spans,total:y};
+}
+function layerY0(idx,ls=layers,baseSize=base){let y=0;for(let i=0;i<idx;i++)y+=layerHeight(ls[i],baseSize);return y}
+function findCoarsestAlignedStep(cellSpanX,lh,cellSpanZ,y0){
+ const aligned=(v,s,minUnits=1)=>{const ratio=v/s,units=Math.round(ratio);return units>=minUnits&&Math.abs(ratio-units)<1e-4};
+ for(const s of VALID_CELL_SIZES)if(aligned(cellSpanX,s)&&aligned(lh,s)&&aligned(cellSpanZ,s)&&aligned(y0,s,0))return s;
+ return 0;
+}
+function validateCellForLayer(gw,gd,x,z,c,baseSize=base,y0=0){
+ if(!validateCellCorners(c))return false;
+ const lh=layerHeightForDims(gw,gd,baseSize),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd);
+ const step=findCoarsestAlignedStep(cellSpanX,lh,cellSpanZ,y0);
+ if(!step)return false;
+ if(Math.abs(cellSpanX-step)<1e-6&&Math.abs(cellSpanZ-step)<1e-6&&Math.abs(lh-step)<1e-6)return true;
+ const x0=x*cellSpanX,z0=z*cellSpanZ,x1=(x+1)*cellSpanX,z1=(z+1)*cellSpanZ,y1=y0+lh;
+ const W=c.map(p=>[x0+p[0]*cellSpanX,y0+p[1]*lh,z0+p[2]*cellSpanZ]);
+ const sample=(u,v,w)=>{const p=[0,0,0];for(let i=0;i<8;i++){const wt=((i&1)?u:1-u)*(((i>>1)&1)?v:1-v)*(((i>>2)&1)?w:1-w);for(let k=0;k<3;k++)p[k]+=W[i][k]*wt}return p};
+ const startSubX=Math.floor(x0/step+1e-4),endSubX=Math.max(startSubX+1,Math.ceil(x1/step-1e-4));
+ const startSubY=Math.floor(y0/step+1e-4),endSubY=Math.max(startSubY+1,Math.ceil(y1/step-1e-4));
+ const startSubZ=Math.floor(z0/step+1e-4),endSubZ=Math.max(startSubZ+1,Math.ceil(z1/step-1e-4));
+ for(let sz=startSubZ;sz<endSubZ;sz++)for(let sx=startSubX;sx<endSubX;sx++)for(let sy=startSubY;sy<endSubY;sy++){
+  const ox=sx*step,oy=sy*step,oz=sz*step;
+  const u0=Math.max(0,Math.min(1,(ox-x0)/cellSpanX)),u1=Math.max(0,Math.min(1,(ox+step-x0)/cellSpanX));
+  const v0=Math.max(0,Math.min(1,(oy-y0)/lh)),v1=Math.max(0,Math.min(1,(oy+step-y0)/lh));
+  const w0=Math.max(0,Math.min(1,(oz-z0)/cellSpanZ)),w1=Math.max(0,Math.min(1,(oz+step-z0)/cellSpanZ));
+  const slice=DEFAULT_CORNERS.map((_,i)=>{
+   const a=i&1,b=(i>>1)&1,d=(i>>2)&1,pt=sample(a?u1:u0,b?v1:v0,d?w1:w0);
+   return [(pt[0]-ox)/step,(pt[1]-oy)/step,(pt[2]-oz)/step];
+  });
+  if(!validateCellCorners(slice))return false;
+ }
+ return true;
+}
+function validateLayerGeometry(candidate){
+ const spans=layerYSpans(candidate).spans;
+ return candidate.every((l,i)=>{
+  if(!l.geometry?.size)return true;
+  const [gw,gd]=size(l);
+  for(const [key,c] of l.geometry){
+   const [x,z]=key.split(',').map(Number);
+   if(!validateCellForLayer(gw,gd,x,z,c,base,spans[i][0]))return false;
+  }
+  return true;
+ });
+}
+function setCorners(l,x,z,c,palette=brushes){
+ const k=cellKey(x,z),rounded=c.map(p=>p.map(cleanNum)),id=l.rows[z]?.[x];
+ if(!id||normalCorners(rounded)){l.geometry?.delete(k);return true}
+ if(isFluidBrush(palette.get(id)))return false;
+ (l.geometry??=new Map()).set(k,rounded);return true;
+}
+function worldCorners(y,x,z){
+ const l=layers[y],[gw,gd]=size(l),sx=base[0]/gw,sy=layerHeight(l),sz=base[1]/gd,y0=layerY0(y);
+ return cellCorners(l,x,z).map(p=>[(x+p[0])*sx,y0+p[1]*sy,(z+p[2])*sz]);
+}
+function hasGeometry(y,x,z){return !!layers[y]?.geometry?.has(cellKey(x,z))}
+let geoSelection=null,geoHover=null,pickFaces=[],geoProject=null;
+function clearGeo(){geoSelection=null;geoHover=null;updateGeoControls()}
+function updateGeoControls(){
+ const sel=geoSelection,valid=sel&&layers[sel.y]?.rows[sel.z]?.[sel.x];
+ for(const id of ['geo-minus','geo-plus','geo-reset'])$(id).disabled=!isGeometry()||!valid;
+ $('geo-status').textContent=!isGeometry()?(mode==='pan'||mode==='orbit'?'Navigation mode · E to resume editing.':'Block mode · existing paint and erase tools.'):valid?
+ 'Y'+sel.y+' · ('+sel.x+', '+sel.z+') · '+sel.ids.length+' corner'+(sel.ids.length===1?'':'s')+' selected. Drag or push/pull.':
+ 'Select a visible '+mode+' on the active layer. Drag to deform.';
+}
+function selectionAxis(sel){
+ const axis=$('geo-axis').value;
+ return axis==='normal'?{axis:FACE_DEFS[sel.face].axis,sign:FACE_DEFS[sel.face].sign}:{axis:Number(axis),sign:1};
+}
+function applyDisplacement(sel,original,axis,delta){
+ const c=copyCorners(original),[gw,gd]=size(layers[sel.y]);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(0,Math.min(1,c[i][axis]+delta)));
+ if(!validateCellForLayer(gw,gd,sel.x,sel.z,c,base,layerY0(sel.y))){status('Blocked: cell geometry cannot fold, invert, or leave [0..1] cell bounds');return false}
+ if(!setCorners(layers[sel.y],sel.x,sel.z,c)){status('Blocked: fluid cells cannot have corner geometry');return false}
+ sync(false);return true;
+}
+function subdivideGeometry(l,y0=0){
+ const old=l.geometry;if(!old?.size)return new Map();const next=new Map(),[gw,gd]=size(l);
+ for(const [key,c] of old){const [x,z]=key.split(',').map(Number);
+  for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++){
+   const child=DEFAULT_CORNERS.map(([u,v,w])=>{
+    u=(dx+u)/2;w=(dz+w)/2;
+    const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
+    return [p[0]*2-dx,p[1],p[2]*2-dz].map(cleanNum);
+   });
+   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child,base,y0))return null;
+   if(!normalCorners(child))next.set(cellKey(x*2+dx,z*2+dz),child);
+  }
+ }return next;
+}
+function subdivideLayerCubic(l,y0=0){
+ const old=l.geometry,bottomGeom=new Map(),topGeom=new Map();if(!old?.size)return {bottomGeom,topGeom};
+ const [gw,gd]=size(l),newH=layerHeightForDims(gw*2,gd*2);
+ for(const [key,c] of old){const [x,z]=key.split(',').map(Number);
+  for(let dy=0;dy<2;dy++)for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++){
+   const child=DEFAULT_CORNERS.map(([u,v,w])=>{
+    u=(dx+u)/2;v=(dy+v)/2;w=(dz+w)/2;
+    const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
+    return [p[0]*2-dx,p[1]*2-dy,p[2]*2-dz].map(cleanNum);
+   });
+   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child,base,y0+dy*newH))return null;
+   if(!normalCorners(child))(dy?topGeom:bottomGeom).set(cellKey(x*2+dx,z*2+dz),child);
+  }
+ }
+ return {bottomGeom,topGeom};
+}
+function geometryYaml(){
+ const entries=layers.filter(l=>l.geometry?.size);if(!entries.length)return '';
+ return '\nCornerGeometry:\n'+entries.map(l=>'  '+l.id+':\n'+[...l.geometry].sort(([a],[b])=>{const [ax,az]=a.split(',').map(Number),[bx,bz]=b.split(',').map(Number);return az-bz||ax-bx}).map(([k,c])=>'    '+JSON.stringify(k)+':\n      corners:\n'+c.map(p=>'        - ['+p.join(', ')+']').join('\n')).join('\n')).join('\n')+'\n';
+}
+
 const rows=(w,d)=>Array.from({length:d},()=>Array(w).fill(0));
 const size=l=>[l.rows[0].length,l.rows.length];
 const status=s=>$('status').textContent=s;
@@ -72,24 +249,34 @@ const wall=(x,z,cx,cz,rx,rz,t)=>box(x,z,cx,cz,rx,rz)&&!box(x,z,cx,cz,rx-t,rz-t);
 const mod=(a,b)=>((a%b)+b)%b;
 const B=(v,m)=>v?m:0;
 const presets={
-pagoda:{name:'The Jade Pagoda',base:[19,19],height:16,high:[0,5,6,10,11,13,14,15],labels:['Stone plinth','Stairs','Lower pillars','Lower screens','Lower lintel','Grand eaves','Lower roof','Upper terrace','Upper pillars','Upper screens','Second eaves','Second roof','Lantern room','Crown eaves','Crown roof','Finial'],shape(x,z,y){
- const a=Math.abs(x),b=Math.abs(z),p=(r,t=.8)=>Math.abs(a-r)<t&&Math.abs(b-r)<t;
- if(y===0)return B((a<8.5&&b<8.5&&a+b<15)||box(x,z,0,8.5,2.5,1),3);
- if(y===1)return B(box(x,z,0,0,7,7)||box(x,z,0,7.7,2,1.8),3);
- if(y===2)return B(p(5)||p(4)||wall(x,z,0,0,3.7,3.7,.8)&&!(a<1.4&&z>0),6);
- if(y===3)return B(p(5)||p(3.5,.65)||wall(x,z,0,0,3.7,3.7,.85)&&!(a<1.3||b<1.3),6);
- if(y===4)return B(p(5)||wall(x,z,0,0,5.5,5.5,.85)||wall(x,z,0,0,3.5,3.5,.85),6);
- if(y===5)return B(box(x,z,0,0,7.5,7.5)&&(!(a>6&&b>6)||a+b<14.3),a>6.5||b>6.5?4:3);
- if(y===6)return B(box(x,z,0,0,6.3,6.3)||p(7.1,.55),p(7.1,.55)?4:3);
- if(y===7)return B(box(x,z,0,0,4.8,4.8)||wall(x,z,0,0,5.5,5.5,.55),6);
- if(y===8)return B(p(4)||wall(x,z,0,0,2.8,2.8,.8)&&!(a<.7&&z>0),6);
- if(y===9)return B(p(4)||wall(x,z,0,0,4.4,4.4,.75),6);
- if(y===10)return B(box(x,z,0,0,6.1,6.1)&&(!(a>5&&b>5)||a+b<11.5),a>5.2||b>5.2?4:3);
- if(y===11)return B(box(x,z,0,0,4.9,4.9)||p(5.7,.6),p(5.7,.6)?4:3);
- if(y===12)return B(p(2.7)||wall(x,z,0,0,2.5,2.5,.75)&&!(a<.6),6);
- if(y===13)return B(box(x,z,0,0,4.3,4.3)&&a+b<8.1,a>3.5||b>3.5?4:3);
- if(y===14)return B(box(x,z,0,0,2.7,2.7)||p(4,.5),p(4,.5)?4:3);
- return B(ell(x,z,0,0,.85,.85)||ell(x,z,0,0,1.5,.6)||ell(x,z,0,0,.6,1.5),4);
+pagoda:{name:'The Jade Pagoda',base:[16,16],height:19,scales:[.5,1,1,1,1,2,2,1,1,1,1,2,2,1,1,2,2,2,2],labels:['Stone plinth','Stairs & terrace','Lower pillars','Lower screens','Lower lintel','Grand eaves','Grand roof','Upper terrace','Upper pillars','Upper screens','Upper lintel','Second eaves','Second roof','Lantern pillars','Lantern collar','Crown eaves','Crown roof','Finial base','Finial spire'],shape(x,z,y){
+ const a=Math.abs(x),b=Math.abs(z),p=(r,t=.7)=>Math.abs(a-r)<t&&Math.abs(b-r)<t;
+ if(y===0)return B((box(x,z,0,0,7.5,7.5)&&a+b<13.5)||box(x,z,0,7.5,2.5,1),3);
+ if(y===1)return B(box(x,z,0,0,6,6)||box(x,z,0,6.5,2,1.5),3);
+ if(y===2)return B(p(4.5)||p(3.5)||wall(x,z,0,0,3.2,3.2,.8)&&!(a<1.2&&z>0),6);
+ if(y===3)return B(p(4.5)||wall(x,z,0,0,3.2,3.2,.8)&&!(a<1.1||b<1.1),6);
+ if(y===4)return B(p(4.5)||wall(x,z,0,0,4.6,4.6,.8)||wall(x,z,0,0,3.2,3.2,.8),6);
+ if(y===5)return B(box(x,z,0,0,6.5,6.5)&&(!(a>5&&b>5)||a+b<12.3),a>5.5||b>5.5?4:3);
+ if(y===6)return B(box(x,z,0,0,5.5,5.5)||p(6.1,.5),a>4.8||b>4.8||p(6.1,.5)?4:3);
+ if(y===7)return B(box(x,z,0,0,4.2,4.2)||wall(x,z,0,0,4.7,4.7,.6),6);
+ if(y===8)return B(p(3.5)||wall(x,z,0,0,2.5,2.5,.8)&&!(a<.8&&z>0),6);
+ if(y===9)return B(p(3.5)||wall(x,z,0,0,3.7,3.7,.8)&&!(a<.8||b<.8),6);
+ if(y===10)return B(p(3.5)||wall(x,z,0,0,3.7,3.7,.8),6);
+ if(y===11)return B(box(x,z,0,0,5.2,5.2)&&(!(a>4&&b>4)||a+b<9.8),a>4.2||b>4.2?4:3);
+ if(y===12)return B(box(x,z,0,0,4.2,4.2)||p(4.9,.5),a>3.6||b>3.6||p(4.9,.5)?4:3);
+ if(y===13)return B(p(2.4)||wall(x,z,0,0,2.2,2.2,.8)&&!(a<.7),6);
+ if(y===14)return B(p(2.4)||wall(x,z,0,0,2.4,2.4,.8),6);
+ if(y===15)return B(box(x,z,0,0,3.8,3.8)&&a+b<7.1,a>3||b>3?4:3);
+ if(y===16)return B(box(x,z,0,0,2.6,2.6)||p(3.5,.5),a>2.1||b>2.1||p(3.5,.5)?4:3);
+ if(y===17)return B(ell(x,z,0,0,1.2,1.2)||ell(x,z,0,0,1.6,.5)||ell(x,z,0,0,.5,1.6),4);
+ return B(ell(x,z,0,0,.7,.7),4);
+},decorate(layers){
+ const ys=layerYSpans(layers,base).spans;
+ const set=(y,fn)=>{const l=layers[y],[gw,gd]=size(l),f=gw/base[0],y0=ys[y][0];for(let z=0;z<gd;z++)for(let x=0;x<gw;x++){if(!l.rows[z][x])continue;const wx=(x+.5)/f-base[0]/2,wz=(z+.5)/f-base[1]/2,c=copyCorners(DEFAULT_CORNERS);if(fn(l,x,z,f,wx,wz,c)&&validateCellForLayer(gw,gd,x,z,c,base,y0))setCorners(l,x,z,c)}};
+ set(0,(l,x,z,f,wx,wz,c)=>{if(Math.abs(wx)>=2.5||wz<=6||l.rows[z+1]?.[x])return false;c[6][1]=.25;c[7][1]=.25;return true});
+ for(const [y,ref] of [[6,11.2],[12,8.8],[16,6.1]])set(y,(l,x,z,f,wx,wz,c)=>{if(l.rows[z][x]!==4)return false;for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(1,Math.max(.35,.35+Math.max(0,(Math.abs(cx)+Math.abs(cz)-ref)*.55))))}return true});
+ for(const [y,thresh] of [[5,4.5],[11,3.5],[15,2.4]])set(y,(l,x,z,f,wx,wz,c)=>{if(l.rows[z][x]!==4||Math.abs(wx)<=thresh||Math.abs(wz)<=thresh)return false;for(let i=0;i<8;i++)if(!((i>>1)&1)){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(.35,Math.max(0,(Math.abs(cx)+Math.abs(cz)-thresh*2)*.15)))}return true});
+ set(18,(l,x,z,f,wx,wz,c)=>{for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(1,Math.max(.2,1-Math.hypot(cx,cz)*.65)))}return true});
 }},
 cathedral:{name:'Gothic Cathedral',base:[23,27],height:16,high:[4,5,6,12,13,14,15],labels:['Foundation','Threshold','Lower masonry','Pillars','Window bases','Lancet windows','Window arches','Cornice','Nave roof I','Nave roof II','Nave ridge','Belfries','Tower crowns','Spire base','Spire taper','Finials'],shape(x,z,y){
  const a=Math.abs(x),tower=(r,t=0)=>[-6.5,6.5].some(cx=>box(x,z,cx,8.5,r,r)&&(!t||!box(x,z,cx,8.5,r-t,r-t)));
@@ -153,13 +340,13 @@ starship:{name:'Asterion Starship',base:[27,25],height:10,high:[2,4,5,6,7,8,9],l
 };
 function loadPreset(key){
  const p=presets[key];if(!p)return;
- base=[...p.base];layers=Array.from({length:p.height},(_,y)=>{const f=p.high.includes(y)?2:1,w=base[0]*f,d=base[1]*f;return {id:'layer_'+y,name:p.labels[y]||'Ring course '+y,rows:Array.from({length:d},(_,z)=>Array.from({length:w},(_,x)=>p.shape((x+.5)/f-base[0]/2,(z+.5)/f-base[1]/2,y)))}});active=layers.length-1;hover=null;isolated=false;ghost=true;showGrid=false;yaw=key==='gate'?.32:-.65;pitch=key==='starship'?.65:key==='gate'?.36:.48;zoom=1;$('model-name').textContent=p.name;$('presets').value='';$('view-label').textContent='Orthographic';sync();status('Preset loaded');
+ clearGeo();base=[...p.base];layers=Array.from({length:p.height},(_,y)=>{const f=p.scales?p.scales[y]:(p.high.includes(y)?2:1),w=Math.round(base[0]*f),d=Math.round(base[1]*f);return {id:'layer_'+y,name:p.labels[y]||'Ring course '+y,rows:Array.from({length:d},(_,z)=>Array.from({length:w},(_,x)=>p.shape((x+.5)/f-base[0]/2,(z+.5)/f-base[1]/2,y)))}});if(p.decorate)p.decorate(layers);active=layers.length-1;hover=null;isolated=false;ghost=true;showGrid=false;panX=panY=0;yaw=key==='gate'?.32:-.65;pitch=key==='starship'?.65:key==='gate'?.36:.48;zoom=1;$('model-name').textContent=p.name;$('presets').value='';$('view-label').textContent='Orthographic';sync();status('Preset loaded');
 }
 function brushIds(){return [...brushes.keys()].sort((a,b)=>a-b)}
 function widthDigits(){return Math.max(2,...brushIds().map(id=>String(id).length))}
 function yaml(){
  const width=widthDigits(),pad=n=>String(n).padStart(width,'0');
- return 'gridsize: ['+base.join(', ')+']\n\nbrushes:\n  0: null\n'+brushIds().map(id=>'  '+id+': '+JSON.stringify(brushes.get(id))).join('\n')+'\n\nLayers:\n'+layers.map(l=>'  '+l.id+':\n    name: '+JSON.stringify(l.name)+'\n    gridsize: ['+size(l).join(', ')+']\n    content: |\n'+l.rows.map(r=>'      '+r.map(pad).join(':')).join('\n')).join('\n')+'\n';
+ return 'gridsize: ['+base.join(', ')+']\n\nbrushes:\n  0: null\n'+brushIds().map(id=>'  '+id+': '+JSON.stringify(brushes.get(id))).join('\n')+'\n\nLayers:\n'+layers.map(l=>'  '+l.id+':\n    name: '+JSON.stringify(l.name)+'\n    gridsize: ['+size(l).join(', ')+']\n    content: |\n'+l.rows.map(r=>'      '+r.map(pad).join(':')).join('\n')).join('\n')+'\n'+geometryYaml();
 }
 function sync(rebuild=true){
  const s=yaml();$('yaml').value=s;dirtyYaml=false;$('yaml-size').textContent=(s.split('\n').length-1)+' lines';status('Synchronized');
@@ -183,13 +370,14 @@ function updatePalette(){
 function chooseBrush(id){if(!brushes.has(id))return;brush=id;setMode('paint');updatePalette();requestDraw(false)}
 $('brush-select').onchange=e=>chooseBrush(Number(e.target.value));
 $('add-brush').onclick=()=>{let id=1;for(const k of brushIds()){if(k===id)id++;else if(k>id)break}brushes.set(id,'brush_'+id);chooseBrush(id);sync();$('brush-name').focus();$('brush-name').select();status('Added brush '+id)};
-$('rename').onclick=()=>{const v=$('brush-name').value.trim();if(!v){status('Brush name cannot be empty');return}brushes.set(brush,v);sync();status('Renamed brush '+brush)};
+$('rename').onclick=()=>{const v=$('brush-name').value.trim();if(!v){status('Brush name cannot be empty');return}if(isFluidBrush(v)&&layers.some(l=>[...(l.geometry?.keys()??[])].some(k=>{const [x,z]=k.split(',').map(Number);return l.rows[z][x]===brush}))){status('Cannot rename: this brush has cells with corner geometry');return}brushes.set(brush,v);sync();status('Renamed brush '+brush)};
 $('brush-name').onkeydown=e=>{if(e.key==='Enter')$('rename').click()};
 document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(/^[1-8]$/.test(e.key)){chooseBrush(+e.key);e.preventDefault()}});
 function updateCounts(){$('count').textContent=layers.reduce((n,l)=>n+l.rows.reduce((s,r)=>s+r.filter(Boolean).length,0),0).toLocaleString()+' filled cells'}
 function updateControls(){
- const [w,d]=size(layers[active]);$('dimensions').textContent=base[0]+' × '+layers.length+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d;$('active-info').textContent='Y'+active+' · '+w+' × '+d;
- $('subdivide').disabled=w*2>MAX||d*2>MAX;$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
+ const [w,d]=size(layers[active]),totalH=cleanNum(layerYSpans().total),cs=cleanNum(layerHeight(layers[active]));$('dimensions').textContent=base[0]+' × '+totalH+' × '+base[1]+' units';$('grid-size').textContent='Grid '+w+' × '+d+' ('+cs+'u)';$('active-info').textContent='Y'+active+' · '+w+' × '+d+' · '+cs+'u';
+ const newH=layerHeightForDims(w*2,d*2),splitsY=newH<layerHeightForDims(w,d);
+ $('subdivide').disabled=w*2>MAX||d*2>MAX||newH<MIN_CELL_SIZE-1e-6||(splitsY&&layers.length>=128);$('coarsen').disabled=w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6;$('delete-layer').disabled=layers.length===1;$('add-layer').disabled=$('copy-layer').disabled=layers.length>=128;$('layer-up').disabled=active===layers.length-1;$('layer-down').disabled=active===0;
  $('layers').replaceChildren();for(let i=layers.length-1;i>=0;i--){const o=document.createElement('option');o.value=i;o.textContent='Y'+i+' · '+layers[i].name;$('layers').append(o)}$('layers').value=active;
  $('ghost').classList.toggle('active',ghost);$('isolate').classList.toggle('active',isolated);$('grid').classList.toggle('active',showGrid);updateCounts();updateCoords();
 }
@@ -197,91 +385,216 @@ function updateCoords(){
  $('coords').textContent=hover?'X: '+hover.x+' · Y: '+active+' · Z: '+hover.z:'X: — · Y: '+active+' · Z: —';
  const v=hover?layers[active]?.rows[hover.z]?.[hover.x]:null;$('hover-material').textContent=v? v+' · '+brushes.get(v):v===0?'Empty':'';
 }
-function chooseLayer(i){active=Math.max(0,Math.min(layers.length-1,i));hover=null;showGrid=true;updateControls();requestDraw()}
+function chooseLayer(i){clearGeo();active=Math.max(0,Math.min(layers.length-1,i));hover=null;showGrid=true;updateControls();requestDraw()}
 function requestDraw(full=true){sceneDirty=sceneDirty||full;if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})}
 const sceneBuffer=document.createElement('canvas'),sc=sceneBuffer.getContext('2d');
 function draw(){
  const r=canvas.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,2);if(!r.width||!r.height||!layers.length)return;
- const W=r.width,H=r.height,[w,d]=base,h=layers.length,pw=Math.round(W*ratio),ph=Math.round(H*ratio);
+ const {spans:ys,total:totalH}=layerYSpans();
+ const W=r.width,H=r.height,[w,d]=base,h=totalH,pw=Math.round(W*ratio),ph=Math.round(H*ratio);
  if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph;sceneBuffer.width=pw;sceneBuffer.height=ph;sceneDirty=true}
  const co=Math.cos(yaw),si=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
  const scale=Math.min((W-48)/(Math.abs(co)*w+Math.abs(si)*d),(H-100)/Math.max(.1,cp*h+sp*(Math.abs(si)*w+Math.abs(co)*d)))*zoom;
- view={W,H,w,d,h,co,si,cp,sp,scale};
- function P(x,y,z){x-=w/2;y-=h/2;z-=d/2;const u=co*x-si*z,v=si*x+co*z;return {x:W/2+u*scale,y:H/2+(v*sp-y*cp)*scale,depth:v*cp+y*sp}}
+ view={W,H,w,d,h,co,si,cp,sp,scale,activeY:ys[active][1]};
+ function P(x,y,z){x-=w/2;y-=h/2;z-=d/2;const u=co*x-si*z,v=si*x+co*z;return {x:W/2+panX+u*scale,y:H/2+panY+(v*sp-y*cp)*scale,depth:v*cp+y*sp}}
+ geoProject=P;
  function path(c,p){c.beginPath();p.forEach((v,i)=>i?c.lineTo(v.x,v.y):c.moveTo(v.x,v.y));c.closePath()}
  function line(c,a,b){c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke()}
  if(sceneDirty){
  sc.setTransform(ratio,0,0,ratio,0,0);sc.clearRect(0,0,W,H);
  sc.strokeStyle='#667483';sc.globalAlpha=.22;sc.lineWidth=.65;
  for(let x=0;x<=w;x++)line(sc,P(x,0,0),P(x,0,d));for(let z=0;z<=d;z++)line(sc,P(0,0,z),P(w,0,z));sc.globalAlpha=1;
- const faces=[],visible=y=>y>=0&&y<h&&(!isolated||y===active);
- function face(coords,y,light,mat){const p=coords.map(v=>P(...v));faces.push({p,y,light,mat,dep:p.reduce((s,q)=>s+q.depth,0)/4})}
- for(let y=0;y<h;y++){
- if(!visible(y))continue;const l=layers[y],[gw,gd]=size(l),sx=w/gw,sz=d/gd;
+ const faces=[],visible=y=>y>=0&&y<layers.length&&(!isolated||y===active);
+ function face(coords,y,light,mat,i,j,f,triangle=false){const p=coords.map(v=>P(...v));faces.push({p,y,light,mat,x:i,z:j,f,dep:p.reduce((s,q)=>s+q.depth,0)/p.length,triangle})}
+ const near=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<1e-6);
+ const equalFace=(a,b)=>a.every(p=>b.some(q=>near(p,q)));
+ function sharedFace(y,i,j,f,coords){
+  const def=FACE_DEFS[f];let ny=y,nx=i,nz=j;
+  if(def.axis===0)nx+=def.sign; if(def.axis===2)nz+=def.sign;
+  if(def.axis===1){ny+=def.sign;if(!visible(ny)||(ghost&&y===active&&def.sign===1))return false;
+   const [gw,gd]=size(layers[y]),[aw,ad]=size(layers[ny]);
+   if(gw!==aw||gd!==ad)return false;
+  }
+  if(!visible(ny)||!layers[ny].rows[nz]?.[nx])return false;
+  const other=worldCorners(ny,nx,nz),opposite=FACE_DEFS[f^1].ids.map(k=>other[k]);return equalFace(coords,opposite);
+ }
+ function shapedCell(y,i,j,mat){
+  const corners=worldCorners(y,i,j);
+  const lerp3=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+  for(let f=0;f<6;f++){const def=FACE_DEFS[f],q=def.ids.map(k=>corners[k]);if(sharedFace(y,i,j,f,q))continue;
+   const [A,B,C,D]=q,warp=Math.hypot(A[0]-B[0]+C[0]-D[0],A[1]-B[1]+C[1]-D[1],A[2]-B[2]+C[2]-D[2])*.25;
+   const seg=warp<=1e-5?1:warp>.08?4:2,pt=(u,v)=>lerp3(lerp3(A,B,u),lerp3(D,C,u),v);
+   for(let iu=0;iu<seg;iu++)for(let iv=0;iv<seg;iv++){
+    const u0=iu/seg,u1=(iu+1)/seg,v0=iv/seg,v1=(iv+1)/seg;
+    const sub=[pt(u0,v0),pt(u1,v0),pt(u1,v1),pt(u0,v1)];
+    for(const ids of [[0,1,2],[0,2,3]]){
+     const a=sub[ids[0]],b=sub[ids[1]],c=sub[ids[2]],u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
+     const n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+     if(n[0]*si*cp+n[1]*sp+n[2]*co*cp<=1e-9)continue;
+     face([a,b,c],y,def.light,mat,i,j,f,true);
+    }
+   }
+  }
+ }
+ function neighborOpen(y,i,j,f){
+  if(!layers[y].rows[j]?.[i])return true;
+  if(!hasGeometry(y,i,j))return false;
+  const q=worldCorners(y,i,j),def=FACE_DEFS[f],orig=DEFAULT_CORNERS;
+  return !def.ids.every(k=>cellCorners(layers[y],i,j)[k].every((v,a)=>Math.abs(v-orig[k][a])<1e-7));
+ }
+ for(let y=0;y<layers.length;y++){
+ if(!visible(y))continue;const l=layers[y],[gw,gd]=size(l),sx=w/gw,sz=d/gd,[y0,Y]=ys[y];
  const filled=(i,j)=>i>=0&&i<gw&&j>=0&&j<gd&&l.rows[j][i]!==0;
  for(let j=0;j<gd;j++)for(let i=0;i<gw;i++){
  if(!filled(i,j))continue;
- const mat=l.rows[j][i],x=i*sx,z=j*sz,X=(i+1)*sx,Z=(j+1)*sz,Y=y+1;
- if(co>1e-5&&cp>1e-5&&!filled(i,j+1))face([[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],y,1,mat);
- if(co<-1e-5&&cp>1e-5&&!filled(i,j-1))face([[x,y,z],[x,Y,z],[X,Y,z],[X,y,z]],y,1,mat);
- if(si>1e-5&&cp>1e-5&&!filled(i+1,j))face([[X,y,z],[X,Y,z],[X,Y,Z],[X,y,Z]],y,2,mat);
- if(si<-1e-5&&cp>1e-5&&!filled(i-1,j))face([[x,y,z],[x,y,Z],[x,Y,Z],[x,Y,z]],y,2,mat);
- if(!visible(y+1)||(ghost&&y===active)){face([[x,Y,z],[X,Y,z],[X,Y,Z],[x,Y,Z]],y,0,mat);continue}
+ const mat=l.rows[j][i],x=i*sx,z=j*sz,X=(i+1)*sx,Z=(j+1)*sz;
+ if(hasGeometry(y,i,j)){shapedCell(y,i,j,mat);continue}
+ if(co>1e-5&&cp>1e-5&&neighborOpen(y,i,j+1,4))face([[x,y0,Z],[X,y0,Z],[X,Y,Z],[x,Y,Z]],y,1,mat,i,j,5);
+ if(co<-1e-5&&cp>1e-5&&neighborOpen(y,i,j-1,5))face([[x,y0,z],[x,Y,z],[X,Y,z],[X,y0,z]],y,1,mat,i,j,4);
+ if(si>1e-5&&cp>1e-5&&neighborOpen(y,i+1,j,0))face([[X,y0,z],[X,Y,z],[X,Y,Z],[X,y0,Z]],y,2,mat,i,j,1);
+ if(si<-1e-5&&cp>1e-5&&neighborOpen(y,i-1,j,1))face([[x,y0,z],[x,y0,Z],[x,Y,Z],[x,Y,z]],y,2,mat,i,j,0);
+ if(!visible(y+1)||(ghost&&y===active)){face([[x,Y,z],[X,Y,z],[X,Y,Z],[x,Y,Z]],y,0,mat,i,j,3);continue}
  const above=layers[y+1],[aw,ad]=size(above),ax=w/aw,az=d/ad,xs=[x,X],zs=[z,Z],eps=1e-8;
  for(let k=Math.floor(x/ax)+1;k*ax<X-eps;k++)if(k*ax>x+eps)xs.push(k*ax);
  for(let k=Math.floor(z/az)+1;k*az<Z-eps;k++)if(k*az>z+eps)zs.push(k*az);
  xs.sort((a,b)=>a-b);zs.sort((a,b)=>a-b);
- for(let a=0;a<xs.length-1;a++)for(let b=0;b<zs.length-1;b++){const x0=xs[a],x1=xs[a+1],z0=zs[b],z1=zs[b+1],cx=Math.min(aw-1,Math.floor((x0+x1)/2/ax)),cz=Math.min(ad-1,Math.floor((z0+z1)/2/az));if(!above.rows[cz][cx])face([[x0,Y,z0],[x1,Y,z0],[x1,Y,z1],[x0,Y,z1]],y,0,mat)}
+ for(let a=0;a<xs.length-1;a++)for(let b=0;b<zs.length-1;b++){const x0=xs[a],x1=xs[a+1],z0=zs[b],z1=zs[b+1],cx=Math.min(aw-1,Math.floor((x0+x1)/2/ax)),cz=Math.min(ad-1,Math.floor((z0+z1)/2/az));if(neighborOpen(y+1,cx,cz,2))face([[x0,Y,z0],[x1,Y,z0],[x1,Y,z1],[x0,Y,z1]],y,0,mat,i,j,3)}
  }}
- faces.sort((a,b)=>a.dep-b.dep);
- const cached=new Map();for(const f of faces){const key=f.mat*3+f.light;if(!cached.has(key))cached.set(key,shading(f.mat,f.light));sc.globalAlpha=ghost&&f.y>active?.14:1;sc.fillStyle=cached.get(key);sc.strokeStyle='#11161c88';sc.lineWidth=.45;path(sc,f.p);sc.fill();sc.stroke()}
+ faces.sort((a,b)=>a.dep-b.dep);pickFaces=faces;
+ const cached=new Map();for(const f of faces){const key=f.mat*3+f.light;if(!cached.has(key))cached.set(key,shading(f.mat,f.light));sc.globalAlpha=ghost&&f.y>active?.14:1;sc.fillStyle=cached.get(key);sc.strokeStyle='#11161c88';sc.lineWidth=.45;path(sc,f.p);sc.fill();if(!f.triangle)sc.stroke()}
  sc.globalAlpha=1;
- const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
+ const [gw,gd]=size(layers[active]),Y=ys[active][1],sx=w/gw,sz=d/gd;
  if(showGrid){sc.strokeStyle='#72c5b7';sc.globalAlpha=.55;sc.lineWidth=.7;for(let x=0;x<=gw;x++)line(sc,P(x*sx,Y,0),P(x*sx,Y,d));for(let z=0;z<=gd;z++)line(sc,P(0,Y,z*sz),P(w,Y,z*sz));sc.globalAlpha=1;sc.lineWidth=1.4;path(sc,[P(0,Y,0),P(w,Y,0),P(w,Y,d),P(0,Y,d)]);sc.stroke()}
  sceneDirty=false;
  }
  ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,pw,ph);ctx.drawImage(sceneBuffer,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);
- const [gw,gd]=size(layers[active]),Y=active+1,sx=w/gw,sz=d/gd;
- if(hover&&mode!=='orbit'){const {x,z}=hover;if(x>=0&&x<gw&&z>=0&&z<gd){const p=[P(x*sx,Y,z*sz),P((x+1)*sx,Y,z*sz),P((x+1)*sx,Y,(z+1)*sz),P(x*sx,Y,(z+1)*sz)];ctx.globalAlpha=.65;ctx.fillStyle=mode==='erase'||pointer?.button===2?'#f07878':color(brush);path(ctx,p);ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}}
+ const [gw,gd]=size(layers[active]),Y=ys[active][1],sx=w/gw,sz=d/gd;
+ if(hover&&!isGeometry()&&mode!=='orbit'&&mode!=='pan'){const {x,z}=hover;if(x>=0&&x<gw&&z>=0&&z<gd){const p=[P(x*sx,Y,z*sz),P((x+1)*sx,Y,z*sz),P((x+1)*sx,Y,(z+1)*sz),P(x*sx,Y,(z+1)*sz)];ctx.globalAlpha=.65;ctx.fillStyle=mode==='erase'||pointer?.button===2?'#f07878':color(brush);path(ctx,p);ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}}
+ if(isGeometry()){
+ const drawMark=(sel,selected)=>{if(!sel||!layers[sel.y]?.rows[sel.z]?.[sel.x])return;const corners=worldCorners(sel.y,sel.x,sel.z).map(v=>P(...v)),pts=sel.ids.map(i=>corners[i]);
+  ctx.strokeStyle=selected?'#72f2d6':'#e2f8f4';ctx.fillStyle=selected?'#72f2d6':'#e2f8f4';ctx.lineWidth=selected?2.8:1.5;
+  if(pts.length===4){path(ctx,pts);ctx.globalAlpha=.22;ctx.fill();ctx.globalAlpha=1;ctx.stroke()}else if(pts.length===2)line(ctx,pts[0],pts[1]);
+  for(const p of pts){ctx.beginPath();ctx.arc(p.x,p.y,selected?4:3,0,Math.PI*2);ctx.fill()}
+  if(selected){const center={x:pts.reduce((n,p)=>n+p.x,0)/pts.length,y:pts.reduce((n,p)=>n+p.y,0)/pts.length},a=selectionAxis(sel),v=axisScreen(sel,a.axis,a.sign),len=Math.hypot(v.x,v.y),dx=len>0.01?v.x/len:0,dy=len>0.01?v.y/len:-1;
+   ctx.strokeStyle=['#ee7979','#89dd9e','#82aef8'][a.axis];ctx.lineWidth=2.5;line(ctx,center,{x:center.x+dx*38,y:center.y+dy*38});ctx.fillStyle=ctx.strokeStyle;ctx.beginPath();ctx.moveTo(center.x+dx*44,center.y+dy*44);ctx.lineTo(center.x+dx*34-dy*5,center.y+dy*34+dx*5);ctx.lineTo(center.x+dx*34+dy*5,center.y+dy*34-dx*5);ctx.fill();
+  }
+ };drawMark(geoHover,false);drawMark(geoSelection,true);
+ }
  const ac=$('axes').getContext('2d');ac.clearRect(0,0,60,60);ac.font='10px sans-serif';ac.textAlign='center';ac.lineWidth=2;for(const [n,x,y,c] of [['X',co,si*sp,'#e47575'],['Z',-si,co*sp,'#78a9e9'],['Y',0,-cp,'#72c38a']]){ac.strokeStyle=ac.fillStyle=c;ac.beginPath();ac.moveTo(30,30);ac.lineTo(30+x*20,30+y*20);ac.stroke();ac.fillText(n,30+x*25,33+y*25)}
 }
-function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2)/v.scale,q=(e.clientY-r.top-v.H/2)/v.scale,dep=(q+(active+1-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
-function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
-function setMode(m){mode=m;for(const v of ['paint','erase','orbit'])$(v).classList.toggle('active',v===m);canvas.style.cursor=m==='orbit'?'grab':'crosshair';requestDraw(false)}
+function axisScreen(sel,a,sign=1){
+ if(!geoProject)return {x:0,y:0};const l=layers[sel.y],[gw,gd]=size(l),v=[0,0,0];v[a]=[base[0]/gw,layerHeight(l),base[1]/gd][a]*sign;
+ const p=geoProject(0,0,0),q=geoProject(...v);return {x:q.x-p.x,y:q.y-p.y};
+}
+function pickGeometry(e){
+ if(!view||!geoProject)return null;const r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,p={x,y};
+ function inside(poly){let ok=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>y)!==(b.y>y)&&x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x)ok=!ok}return ok}
+ function dist(a,b){return (a.x-b.x)**2+(a.y-b.y)**2}
+ function segment(a,b){const dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy||1)));return dist(p,{x:a.x+t*dx,y:a.y+t*dy})}
+ // Prefer an already selected handle, including one moved beyond the cell footprint.
+ if(geoSelection&&geoSelection.y===active){const c=worldCorners(active,geoSelection.x,geoSelection.z).map(v=>geoProject(...v)),pts=geoSelection.ids.map(i=>c[i]);
+  const center={x:pts.reduce((n,p)=>n+p.x,0)/pts.length,y:pts.reduce((n,p)=>n+p.y,0)/pts.length},a=selectionAxis(geoSelection),v=axisScreen(geoSelection,a.axis,a.sign),len=Math.hypot(v.x,v.y),end={x:center.x+(len>0.01?v.x/len:0)*44,y:center.y+(len>0.01?v.y/len:-1)*44};if(segment(center,end)<64)return geoSelection;
+  if((mode==='vertex'&&dist(p,pts[0])<100)||(mode==='edge'&&segment(pts[0],pts[1])<64)||(mode==='face'&&inside(pts)))return geoSelection;
+ }
+ for(let n=pickFaces.length-1;n>=0;n--){const f=pickFaces[n];if(ghost&&f.y>active)continue;if(!inside(f.p))continue;if(f.y!==active)return null;
+  const ids=FACE_DEFS[f.f].ids,c=worldCorners(f.y,f.x,f.z).map(v=>geoProject(...v));let chosen=ids;
+  if(mode==='vertex')chosen=[ids.reduce((a,b)=>dist(p,c[a])<=dist(p,c[b])?a:b)];
+  if(mode==='edge'){let best=Infinity;for(let k=0;k<4;k++){const a=ids[k],b=ids[(k+1)%4],d=segment(c[a],c[b]);if(d<best){best=d;chosen=[a,b]}}}
+  return {x:f.x,z:f.z,y:f.y,face:f.f,ids:chosen.slice()};
+ }
+ return null;
+}
+function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2-panX)/v.scale,q=(e.clientY-r.top-v.H/2-panY)/v.scale,dep=(q+(v.activeY-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
+function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const clearCorners=!val||isFluidBrush(brushes.get(val));const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;if(clearCorners)layers[active].geometry?.delete(cellKey(x,z));changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
+function updateNav(temporary=null){
+ const v=temporary||(mode==='orbit'?'rotate':mode==='pan'?'pan':'edit');
+ for(const k of ['edit','pan','rotate']){$('nav-'+k).classList.toggle('active',v===k);$('nav-'+k).setAttribute('aria-pressed',String(v===k))}
+}
+function setMode(m){const nav=m==='pan'||m==='orbit';if(!nav&&m!==lastEditMode)clearGeo();if(!nav)lastEditMode=m;mode=m;geoHover=null;hover=null;for(const v of ['paint','erase','orbit'])$(v).classList.toggle('active',v===m);for(const v of ['vertex','edge','face'])$(v).classList.toggle('active',v===lastEditMode);$('geo-block').classList.toggle('active',['paint','erase'].includes(lastEditMode));canvas.style.cursor=m==='orbit'||m==='pan'?'grab':'crosshair';updateGeoControls();updateNav();requestDraw(false)}
+for(const m of ['vertex','edge','face'])$(m).onclick=()=>setMode(m);
+$('nav-edit').onclick=()=>setMode(lastEditMode);
+$('nav-pan').onclick=()=>setMode('pan');
+$('nav-rotate').onclick=()=>setMode('orbit');
+document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey||pointer)return;const k=e.key.toLowerCase();if(k==='e')setMode(lastEditMode);else if(k==='h')setMode('pan');else if(k==='r')setMode('orbit');else return;e.preventDefault()});
+$('geo-block').onclick=()=>setMode('paint');
+$('geo-axis').onchange=()=>requestDraw(false);
+for(const [id,dir] of [['geo-minus',-1],['geo-plus',1]])$(id).onclick=()=>{if(!geoSelection)return;const a=selectionAxis(geoSelection);applyDisplacement(geoSelection,cellCorners(layers[geoSelection.y],geoSelection.x,geoSelection.z),a.axis,dir*a.sign*(Number($('geo-snap').value)||.125))};
+$('geo-reset').onclick=()=>{if(!geoSelection)return;setCorners(layers[geoSelection.y],geoSelection.x,geoSelection.z,DEFAULT_CORNERS);sync(false)};
+const gp=$('geometry-panel'),gt=$('geometry-title');let panelDrag=null;
+function clampPanel(x,y){const parent=gp.parentElement;gp.style.left=Math.max(0,Math.min(x,parent.clientWidth-gp.offsetWidth))+'px';gp.style.top=Math.max(0,Math.min(y,parent.clientHeight-gp.offsetHeight))+'px'}
+gt.addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('button'))return;panelDrag={id:e.pointerId,x:e.clientX-gp.offsetLeft,y:e.clientY-gp.offsetTop};gt.setPointerCapture(e.pointerId);e.preventDefault()});
+gt.addEventListener('pointermove',e=>{if(panelDrag?.id===e.pointerId)clampPanel(e.clientX-panelDrag.x,e.clientY-panelDrag.y)});
+for(const event of ['pointerup','pointercancel','lostpointercapture'])gt.addEventListener(event,()=>panelDrag=null);
+$('geo-collapse').onclick=()=>{const b=$('geometry-body');b.hidden=!b.hidden;$('geo-collapse').textContent=b.hidden?'+':'−';$('geo-collapse').setAttribute('aria-expanded',String(!b.hidden));clampPanel(gp.offsetLeft,gp.offsetTop)};
+new ResizeObserver(()=>clampPanel(gp.offsetLeft,gp.offsetTop)).observe(gp.parentElement);
 for(const m of ['paint','erase','orbit'])$(m).onclick=()=>setMode(m);
 canvas.oncontextmenu=e=>e.preventDefault();
-canvas.addEventListener('pointerdown',e=>{if(pointer||![0,1,2].includes(e.button))return;const orbit=e.button===1||e.altKey||mode==='orbit';pointer={id:e.pointerId,x:e.clientX,y:e.clientY,button:e.button,orbit,last:null};canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId);if(orbit){canvas.style.cursor='grabbing';e.preventDefault();hover=null}else{hover=pick(e);paintLine(null,hover,e.button===2||mode==='erase'?0:brush);pointer.last=hover}updateCoords();requestDraw(false)});
-canvas.addEventListener('pointermove',e=>{if(pointer?.id===e.pointerId&&pointer.orbit){yaw+=(e.clientX-pointer.x)*.012;pitch=Math.max(.18,Math.min(Math.PI/2,pitch+(e.clientY-pointer.y)*.009));pointer.x=e.clientX;pointer.y=e.clientY;$('view-label').textContent=pitch>1.56?'Top orthographic':'Orthographic';requestDraw();return}const p=pick(e);if(p?.x===hover?.x&&p?.z===hover?.z)return;hover=p;if(pointer?.id===e.pointerId){paintLine(pointer.last,p,pointer.button===2||mode==='erase'?0:brush);pointer.last=p}updateCoords();requestDraw(false)});
-for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,()=>{pointer=null;canvas.style.cursor=mode==='orbit'?'grab':'crosshair';requestDraw(false)});
-canvas.onpointerleave=()=>{if(!pointer){hover=null;updateCoords();requestDraw(false)}};
+canvas.addEventListener('pointerdown',e=>{if(pointer||![0,1,2].includes(e.button))return;const pan=(e.shiftKey&&e.button===1)||mode==='pan'&&e.button!==1,orbit=!pan&&(e.button===1||e.altKey||mode==='orbit');pointer={id:e.pointerId,x:e.clientX,y:e.clientY,button:e.button,orbit,pan,last:null};canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId);if(orbit||pan){canvas.style.cursor='grabbing';updateNav(pan?'pan':'rotate');e.preventDefault();hover=null;geoHover=null}else{if(isGeometry()){
+ if(e.button===0){geoSelection=pickGeometry(e);geoHover=null;updateGeoControls();if(geoSelection){const a=selectionAxis(geoSelection),v=axisScreen(geoSelection,a.axis,a.sign);pointer.geometry={sel:geoSelection,axis:a.axis,sign:a.sign,v,original:copyCorners(cellCorners(layers[geoSelection.y],geoSelection.x,geoSelection.z)),last:0};canvas.style.cursor='grabbing'}}
+ else{clearGeo()}
+ }else{hover=pick(e);paintLine(null,hover,e.button===2||mode==='erase'?0:brush);pointer.last=hover}}updateCoords();requestDraw(false)});
+canvas.addEventListener('pointermove',e=>{if(pointer?.id===e.pointerId&&pointer.pan){panX+=e.clientX-pointer.x;panY+=e.clientY-pointer.y;pointer.x=e.clientX;pointer.y=e.clientY;requestDraw();return}if(pointer?.id===e.pointerId&&pointer.orbit){yaw+=(e.clientX-pointer.x)*.012;pitch=Math.max(.18,Math.min(Math.PI/2,pitch+(e.clientY-pointer.y)*.009));pointer.x=e.clientX;pointer.y=e.clientY;$('view-label').textContent=pitch>1.56?'Top orthographic':'Orthographic';requestDraw();return}if(isGeometry()){
+ if(pointer?.id===e.pointerId&&pointer.geometry){const g=pointer.geometry,dx=e.clientX-pointer.x,dy=e.clientY-pointer.y,len=g.v.x*g.v.x+g.v.y*g.v.y;
+  let units=len>9?(dx*g.v.x+dy*g.v.y)/len:-dy/Math.max(12,view.scale);const step=Number($('geo-snap').value);if(step)units=Math.round(units/step)*step;
+  const delta=cleanNum(units*g.sign);if(delta!==g.last&&applyDisplacement(g.sel,g.original,g.axis,delta)){g.last=delta}return;
+ }if(!pointer){geoHover=pickGeometry(e);requestDraw(false)}return;
+ }if(mode==='pan'||mode==='orbit')return;const p=pick(e);if(p?.x===hover?.x&&p?.z===hover?.z)return;hover=p;if(pointer?.id===e.pointerId){paintLine(pointer.last,p,pointer.button===2||mode==='erase'?0:brush);pointer.last=p}updateCoords();requestDraw(false)});
+for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,()=>{pointer=null;canvas.style.cursor=mode==='orbit'||mode==='pan'?'grab':'crosshair';updateNav();requestDraw(false)});
+canvas.onpointerleave=()=>{if(!pointer){hover=null;geoHover=null;updateCoords();requestDraw(false)}};
 function zoomBy(f){zoom=Math.max(.35,Math.min(5,zoom*f));hover=null;requestDraw()}
 canvas.addEventListener('wheel',e=>{e.preventDefault();zoomBy(Math.exp(-e.deltaY*.001))},{passive:false});
 $('zoom-in').onclick=()=>zoomBy(1.2);$('zoom-out').onclick=()=>zoomBy(1/1.2);
 $('rot-left').onclick=()=>{yaw-=Math.PI/4;hover=null;requestDraw()};$('rot-right').onclick=()=>{yaw+=Math.PI/4;hover=null;requestDraw()};
-$('fit').onclick=()=>{yaw=-.65;pitch=.53;zoom=1;hover=null;$('view-label').textContent='Orthographic';requestDraw()};
-$('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;hover=null;showGrid=true;$('view-label').textContent='Top orthographic';updateControls();requestDraw()};
+$('fit').onclick=()=>{yaw=-.65;pitch=.53;zoom=1;panX=panY=0;hover=null;$('view-label').textContent='Orthographic';requestDraw()};
+$('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;panX=panY=0;hover=null;showGrid=true;$('view-label').textContent='Top orthographic';updateControls();requestDraw()};
 $('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
 $('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
-$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}base=v;hover=null;sync();status('Base updated; layer resolutions retained')};
-$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
-$('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);hover=null;showGrid=true;sync()};
-$('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));sync(false)};
+$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}const baseYs=layerYSpans(layers,v).spans;for(let idx=0;idx<layers.length;idx++){const l=layers[idx];if(!l.geometry?.size)continue;const [gw,gd]=size(l),y0=baseYs[idx][0];for(const [k,c] of l.geometry){const [x,z]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,x,z,c,v,y0)){status('Cannot change base: existing CornerGeometry would become invalid for that grid ratio');return}}}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
+function defaultLayerGrid(baseSize=base){
+ return baseSize[0]%4===0&&baseSize[1]%4===0?[baseSize[0]/4,baseSize[1]/4]:[...baseSize];
+}
+$('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<MIN_CELL_SIZE-1e-6)return;if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
+$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2;let lossyBlocks=0;const nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let first=null,uniform=true,best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(first===null)first=v;else if(v!==first)uniform=false;if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}if(!uniform)lossyBlocks++;return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);if(!validateLayerGeometry(testLayers)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}if(lossyBlocks>0||l.geometry?.size){const parts=[];if(lossyBlocks>0)parts.push(`${lossyBlocks} mixed or partially occupied 2x2 block(s) will merge to dominant material`);if(l.geometry?.size)parts.push(`${l.geometry.size} cell corner deformation(s) on this layer will be reset`);if(!confirm(`Coarsen this layer by 2x?\n\n- ${parts.join('\n- ')}`))return}l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
+$('reset-layer').onclick=()=>{
+ const candidate=layers.map((l,i)=>i===active?{...l,rows:rows(...defaultLayerGrid()),geometry:undefined}:l);
+ if(!validateLayerGeometry(candidate)){status('Cannot reset: retained corner geometry would lose Y alignment');return}
+ if(!confirm('Reset this layer and clear every cell?'))return;
+ layers=candidate;clearGeo();hover=null;showGrid=true;sync();
+};
+$('fill').onclick=()=>{const l=layers[active];l.rows.forEach(r=>r.fill(brush));if(isFluidBrush(brushes.get(brush)))l.geometry=undefined;sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
-$('add-layer').onclick=()=>{if(layers.length>=128)return;layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(...base)});active++;hover=null;showGrid=true;sync()};
-$('copy-layer').onclick=()=>{if(layers.length>=128)return;const l=layers[active];layers.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r])});active++;hover=null;showGrid=true;sync()};
-$('delete-layer').onclick=()=>{if(layers.length>1&&confirm('Delete the active layer?')){layers.splice(active,1);active=Math.min(active,layers.length-1);hover=null;sync()}};
-$('new-model').onclick=()=>{if(!confirm('Replace the current model with a blank layer?'))return;layers=[{id:'layer_0',name:'Foundation',rows:rows(...base)}];active=0;hover=null;zoom=1;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync()};
+$('add-layer').onclick=()=>{if(layers.length>=128)return;clearGeo();const [gw,gd]=defaultLayerGrid();layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(gw,gd)});active++;hover=null;showGrid=true;sync()};
+$('copy-layer').onclick=()=>{
+ if(layers.length>=128)return;
+ const l=layers[active],candidate=[...layers];
+ candidate.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r]),geometry:new Map([...(l.geometry||[])].map(([k,c])=>[k,copyCorners(c)]))});
+ if(!validateLayerGeometry(candidate)){status('Cannot copy: retained corner geometry would lose Y alignment');return}
+ layers=candidate;clearGeo();active++;hover=null;showGrid=true;sync();
+};
+$('delete-layer').onclick=()=>{
+ if(layers.length<=1)return;
+ const candidate=layers.filter((_,i)=>i!==active);
+ if(!validateLayerGeometry(candidate)){status('Cannot delete: retained corner geometry would lose Y alignment');return}
+ if(!confirm('Delete the active layer?'))return;
+ layers=candidate;clearGeo();active=Math.min(active,layers.length-1);hover=null;sync();
+};
+function newBlankModel(){
+ clearGeo();base=[16,16];layers=[{id:'layer_0',name:'Layer 0',rows:rows(4,4)}];active=0;hover=null;zoom=1;panX=panY=0;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync();
+}
+$('new-model').onclick=()=>{if(!confirm('Replace the current model with a blank layer?'))return;newBlankModel()};
 $('presets').onchange=e=>{const k=e.target.value;if(k&&confirm('Replace the current model with this preset?'))loadPreset(k);e.target.value=''};
 function parseSize(v){const m=v.match(/^\[\s*(\d+)\s*,\s*(\d+)\s*\]$/);if(!m)throw Error('Expected gridsize: [X, Z]');const a=[+m[1],+m[2]];if(a.some(n=>n<1||n>MAX))throw Error('Grid dimensions must be 1–64');return a}
 function scalar(v){v=v.trim();if(v.startsWith('"'))return JSON.parse(v);if(v.startsWith("'")&&v.endsWith("'"))return v.slice(1,-1).replace(/''/g,"'");return v}
 function parseModel(source){
- let nextBase=[...base],nextBrushes=new Map(),result=[],section='',current=null,reading=false,hasBrushes=false;
+ let nextBase=[...base],nextBrushes=new Map(),result=[],section='',current=null,reading=false,hasBrushes=false,hasGeo=false,geometryLines=[];
  const seenBrush=new Set(),seenLayers=new Set();
  for(const raw of source.replace(/^\uFEFF/,'').split(/\r?\n/)){
  const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('# ')||line.trim()==='---')continue;
- if(/^gridsize:\s*/.test(line)){nextBase=parseSize(line.slice(9).trim());if(nextBase.some(n=>n>32))throw Error('Base limit is 32');continue}
+ if(/^gridsize:\s*/.test(line)){nextBase=parseSize(line.slice(9).trim());if(nextBase.some(n=>n>32))throw Error('Base limit is 32');section='';reading=false;continue}
  if(/^brushes:\s*$/.test(line)){section='brushes';reading=false;hasBrushes=true;continue}
  if(/^Layers:\s*$/.test(line)){section='layers';reading=false;continue}
+ if(/^CornerGeometry:\s*$/.test(line)){if(hasGeo)throw Error('Duplicate CornerGeometry section');section='geometry';reading=false;hasGeo=true;continue}
+ if(section==='geometry'){geometryLines.push(raw);continue}
  if(section==='brushes'){
  const m=line.match(/^  (\d+):\s*(.+)$/);if(!m)throw Error('Invalid brush definition: '+line.trim());const id=Number(m[1]);
  if(!Number.isSafeInteger(id)||seenBrush.has(id))throw Error('Invalid or duplicate brush ID '+m[1]);seenBrush.add(id);
@@ -315,10 +628,25 @@ function parseModel(source){
  for(const r of data)for(const id of r)if(id&&!nextBrushes.has(id))throw Error(l.name+' references undefined brush '+id);
  return {id:l.id,name:String(l.name),rows:data};
  });
+ if(hasGeo){
+  const nextYSpans=layerYSpans(nextLayers,nextBase).spans;
+  let l=null,lIdx=-1,key=null,c=null,expectCorners=false;const seen=new Set();
+  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase,nextYSpans[lIdx][0]))throw Error('Invalid or folded corner geometry for '+key);if(!setCorners(l,x,z,c,nextBrushes))throw Error('Fluid cell '+key+' cannot have corner geometry');key=null;c=null}
+  for(const raw of geometryLines){const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('#'))continue;
+   let m=line.match(/^  ([A-Za-z0-9_.-]+):\s*$/);
+   if(m){finish();lIdx=nextLayers.findIndex(v=>v.id===m[1]);l=lIdx>=0?nextLayers[lIdx]:null;if(!l||seen.has(l.id))throw Error('Unknown or duplicate geometry layer '+m[1]);seen.add(l.id);continue}
+   m=line.match(/^    ["']?(\d+,\d+)["']?:\s*$/);
+   if(m){finish();if(!l)throw Error('Geometry requires a layer');const [x,z]=m[1].split(',').map(Number);key=cellKey(x,z);if(!l.rows[z]?.[x])throw Error('Geometry refers to an empty or missing cell '+key);if(seen.has(l.id+':'+key))throw Error('Duplicate geometry cell '+key);seen.add(l.id+':'+key);c=[];expectCorners=true;continue}
+   if(/^      corners:\s*$/.test(line)&&key!==null&&expectCorners){expectCorners=false;continue}
+   m=line.match(/^        - (\[.*\])$/);
+   if(m&&key!==null&&!expectCorners){const p=JSON.parse(m[1]);if(!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1))throw Error('Invalid corner position for '+key);c.push(p);if(c.length>8)throw Error('Too many corners for '+key);continue}
+   throw Error('Unsupported geometry line: '+line.trim());
+  }finish();
+ }
  return {base:nextBase,brushes:nextBrushes,layers:nextLayers};
 }
 function applyYaml(source,name='Imported model'){
- try{const p=parseModel(source);base=p.base;brushes=p.brushes;layers=p.layers;active=Math.min(active,layers.length-1);if(!brushes.has(brush))brush=3;hover=null;$('model-name').textContent=name;sync();status('YAML applied');return true}catch(e){status('YAML error: '+e.message);return false}
+ try{const p=parseModel(source);clearGeo();base=p.base;brushes=p.brushes;layers=p.layers;active=Math.min(active,layers.length-1);if(!brushes.has(brush))brush=3;hover=null;$('model-name').textContent=name;sync();status('YAML applied');return true}catch(e){status('YAML error: '+e.message);return false}
 }
 $('yaml').oninput=()=>{dirtyYaml=true;status('Unapplied YAML changes')};
 $('yaml-apply').onclick=()=>applyYaml($('yaml').value);
@@ -327,6 +655,6 @@ $('import').onclick=()=>$('file-input').click();
 $('file-input').onchange=async e=>{const f=e.target.files[0];if(f){try{const s=await f.text();$('yaml').value=s;dirtyYaml=true;applyYaml(s,f.name.replace(/\.(yaml|yml)$/i,''))}catch(err){status(err.message)}}e.target.value=''};
 $('export').onclick=()=>{if(dirtyYaml&&!applyYaml($('yaml').value))return;const blob=new Blob([yaml()],{type:'text/yaml;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=($('model-name').textContent.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'model')+'.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('YAML exported')};
 new ResizeObserver(()=>requestDraw()).observe(canvas);
-loadPreset('pagoda');
+newBlankModel();
 </script>
 </body></html>

@@ -525,6 +525,7 @@ public sealed class EditableOctreeNode
     }
 
     public Vector3 GetCornerDisplacement(OctreeCorner corner) => _cornerDisplacements is not null ? _cornerDisplacements[(int)corner] : Vector3.Zero;
+    public void ClearCornerDisplacements() => _cornerDisplacements = null;
     public void AddCornerDisplacement(OctreeCorner corner, Vector3 delta)
     {
         if (delta == Vector3.Zero && _cornerDisplacements is null)

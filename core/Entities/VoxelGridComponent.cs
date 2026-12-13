@@ -458,12 +458,16 @@ public sealed class VoxelGridComponent : IDisposable
             entityPosition.Z + (-shiftedHit.X * s) + (shiftedHit.Z * c));
 
         // Derive the exact hit voxel cell from the surface hit point nudged slightly inward along the face normal,
-        // so collapsed uniform octree leaves larger than 1 cell still report the true surface voxel and exterior neighbor.
+        // clamped inside the hit leaf's nominal [LeafMin, LeafMin + LeafSize) bounds so protruding deformed
+        // geometry resolves to its owning voxel while collapsed undeformed leaves still report the hit cell.
         var inwardPoint = octHit.HitPoint - (localNormal * MathF.Min(0.01f, octHit.LeafSize * 0.25f));
+        float leafEps = MathF.Min(1e-4f, octHit.LeafSize * 0.25f);
+        var leafMax = octHit.LeafMin + new Vector3(MathF.Max(0f, octHit.LeafSize - leafEps));
+        var clampedPoint = Vector3.Clamp(inwardPoint, octHit.LeafMin, leafMax);
         var hitCell = new VoxelGridCell(
-            Math.Clamp((int)MathF.Floor(inwardPoint.X), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Y), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Z), 0, RootSize - 1));
+            Math.Clamp((int)MathF.Floor(clampedPoint.X), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Y), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Z), 0, RootSize - 1));
         var adjacentCell = new VoxelGridCell(
             hitCell.X + (int)MathF.Round(localNormal.X),
             hitCell.Y + (int)MathF.Round(localNormal.Y),
@@ -717,26 +721,57 @@ public sealed class VoxelGridComponent : IDisposable
 
     private void RecomputeContentBounds()
     {
-        if (_occupiedCells.Count == 0)
+        _renderDeformation = null;
+
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        bool anySolid = false;
+
+        CollectBounds(World.Root, Vector3.Zero, RootSize);
+
+        if (!anySolid)
         {
             ContentMinVoxel = Vector3.Zero;
             ContentMaxVoxel = Vector3.One;
             return;
         }
 
-        int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
-        int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
-        foreach (var c in _occupiedCells)
-        {
-            if (c.X < minX) minX = c.X;
-            if (c.Y < minY) minY = c.Y;
-            if (c.Z < minZ) minZ = c.Z;
-            if (c.X + 1 > maxX) maxX = c.X + 1;
-            if (c.Y + 1 > maxY) maxY = c.Y + 1;
-            if (c.Z + 1 > maxZ) maxZ = c.Z + 1;
-        }
+        ContentMinVoxel = min;
+        ContentMaxVoxel = max;
 
-        ContentMinVoxel = new Vector3(minX, minY, minZ);
-        ContentMaxVoxel = new Vector3(maxX, maxY, maxZ);
+        void CollectBounds(EditableOctreeNode node, Vector3 leafMin, float leafSize)
+        {
+            if (node.IsInternal)
+            {
+                float half = leafSize * 0.5f;
+                for (byte i = 0; i < 8; i++)
+                {
+                    var childMin = leafMin + new Vector3(
+                        (i & 1) != 0 ? half : 0f,
+                        (i & 2) != 0 ? half : 0f,
+                        (i & 4) != 0 ? half : 0f);
+                    CollectBounds(node.GetChildOrThrow(i), childMin, half);
+                }
+                return;
+            }
+
+            if (node.LeafState != OctreeCellState.Solid)
+                return;
+
+            anySolid = true;
+            if (!node.HasAnyGeometryDeformation)
+            {
+                min = Vector3.Min(min, leafMin);
+                max = Vector3.Max(max, leafMin + new Vector3(leafSize));
+                return;
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = OctreeCellGeometry.Corner(node, leafMin, leafSize, (OctreeCorner)i);
+                min = Vector3.Min(min, corner);
+                max = Vector3.Max(max, corner);
+            }
+        }
     }
 }
