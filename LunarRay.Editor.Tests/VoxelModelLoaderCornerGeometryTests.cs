@@ -9,6 +9,61 @@ namespace LunarRay.Editor.Tests;
 [TestClass]
 public sealed class VoxelModelLoaderCornerGeometryTests
 {
+    private const string DeformedModelYaml = """
+        gridsize: [1, 1]
+        brushes:
+          3: "stone"
+        Layers:
+          layer_0:
+            gridsize: [1, 1]
+            content: |
+              03
+        CornerGeometry:
+          layer_0:
+            "0,0":
+              corners:
+                - [0, 0, 0]
+                - [1, 0, 0]
+                - [0, 0.5, 0]
+                - [1, 1, 0]
+                - [0, 0, 1]
+                - [1, 0, 1]
+                - [0, 1, 1]
+                - [1, 1, 1]
+        """;
+
+    [TestMethod]
+    public void BuildOctree_RejectsDeformedLayerWithSpanThatRoundsToZero()
+    {
+        var model = VoxelModelLoader.ParseYaml(DeformedModelYaml
+            .Replace("    gridsize: [1, 1]", "    gridsize: [16384, 1]")
+            .Replace("      03", "      03" + string.Concat(Enumerable.Repeat(":00", 16383))));
+
+        Assert.AreEqual(16384, model.Layers[0].Width);
+        var error = Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.BuildOctree(model, new BrushRegistry()));
+        StringAssert.Contains(error.Message, "unsupported grid ratio");
+    }
+
+    [TestMethod]
+    [DataRow("water")]
+    [DataRow("LAVA+wet")]
+    [DataRow("custom-fluid-alias")]
+    public void BuildOctree_RejectsFluidDeformation_ButAcceptsUndeformedFluid(string brushName)
+    {
+        var content = new WorldContentRegistry();
+        content.RegisterBlock(new BlockDefinition { Id = "custom-fluid", Collision = "fluid" });
+        var brushes = new BrushRegistry(content);
+        brushes.Register("custom-fluid-alias", "custom-fluid");
+
+        string yaml = DeformedModelYaml.Replace("stone", brushName);
+        var model = VoxelModelLoader.ParseYaml(yaml);
+        var error = Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.BuildOctree(model, brushes));
+        StringAssert.Contains(error.Message, "fluid cell '0,0'");
+
+        var undeformed = VoxelModelLoader.ParseYaml(yaml[..yaml.IndexOf("CornerGeometry:", StringComparison.Ordinal)]);
+        Assert.AreEqual(1, VoxelModelLoader.BuildOctree(undeformed, brushes).FilledCellCount);
+    }
+
     [TestMethod]
     public void VoxelModelLoader_WithoutCornerGeometry_BuildsUndeformedLeaves()
     {

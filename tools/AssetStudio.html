@@ -96,6 +96,7 @@ const FACE_DEFS=[
  {ids:[4,5,7,6],axis:2,sign:1,light:1}
 ];
 const isGeometry=()=>['vertex','edge','face'].includes(mode);
+const isFluidBrush=spec=>['water','lava'].includes(spec?.split('+').map(t=>t.trim()).find(Boolean)?.toLowerCase());
 const cellKey=(x,z)=>x+','+z;
 const normalCorners=c=>c.every((p,i)=>p.every((v,a)=>Math.abs(v-DEFAULT_CORNERS[i][a])<1e-7));
 const copyCorners=c=>c.map(p=>p.slice());
@@ -133,8 +134,8 @@ function layerYSpans(ls=layers,baseSize=base){
 }
 function layerY0(idx,ls=layers,baseSize=base){let y=0;for(let i=0;i<idx;i++)y+=layerHeight(ls[i],baseSize);return y}
 function findCoarsestAlignedStep(cellSpanX,lh,cellSpanZ,y0){
- const aligned=(v,s)=>Math.abs(v/s-Math.round(v/s))<1e-4;
- for(const s of VALID_CELL_SIZES)if(aligned(cellSpanX,s)&&aligned(lh,s)&&aligned(cellSpanZ,s)&&aligned(y0,s))return s;
+ const aligned=(v,s,minUnits=1)=>{const ratio=v/s,units=Math.round(ratio);return units>=minUnits&&Math.abs(ratio-units)<1e-4};
+ for(const s of VALID_CELL_SIZES)if(aligned(cellSpanX,s)&&aligned(lh,s)&&aligned(cellSpanZ,s)&&aligned(y0,s,0))return s;
  return 0;
 }
 function validateCellForLayer(gw,gd,x,z,c,baseSize=base,y0=0){
@@ -162,9 +163,23 @@ function validateCellForLayer(gw,gd,x,z,c,baseSize=base,y0=0){
  }
  return true;
 }
-function setCorners(l,x,z,c){
- const k=cellKey(x,z),rounded=c.map(p=>p.map(cleanNum));if(!l.rows[z]?.[x]||normalCorners(rounded)){l.geometry?.delete(k);return}
- (l.geometry??=new Map()).set(k,rounded);
+function validateLayerGeometry(candidate){
+ const spans=layerYSpans(candidate).spans;
+ return candidate.every((l,i)=>{
+  if(!l.geometry?.size)return true;
+  const [gw,gd]=size(l);
+  for(const [key,c] of l.geometry){
+   const [x,z]=key.split(',').map(Number);
+   if(!validateCellForLayer(gw,gd,x,z,c,base,spans[i][0]))return false;
+  }
+  return true;
+ });
+}
+function setCorners(l,x,z,c,palette=brushes){
+ const k=cellKey(x,z),rounded=c.map(p=>p.map(cleanNum)),id=l.rows[z]?.[x];
+ if(!id||normalCorners(rounded)){l.geometry?.delete(k);return true}
+ if(isFluidBrush(palette.get(id)))return false;
+ (l.geometry??=new Map()).set(k,rounded);return true;
 }
 function worldCorners(y,x,z){
  const l=layers[y],[gw,gd]=size(l),sx=base[0]/gw,sy=layerHeight(l),sz=base[1]/gd,y0=layerY0(y);
@@ -187,7 +202,8 @@ function selectionAxis(sel){
 function applyDisplacement(sel,original,axis,delta){
  const c=copyCorners(original),[gw,gd]=size(layers[sel.y]);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(0,Math.min(1,c[i][axis]+delta)));
  if(!validateCellForLayer(gw,gd,sel.x,sel.z,c,base,layerY0(sel.y))){status('Blocked: cell geometry cannot fold, invert, or leave [0..1] cell bounds');return false}
- setCorners(layers[sel.y],sel.x,sel.z,c);sync(false);return true;
+ if(!setCorners(layers[sel.y],sel.x,sel.z,c)){status('Blocked: fluid cells cannot have corner geometry');return false}
+ sync(false);return true;
 }
 function subdivideGeometry(l,y0=0){
  const old=l.geometry;if(!old?.size)return new Map();const next=new Map(),[gw,gd]=size(l);
@@ -354,7 +370,7 @@ function updatePalette(){
 function chooseBrush(id){if(!brushes.has(id))return;brush=id;setMode('paint');updatePalette();requestDraw(false)}
 $('brush-select').onchange=e=>chooseBrush(Number(e.target.value));
 $('add-brush').onclick=()=>{let id=1;for(const k of brushIds()){if(k===id)id++;else if(k>id)break}brushes.set(id,'brush_'+id);chooseBrush(id);sync();$('brush-name').focus();$('brush-name').select();status('Added brush '+id)};
-$('rename').onclick=()=>{const v=$('brush-name').value.trim();if(!v){status('Brush name cannot be empty');return}brushes.set(brush,v);sync();status('Renamed brush '+brush)};
+$('rename').onclick=()=>{const v=$('brush-name').value.trim();if(!v){status('Brush name cannot be empty');return}if(isFluidBrush(v)&&layers.some(l=>[...(l.geometry?.keys()??[])].some(k=>{const [x,z]=k.split(',').map(Number);return l.rows[z][x]===brush}))){status('Cannot rename: this brush has cells with corner geometry');return}brushes.set(brush,v);sync();status('Renamed brush '+brush)};
 $('brush-name').onkeydown=e=>{if(e.key==='Enter')$('rename').click()};
 document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(/^[1-8]$/.test(e.key)){chooseBrush(+e.key);e.preventDefault()}});
 function updateCounts(){$('count').textContent=layers.reduce((n,l)=>n+l.rows.reduce((s,r)=>s+r.filter(Boolean).length,0),0).toLocaleString()+' filled cells'}
@@ -489,7 +505,7 @@ function pickGeometry(e){
  return null;
 }
 function pick(e){if(!view)return null;const r=canvas.getBoundingClientRect(),v=view,u=(e.clientX-r.left-v.W/2-panX)/v.scale,q=(e.clientY-r.top-v.H/2-panY)/v.scale,dep=(q+(v.activeY-v.h/2)*v.cp)/v.sp,x=v.co*u+v.si*dep+v.w/2,z=-v.si*u+v.co*dep+v.d/2,[gw,gd]=size(layers[active]),ix=Math.floor(x/v.w*gw),iz=Math.floor(z/v.d*gd);return ix>=0&&ix<gw&&iz>=0&&iz<gd?{x:ix,z:iz}:null}
-function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;if(!val)layers[active].geometry?.delete(cellKey(x,z));changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
+function paintLine(a,b,val){if(!b)return;let x=a?.x??b.x,z=a?.z??b.z;const clearCorners=!val||isFluidBrush(brushes.get(val));const dx=Math.abs(b.x-x),dz=-Math.abs(b.z-z),sx=x<b.x?1:-1,sz=z<b.z?1:-1;let err=dx+dz,changed=false;while(true){if(layers[active].rows[z][x]!==val){layers[active].rows[z][x]=val;if(clearCorners)layers[active].geometry?.delete(cellKey(x,z));changed=true}if(x===b.x&&z===b.z)break;const e=2*err;if(e>=dz){err+=dz;x+=sx}if(e<=dx){err+=dx;z+=sz}}if(changed){showGrid=true;$('grid').classList.add('active');sync(false)}}
 function updateNav(temporary=null){
  const v=temporary||(mode==='orbit'?'rotate':mode==='pan'?'pan':'edit');
  for(const k of ['edit','pan','rotate']){$('nav-'+k).classList.toggle('active',v===k);$('nav-'+k).setAttribute('aria-pressed',String(v===k))}
@@ -538,13 +554,30 @@ function defaultLayerGrid(baseSize=base){
  return baseSize[0]%4===0&&baseSize[1]%4===0?[baseSize[0]/4,baseSize[1]/4]:[...baseSize];
 }
 $('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<MIN_CELL_SIZE-1e-6)return;if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
-$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2;let lossyBlocks=0;const nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let first=null,uniform=true,best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(first===null)first=v;else if(v!==first)uniform=false;if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}if(!uniform)lossyBlocks++;return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);const testYs=layerYSpans(testLayers,base).spans;for(let idx=0;idx<testLayers.length;idx++){const item=testLayers[idx];if(!item.geometry?.size)continue;const [gw,gd]=size(item),y0=testYs[idx][0];for(const [k,c] of item.geometry){const [cx,cz]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,cx,cz,c,base,y0)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}}}if(lossyBlocks>0||l.geometry?.size){const parts=[];if(lossyBlocks>0)parts.push(`${lossyBlocks} mixed or partially occupied 2x2 block(s) will merge to dominant material`);if(l.geometry?.size)parts.push(`${l.geometry.size} cell corner deformation(s) on this layer will be reset`);if(!confirm(`Coarsen this layer by 2x?\n\n- ${parts.join('\n- ')}`))return}l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
-$('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;const [gw,gd]=defaultLayerGrid();layers[active].rows=rows(gw,gd);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
-$('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
+$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2;let lossyBlocks=0;const nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let first=null,uniform=true,best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(first===null)first=v;else if(v!==first)uniform=false;if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}if(!uniform)lossyBlocks++;return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);if(!validateLayerGeometry(testLayers)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}if(lossyBlocks>0||l.geometry?.size){const parts=[];if(lossyBlocks>0)parts.push(`${lossyBlocks} mixed or partially occupied 2x2 block(s) will merge to dominant material`);if(l.geometry?.size)parts.push(`${l.geometry.size} cell corner deformation(s) on this layer will be reset`);if(!confirm(`Coarsen this layer by 2x?\n\n- ${parts.join('\n- ')}`))return}l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
+$('reset-layer').onclick=()=>{
+ const candidate=layers.map((l,i)=>i===active?{...l,rows:rows(...defaultLayerGrid()),geometry:undefined}:l);
+ if(!validateLayerGeometry(candidate)){status('Cannot reset: retained corner geometry would lose Y alignment');return}
+ if(!confirm('Reset this layer and clear every cell?'))return;
+ layers=candidate;clearGeo();hover=null;showGrid=true;sync();
+};
+$('fill').onclick=()=>{const l=layers[active];l.rows.forEach(r=>r.fill(brush));if(isFluidBrush(brushes.get(brush)))l.geometry=undefined;sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
 $('add-layer').onclick=()=>{if(layers.length>=128)return;clearGeo();const [gw,gd]=defaultLayerGrid();layers.splice(active+1,0,{id:nextLayerId(),name:'Layer '+layers.length,rows:rows(gw,gd)});active++;hover=null;showGrid=true;sync()};
-$('copy-layer').onclick=()=>{if(layers.length>=128)return;const l=layers[active];clearGeo();layers.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r]),geometry:new Map([...(l.geometry||[])].map(([k,c])=>[k,copyCorners(c)]))});active++;hover=null;showGrid=true;sync()};
-$('delete-layer').onclick=()=>{if(layers.length>1&&confirm('Delete the active layer?')){clearGeo();layers.splice(active,1);active=Math.min(active,layers.length-1);hover=null;sync()}};
+$('copy-layer').onclick=()=>{
+ if(layers.length>=128)return;
+ const l=layers[active],candidate=[...layers];
+ candidate.splice(active+1,0,{id:nextLayerId(),name:l.name+' copy',rows:l.rows.map(r=>[...r]),geometry:new Map([...(l.geometry||[])].map(([k,c])=>[k,copyCorners(c)]))});
+ if(!validateLayerGeometry(candidate)){status('Cannot copy: retained corner geometry would lose Y alignment');return}
+ layers=candidate;clearGeo();active++;hover=null;showGrid=true;sync();
+};
+$('delete-layer').onclick=()=>{
+ if(layers.length<=1)return;
+ const candidate=layers.filter((_,i)=>i!==active);
+ if(!validateLayerGeometry(candidate)){status('Cannot delete: retained corner geometry would lose Y alignment');return}
+ if(!confirm('Delete the active layer?'))return;
+ layers=candidate;clearGeo();active=Math.min(active,layers.length-1);hover=null;sync();
+};
 function newBlankModel(){
  clearGeo();base=[16,16];layers=[{id:'layer_0',name:'Layer 0',rows:rows(4,4)}];active=0;hover=null;zoom=1;panX=panY=0;showGrid=true;isolated=false;$('model-name').textContent='Untitled model';sync();
 }
@@ -598,7 +631,7 @@ function parseModel(source){
  if(hasGeo){
   const nextYSpans=layerYSpans(nextLayers,nextBase).spans;
   let l=null,lIdx=-1,key=null,c=null,expectCorners=false;const seen=new Set();
-  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase,nextYSpans[lIdx][0]))throw Error('Invalid or folded corner geometry for '+key);setCorners(l,x,z,c);key=null;c=null}
+  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase,nextYSpans[lIdx][0]))throw Error('Invalid or folded corner geometry for '+key);if(!setCorners(l,x,z,c,nextBrushes))throw Error('Fluid cell '+key+' cannot have corner geometry');key=null;c=null}
   for(const raw of geometryLines){const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('#'))continue;
    let m=line.match(/^  ([A-Za-z0-9_.-]+):\s*$/);
    if(m){finish();lIdx=nextLayers.findIndex(v=>v.id===m[1]);l=lIdx>=0?nextLayers[lIdx]:null;if(!l||seen.has(l.id))throw Error('Unknown or duplicate geometry layer '+m[1]);seen.add(l.id);continue}

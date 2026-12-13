@@ -149,6 +149,12 @@ public sealed class BrushRegistry
         return ParseSpec(trimmed, slotId: 0, overrideLabel: trimmed);
     }
 
+    internal bool IsFluidBlock(string blockId)
+        => _contentRegistry?.TryGetBlock(blockId, out var block) == true
+            ? block.IsFluid
+            : blockId.Equals("water", StringComparison.OrdinalIgnoreCase)
+                || blockId.Equals("lava", StringComparison.OrdinalIgnoreCase);
+
     public BrushSpec GetByIndex(int zeroBasedIndex)
     {
         if (_ordered.Count == 0)

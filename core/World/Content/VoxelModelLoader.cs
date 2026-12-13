@@ -314,6 +314,9 @@ public static class VoxelModelLoader
                     Vector3[]? worldCorners = null;
                     if (layer.CornerGeometry is not null && layer.CornerGeometry.TryGetValue((ix, iz), out var studioCorners))
                     {
+                        if (brushes.IsFluidBlock(spec.BlockId))
+                            throw new FormatException($"Layer '{layer.Name}' fluid cell '{ix},{iz}' cannot have CornerGeometry.");
+
                         worldCorners = new Vector3[8];
                         for (int k = 0; k < 8; k++)
                         {
@@ -531,17 +534,18 @@ public static class VoxelModelLoader
         out float step,
         out int depthOffset)
     {
-        static bool IsAligned(float value, float s)
+        static bool IsAligned(float value, float s, int minUnits = 1)
         {
             float ratio = value / s;
-            return MathF.Abs(ratio - MathF.Round(ratio)) < 1e-4f;
+            float units = MathF.Round(ratio);
+            return units >= minUnits && MathF.Abs(ratio - units) < 1e-4f;
         }
 
         // Try LunarRay's valid octree grid sizes from WorldEditLimits: { 4, 2, 1, 0.5, 0.25, 0.125 }.
         for (int sInt = Math.Min(4, rootSize); sInt >= 1; sInt >>= 1)
         {
             float s = sInt;
-            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s))
+            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s, minUnits: 0))
             {
                 step = s;
                 depthOffset = -BitOperations.Log2((uint)sInt);
@@ -552,7 +556,7 @@ public static class VoxelModelLoader
         for (int shift = 1; shift <= 3; shift++)
         {
             float s = 1f / (1 << shift);
-            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s))
+            if (IsAligned(cellSpanX, s) && IsAligned(lh, s) && IsAligned(cellSpanZ, s) && IsAligned(y0, s, minUnits: 0))
             {
                 step = s;
                 depthOffset = shift;
