@@ -312,10 +312,10 @@ Input.GetBinding(actionOrChord) -> string?
 Input.HandledAny() -> bool
 Input.GetRawKeyState(chord) -> table
 
-Input.RegisterPressAction(action, fn, priority?) -> unsubscribe
-Input.RegisterHoldAction(action, fn, priority?) -> unsubscribe
-Input.RegisterReleaseAction(action, fn, priority?) -> unsubscribe
-Input.RegisterAction(action, fn, priority?) -> unsubscribe
+Input.RegisterPressAction(action, fn, priority?, opts?) -> unsubscribe
+Input.RegisterHoldAction(action, fn, priority?, opts?) -> unsubscribe
+Input.RegisterReleaseAction(action, fn, priority?, opts?) -> unsubscribe
+Input.RegisterAction(action, fn, priority?, opts?) -> unsubscribe
 Input.UnregisterPressAction(action)
 Input.UnregisterHoldAction(action)
 Input.UnregisterReleaseAction(action)
@@ -330,6 +330,12 @@ Input.Suppress.BindToken(tokenOrName) / UnbindToken / IsActive / GetActiveTokens
 
 Every call above also exists as `KeyBindingManager.*`.
 
+`opts` is optional: `opts.suppressible = false` keeps a handler running while the
+`Input.Suppress` gate is claimed (the default is suppressed — the handler is skipped and
+claims nothing). `KeyBindingManager.Update()` still runs while the gate is claimed; pause
+is the only hard stop. The window toggles (`toggle_build`, `toggle_inventory`,
+`toggle_console`) use this to close their own windows.
+
 ## Screen
 
 ```lua
@@ -343,6 +349,7 @@ Screen.IsCursorUnlocked() / IsPointerOverUI() / IsKeyboardCaptured() / IsTextInp
 Screen.AddRoot(root) / RemoveRoot(root) / ClearRoots()
 Screen.Focus(element) / ClearFocus()
 Screen.RootCount()
+Screen.PushDismissCapture(fn, owner?) -> unsubscribe -- consumes ui_dismiss before window dismissal
 
 Screen.Cursor.BindToken / UnbindToken / IsActive / GetActiveTokens / OnChanged
 
@@ -474,14 +481,18 @@ require("lib.Inspect")              -- Inspect(value) -> string
 require("Core.Command")             -- Command { ... }
 require("Core.Command.Manager")
 require("Core.Inventory")           -- Persisted inventory & equipment
+require("Core.InventorySystem")     -- Opt-in inventory, equipment and character UI owner
 require("Core.Hotbar")              -- Persisted 9-slot hotbar
+require("Core.HotbarSystem")        -- Shared hotbar arbiter for opt-in systems
 require("Core.Stats")               -- Persisted actor stats + equipment modifiers
 require("Core.Build")               -- Opt-in Build pack (Catalog, GridBuilder, TextureMode)
+require("Core.BuildSystem")         -- Public entry point for Core.Build
 require("Core.Build.TextureMode")   -- Cube 2-style live per-face texturing mode
 require("Core.WorldEditor")         -- Opt-in terrain editor (lifecycle, tools, selection)
 require("Core.Devices")             -- Opt-in devices & StarMade wiring UX
 require("GUI.Console")
 require("GUI.Hotbar")
+require("GUI.Inventory")             -- Inventory & character window (used by Core.InventorySystem)
 require("GUI.BuildCatalog")
 require("GUI.TextureModeHud")
 require("GUI.WorldEditor")          -- Terrain editor panel (used by Core.WorldEditor)

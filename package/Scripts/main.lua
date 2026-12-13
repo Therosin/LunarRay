@@ -14,7 +14,8 @@
 
 local Console = require("GUI.Console")
 local Devices = require("Core.Devices")
-local Build = require("Core.Build")
+local BuildSystem = require("Core.BuildSystem")
+local InventorySystem = require("Core.InventorySystem")
 local WorldEditor = require("Core.WorldEditor")
 local PauseMenu = require("GUI.PauseMenu")
 
@@ -32,7 +33,8 @@ function OnInitAllLoaded()
     -- Initialize gameplay UI & systems
     Console.Init({ visible = false })
     Devices.Init()
-    Build.Init()
+    InventorySystem.Init()
+    BuildSystem.Init()
     WorldEditor.Init()
     PauseMenu.Init()
 end
@@ -45,7 +47,8 @@ end
 function OnWorldUnloading()
     PauseMenu.Destroy()
     if WorldEditor.Shutdown then WorldEditor.Shutdown() end
-    if Build.Shutdown then Build.Shutdown() end
+    if BuildSystem.Shutdown then BuildSystem.Shutdown() end
+    if InventorySystem.Shutdown then InventorySystem.Shutdown() end
     if Devices.Shutdown then Devices.Shutdown() end
     if Console.Destroy then Console.Destroy() end
 end

@@ -36,7 +36,7 @@ OnInitAllLoaded()                               ← World, Content, Entities, IO
   ↓
 OnWorldReady(worldId)                           ← player chunk + initial ring are loaded & rendered
   ↓
-OnGameStateChanged("playing") → main loop       (Esc toggles pause / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
+OnGameStateChanged("playing") → main loop       (ui_dismiss closes topmost UI or falls back to pause/resume / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
 ```
 
 If `defer_world_load = false` (or omitted), the engine creates/loads the world immediately after window creation and runs `Scripts/main.lua` (`OnInitAllLoaded`) or `init.lua`'s `on_world_ready()`.
@@ -132,7 +132,7 @@ Settings.Set(section, key, value) -> bool   -- applies immediately to live subsy
 Settings.Save() -> bool                     -- persists partial overrides to user.toml
 Settings.Reset() -> bool                    -- reverts to engine.toml defaults
 Settings.GetUserConfigPath() -> string
-Settings.GetKeyBindings() -> { { action, chord }, ... }
+Settings.GetKeyBindings() -> { [action] = chord, ... }
 Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for UI rebind
 ```
 
@@ -140,20 +140,27 @@ Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for
 
 Every frame, in order:
 
-1. Cursor/input leases resolved; gameplay keys may be suppressed by UI.
-2. Player input snapshot built; fixed-step movement prediction runs
+1. Cursor leases (Alt hold, Tab latch) resolve first so the UI input pass sees this
+   frame's cursor gate. A chord shared with `ui_dismiss` does not also toggle a cursor gate.
+2. LunarUI input pass: pointer/key/text routing and `ui_dismiss` resolution happen in the
+   same `Context:Update`. Dismiss captures (such as Settings key-rebind listening) get
+   first refusal; a text field keeps edit keys while typing, Escape still dismisses. A
+   consumed/reserved chord is claimed and not dispatched as a gameplay action.
+3. If UI did not consume dismissal, pause/resume falls back; cursor lock/camera capture is
+   recomputed after UI callbacks. Gameplay keys may be suppressed by UI.
+4. Player input snapshot built; fixed-step movement prediction runs
    `on_update(player, input, dt)` (zero or more steps per render frame).
-3. `LuaMainThread.RunQueued()` — timer/background callbacks, including the optional
+5. `LuaMainThread.RunQueued()` — timer/background callbacks, including the optional
    `Core.WorldEditor` frame task (raycast, selection, edits, preview).
-4. Scene tree update; condition observers sample.
-5. Frustum visibility and render preparation.
-6. 3D render, including the shared preview channel (editor selection or build ghost).
-7. HUD and `Screen.OnDraw` callbacks.
-8. LunarUI roots render; input is routed to them.
+6. Scene tree update; condition observers sample.
+7. Frustum visibility and render preparation.
+8. 3D render, including the shared preview channel (editor selection or build ghost).
+9. HUD and `Screen.OnDraw` callbacks.
+10. LunarUI roots render; input was already processed in step 2.
 
 Consequences:
 
-- A timer callback never interrupts your `on_update`; it runs at step 3.
+- A timer callback never interrupts your `on_update`; it runs at step 5.
 - Draw callbacks see the same frame's interpolated player presentation.
 - Conditions sample once per configured interval, not every frame by default.
 

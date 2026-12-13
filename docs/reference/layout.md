@@ -50,15 +50,18 @@ LunarRay/
 | `main.lua` | Stage-2 gameplay entrypoint in the same shared Lua env (`OnInitAllLoaded`, `OnPauseChanged`, `OnWorldUnloading`) |
 | `Core/Player.lua` | Default movement controller |
 | `Core/Inventory.lua` | Persisted actor inventory & equipped gear |
+| `Core/InventorySystem.lua` | Opt-in inventory, equipment & character window (`Init`, `RegisterItem`) |
 | `Core/Hotbar.lua` | Persisted 9-slot hotbar model |
+| `Core/HotbarSystem.lua` | Shared hotbar arbiter: one actor and one visible bar for all owning systems |
 | `Core/Stats.lua` | Persisted actor stats & equipment modifiers |
 | `Core/Command/` | `init.lua` descriptor & `Manager.lua` registry/dispatcher |
+| `Core/BuildSystem.lua` | Opt-in build entry point (`Init`/`Shutdown`); aliases `Core.Build` |
 | `Core/Build/` | Opt-in build pack (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`) |
 | `Core/WorldEditor/` | Opt-in terrain editor (`init.lua`, `Selection.lua`, `Tools.lua`) |
 | `Core/Devices/` | Opt-in devices pack (`init.lua`, `WiringTool.lua`, `Prefabs/*.lua`) |
 | `Content/` | Block/fluid simulation scripts (`Water.lua`, `Lava.lua`) |
 | `Commands/*.lua` | Self-registering console commands (`spawn`, `wire`, `devices`, `catalog`, `give`, …) |
-| `GUI/` | All menus, HUDs & windows (`MainMenu.lua`, `LoadingScreen.lua`, `PauseMenu.lua`, `SettingsMenu.lua`, `Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `WorldEditor.lua`, `Console/init.lua`, `DeviceEditor/`, `Components/`) |
+| `GUI/` | All menus, HUDs & windows (`MainMenu.lua`, `LoadingScreen.lua`, `PauseMenu.lua`, `SettingsMenu.lua`, `Hotbar.lua`, `BuildCatalog.lua`, `Inventory.lua`, `TextureModeHud.lua`, `WorldEditor.lua`, `Console/init.lua`, `DeviceEditor/`, `Components/`) |
 | `lib/LunarUI.lua` | Retained UI library (`Panel`, `Label`, `Image`, `Button`, `Toggle`, `Slider`, `Input`, `TextBox`, `TextArea`, `ScrollView`, `Window`) |
 | `lib/EventManager.lua` | Host-side pub/sub event bus |
 | `lib/ParseArgs.lua` | Argument parsing |

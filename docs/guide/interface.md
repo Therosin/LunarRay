@@ -133,7 +133,7 @@ Screen.AddRoot(menu)
 | `UI.TextBox(opts)` | `text`, `wordWrap`, `maxLines`, scrolling |
 | `UI.TextArea(opts)` | Editable multi-line code editor (`showLineNumbers`, `tabSpaces`, clipboard, wheel scroll) |
 | `UI.ScrollView(opts)` | Clipped vertical scroll container with wheel scrolling & scrollbar thumb |
-| `UI.Window(opts)` | `title`, `visible`, `closeable`, `resizable`, `draggable` |
+| `UI.Window(opts)` | `title`, `visible`, `closeable` (title-bar X), `dismissible` (contextual dismiss, default true), `resizable`, `draggable` |
 
 Panels also have convenience methods: `:Row{}`, `:Column{}`, `:Panel{}`, `:Label{}`,
 `:Image{}`, `:Button{}`, `:Toggle{}`, `:Slider{}`, `:Input{}`, `:TextBox{}`,
@@ -179,6 +179,7 @@ events = {
   Click = function(self, e) end,
   Change = function(self, e) end,
   Submit = function(self, e) end,
+  Closing = function(self, e) end, -- e.reason = "close" | "dismiss"; e:PreventDefault()
   Closed = function(self, e) end,
 }
 ```
@@ -253,8 +254,8 @@ window:Add(ActionBar.Create({
 
 - `Screen.OnDraw` runs every frame. Keep allocations out of the hot path.
 - Precompute strings only when values change; cache the last frame's text.
-- **Retained LunarUI layout is not free.** `Context:Frame` runs two full layout passes
-  (measure + arrange) but LunarUI now skips them unless something changed: `SetStyle`,
+- **Retained LunarUI layout is not free.** The host's input/render passes run layout
+  (measure + arrange) but LunarUI skips it unless something changed: `SetStyle`,
   `SetText`, `SetVisible`, `Add`/`Remove` and root/viewport changes bump
   `UI._layoutVersion` automatically. A static HUD therefore costs a render pass, not a
   re-layout every frame.

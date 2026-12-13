@@ -6,7 +6,7 @@ description: Carve, place, paint and sculpt the octree world while it is running
 # The in-game editor
 
 The sample game bundles a complete terrain editor as an optional Lua module
-(`Core.WorldEditor`). Press <kbd>B</kbd> and the world becomes editable; press it again to
+(`Core.WorldEditor`). Press <kbd>F2</kbd> and the world becomes editable; press it again to
 go back to playing. There is no separate tool, no export step, and undo works across
 every operation.
 
@@ -15,18 +15,18 @@ input, tool state and UI, so a game can omit it (`require`/`Init` from
 `Scripts/main.lua`) or build its own editor on the same primitives.
 
 ::: tip The short version
-<kbd>B</kbd> to edit · scroll up = carve, down = place · <kbd>Ctrl</kbd>+scroll = detail ·
+<kbd>F2</kbd> to edit · scroll up = carve, down = place · <kbd>Ctrl</kbd>+scroll = detail ·
 hold <kbd>F</kbd>/<kbd>R</kbd> + scroll = sculpt · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo.
 :::
 
 ## Entering edit mode
 
-Press <kbd>B</kbd>. A compact panel appears at the bottom of the screen:
+Press <kbd>F2</kbd>. A compact panel appears at the bottom of the screen:
 
 ```text
 TERRAIN EDITOR                                  Active
 [Carve / Place] [Face] [Corner] [Paint]
-Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (B)
+Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (F2)
 Grid 1m (d4)          Brush Stone          Step 0.125m
 ```
 
@@ -145,7 +145,7 @@ The Lua module API, tool-state model and custom-editor examples are on the
 
 | Input | Action |
 |---|---|
-| <kbd>B</kbd> | Toggle edit mode |
+| <kbd>F2</kbd> | Toggle edit mode |
 | Click a tool card | Select Carve/Place, Face, Corner or Paint persistently |
 | <kbd>Ctrl</kbd>+scroll | Grid detail |
 | Scroll | Carve / place |

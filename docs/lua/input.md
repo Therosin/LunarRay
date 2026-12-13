@@ -70,10 +70,10 @@ unsubscribe()
 
 | Call | Fires |
 |---|---|
-| `Input.RegisterPressAction(action, fn, priority?)` | On press |
-| `Input.RegisterHoldAction(action, fn, priority?)` | Every frame while held |
-| `Input.RegisterReleaseAction(action, fn, priority?)` | On release |
-| `Input.RegisterAction(...)` | Alias for press |
+| `Input.RegisterPressAction(action, fn, priority?, opts?)` | On press |
+| `Input.RegisterHoldAction(action, fn, priority?, opts?)` | Every frame while held |
+| `Input.RegisterReleaseAction(action, fn, priority?, opts?)` | On release |
+| `Input.RegisterAction(action, fn, priority?, opts?)` | Alias for press |
 | `Input.UnregisterPressAction(action)` | Remove all press handlers for the action |
 | `Input.UnregisterHoldAction(action)` | Remove all hold handlers |
 | `Input.UnregisterReleaseAction(action)` | Remove all release handlers |
@@ -82,10 +82,38 @@ unsubscribe()
 Handler return values:
 
 - `true` — the action is **claimed**. Lower-priority handlers are skipped and
-  `HandledAny()` stays true for the frame.
+  `HandledAny()` stays true for the frame. The press claim is scoped to this
+  `Update` pass: it also prevents other actions bound to the same primary key from
+  dispatching a press, but it does not hide raw `WasPressed`/`IsDown`/`WasReleased`
+  queries or hold/release handlers.
 - `false`/`nil` — input continues to other handlers.
 
+LunarUI dismissal runs before action dispatch and reserves the dismiss chord when UI
+consumes it (or a text field owns it). That is why a shared chord such as
+`ui_dismiss = "Grave"` does not also toggle the console on the same press. Only this
+dismiss reservation (and its pause/resume fallback) is frame-wide and hides raw queries
+for the primary key/mouse button; ordinary handler claims remain Update-local.
+
+Item `onUse` callbacks in the inventory/build systems use the inverse rule (only an explicit
+`false` declines); see the building guide.
+
 Handlers run from the main loop, on the main thread, before the player update.
+
+`priority` and `opts` are optional. `opts.suppressible` (default `true`) only matters while
+a UI token holds the `Input.Suppress` gate; pass `{ suppressible = false }` for a handler
+that must keep running then — typically a toggle that closes the window holding the lease:
+
+```lua
+Input.RegisterPressAction("toggle_my_window", function()
+  MyWindow.Toggle()
+  return true
+end, 50, { suppressible = false })
+```
+
+The third argument is the priority, but a table in that slot is accepted as `opts`, so
+`Input.RegisterPressAction(action, fn, { suppressible = false })` works too. Press, hold and
+release handlers are all skipped while the gate is active, so do not latch state in a
+suppressible hold handler and expect a matching release later.
 
 ## One-shot key bindings
 
@@ -119,8 +147,10 @@ Input.Suppress.OnChanged(function(active) print(active) end)
 ```
 
 `BindToken` accepts a token handle from `Tokens.Create(...)` or a name string (created
-on demand). While any bound token is claimed, the main loop skips gameplay key updates
-and player input.
+on demand). While any bound token is claimed, `KeyBindingManager.Update()` still runs and
+the player controller stops reading input; each handler decides for itself whether it is
+skipped. Suppressible handlers (the default) do not run and claim nothing; handlers
+registered with `{ suppressible = false }` run as usual.
 
 The same shape exists for the cursor:
 

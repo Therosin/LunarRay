@@ -14,12 +14,18 @@ way to prove a world-pipeline change did not break determinism.
 ```sh
 dotnet test LunarRay.sln --configuration Release
 
+(for suite in tests/lua/*.lua; do lua "$suite" || exit; done)
+
 dotnet run --project LunarRay.csproj -- --phase1-validate
 dotnet run --project LunarRay.csproj -- --phase2-validate
 dotnet run --project LunarRay.csproj -- --phase3-validate
 dotnet run --project LunarRay.csproj -- --phase4-validate
 dotnet run --project LunarRay.csproj -- --phase5-validate
 ```
+
+The Lua suites are plain Lua 5.1 scripts that stub the engine surface and assert the contracts
+of the optional inventory/build systems; run them from the repository root. CI runs the same
+loop in the `Lua System Tests` job.
 
 Each scenario also runs when its environment variable is `1`
 (`LUNARRAY_PHASE1_VALIDATE`, …). Exit codes:
@@ -155,13 +161,16 @@ sample of the pipeline.
 
 ## What the tests cover
 
-The active solution test projects are:
+The active test projects and script suites are:
 
 - `LunarRay.Settings.Tests` — defaults, legacy migration, precedence, user overlays,
   performance profiles, LOD bands, generation quantization and engine.toml values.
 - `LunarRay.Meshing.Tests` — octree data/quantization, adaptive meshing, render quality,
   derived-snapshot cache, LOD policy, mixed-LOD seams, render-work scheduling and foliage
   billboard generation.
+- `tests/lua/*.lua` — Lua-level contracts for the optional systems: inventory/build
+  independence, shared hotbar ownership, window leases and suppression, console input and the
+  legacy catalog-gear bridge.
 
 When changing public behaviour, prefer adding a focused test to the relevant project over
 expanding a scenario. New test projects referenced by `LunarRay.sln` join CI automatically.

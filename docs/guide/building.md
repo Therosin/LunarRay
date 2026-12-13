@@ -5,22 +5,22 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-LunarRay ships an opt-in Lua building and player-progression pack (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
+LunarRay ships independent opt-in Lua building and inventory systems — `package/Scripts/Core/Build/` (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`), the `Core/BuildSystem.lua` entry point, and `Core/InventorySystem.lua` with `Core/Inventory.lua`, `Core/Stats.lua`, `Core/Hotbar.lua` and `Core/HotbarSystem.lua` (shared hotbar arbiter) — plus retained UI in `GUI/BuildCatalog.lua`, `GUI/Inventory.lua`, `GUI/Hotbar.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
 
 ::: tip 100% opt-in & Lua-configured
-Remove `require("Core.Build").Init()` from `Scripts/main.lua` to start from a blank slate, or
-extend `Core.Build.Catalog` from your own game scripts without touching C#.
+Enable `require("Core.BuildSystem").Init()` and `require("Core.InventorySystem").Init()` independently in `Scripts/main.lua`. Both use the same persisted hotbar. Extend `Core.Build.Catalog` and register inventory items with `Core.InventorySystem.RegisterItem(...)` from your own scripts.
 :::
 
 ## Default controls
 
 | Input | Action | What happens |
 |---|---|---|
-| <kbd>1</kbd>–<kbd>9</kbd> or scroll | Hotbar slot | Select active buildable, device, tool, or item (pauses automatically in sculpt mode <kbd>B</kbd> or Texture Mode <kbd>T</kbd>) |
+| <kbd>1</kbd>–<kbd>9</kbd> or scroll | Hotbar slot | Select active buildable, device, tool, or item (pauses automatically in sculpt mode <kbd>F2</kbd> or Texture Mode <kbd>T</kbd>) |
 | <kbd>Q</kbd> | `build_rotate` | Rotate placement preview 90° clockwise |
-| Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or equip gear |
+| Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or use/equip the selected inventory item |
 | Right click | `build_remove` | Remove targeted voxel grid block or deconstruct targeted entity (checks `configure` access) |
-| <kbd>I</kbd> | `toggle_inventory` | Open/close the resizable **Build Library & Character/Inventory** window |
+| <kbd>I</kbd> | `toggle_inventory` | Open/close the inventory and character window |
+| <kbd>B</kbd> | `toggle_build` | Open/close the build library |
 | <kbd>T</kbd> | Texture Mode | Toggle Cube 2 / Sauerbraten-style live surface texturing & UV alignment mode |
 
 ## Cube 2 / Sauerbraten Texture Mode (<kbd>T</kbd>)
@@ -31,7 +31,7 @@ player-spawned entity or 3D model (`.obj`, `.glb`, `.gltf`, device cubes) per fa
 | Input | Action | What happens |
 |---|---|---|
 | Scroll wheel | Live-paint | Cycles through every texture in the active `Textures/*` folder and paints the aimed face live |
-| <kbd>[</kbd> / <kbd>]</kbd> or <kbd>Shift</kbd>+Scroll | Switch folder | Steps between `Textures/Blocks`, `Textures/Devices`, etc. |
+| <kbd>Shift</kbd>+Scroll | Switch folder | Steps between `Textures/Blocks`, `Textures/Devices`, etc. |
 | Arrow keys | Nudge UVs | Pans `OffsetU` / `OffsetV` on the aimed face (<kbd>Shift</kbd> for fine `1/64` step) |
 | <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Resize UVs | Scales UV tiling up/down (<kbd>Ctrl</kbd> = U only, <kbd>Alt</kbd> = V only) |
 | <kbd>R</kbd> | Rotate | Rotates the face texture 90° |
@@ -77,10 +77,11 @@ Catalog.Register({
 })
 ```
 
-Registering equippable gear with stat bonuses works the same way:
+Register equippable gear with the independent inventory system:
 
 ```lua
-Catalog.Register({
+local InventorySystem = require("Core.InventorySystem")
+InventorySystem.RegisterItem({
   id = "helmet_mk2",
   name = "Mk.II Visor",
   shortLabel = "HLM",
@@ -90,6 +91,18 @@ Catalog.Register({
   stats = { armor = 12, max_hp = 15 },
 })
 ```
+
+`Catalog.Register` also forwards `kind = "item"` specs to
+`Core.InventorySystem.RegisterItem` when that module is loaded, which keeps legacy build
+packs working. That path is a compatibility bridge, not a placeables entry: items are
+skipped by `Catalog.List`/`Catalog.Categories` and never show up in the Build Library.
+`Catalog.Get(id)` still resolves them so hotbar slots saved by older versions keep
+loading. Gear is handled from the Inventory window (`toggle_inventory`): each stack offers
+**Equip** (when it declares an `equipSlot`) and **assign to the active hotbar slot**, so
+tools and `onUse` items stay reachable through `build_place`. An `onUse` callback receives
+`(actor, item, stackId)`; `stackId` is the owned stack key, which is the safe id to pass to
+`Core.Inventory` when a legacy pack registered a mixed-case spec. It claims the press unless it
+returns `false`; returning nothing (the usual Lua idiom) still counts as handled.
 
 ## Persisted inventory, equipment & stats
 
@@ -105,5 +118,32 @@ catalog [category]
 give grid_stone 32
 buildmode survival
 ```
+
+Both systems can be enabled separately. The inventory owns item definitions, equipment, stats,
+and optional starter gear; the builder owns placeable definitions and placement. The shared
+hotbar keeps its saved slots when either system is disabled. For example:
+
+```lua
+local InventorySystem = require("Core.InventorySystem")
+local BuildSystem = require("Core.BuildSystem")
+
+InventorySystem.Init({ starterGear = false })
+BuildSystem.Init({ creativeMode = false })
+```
+
+`starterGear = false` leaves the starting inventory to your game. The builder checks
+`Core.Inventory` only for placeables with a `cost` in survival mode. Existing inventory,
+equipment, stats, and hotbar data keep their saved sections. The previous `build_pack`
+starter-gear marker is still respected.
+
+The inventory owns item definitions, equipment and stats, so an inventory-only install starts
+with an empty quickbar until you assign a stack (**-> Slot N** in the Inventory window) or seed
+slots yourself, and only `InventorySystem.Init` creates the default `stats` section. A
+builder-only install therefore has no `stats` data.
+
+The terrain editor toggles on F2 and the Build Library on B, so the two keys are distinct
+out of the box. Rebind either in Settings. A configuration carried over from an older build
+may still bind `toggle_edit` to `B` (the pre-split default); the engine logs a
+keybinding-conflict warning at startup, so rebind one of them.
 
 Next: [PlayerData & 3D Preview API](/lua/playerdata) · [Saves & InitialData](/guide/persistence).

@@ -11,12 +11,11 @@
 
 -- Core/Build/GridBuilder.lua
 -- Interactive Lua Grid Builder & Placeable spawner driving World.Preview.*, Entities.*,
--- Access.*, Catalog, Hotbar, Inventory, and Stats.
+-- Access.*, Catalog, Hotbar, and Inventory for optional resource costs.
 
 local Catalog = require("Core.Build.Catalog")
 local Hotbar = require("Core.Hotbar")
 local Inventory = require("Core.Inventory")
-local Stats = require("Core.Stats")
 
 local GridBuilder = {
     _actorId = "player:Player01",
@@ -199,21 +198,6 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
     local actor = resolveActor(actorId)
     local entry = getActiveEntry(actor)
     if not entry then return false, "No active hotbar item." end
-
-    -- Equippable / usable items
-    if entry.kind == "item" then
-        if type(entry.onUse) == "function" then
-            return entry.onUse(actor, entry)
-        end
-        if entry.equipSlot then
-            local ok = Inventory.Equip(actor, entry.equipSlot, entry.id, Stats, entry.stats)
-            if ok then
-                print(string.format("[Build] Equipped %s into slot '%s'", entry.name, entry.equipSlot))
-            end
-            return ok, entry.equipSlot
-        end
-        return false, "Item has no active use."
-    end
 
     local hit = hitOverride or (World and World.RaycastFromCamera and World.RaycastFromCamera(GridBuilder._reach))
 

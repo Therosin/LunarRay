@@ -13,11 +13,12 @@ The repository has one pipeline: `.github/workflows/ci.yml`. The old separate
 | Job | Purpose |
 |---|---|
 | `build-test` | Windows x64 + Linux x64 matrix: restore and build the solution once, run all solution tests, publish client/server, assemble and smoke-test the distribution, upload the archive |
+| `lua-tests` | Runs the plain Lua 5.1 contract suites under `tests/lua/` for the optional inventory/build systems |
 | `docs-check` | VitePress docs build |
 | `publish-rolling` | Only for successful `main`/`develop` pushes (or manual dispatch on those branches); consumes the build artifacts and updates the rolling release |
 
-A pull request runs `build-test` and `docs-check`, uploads both platform archives as workflow
-artifacts, and **does not** publish a rolling release.
+A pull request runs `build-test`, `lua-tests` and `docs-check`, uploads both platform archives
+as workflow artifacts, and **does not** publish a rolling release.
 
 ## One build per platform
 
@@ -87,7 +88,7 @@ were mounted via the server log.
 `publish-rolling` runs only when:
 
 - the event is a push (or manual dispatch) on `refs/heads/main` or `refs/heads/develop`;
-- `build-test` and `docs-check` succeeded;
+- `build-test`, `lua-tests` and `docs-check` succeeded;
 - both release artifacts are present.
 
 It downloads the existing archives, force-moves the tag, uploads the two current archives,
@@ -104,12 +105,14 @@ or tests the project.
 ## Local reproduction
 
 ```sh
-dotnet restore LunarRay.sln
-dotnet build LunarRay.sln -c Release --no-restore -p:SkipPackageCopy=true
-dotnet test LunarRay.sln -c Release --no-build --no-restore
+dotnet restore LunarRay.sln &&
+dotnet build LunarRay.sln -c Release --no-restore -p:SkipPackageCopy=true &&
+dotnet test LunarRay.sln -c Release --no-build --no-restore &&
+
+(for suite in tests/lua/*.lua; do lua "$suite" || exit; done) &&
 
 dotnet publish LunarRay.csproj -c Release --self-contained false --no-build --no-restore \
-  -p:SkipPackageCopy=true -o artifacts/client
+  -p:SkipPackageCopy=true -o artifacts/client &&
 dotnet publish LunarRay.Server/LunarRay.Server.csproj -c Release --self-contained false \
   --no-build --no-restore -p:SkipPackageCopy=true -o artifacts/server
 ```

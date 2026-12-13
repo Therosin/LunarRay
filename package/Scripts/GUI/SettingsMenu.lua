@@ -23,6 +23,7 @@ local SettingsMenu = {
     _listeningAction = nil,
     _listeningBtn = nil,
     _pollUnsub = nil,
+    _dismissUnsub = nil,
 }
 
 local KEYBIND_ORDER = {
@@ -37,18 +38,18 @@ local KEYBIND_ORDER = {
     { key = "build_place", label = "Build / Place" },
     { key = "build_remove", label = "Remove / Deconstruct" },
     { key = "build_rotate", label = "Rotate Build" },
-    { key = "toggle_inventory", label = "Build Library / Inventory" },
+    { key = "toggle_inventory", label = "Inventory" },
+    { key = "toggle_build", label = "Build Library" },
     { key = "toggle_fly", label = "Toggle Fly Mode" },
     { key = "toggle_edit", label = "Toggle Sculpt Edit Mode" },
     { key = "toggle_console", label = "Toggle Lua Console" },
+    { key = "ui_dismiss", label = "Dismiss UI / Pause" },
     { key = "cursor_unlock", label = "Hold Unlock Cursor" },
     { key = "cursor_toggle", label = "Toggle Cursor Lock" },
     { key = "wire_toggle", label = "Toggle Wire Overlay" },
     { key = "wire_select", label = "Select Wire Source" },
     { key = "wire_connect", label = "Connect Wire" },
     { key = "toggle_hud", label = "Toggle Dev HUD" },
-    { key = "toggle_wireframe", label = "Toggle Wireframe" },
-    { key = "toggle_depth_view", label = "Toggle Depth View" },
     { key = "view_dist_down", label = "View Distance -" },
     { key = "view_dist_up", label = "View Distance +" },
     { key = "edit_undo", label = "Edit Undo" },
@@ -74,12 +75,37 @@ local function setVal(sec, key, val)
 end
 
 local function cancelListening()
+    if SettingsMenu._dismissUnsub then
+        local unsub = SettingsMenu._dismissUnsub
+        SettingsMenu._dismissUnsub = nil
+        unsub()
+    end
     if SettingsMenu._listeningBtn and not SettingsMenu._listeningBtn.destroyed and SettingsMenu._listeningAction then
         local cur = getVal("keybindings", SettingsMenu._listeningAction, "?")
         SettingsMenu._listeningBtn:SetText(tostring(cur))
     end
     SettingsMenu._listeningAction = nil
     SettingsMenu._listeningBtn = nil
+end
+
+-- While listening for a rebind, the dismiss intent must not close the Settings window.
+-- The Screen.OnDraw poller still owns chord capture (including Escape to cancel), so the
+-- capture only claims the intent and lets that poller consume the pending key.
+local function beginListening(actionKey, displayLabel, btn)
+    cancelListening()
+    SettingsMenu._listeningAction = actionKey
+    SettingsMenu._listeningBtn = btn
+    btn:SetText("[Press key...]")
+    if SettingsMenu._statusLabel then
+        SettingsMenu._statusLabel:SetText("Press any key for '" .. tostring(displayLabel or actionKey) .. "' (Esc to cancel).")
+    end
+    -- Only claim dismiss presses when the matching key poller is available; otherwise a
+    -- capture could never be consumed/cancelled and would swallow dismissal indefinitely.
+    if Screen and Screen.PushDismissCapture and Settings and Settings.PollPressedChord then
+        SettingsMenu._dismissUnsub = Screen.PushDismissCapture(function()
+            return true
+        end, SettingsMenu._window)
+    end
 end
 
 local function addSliderRow(parent, label, sec, key, minV, maxV, step, fmt, fallback)
@@ -181,13 +207,7 @@ local function populateTab()
                 style = { width = 150, height = 26 },
             })
             btn:On("Click", function()
-                cancelListening()
-                SettingsMenu._listeningAction = actionKey
-                SettingsMenu._listeningBtn = btn
-                btn:SetText("[Press key...]")
-                if SettingsMenu._statusLabel then
-                    SettingsMenu._statusLabel:SetText("Press any key for '" .. displayLabel .. "' (Esc to cancel).")
-                end
+                beginListening(actionKey, displayLabel, btn)
             end)
         end
 
@@ -237,6 +257,7 @@ function SettingsMenu.Open(onClose)
         })
 
         win:On("Closed", function()
+            cancelListening()
             if SettingsMenu._onClose then
                 local cb = SettingsMenu._onClose
                 SettingsMenu._onClose = nil
@@ -329,12 +350,9 @@ function SettingsMenu.Open(onClose)
                 if not chord then return end
                 local action = SettingsMenu._listeningAction
                 local btn = SettingsMenu._listeningBtn
-                SettingsMenu._listeningAction = nil
-                SettingsMenu._listeningBtn = nil
+                -- Releases the dismiss capture and restores the button's current chord.
+                cancelListening()
                 if chord == "Escape" then
-                    if btn and not btn.destroyed then
-                        btn:SetText(tostring(getVal("keybindings", action, "?")))
-                    end
                     if SettingsMenu._statusLabel then
                         SettingsMenu._statusLabel:SetText("Rebind cancelled.")
                     end
@@ -374,6 +392,12 @@ function SettingsMenu.IsOpen()
 end
 
 function SettingsMenu.Destroy()
+    cancelListening()
+    if SettingsMenu._pollUnsub then
+        local unsub = SettingsMenu._pollUnsub
+        SettingsMenu._pollUnsub = nil
+        unsub()
+    end
     if SettingsMenu._window then
         if Screen and Screen.RemoveRoot then Screen.RemoveRoot(SettingsMenu._window) end
         SettingsMenu._window:Destroy()

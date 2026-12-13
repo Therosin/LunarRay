@@ -113,7 +113,7 @@ function TextureModeHud.Init()
 
     TextureModeHud._hintLbl = infoCol:Label({
         name = "texmode_hint",
-        text = "Scroll: Paint | [/]: Folder | Arrows: Nudge | PgUp/Dn: Scale | R: Rot | F: Scope | MMB/C: Pick | LMB: Stamp | Bksp: Reset | T: Exit",
+        text = "Scroll: Paint | Shift+Scroll: Folder | Arrows: Nudge | PgUp/Dn: Scale | R: Rot | F: Scope | MMB/C: Pick | LMB: Stamp | Bksp: Reset | T: Exit",
         pointerEvents = false,
         style = { width = "100%", height = 14, fontSize = 10, color = UI.Theme.muted },
     })

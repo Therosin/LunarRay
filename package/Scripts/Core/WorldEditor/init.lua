@@ -515,7 +515,7 @@ function WorldEditor.Update()
                 effect = binding("edit_subdivide", "G"),
                 undo = binding("edit_undo", "Ctrl+Z"),
                 redo = binding("edit_redo", "Ctrl+Y"),
-                exit = binding("toggle_edit", "B"),
+                exit = binding("toggle_edit", "F2"),
             },
             target = Selection.Describe(WorldEditor._selection),
             status = status,

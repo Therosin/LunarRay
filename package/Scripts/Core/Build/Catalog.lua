@@ -10,11 +10,18 @@
 --]]
 
 -- Build/Catalog.lua
--- Lua-driven library of placeable buildables, voxel grid blocks, devices, tools, and equippable items.
+-- Lua-driven library of placeable buildables, voxel grid blocks, devices, and tools.
 -- Everything is registered, instanced, and configured purely in Lua — zero C# item/recipe hardcoding.
+--
+-- Contract: item definitions (kind = "item") are owned by Core.InventorySystem. Registering one
+-- here is a compatibility bridge for legacy packs and for hotbar slot IDs saved by older versions;
+-- Catalog.List/Categories omit them so the Build Library stays placeables-only. Forwarding uses
+-- package.loaded, never require, so a builder-only install never pulls in the inventory or UI modules.
 
 local Catalog = {
     _entries = {},
+    -- Keep original item specs available for inventory modules loaded after registration.
+    _itemSpecs = setmetatable({}, { __mode = "k" }),
     _order = {},
     _defaultsLoaded = false,
     _brushesEnabled = false,
@@ -28,6 +35,13 @@ local function normalizeId(id)
     local s = id:match("^%s*(.-)%s*$")
     if s == "" then return nil end
     return s:lower()
+end
+
+local function retractItem(entry)
+    local inv = package.loaded["Core.InventorySystem"]
+    if entry and entry.kind == "item" and inv and inv.UnregisterCatalogItem then
+        inv.UnregisterCatalogItem(entry)
+    end
 end
 
 function Catalog.Register(spec)
@@ -63,9 +77,22 @@ function Catalog.Register(spec)
         onUse = spec.onUse,
     }
 
+    retractItem(Catalog._entries[id])
     Catalog._entries[id] = entry
+    if spec.kind == "item" then Catalog._itemSpecs[entry] = spec end
     if isNew then
         table.insert(Catalog._order, id)
+    end
+
+    -- Compatibility bridge: gear registered through the catalog belongs to the inventory registry.
+    -- package.loaded avoids requiring the inventory/UI modules in a builder-only install.
+    if spec.kind == "item" then
+        local inv = package.loaded["Core.InventorySystem"]
+        if inv and inv.RegisterCatalogItem then
+            inv.RegisterCatalogItem(spec, entry)
+        elseif inv and inv.RegisterItem then
+            inv.RegisterItem(spec)
+        end
     end
     return entry
 end
@@ -73,6 +100,7 @@ end
 function Catalog.Unregister(id)
     local key = normalizeId(id)
     if not key or not Catalog._entries[key] then return false end
+    local entry = Catalog._entries[key]
     Catalog._entries[key] = nil
     for i = #Catalog._order, 1, -1 do
         if Catalog._order[i] == key then
@@ -80,6 +108,7 @@ function Catalog.Unregister(id)
             break
         end
     end
+    retractItem(entry)
     return true
 end
 
@@ -95,7 +124,8 @@ function Catalog.List(category)
     local filter = (type(category) == "string" and category ~= "" and category:lower() ~= "all") and category:lower() or nil
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and (not filter or entry.category:lower() == filter) then
+        -- Items live in the Inventory window; the Build Library lists placeables only.
+        if entry and entry.kind ~= "item" and (not filter or entry.category:lower() == filter) then
             table.insert(out, entry)
         end
     end
@@ -108,7 +138,8 @@ function Catalog.Categories()
     local list = {}
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and not seen[entry.category] then
+        -- Do not advertise a category whose only entries are catalog-registered items.
+        if entry and entry.kind ~= "item" and not seen[entry.category] then
             seen[entry.category] = true
             table.insert(list, entry.category)
         end
@@ -117,6 +148,9 @@ function Catalog.Categories()
 end
 
 function Catalog.Clear()
+    for _, entry in pairs(Catalog._entries) do
+        retractItem(entry)
+    end
     Catalog._entries = {}
     Catalog._order = {}
     Catalog._defaultsLoaded = false
@@ -172,7 +206,7 @@ function Catalog.SyncBrushes()
     return Catalog
 end
 
---- Populates a starter catalog of buildable grid blocks, bundled devices, tools, and example equippable gear.
+--- Populates a starter catalog of buildable grid blocks, bundled devices and tools.
 --- Game authors may call Catalog.Clear() or add/replace any entry from their own scripts.
 function Catalog.RegisterDefaultPack()
     if Catalog._defaultsLoaded then
@@ -265,30 +299,6 @@ function Catalog.RegisterDefaultPack()
         kind = "tool",
         color = { r = 225, g = 90, b = 90, a = 255 },
         description = "Removes targeted voxel grid blocks or deconstructs entities",
-    })
-
-    -- 4. Example Equippable Gear (demonstrates persisted PlayerData equipment & stats!)
-    Catalog.Register({
-        id = "suit_lunar",
-        name = "Lunar Exosuit",
-        shortLabel = "SUIT",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "armor",
-        stats = { armor = 20, max_hp = 25 },
-        color = { r = 135, g = 175, b = 245, a = 255 },
-        description = "Equippable exosuit (+20 Armor, +25 Max HP)",
-    })
-    Catalog.Register({
-        id = "tool_plasma_wrench",
-        name = "Plasma Wrench",
-        shortLabel = "WRN",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "mainhand",
-        stats = { build_speed = 15, reach_bonus = 2 },
-        color = { r = 245, g = 180, b = 85, a = 255 },
-        description = "Equippable engineer wrench (+15 Build Speed, +2 Reach)",
     })
 
     return Catalog
