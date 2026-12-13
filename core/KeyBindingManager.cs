@@ -162,15 +162,13 @@ public sealed class KeyBindingRegistry
     private static readonly HashSet<string> _warnedChordConflicts = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Warns once per conflict when two configured actions share one chord. A config carried over
+    /// Logs a conflict whenever two configured actions share one chord. A config carried over
     /// from an older build can collide with a newer default (for example <c>toggle_edit = "B"</c>
-    /// from before <c>toggle_build</c> existed); both then react to one press because handlers and
-    /// pollers do not see each other's claims.
+    /// from before <c>toggle_build</c> existed). A poller and a handler then both react to one
+    /// press; a handler claiming a chord can prevent another handler from running.
     /// </summary>
     private static void WarnChordConflicts(IReadOnlyDictionary<string, string> bindings)
     {
-        // Re-evaluate from scratch: a conflict the user fixed, then reintroduced, must warn again.
-        _warnedChordConflicts.Clear();
         var owners = new Dictionary<InputChord, string>();
         foreach (var kv in bindings)
         {
@@ -179,10 +177,10 @@ public sealed class KeyBindingRegistry
             if (owners.TryGetValue(chord, out string? other))
             {
                 // Order-independent key, so re-applying settings never warns twice for one pair.
-                string key = string.CompareOrdinal(other, kv.Key) <= 0
+                string pair = string.CompareOrdinal(other, kv.Key) <= 0
                     ? $"{other}|{kv.Key}"
                     : $"{kv.Key}|{other}";
-                if (_warnedChordConflicts.Add(key))
+                if (_warnedChordConflicts.Add($"{pair}|{chord}"))
                     _logger.LogWarning(
                         $"Keybinding conflict: '{other}' and '{kv.Key}' both use {kv.Value}; rebind one in Settings.");
             }

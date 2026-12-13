@@ -40,16 +40,24 @@ local hotbarUI = require('GUI.Hotbar')
 local catalog = require('Core.Build.Catalog')
 local actor = 'player:Player01'
 local item = { id = 'helm', name = 'Helmet', equipSlot = 'head', stats = { armor = 2 } }
+-- A legacy pack may keep the spec's casing while the stack is stored under its normalized id.
+local mixed = { id = 'Helm_Case', name = 'Mixed Helmet', equipSlot = 'head' }
+local function resolveItem(id)
+    if id == 'helm' then return item end
+    if id == 'helm_case' then return mixed end
+    return nil
+end
 inventory.Add(actor, 'helm', 1)
+inventory.Add(actor, 'helm_case', 1)
 inventory.Add(actor, 'unknown_resource', 2)
 stats.EnsureDefaults(actor, { hp = 100 })
 hotbar.SetSlot(actor, 1, 'unknown_resource')
-hotbarUI.Init(actor, function(id) if id == 'helm' then return item end end)
+hotbarUI.Init(actor, resolveItem)
 hotbarUI.Refresh()
 assert(hotbarUI._titleLabel.text:find('unknown_resource'))
 hotbar.SetSlot(actor, 1, 'helm')
 hotbarUI.Refresh() -- registered items may omit optional color and category
-inventoryUI.Open(actor, function(id) if id == 'helm' then return item end end)
+inventoryUI.Open(actor, resolveItem)
 assert(inventoryUI.IsOpen() and leases == 1)
 assert(suppressedBindings == 1, 'opening the inventory must bind its token to Input.Suppress')
 assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open inventory must claim both gates')
@@ -59,6 +67,10 @@ assert(inventoryUI.AssignToActiveSlot(actor, 'helm'))
 assert(hotbar.GetSlot(actor, 2) == 'helm', 'gear must be assignable to the active hotbar slot')
 assert(inventoryUI.EquipItem(actor, 'helm'))
 assert(inventory.GetEquipped(actor, 'head') == 'helm', 'the equip action must still work')
+-- Equip the owned stack id, not the spec's registration casing.
+assert(inventoryUI.EquipItem(actor, 'helm_case'))
+assert(inventory.GetEquipped(actor, 'head') == 'helm_case',
+    'the equip action must key equipment by the owned stack id')
 assert(not inventoryUI.EquipItem(actor, 'unknown_resource'), 'non-equippable items must not equip')
 inventoryUI.Refresh()
 inventoryUI.Close()

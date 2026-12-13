@@ -156,6 +156,50 @@ assert(invoke('build_place'))
 assert(nilUseRan == 'gear_niluse' and inventory.GetEquipped(actor, 'head') == nil,
     'an onUse without an explicit return must still claim the press')
 
+-- Unregistering a forwarded item retracts its inventory definition, so it stops resolving.
+assert(inventorySystem.GetItem('gear_case') ~= nil)
+assert(catalog.Unregister('gear_case'))
+assert(inventorySystem.GetItem('gear_case') == nil,
+    'unregistering a catalog item must retract the forwarded inventory definition')
+
+-- Replacement retracts the old forwarded key even when the new spec changes case or kind.
+catalog.Register({ id = 'Replace_Gear', kind = 'item' })
+local replacement = { id = 'replace_gear', kind = 'item' }
+catalog.Register(replacement)
+assert(inventorySystem.GetItem('Replace_Gear') == replacement)
+catalog.Register({ id = 'REPLACE_GEAR', kind = 'entity' })
+assert(not inventorySystem.GetItem('replace_gear'), 'replacing gear with a placeable must retract it')
+
+-- Neither an independent replacement nor another casing belongs to the catalog.
+local shared = { id = 'owned_gear', kind = 'item' }
+catalog.Register(shared)
+inventorySystem.RegisterItem(shared)
+assert(catalog.Unregister('owned_gear'))
+assert(inventorySystem.GetItem('owned_gear') == shared, 'direct re-registration transfers ownership')
+local liveIndependent = { id = 'Live_Independent', kind = 'item' }
+inventorySystem.RegisterItem(liveIndependent)
+catalog.Register({ id = 'live_independent', kind = 'item' })
+assert(inventorySystem.GetItem('live_independent') == liveIndependent,
+    'live forwarding must respect an independent item with different casing')
+catalog.Register({ id = 'LIVE_INDEPENDENT', kind = 'item' })
+assert(inventorySystem.GetItem('live_independent') == liveIndependent,
+    'catalog replacement must not overwrite an independent item')
+assert(catalog.Unregister('live_independent'))
+assert(inventorySystem.GetItem('Live_Independent') == liveIndependent)
+local sameIdIndependent = { id = 'live_exact', kind = 'item' }
+inventorySystem.RegisterItem(sameIdIndependent)
+catalog.Register({ id = 'live_exact', kind = 'item' })
+assert(inventorySystem.GetItem('live_exact') == sameIdIndependent,
+    'live forwarding must respect an independent item with the same id')
+catalog.Register({ id = 'Clear_Gear', kind = 'item' })
+local independent = { id = 'clear_gear', kind = 'item' }
+inventorySystem.RegisterItem(independent)
+catalog.Register({ id = 'clear_forwarded', kind = 'item' })
+catalog.Clear()
+assert(inventorySystem.GetItem('clear_gear') == independent, 'clear must preserve independent casing')
+assert(inventorySystem.GetItem('owned_gear') == shared, 'clear must preserve independent items')
+assert(not inventorySystem.GetItem('clear_forwarded'), 'clear must retract forwarded items')
+
 -- Shutdown releases the inventory UI through Destroy when it exists.
 inventorySystem.Shutdown()
 assert(inventoryUIDestroyed == 1)
@@ -167,14 +211,28 @@ package.loaded['Core.InventorySystem'] = nil
 package.loaded['Core.Build.Catalog'] = nil
 local builderCatalog = require('Core.Build.Catalog')
 assert(builderCatalog.Register({ id = 'builder_only_gear', kind = 'item', equipSlot = 'mainhand' }))
+assert(builderCatalog.Register({ id = 'adopt_collision', kind = 'item' }))
+assert(builderCatalog.Register({ id = 'adopt_clear', kind = 'item' }))
+assert(builderCatalog.Register({ id = 'adopt_replace', kind = 'item' }))
 assert(builderCatalog.Get('builder_only_gear'))
 assert(not inventorySystem.GetItem('builder_only_gear'))
 
 -- Late load: gear registered before the inventory module existed is adopted on Init.
 package.loaded['Core.InventorySystem'] = nil
 local lateInventory = require('Core.InventorySystem')
+local lateIndependent = { id = 'Adopt_Collision', kind = 'item' }
+lateInventory.RegisterItem(lateIndependent)
 lateInventory.Init({ actorId = actor, starterGear = false })
 assert(lateInventory.GetItem('builder_only_gear'), 'catalog gear must be adopted when the inventory loads later')
+assert(lateInventory.GetItem('adopt_collision') == lateIndependent, 'adoption must respect independent casing')
+assert(builderCatalog.Unregister('adopt_collision'))
+assert(lateInventory.GetItem('Adopt_Collision') == lateIndependent, 'unregister must preserve non-adopted items')
+assert(builderCatalog.Unregister('builder_only_gear'))
+assert(not lateInventory.GetItem('builder_only_gear'), 'unregister must retract adopted items')
+builderCatalog.Register({ id = 'adopt_replace', kind = 'entity' })
+assert(not lateInventory.GetItem('adopt_replace'), 'replacement must retract adopted items')
+builderCatalog.Clear()
+assert(not lateInventory.GetItem('adopt_clear'), 'clear must retract adopted items')
 lateInventory.Shutdown()
 
 package.loaded['Core.Build.Catalog'] = catalogModule

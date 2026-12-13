@@ -49,7 +49,7 @@ function Build.Init(opts)
     end
     opts = opts or {}
     local actorId = opts.actorId or "player:Player01"
-    -- Fail before committing any state, so a corrected retry still initializes.
+    -- Validate before mutating shared state, so a corrected retry still initializes.
     HotbarSystem.ValidateActor(actorId)
     Build._initialized = true
 
@@ -80,7 +80,8 @@ function Build.Init(opts)
     if Input and Input.RegisterPressAction then
         table.insert(Build._unsubs, Input.RegisterPressAction("toggle_build", function()
             if BuildCatalogUI.IsOpen() then
-                -- A focused text field belongs to another window; don't close this one underneath it.
+                -- This window is still open; a focused text field means another control owns the
+                -- keystroke, so don't close underneath it.
                 if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
                 BuildCatalogUI.Close()
                 return true

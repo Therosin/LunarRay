@@ -35,6 +35,13 @@ local function normalizeId(id)
     return s:lower()
 end
 
+local function retractItem(entry)
+    local inv = package.loaded["Core.InventorySystem"]
+    if entry and entry.kind == "item" and inv and inv.UnregisterCatalogItem then
+        inv.UnregisterCatalogItem(entry)
+    end
+end
+
 function Catalog.Register(spec)
     assert(type(spec) == "table", "Catalog.Register expects a table spec.")
     local id = normalizeId(spec.id)
@@ -68,6 +75,7 @@ function Catalog.Register(spec)
         onUse = spec.onUse,
     }
 
+    retractItem(Catalog._entries[id])
     Catalog._entries[id] = entry
     if isNew then
         table.insert(Catalog._order, id)
@@ -77,7 +85,9 @@ function Catalog.Register(spec)
     -- package.loaded avoids requiring the inventory/UI modules in a builder-only install.
     if spec.kind == "item" then
         local inv = package.loaded["Core.InventorySystem"]
-        if inv and inv.RegisterItem then
+        if inv and inv.RegisterCatalogItem then
+            inv.RegisterCatalogItem(spec, entry)
+        elseif inv and inv.RegisterItem then
             inv.RegisterItem(spec)
         end
     end
@@ -87,6 +97,7 @@ end
 function Catalog.Unregister(id)
     local key = normalizeId(id)
     if not key or not Catalog._entries[key] then return false end
+    local entry = Catalog._entries[key]
     Catalog._entries[key] = nil
     for i = #Catalog._order, 1, -1 do
         if Catalog._order[i] == key then
@@ -94,6 +105,7 @@ function Catalog.Unregister(id)
             break
         end
     end
+    retractItem(entry)
     return true
 end
 
@@ -133,6 +145,9 @@ function Catalog.Categories()
 end
 
 function Catalog.Clear()
+    for _, entry in pairs(Catalog._entries) do
+        retractItem(entry)
+    end
     Catalog._entries = {}
     Catalog._order = {}
     Catalog._defaultsLoaded = false

@@ -118,9 +118,13 @@ build.Init()
 -- no Settings row for actions invented at runtime.
 assert(#bindingWrites == 0, 'Build.Init must not register keybindings')
 assert(bindingsEqual(bindings, bindingsBefore), 'Build.Init must not mutate keybindings')
-assert(hotbarUI.starts == 2) -- second Init reuses the existing root
+assert(hotbarUI.starts == 2) -- both owners call Init; the real UI reuses the live root
 assert(not inventoryUI.IsOpen())
 assert(invoke('toggle_build') and buildUI.IsOpen() and not inventoryUI.IsOpen())
+typing = true
+assert(not invoke('toggle_build') and buildUI.IsOpen(),
+    'a focused text field must not let another toggle close an open window')
+typing = false
 assert(invoke('toggle_build') and not buildUI.IsOpen())
 for i = 1, 100 do
     assert(invoke('toggle_build') and buildUI.IsOpen())

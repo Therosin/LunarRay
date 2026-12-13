@@ -15,12 +15,29 @@ local Stats = require("Core.Stats")
 local Hotbar = require("Core.Hotbar")
 local HotbarSystem = require("Core.HotbarSystem")
 local InventoryUI = require("GUI.Inventory")
-local InventorySystem = { Inventory = Inventory, Stats = Stats, UI = InventoryUI, _items = {}, _unsubs = {} }
--- Stores item definitions as-is; Core.Build.Catalog forwards legacy kind="item" specs here.
+local InventorySystem = { Inventory = Inventory, Stats = Stats, UI = InventoryUI, _items = {}, _catalogItems = {}, _unsubs = {} }
+-- Item definitions come from two paths: a game registering directly, and the legacy catalog
+-- bridge, which forwards (or adopts, after this module loads) the catalog entry.
 function InventorySystem.RegisterItem(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Item needs an id")
     InventorySystem._items[spec.id] = spec
+    InventorySystem._catalogItems[spec.id] = nil
     return spec
+end
+-- Track the catalog entry, not just the spec: an independent re-registration can
+-- intentionally reuse the same table and must still take ownership.
+function InventorySystem.RegisterCatalogItem(spec, entry)
+    if InventorySystem.GetItem(spec.id) then return end
+    InventorySystem.RegisterItem(spec)
+    InventorySystem._catalogItems[spec.id] = entry
+end
+function InventorySystem.UnregisterCatalogItem(entry)
+    for key, owner in pairs(InventorySystem._catalogItems) do
+        if owner == entry then
+            InventorySystem._items[key] = nil
+            InventorySystem._catalogItems[key] = nil
+        end
+    end
 end
 function InventorySystem.GetItem(id)
     if type(id) ~= "string" then return nil end
@@ -41,8 +58,8 @@ local function adoptCatalogItems()
     if not (catalog and catalog._entries) then return end
     for id, entry in pairs(catalog._entries) do
         if type(entry) == "table" and entry.kind == "item" and type(id) == "string"
-            and not InventorySystem._items[id] then
-            InventorySystem.RegisterItem(entry)
+            and not InventorySystem.GetItem(id) then
+            InventorySystem.RegisterCatalogItem(entry, entry)
         end
     end
 end
@@ -99,7 +116,8 @@ function InventorySystem.Init(opts)
     if Input and Input.RegisterPressAction then
         table.insert(InventorySystem._unsubs, Input.RegisterPressAction("toggle_inventory", function()
             if InventoryUI.IsOpen() then
-                -- A focused text field belongs to another window; don't close this one underneath it.
+                -- This window is still open; a focused text field means another control owns the
+                -- keystroke, so don't close underneath it.
                 if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
                 InventoryUI.Close(); return true
             end
