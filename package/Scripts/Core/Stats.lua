@@ -9,23 +9,34 @@
  (at your option) any later version.
 --]]
 
--- lib/Stats.lua
--- Generic, persisted per-actor numeric stats + named additive modifiers (equipment, buffs, skills).
--- Backed by PlayerData ("stats" and "stat_modifiers").
+-- Core/Stats.lua
+-- Authority-aware, persisted per-actor numeric stats with named additive and multiplicative modifiers.
+-- Backed by PlayerData ("stats", "stat_modifiers", "stat_multipliers") and synced over Net.Channel in MP.
+
+local Session = require("Core.Session")
 
 local Stats = {
     _fallback = {},
+    _clientCache = {},
+    _channel = nil,
+    _initialized = false,
 }
 
 local SECTION_BASE = "stats"
 local SECTION_MODS = "stat_modifiers"
+local SECTION_MULTS = "stat_multipliers"
+local CHANNEL_NAME = "lr:stats"
 
 local function resolveActor(actorId)
-    return (type(actorId) == "string" and actorId ~= "") and actorId or "player:Player01"
+    return Session.NormalizeActorId(actorId)
 end
 
 local function readSection(actorId, section)
     local actor = resolveActor(actorId)
+    if Session.IsClient() then
+        local cached = Stats._clientCache[actor]
+        return cached and cached[section] or {}
+    end
     if PlayerData and PlayerData.Get then
         local data = PlayerData.Get(actor, section)
         if type(data) == "table" then return data end
@@ -40,14 +51,81 @@ local function writeSection(actorId, section, tbl)
     local actor = resolveActor(actorId)
     if PlayerData and PlayerData.Set then
         PlayerData.Set(actor, section, tbl)
-        return
+    else
+        Stats._fallback[actor] = Stats._fallback[actor] or {}
+        Stats._fallback[actor][section] = tbl
     end
-    Stats._fallback[actor] = Stats._fallback[actor] or {}
-    Stats._fallback[actor][section] = tbl
+end
+
+local function notifyChanged(actorId, statName)
+    local actor = resolveActor(actorId)
+    local snapshot = Stats.GetAll(actor)
+    Session.Dispatch("game.stats.changed", {
+        actorId = actor,
+        stat = statName,
+        stats = snapshot,
+    }, false)
+
+    if Stats._channel and Session.IsServer() then
+        local peerId = Session.GetPeerForActor(actor)
+        if peerId then
+            Stats._channel:Emit(peerId, "sync", {
+                actorId = actor,
+                base = readSection(actor, SECTION_BASE),
+                mods = readSection(actor, SECTION_MODS),
+                mults = readSection(actor, SECTION_MULTS),
+            })
+        end
+    end
+end
+
+function Stats.Init()
+    if Stats._initialized then return Stats end
+    Stats._initialized = true
+    Stats._channel = Session.OpenChannel(CHANNEL_NAME, "core_stats")
+    if Stats._channel then
+        if Session.IsClient() then
+            Stats._channel:On("sync", function(payload)
+                if type(payload) ~= "table" or type(payload.actorId) ~= "string" then return end
+                local actor = resolveActor(payload.actorId)
+                Stats._clientCache[actor] = {
+                    [SECTION_BASE] = payload.base or {},
+                    [SECTION_MODS] = payload.mods or {},
+                    [SECTION_MULTS] = payload.mults or {},
+                }
+                Session.Dispatch("game.stats.changed", {
+                    actorId = actor,
+                    stats = Stats.GetAll(actor),
+                }, false)
+            end)
+        elseif Session.IsServer() then
+            Stats._channel:Handle("request_sync", function(_, peerId)
+                local actor = Session.GetSenderActorId(peerId)
+                if not actor then return { ok = false } end
+                return {
+                    ok = true,
+                    actorId = actor,
+                    base = readSection(actor, SECTION_BASE),
+                    mods = readSection(actor, SECTION_MODS),
+                    mults = readSection(actor, SECTION_MULTS),
+                }
+            end)
+        end
+    end
+    return Stats
+end
+
+function Stats.Shutdown()
+    if Stats._channel and Stats._channel.Off then
+        Stats._channel:Off()
+    end
+    Stats._channel = nil
+    Stats._clientCache = {}
+    Stats._initialized = false
 end
 
 function Stats.EnsureDefaults(actorId, defaults)
-    if type(defaults) ~= "table" then return end
+    if not Session.IsAuthoritative() or type(defaults) ~= "table" then return end
     local base = readSection(actorId, SECTION_BASE)
     local changed = false
     for k, v in pairs(defaults) do
@@ -58,6 +136,7 @@ function Stats.EnsureDefaults(actorId, defaults)
     end
     if changed then
         writeSection(actorId, SECTION_BASE, base)
+        notifyChanged(actorId, nil)
     end
 end
 
@@ -67,11 +146,15 @@ function Stats.GetBase(actorId, statName)
 end
 
 function Stats.SetBase(actorId, statName, value)
+    if not Session.IsAuthoritative() then return Stats.GetBase(actorId, statName) end
     if type(statName) ~= "string" or statName == "" then return 0 end
     local base = readSection(actorId, SECTION_BASE)
     local n = tonumber(value) or 0
-    base[statName] = n
-    writeSection(actorId, SECTION_BASE, base)
+    if base[statName] ~= n then
+        base[statName] = n
+        writeSection(actorId, SECTION_BASE, base)
+        notifyChanged(actorId, statName)
+    end
     return n
 end
 
@@ -80,6 +163,7 @@ function Stats.AddBase(actorId, statName, delta)
 end
 
 function Stats.SetModifier(actorId, sourceId, statName, delta)
+    if not Session.IsAuthoritative() then return end
     if type(sourceId) ~= "string" or sourceId == "" or type(statName) ~= "string" or statName == "" then return end
     local mods = readSection(actorId, SECTION_MODS)
     mods[sourceId] = type(mods[sourceId]) == "table" and mods[sourceId] or {}
@@ -90,14 +174,43 @@ function Stats.SetModifier(actorId, sourceId, statName, delta)
         mods[sourceId][statName] = n
     end
     writeSection(actorId, SECTION_MODS, mods)
+    notifyChanged(actorId, statName)
+end
+
+--- Sets a multiplicative modifier (e.g. 1.25 = +25%, 0.5 = -50%; 1.0 removes it).
+function Stats.SetMultiplier(actorId, sourceId, statName, multiplier)
+    if not Session.IsAuthoritative() then return end
+    if type(sourceId) ~= "string" or sourceId == "" or type(statName) ~= "string" or statName == "" then return end
+    local mults = readSection(actorId, SECTION_MULTS)
+    mults[sourceId] = type(mults[sourceId]) == "table" and mults[sourceId] or {}
+    local n = tonumber(multiplier) or 1
+    if math.abs(n - 1) < 1e-6 then
+        mults[sourceId][statName] = nil
+    else
+        mults[sourceId][statName] = n
+    end
+    writeSection(actorId, SECTION_MULTS, mults)
+    notifyChanged(actorId, statName)
 end
 
 function Stats.RemoveSource(actorId, sourceId)
+    if not Session.IsAuthoritative() then return end
     if type(sourceId) ~= "string" or sourceId == "" then return end
+    local changed = false
     local mods = readSection(actorId, SECTION_MODS)
     if mods[sourceId] ~= nil then
         mods[sourceId] = nil
         writeSection(actorId, SECTION_MODS, mods)
+        changed = true
+    end
+    local mults = readSection(actorId, SECTION_MULTS)
+    if mults[sourceId] ~= nil then
+        mults[sourceId] = nil
+        writeSection(actorId, SECTION_MULTS, mults)
+        changed = true
+    end
+    if changed then
+        notifyChanged(actorId, nil)
     end
 end
 
@@ -109,22 +222,35 @@ function Stats.Get(actorId, statName)
             total = total + (tonumber(perSource[statName]) or 0)
         end
     end
-    return total
+    local mults = readSection(actorId, SECTION_MULTS)
+    local product = 1
+    for _, perSource in pairs(mults) do
+        if type(perSource) == "table" and perSource[statName] ~= nil then
+            product = product * (tonumber(perSource[statName]) or 1)
+        end
+    end
+    return total * product
 end
 
 function Stats.GetAll(actorId)
     local base = readSection(actorId, SECTION_BASE)
     local mods = readSection(actorId, SECTION_MODS)
-    local out = {}
-    for k, v in pairs(base) do
-        out[k] = tonumber(v) or 0
-    end
+    local mults = readSection(actorId, SECTION_MULTS)
+    local keys = {}
+    for k in pairs(base) do keys[k] = true end
     for _, perSource in pairs(mods) do
         if type(perSource) == "table" then
-            for k, v in pairs(perSource) do
-                out[k] = (out[k] or 0) + (tonumber(v) or 0)
-            end
+            for k in pairs(perSource) do keys[k] = true end
         end
+    end
+    for _, perSource in pairs(mults) do
+        if type(perSource) == "table" then
+            for k in pairs(perSource) do keys[k] = true end
+        end
+    end
+    local out = {}
+    for k in pairs(keys) do
+        out[k] = Stats.Get(actorId, k)
     end
     return out
 end

@@ -9,10 +9,11 @@
  (at your option) any later version.
 --]]
 
--- GUI/PauseMenu.lua
--- Centered LunarUI Esc Pause Menu shown when Game.IsPaused() is true.
+-- GUI/PauseMenu/init.lua
+-- Centered LunarUI Esc Pause Menu built with shared Theme tokens.
 
 local UI = require("lib.LunarUI")
+local Theme = require("GUI.Components.Theme")
 local SettingsMenu = require("GUI.SettingsMenu")
 
 local PauseMenu = {
@@ -56,8 +57,8 @@ function PauseMenu.Init()
             direction = "column",
             gap = 10,
             padding = 20,
-            background = UI.Color(16, 22, 32, 238),
-            borderColor = UI.Theme.accent,
+            background = Theme.Colors.panel,
+            borderColor = Theme.Colors.accent,
             borderWidth = 2,
             zIndex = 140,
         },
@@ -66,18 +67,18 @@ function PauseMenu.Init()
     root:Label({
         text = "PAUSED",
         align = "center",
-        style = { width = "100%", height = 30, fontSize = 24, color = UI.Theme.text },
+        style = { width = "100%", height = 30, fontSize = 24, color = Theme.Colors.text },
     })
 
     PauseMenu._statusLabel = root:Label({
         text = dismissHint(),
         align = "center",
-        style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
+        style = { width = "100%", height = 18, fontSize = 12, color = Theme.Colors.muted },
     })
 
     local resumeBtn = root:Button({
         text = "Resume",
-        style = { width = "100%", height = 36, borderColor = UI.Theme.accent },
+        style = { width = "100%", height = 36, borderColor = Theme.Colors.accent },
     })
     resumeBtn:On("Click", function()
         SettingsMenu.Close()
@@ -132,6 +133,7 @@ function PauseMenu.Init()
     PauseMenu._menuButton = menuBtn
     PauseMenu._quitButton = quitBtn
     refreshSessionActions()
+
     if Screen and Screen.AddRoot then
         Screen.AddRoot(root)
     end
@@ -140,22 +142,24 @@ end
 
 function PauseMenu.SetVisible(visible)
     if not PauseMenu._root or PauseMenu._root.destroyed then return end
-    refreshSessionActions()
-    if visible and PauseMenu._statusLabel then
-        PauseMenu._statusLabel:SetText(dismissHint())
-    end
-    PauseMenu._root:SetVisible(visible == true)
-    if not visible and SettingsMenu.IsOpen() then
+    if visible then
+        refreshSessionActions()
+        if PauseMenu._statusLabel then
+            PauseMenu._statusLabel:SetText(dismissHint())
+        end
+    else
         SettingsMenu.Close()
     end
+    PauseMenu._root:SetVisible(visible == true)
 end
 
 function PauseMenu.Destroy()
-    if PauseMenu._root then
+    SettingsMenu.Close()
+    if PauseMenu._root and not PauseMenu._root.destroyed then
         if Screen and Screen.RemoveRoot then Screen.RemoveRoot(PauseMenu._root) end
         PauseMenu._root:Destroy()
-        PauseMenu._root = nil
     end
+    PauseMenu._root = nil
     PauseMenu._statusLabel = nil
     PauseMenu._saveButton = nil
     PauseMenu._menuButton = nil
