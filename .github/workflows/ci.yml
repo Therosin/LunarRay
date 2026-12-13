@@ -206,8 +206,8 @@ jobs:
 
   publish-rolling:
     name: Publish Rolling Release
-    needs: [build-test, docs-check]
-    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && needs.build-test.result == 'success' && needs.docs-check.result == 'success' }}
+    needs: [build-test, lua-tests, docs-check]
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && needs.build-test.result == 'success' && needs.lua-tests.result == 'success' && needs.docs-check.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

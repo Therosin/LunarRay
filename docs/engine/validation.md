@@ -161,7 +161,7 @@ sample of the pipeline.
 
 ## What the tests cover
 
-The active solution test projects are:
+The active test projects and script suites are:
 
 - `LunarRay.Settings.Tests` — defaults, legacy migration, precedence, user overlays,
   performance profiles, LOD bands, generation quantization and engine.toml values.

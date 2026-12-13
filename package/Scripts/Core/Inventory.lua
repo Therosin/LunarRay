@@ -128,6 +128,21 @@ function Inventory.GetEquipped(actorId, slotName)
     return eq[slotName]
 end
 
+function Inventory.ResolveId(actorId, itemId)
+    if type(itemId) ~= "string" or itemId == "" then return itemId end
+    local inv = readSection(actorId, SECTION_INV)
+    if inv[itemId] ~= nil then return itemId end
+    -- Legacy packs may register a mixed-case spec while the hotbar stores a normalized id,
+    -- so match the owned stack key case-insensitively before giving up.
+    local lower = itemId:lower()
+    for key, qty in pairs(inv) do
+        if type(key) == "string" and (tonumber(qty) or 0) > 0 and key:lower() == lower then
+            return key
+        end
+    end
+    return itemId
+end
+
 function Inventory.Equip(actorId, slotName, itemId, statsModule, itemStats)
     if type(slotName) ~= "string" or slotName == "" or type(itemId) ~= "string" or itemId == "" then
         return false

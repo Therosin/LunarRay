@@ -155,7 +155,9 @@ home for bindings; runtime changes last for the session.
 
 - The optional Lua editor polls wheel/clicks only while edit mode is active, the cursor
   is locked, and the pointer is not over UI (`Screen.IsPointerOverUI()`). It registers no
-  permanent key handlers, and its panel hints use `Input.GetBinding(...)`.
+  permanent key handlers, and its panel hints use `Input.GetBinding(...)`. Its `F2` toggle is
+  gated by pause and `Input.Suppress`, not by the cursor lock, so holding `Alt` or latching
+  `Tab` no longer blocks entering or leaving edit mode.
 - `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
 - Focusing a LunarUI text field claims `ui_text_input`, which is bound to both the cursor and
   the `Input.Suppress` gates: the cursor stays free, the player controller stops reading

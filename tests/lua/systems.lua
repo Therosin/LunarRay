@@ -82,6 +82,10 @@ local actor = 'player:Player01'
 inventory.Init()
 assert(data.Count(actor, 'suit_lunar') == 1)
 assert(invoke('toggle_inventory') and inventoryUI.IsOpen())
+typing = true
+assert(not invoke('toggle_inventory') and inventoryUI.IsOpen(),
+    'a focused text field must not let another toggle close an open window')
+typing = false
 assert(invoke('toggle_inventory') and not inventoryUI.IsOpen())
 hotbar.SetSlot(actor, 1, 'suit_lunar')
 assert(invoke('build_place') and data.GetEquipped(actor, 'armor') == 'suit_lunar')

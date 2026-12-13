@@ -90,7 +90,11 @@ function Console.Open()
 end
 
 function Console.Close()
-    if not Console._window then return end
+    if not Console._window then
+        -- Never leave the cursor/suppress lease behind if the window was torn down first.
+        releaseConsoleLease()
+        return
+    end
     Console._window:SetVisible(false)
     releaseConsoleLease()
     if Screen and Screen.ClearFocus then
@@ -240,7 +244,7 @@ function Console.Init(opts)
     Console._input = cmdInput
     Console._initialized = true
 
-    if opts.visible == true and Console._token then
+    if opts.visible == true and Console._token and not Console._releaseToken then
         Console._releaseToken = Console._token:Acquire({ owner = "Console", reason = "open" })
     end
 

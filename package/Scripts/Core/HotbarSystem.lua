@@ -30,10 +30,16 @@ local function sameEntry(a, b)
     if a == b then return true end
     if type(a) ~= "table" or type(b) ~= "table" then return false end
     local aid, bid = a.id, b.id
-    return type(aid) == "string" and type(bid) == "string" and aid:lower() == bid:lower()
+    if type(aid) ~= "string" or type(bid) ~= "string" or aid:lower() ~= bid:lower() then
+        return false
+    end
+    -- Same id but a different display name means two owners define the item differently.
+    return type(a.name) ~= "string" or type(b.name) ~= "string" or a.name == b.name
 end
 
 function Shared.Resolve(id)
+    if id == nil then return nil end
+    local warnedKey = tostring(id):lower()
     local match, conflict = nil, false
     for _, name in ipairs(Shared._order) do
         local owner = Shared._owners[name]
@@ -46,8 +52,8 @@ function Shared.Resolve(id)
             end
         end
     end
-    if conflict and not Shared._warned[id] then
-        Shared._warned[id] = true
+    if conflict and not Shared._warned[warnedKey] then
+        Shared._warned[warnedKey] = true
         print("[HotbarSystem] item id '" .. tostring(id) ..
             "' resolves to different definitions; using the first acquisition")
     end

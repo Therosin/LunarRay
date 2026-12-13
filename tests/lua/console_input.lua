@@ -2,6 +2,7 @@
 package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
 local handler, options, priority, focused = nil, nil, nil, nil
 local binding, suppressed = "Grave", false
+local suppressBindings = 0
 Input = {
     RegisterPressAction = function(action, fn, prio, opts)
         assert(action == 'toggle_console')
@@ -10,7 +11,8 @@ Input = {
     end,
     GetBinding = function() return binding end,
     -- Text input claims this gate in the engine, so a focused field suppresses normal actions.
-    Suppress = { IsActive = function() return suppressed end, BindToken = function() end },
+    Suppress = { IsActive = function() return suppressed end,
+        BindToken = function() suppressBindings = suppressBindings + 1 end },
 }
 Screen = { GetWidth = function() return 1280 end, GetHeight = function() return 720 end,
     AddRoot = function() end, RemoveRoot = function() end, Focus = function(el) focused = el end, ClearFocus = function() focused = nil end,
@@ -22,6 +24,8 @@ console.Init()
 assert(handler ~= nil, 'console must register toggle_console')
 assert(priority == 100 and options and options.suppressible == false,
     'toggle_console must opt out of Input.Suppress so it works while text input is focused')
+assert(suppressBindings == 1,
+    'the console lease must claim the Input.Suppress gate while it is open')
 local function dispatch()
     -- Mirrors the engine: suppressed actions are skipped unless the handler opted out.
     if suppressed and not (options and options.suppressible == false) then return false end

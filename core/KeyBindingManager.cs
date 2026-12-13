@@ -169,6 +169,8 @@ public sealed class KeyBindingRegistry
     /// </summary>
     private static void WarnChordConflicts(IReadOnlyDictionary<string, string> bindings)
     {
+        // Re-evaluate from scratch: a conflict the user fixed, then reintroduced, must warn again.
+        _warnedChordConflicts.Clear();
         var owners = new Dictionary<InputChord, string>();
         foreach (var kv in bindings)
         {
@@ -176,7 +178,10 @@ public sealed class KeyBindingRegistry
                 continue;
             if (owners.TryGetValue(chord, out string? other))
             {
-                string key = $"{other}|{kv.Key}|{kv.Value}";
+                // Order-independent key, so re-applying settings never warns twice for one pair.
+                string key = string.CompareOrdinal(other, kv.Key) <= 0
+                    ? $"{other}|{kv.Key}"
+                    : $"{kv.Key}|{other}";
                 if (_warnedChordConflicts.Add(key))
                     _logger.LogWarning(
                         $"Keybinding conflict: '{other}' and '{kv.Key}' both use {kv.Value}; rebind one in Settings.");

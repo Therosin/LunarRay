@@ -85,6 +85,9 @@ Handler return values:
   `HandledAny()` stays true for the frame.
 - `false`/`nil` — input continues to other handlers.
 
+Item `onUse` callbacks in the inventory/build systems use the inverse rule (only an explicit
+`false` declines); see the building guide.
+
 Handlers run from the main loop, on the main thread, before the player update.
 
 `priority` and `opts` are optional. `opts.suppressible` (default `true`) only matters while

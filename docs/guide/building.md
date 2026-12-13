@@ -99,9 +99,10 @@ skipped by `Catalog.List`/`Catalog.Categories` and never show up in the Build Li
 `Catalog.Get(id)` still resolves them so hotbar slots saved by older versions keep
 loading. Gear is handled from the Inventory window (`toggle_inventory`): each stack offers
 **Equip** (when it declares an `equipSlot`) and **assign to the active hotbar slot**, so
-tools and `onUse` items stay reachable through `build_place`. An `onUse` callback that
-returns `false` declines the press; returning nothing (the usual Lua idiom) still counts as
-handled.
+tools and `onUse` items stay reachable through `build_place`. An `onUse` callback receives
+`(actor, item, stackId)`; `stackId` is the owned stack key, which is the safe id to pass to
+`Core.Inventory` when a legacy pack registered a mixed-case spec. It claims the press unless it
+returns `false`; returning nothing (the usual Lua idiom) still counts as handled.
 
 ## Persisted inventory, equipment & stats
 

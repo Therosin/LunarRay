@@ -86,7 +86,7 @@ function InventorySystem.Init(opts)
     if InventorySystem._initialized then return InventorySystem end
     opts = opts or {}
     local actor = opts.actorId or "player:Player01"
-    -- Fail before committing any state, so a corrected retry still initializes.
+    -- Validate before mutating shared state, so a corrected retry still initializes.
     HotbarSystem.ValidateActor(actor)
     InventorySystem._initialized = true
     if opts.registerDefaults ~= false then registerDefaults() end
@@ -98,24 +98,31 @@ function InventorySystem.Init(opts)
     end)) end
     if Input and Input.RegisterPressAction then
         table.insert(InventorySystem._unsubs, Input.RegisterPressAction("toggle_inventory", function()
-            if InventoryUI.IsOpen() then InventoryUI.Close(); return true end
+            if InventoryUI.IsOpen() then
+                -- A focused text field belongs to another window; don't close this one underneath it.
+                if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
+                InventoryUI.Close(); return true
+            end
             if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
             InventoryUI.Open(actor, InventorySystem.GetItem); return true
         end, 50, { suppressible = false }))
         table.insert(InventorySystem._unsubs, Input.RegisterPressAction("build_place", function()
             if HotbarSystem.IsBlocked() then return false end
             if Screen and ((Screen.IsCursorUnlocked and Screen.IsCursorUnlocked()) or (Screen.IsPointerOverUI and Screen.IsPointerOverUI())) then return false end
-            -- Resolve and consume by the hotbar slot id. Catalog ids are lowercase while a legacy
-            -- spec may keep its original case, and the inventory keys stacks by the stored id.
+            -- Resolve and consume by the owned stack id. Catalog ids are lowercase while a
+            -- legacy spec may keep its original case, and the inventory keys stacks by the
+            -- stored id.
             local slotId = Hotbar.GetActiveItemId(actor)
-            local item = type(slotId) == "string" and InventorySystem.GetItem(slotId) or nil
-            if not item or not Inventory.Has(actor, slotId, 1) then return false end
+            local stackId = type(slotId) == "string" and Inventory.ResolveId(actor, slotId) or nil
+            local item = type(stackId) == "string" and InventorySystem.GetItem(stackId) or nil
+            if not item or not Inventory.Has(actor, stackId, 1) then return false end
             if type(item.onUse) == "function" then
                 -- Only an explicit `false` declines the press; the common Lua callback that
-                -- returns nothing still counts as handled instead of falling through.
-                return item.onUse(actor, item) ~= false
+                -- returns nothing still counts as handled instead of falling through. The third
+                -- argument is the owned stack id, so mixed-case legacy ids stay consumable.
+                return item.onUse(actor, item, stackId) ~= false
             end
-            if item.equipSlot then return Inventory.Equip(actor, item.equipSlot, slotId, Stats, item.stats) == true end
+            if item.equipSlot then return Inventory.Equip(actor, item.equipSlot, stackId, Stats, item.stats) == true end
             return false
         end, 10))
     end
