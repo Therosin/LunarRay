@@ -248,9 +248,25 @@ public static class VoxelModelLoader
         for (int y = 0; y < model.Layers.Count; y++)
         {
             var layer = model.Layers[y];
-            int factorX = Math.Max(1, (int)MathF.Round((float)layer.Width / Math.Max(1, model.BaseWidth)));
-            int factorZ = Math.Max(1, (int)MathF.Round((float)layer.Depth / Math.Max(1, model.BaseDepth)));
-            int subFactor = NextPowerOfTwo(Math.Max(factorX, factorZ));
+            bool layerHasDeformation = layer.CornerGeometry is { Count: > 0 };
+            int subFactor;
+            if (layerHasDeformation)
+            {
+                int denomX = layer.Width / Gcd(Math.Max(1, model.BaseWidth), layer.Width);
+                int denomZ = layer.Depth / Gcd(Math.Max(1, model.BaseDepth), layer.Depth);
+                if (!IsPowerOfTwo(denomX) || !IsPowerOfTwo(denomZ) || Math.Max(denomX, denomZ) > 64)
+                {
+                    throw new FormatException(
+                        $"Layer '{layer.Name}' has CornerGeometry with unsupported grid ratio {layer.Width}x{layer.Depth} for base {model.BaseWidth}x{model.BaseDepth}; deformed layers require power-of-two cell alignment.");
+                }
+                subFactor = Math.Max(denomX, denomZ);
+            }
+            else
+            {
+                int factorX = Math.Max(1, (int)MathF.Round((float)layer.Width / Math.Max(1, model.BaseWidth)));
+                int factorZ = Math.Max(1, (int)MathF.Round((float)layer.Depth / Math.Max(1, model.BaseDepth)));
+                subFactor = NextPowerOfTwo(Math.Max(factorX, factorZ));
+            }
             int subDepth = baseDepth + BitOperations.Log2((uint)subFactor);
             float cellSpanX = (float)model.BaseWidth / Math.Max(1, layer.Width);
             float cellSpanZ = (float)model.BaseDepth / Math.Max(1, layer.Depth);
@@ -483,6 +499,21 @@ public static class VoxelModelLoader
         // TryMergeUniformChildren enforces undeformed leaves with identical payloads.
         node.TryMergeUniformChildren();
     }
+
+    private static int Gcd(int a, int b)
+    {
+        a = Math.Abs(a);
+        b = Math.Abs(b);
+        while (b != 0)
+        {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        return Math.Max(1, a);
+    }
+
+    private static bool IsPowerOfTwo(int v) => v > 0 && (v & (v - 1)) == 0;
 
     public static int NextPowerOfTwo(int v)
     {

@@ -122,6 +122,32 @@ function validateCellCorners(c){
  }
  return true;
 }
+const gcd=(a,b)=>{a=Math.abs(a);b=Math.abs(b);while(b){const t=a%b;a=b;b=t}return Math.max(1,a)};
+const isPow2=n=>n>0&&(n&(n-1))===0;
+function validateCellForLayer(gw,gd,x,z,c,baseSize=base){
+ if(!validateCellCorners(c))return false;
+ const denomX=gw/gcd(Math.max(1,baseSize[0]),gw),denomZ=gd/gcd(Math.max(1,baseSize[1]),gd);
+ if(!isPow2(denomX)||!isPow2(denomZ)||Math.max(denomX,denomZ)>64)return false;
+ const subFactor=Math.max(denomX,denomZ),cellSpanX=baseSize[0]/Math.max(1,gw),cellSpanZ=baseSize[1]/Math.max(1,gd),step=1/subFactor;
+ if(subFactor===1&&Math.abs(cellSpanX-1)<1e-6&&Math.abs(cellSpanZ-1)<1e-6)return true;
+ const x0=x*cellSpanX,z0=z*cellSpanZ,x1=(x+1)*cellSpanX,z1=(z+1)*cellSpanZ;
+ const W=c.map(p=>[x0+p[0]*cellSpanX,p[1],z0+p[2]*cellSpanZ]);
+ const sample=(u,v,w)=>{const p=[0,0,0];for(let i=0;i<8;i++){const wt=((i&1)?u:1-u)*(((i>>1)&1)?v:1-v)*(((i>>2)&1)?w:1-w);for(let k=0;k<3;k++)p[k]+=W[i][k]*wt}return p};
+ const startSubX=Math.floor(x0/step+1e-4),endSubX=Math.max(startSubX+1,Math.ceil(x1/step-1e-4));
+ const startSubZ=Math.floor(z0/step+1e-4),endSubZ=Math.max(startSubZ+1,Math.ceil(z1/step-1e-4));
+ for(let sz=startSubZ;sz<endSubZ;sz++)for(let sx=startSubX;sx<endSubX;sx++)for(let sy=0;sy<subFactor;sy++){
+  const ox=sx*step,oy=sy*step,oz=sz*step;
+  const u0=Math.max(0,Math.min(1,(ox-x0)/cellSpanX)),u1=Math.max(0,Math.min(1,(ox+step-x0)/cellSpanX));
+  const v0=Math.max(0,Math.min(1,oy)),v1=Math.max(0,Math.min(1,oy+step));
+  const w0=Math.max(0,Math.min(1,(oz-z0)/cellSpanZ)),w1=Math.max(0,Math.min(1,(oz+step-z0)/cellSpanZ));
+  const slice=DEFAULT_CORNERS.map((_,i)=>{
+   const a=i&1,b=(i>>1)&1,d=(i>>2)&1,pt=sample(a?u1:u0,b?v1:v0,d?w1:w0);
+   return [(pt[0]-ox)/step,(pt[1]-oy)/step,(pt[2]-oz)/step];
+  });
+  if(!validateCellCorners(slice))return false;
+ }
+ return true;
+}
 function setCorners(l,x,z,c){
  const k=cellKey(x,z),rounded=c.map(p=>p.map(cleanNum));if(!l.rows[z]?.[x]||normalCorners(rounded)){l.geometry?.delete(k);return}
  (l.geometry??=new Map()).set(k,rounded);
@@ -145,12 +171,12 @@ function selectionAxis(sel){
  return axis==='normal'?{axis:FACE_DEFS[sel.face].axis,sign:FACE_DEFS[sel.face].sign}:{axis:Number(axis),sign:1};
 }
 function applyDisplacement(sel,original,axis,delta){
- const c=copyCorners(original);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(-1e6,Math.min(1e6,c[i][axis]+delta)));
- if(!validateCellCorners(c)){status('Blocked: cell geometry cannot fold or invert');return false}
+ const c=copyCorners(original),[gw,gd]=size(layers[sel.y]);for(const i of sel.ids)c[i][axis]=cleanNum(Math.max(-1e6,Math.min(1e6,c[i][axis]+delta)));
+ if(!validateCellForLayer(gw,gd,sel.x,sel.z,c)){status('Blocked: cell geometry cannot fold, invert, or produce invalid octree slices');return false}
  setCorners(layers[sel.y],sel.x,sel.z,c);sync(false);return true;
 }
 function subdivideGeometry(l){
- const old=l.geometry;if(!old?.size)return new Map();const next=new Map();
+ const old=l.geometry;if(!old?.size)return new Map();const next=new Map(),[gw,gd]=size(l);
  for(const [key,c] of old){const [x,z]=key.split(',').map(Number);
   for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++){
    const child=DEFAULT_CORNERS.map(([u,v,w])=>{
@@ -158,7 +184,7 @@ function subdivideGeometry(l){
     const p=[0,0,0];for(let i=0;i<8;i++){const [a,b,d]=DEFAULT_CORNERS[i],weight=(a?u:1-u)*(b?v:1-v)*(d?w:1-w);for(let k=0;k<3;k++)p[k]+=c[i][k]*weight}
     return [p[0]*2-dx,p[1],p[2]*2-dz].map(cleanNum);
    });
-   if(!validateCellCorners(child))return null;
+   if(!validateCellForLayer(gw*2,gd*2,x*2+dx,z*2+dz,child))return null;
    if(!normalCorners(child))next.set(cellKey(x*2+dx,z*2+dz),child);
   }
  }return next;
@@ -471,7 +497,7 @@ $('fit').onclick=()=>{yaw=-.65;pitch=.53;zoom=1;panX=panY=0;hover=null;$('view-l
 $('top').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;panX=panY=0;hover=null;showGrid=true;$('view-label').textContent='Top orthographic';updateControls();requestDraw()};
 $('ghost').onclick=()=>{ghost=!ghost;updateControls();requestDraw()};$('isolate').onclick=()=>{isolated=!isolated;updateControls();requestDraw()};$('grid').onclick=()=>{showGrid=!showGrid;updateControls();requestDraw()};
 $('layers').onchange=e=>chooseLayer(+e.target.value);$('layer-up').onclick=()=>chooseLayer(active+1);$('layer-down').onclick=()=>chooseLayer(active-1);
-$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
+$('base-apply').onclick=()=>{const v=[+$('bx').value,+$('bz').value];if(v.some(n=>!Number.isInteger(n)||n<1||n>32)){status('Base dimensions must be 1–32');return}for(const l of layers){if(!l.geometry?.size)continue;const [gw,gd]=size(l);for(const [k,c] of l.geometry){const [x,z]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,x,z,c,v)){status('Cannot change base: existing CornerGeometry would become invalid for that grid ratio');return}}}base=v;hover=null;clearGeo();sync();status('Base updated; layer resolutions retained')};
 $('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const geom=subdivideGeometry(l);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;clearGeo();l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});hover=null;showGrid=true;sync()};
 $('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;layers[active].rows=rows(...base);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
@@ -528,7 +554,7 @@ function parseModel(source){
  });
  if(hasGeo){
   let l=null,key=null,c=null,expectCorners=false;const seen=new Set();
-  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);if(!validateCellCorners(c))throw Error('Invalid or folded corner geometry for '+key);const [x,z]=key.split(',').map(Number);setCorners(l,x,z,c);key=null;c=null}
+  function finish(){if(key===null)return;if(expectCorners||c.length!==8)throw Error('Expected eight corners for '+key);const [x,z]=key.split(',').map(Number);if(!validateCellForLayer(l.rows[0].length,l.rows.length,x,z,c,nextBase))throw Error('Invalid or folded corner geometry for '+key);setCorners(l,x,z,c);key=null;c=null}
   for(const raw of geometryLines){const line=raw.trimEnd();if(!line.trim()||line.trimStart().startsWith('#'))continue;
    let m=line.match(/^  ([A-Za-z0-9_.-]+):\s*$/);
    if(m){finish();l=nextLayers.find(v=>v.id===m[1]);if(!l||seen.has(l.id))throw Error('Unknown or duplicate geometry layer '+m[1]);seen.add(l.id);continue}

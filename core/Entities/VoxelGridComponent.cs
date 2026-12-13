@@ -458,12 +458,16 @@ public sealed class VoxelGridComponent : IDisposable
             entityPosition.Z + (-shiftedHit.X * s) + (shiftedHit.Z * c));
 
         // Derive the exact hit voxel cell from the surface hit point nudged slightly inward along the face normal,
-        // so collapsed uniform octree leaves larger than 1 cell still report the true surface voxel and exterior neighbor.
+        // clamped inside the hit leaf's nominal [LeafMin, LeafMin + LeafSize) bounds so protruding deformed
+        // geometry resolves to its owning voxel while collapsed undeformed leaves still report the hit cell.
         var inwardPoint = octHit.HitPoint - (localNormal * MathF.Min(0.01f, octHit.LeafSize * 0.25f));
+        float leafEps = MathF.Min(1e-4f, octHit.LeafSize * 0.25f);
+        var leafMax = octHit.LeafMin + new Vector3(MathF.Max(0f, octHit.LeafSize - leafEps));
+        var clampedPoint = Vector3.Clamp(inwardPoint, octHit.LeafMin, leafMax);
         var hitCell = new VoxelGridCell(
-            Math.Clamp((int)MathF.Floor(inwardPoint.X), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Y), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Z), 0, RootSize - 1));
+            Math.Clamp((int)MathF.Floor(clampedPoint.X), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Y), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Z), 0, RootSize - 1));
         var adjacentCell = new VoxelGridCell(
             hitCell.X + (int)MathF.Round(localNormal.X),
             hitCell.Y + (int)MathF.Round(localNormal.Y),

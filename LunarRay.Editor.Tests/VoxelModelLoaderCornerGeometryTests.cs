@@ -338,11 +338,10 @@ public sealed class VoxelModelLoaderCornerGeometryTests
     }
 
     [TestMethod]
-    public void VoxelModelLoader_NonPowerOfTwoCoarseLayer_DoesNotDoubleAccumulateSharedLeaf()
+    public void VoxelModelLoader_RepresentableCoarseRatio_AlignsWithoutSharing_AndRejectsUnrepresentableRatio()
     {
-        // baseWidth=3, layerWidth=2 => cellSpanX=1.5, step=1.
-        // Cell (0,0) spans [0..1.5] and cell (1,0) spans [1.5..3.0], so both stamp leaf X=[1..2].
-        const string sharedLeafYaml = """
+        // baseWidth=3, layerWidth=2 => cellSpanX=1.5, aligned at subFactor=2 (step=0.5) so zero leaves are shared.
+        const string representableYaml = """
             gridsize: [3, 1]
             brushes:
               0: null
@@ -376,14 +375,128 @@ public sealed class VoxelModelLoaderCornerGeometryTests
                     - [1, 1.3, 1]
             """;
 
-        var model = VoxelModelLoader.ParseYaml(sharedLeafYaml);
-        var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
+        var brushes = new BrushRegistry();
+        var model = VoxelModelLoader.ParseYaml(representableYaml);
+        var built = VoxelModelLoader.BuildOctree(model, brushes);
 
-        // Navigate root (size 4) -> child 0 (x:[0..2], y:[0..2], z:[0..2]) -> child 1 (x:[1..2], y:[0..1], z:[0..1]).
-        var octant0 = built.World.Root.GetChildOrThrow(0);
-        var sharedLeaf = octant0.GetChildOrThrow(1);
-        Assert.AreEqual(OctreeNodeKind.Solid, sharedLeaf.Kind);
-        // Should reflect cell (1,0)'s top Y=1.3 (displacement +0.3), NOT 0.2 + 0.3 = 0.5.
-        Assert.AreEqual(0.3f, sharedLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
+        // Navigate root (size 4) -> octant 0 ([0..2]^3) -> child 1 (x:[1..2], y:[0..1], z:[0..1]).
+        var x1Node = built.World.Root.GetChildOrThrow(0).GetChildOrThrow(1);
+        Assert.IsTrue(x1Node.IsInternal, "subFactor=2 should subdivide x=[1..2] into 0.5-unit leaves.");
+
+        // Child 2 = x:[1.0..1.5], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (0,0) (top Y=1.2 => dispY=(1.2-1.0)/0.5=0.4).
+        var leftHalfLeaf = x1Node.GetChildOrThrow(2);
+        Assert.AreEqual(OctreeNodeKind.Solid, leftHalfLeaf.Kind);
+        Assert.AreEqual(0.4f, leftHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
+
+        // Child 3 = x:[1.5..2.0], y:[0.5..1.0], z:[0..0.5] belongs solely to cell (1,0) (top Y=1.3 => dispY=(1.3-1.0)/0.5=0.6).
+        var rightHalfLeaf = x1Node.GetChildOrThrow(3);
+        Assert.AreEqual(OctreeNodeKind.Solid, rightHalfLeaf.Kind);
+        Assert.AreEqual(0.6f, rightHalfLeaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y, 1e-5f);
+
+        var contentRegistry = new WorldContentRegistry();
+        contentRegistry.RegisterBlock(new BlockDefinition { Id = "stone" });
+        var mesh = OctreeChunkStreamer.BuildStandaloneSurface(built.World.Root, built.RootSize, contentRegistry);
+        Assert.IsGreaterThan(0, mesh.Stats.Triangles);
+
+        // Unrepresentable ratio baseWidth=2, layerWidth=3 (cellSpan=2/3): rejected with CornerGeometry, allowed without.
+        const string unrepresentableDeformed = """
+            gridsize: [2, 1]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [3, 1]
+                content: |
+                  03:03:03
+            CornerGeometry:
+              layer_0:
+                "0,0":
+                  corners:
+                    - [0, 0, 0]
+                    - [1, 0, 0]
+                    - [0, 1.2, 0]
+                    - [1, 1.2, 0]
+                    - [0, 0, 1]
+                    - [1, 0, 1]
+                    - [0, 1.2, 1]
+                    - [1, 1.2, 1]
+            """;
+
+        const string unrepresentableUndeformed = """
+            gridsize: [2, 1]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [3, 1]
+                content: |
+                  03:03:03
+            """;
+
+        var badModel = VoxelModelLoader.ParseYaml(unrepresentableDeformed);
+        Assert.ThrowsExactly<FormatException>(() => VoxelModelLoader.BuildOctree(badModel, brushes));
+
+        var legacyModel = VoxelModelLoader.ParseYaml(unrepresentableUndeformed);
+        var legacyBuilt = VoxelModelLoader.BuildOctree(legacyModel, brushes);
+        Assert.IsGreaterThan(0, legacyBuilt.FilledCellCount);
+    }
+
+    [TestMethod]
+    public void VoxelGridComponent_TryRaycast_ProtrudingDeformedLeaf_ReportsOwningHitCell()
+    {
+        const string protrudingYaml = """
+            gridsize: [1, 1]
+            brushes:
+              0: null
+              3: "stone"
+            Layers:
+              layer_0:
+                gridsize: [1, 1]
+                content: |
+                  03
+            CornerGeometry:
+              layer_0:
+                "0,0":
+                  corners:
+                    - [0, 0, 0]
+                    - [1, 0, 0]
+                    - [0, 1.5, 0]
+                    - [1, 1, 0]
+                    - [0, 0, 1]
+                    - [1, 0, 1]
+                    - [0, 1.5, 1]
+                    - [1, 1, 1]
+            """;
+
+        var model = VoxelModelLoader.ParseYaml(protrudingYaml);
+        var built = VoxelModelLoader.BuildOctree(model, new BrushRegistry());
+        var grid = VoxelGridComponent.CreateFromBuiltOctree(built, voxelScale: 1f, enforceConnectivity: false);
+
+        // Model origin offset is (-0.5, 0, -0.5), so octree x=0.1 maps to world x=-0.4.
+        // Ray hitting the protruding wedge horizontally at Y=1.25 must resolve to owning cell (0, 0, 0).
+        bool hitSide = grid.TryRaycastLocal(
+            Vector3.Zero,
+            0f,
+            new Vector3(-5f, 1.25f, 0f),
+            Vector3.UnitX,
+            20f,
+            out var sideHit);
+
+        Assert.IsTrue(hitSide);
+        Assert.AreEqual(new VoxelGridCell(0, 0, 0), sideHit.HitCell);
+
+        // Ray hitting the sloped top at world x=-0.4 (octree u=0.1 => Y=1.45) must also resolve to (0, 0, 0).
+        bool hitTop = grid.TryRaycastLocal(
+            Vector3.Zero,
+            0f,
+            new Vector3(-0.4f, 5f, 0f),
+            -Vector3.UnitY,
+            20f,
+            out var topHit);
+
+        Assert.IsTrue(hitTop);
+        Assert.AreEqual(new VoxelGridCell(0, 0, 0), topHit.HitCell);
     }
 }
