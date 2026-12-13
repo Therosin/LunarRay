@@ -109,7 +109,7 @@ dotnet restore LunarRay.sln
 dotnet build LunarRay.sln -c Release --no-restore -p:SkipPackageCopy=true
 dotnet test LunarRay.sln -c Release --no-build --no-restore
 
-for suite in tests/lua/*.lua; do lua "$suite"; done
+for suite in tests/lua/*.lua; do lua "$suite" || exit; done
 
 dotnet publish LunarRay.csproj -c Release --self-contained false --no-build --no-restore \
   -p:SkipPackageCopy=true -o artifacts/client

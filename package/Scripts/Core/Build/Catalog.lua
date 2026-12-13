@@ -20,6 +20,8 @@
 
 local Catalog = {
     _entries = {},
+    -- Keep original item specs available for inventory modules loaded after registration.
+    _itemSpecs = setmetatable({}, { __mode = "k" }),
     _order = {},
     _defaultsLoaded = false,
     _brushesEnabled = false,
@@ -77,6 +79,7 @@ function Catalog.Register(spec)
 
     retractItem(Catalog._entries[id])
     Catalog._entries[id] = entry
+    if spec.kind == "item" then Catalog._itemSpecs[entry] = spec end
     if isNew then
         table.insert(Catalog._order, id)
     end

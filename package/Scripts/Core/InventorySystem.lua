@@ -27,9 +27,10 @@ end
 -- Track the catalog entry, not just the spec: an independent re-registration can
 -- intentionally reuse the same table and must still take ownership.
 function InventorySystem.RegisterCatalogItem(spec, entry)
-    if InventorySystem.GetItem(spec.id) then return end
-    InventorySystem.RegisterItem(spec)
-    InventorySystem._catalogItems[spec.id] = entry
+    local id = entry.id
+    if InventorySystem.GetItem(id) or InventorySystem.GetItem(spec.id) then return end
+    InventorySystem._items[id] = spec
+    InventorySystem._catalogItems[id] = entry
 end
 function InventorySystem.UnregisterCatalogItem(entry)
     for key, owner in pairs(InventorySystem._catalogItems) do
@@ -59,7 +60,8 @@ local function adoptCatalogItems()
     for id, entry in pairs(catalog._entries) do
         if type(entry) == "table" and entry.kind == "item" and type(id) == "string"
             and not InventorySystem.GetItem(id) then
-            InventorySystem.RegisterCatalogItem(entry, entry)
+            local spec = catalog._itemSpecs and catalog._itemSpecs[entry] or entry
+            InventorySystem.RegisterCatalogItem(spec, entry)
         end
     end
 end
@@ -152,7 +154,7 @@ function InventorySystem.Shutdown()
     InventorySystem._unsubs = {}
     InventoryUI.Close()
     if InventoryUI and InventoryUI.Destroy then InventoryUI.Destroy() end
-    HotbarSystem.Release("inventory")
     InventorySystem._initialized = false
+    HotbarSystem.Release("inventory")
 end
 return InventorySystem

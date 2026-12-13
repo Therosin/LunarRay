@@ -56,7 +56,10 @@ package.loaded['GUI.BuildCatalog'] = buildUI
 local hotbarUI = { starts = 0, stops = 0 }
 hotbarUI.Init = function() hotbarUI.starts = hotbarUI.starts + 1 end
 hotbarUI.Destroy = function() hotbarUI.stops = hotbarUI.stops + 1 end
-hotbarUI.Refresh = function() end
+hotbarUI.Refresh = function()
+    hotbarUI.buildActive = package.loaded['Core.Build'] and package.loaded['Core.Build']._initialized
+    hotbarUI.inventoryActive = package.loaded['Core.InventorySystem'] and package.loaded['Core.InventorySystem']._initialized
+end
 hotbarUI.SetVisible = function() end
 package.loaded['GUI.Hotbar'] = hotbarUI
 package.loaded['Core.Build.TextureMode'] = { Init = function() end, Destroy = function() end,
@@ -145,6 +148,7 @@ pressed.toggle_build = true; frame(); assert(not buildUI.IsOpen(), 'frame tasks 
 
 -- Removing either owner leaves the other's inputs and UI alive.
 build.Shutdown(); assert(hotbarUI.stops == 0)
+assert(not hotbarUI.buildActive and hotbarUI.inventoryActive, 'release must refresh hints after build becomes inactive')
 assert(invoke('toggle_inventory')); assert(invoke('toggle_inventory'))
 inventory.Shutdown(); assert(hotbarUI.stops == 1)
 assert(not invoke('toggle_inventory'))
@@ -153,6 +157,9 @@ inventory.Init(); assert(data.Count(actor, 'suit_lunar') == 0, 'starter gear rep
 inventory.Shutdown()
 build.Init(); assert(not handlers.toggle_inventory or #handlers.toggle_inventory == 0)
 assert(invoke('toggle_build') and buildUI.IsOpen())
+inventory.Init()
+inventory.Shutdown()
+assert(hotbarUI.buildActive and not hotbarUI.inventoryActive, 'release must refresh hints after inventory becomes inactive')
 build.Shutdown(); assert(not buildUI.IsOpen())
 assert(next(tasks) == nil, 'frame tasks leaked')
 print('independent systems, toggles, shared hotbar and persistence: ok')

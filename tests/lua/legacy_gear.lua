@@ -50,6 +50,7 @@ local catalog = require('Core.Build.Catalog')
 local inventory = require('Core.Inventory')
 local stats = require('Core.Stats')
 local hotbar = require('Core.Hotbar')
+local hotbarSystem = require('Core.HotbarSystem')
 local actor = 'player:Player01'
 
 local function invoke(action)
@@ -86,6 +87,15 @@ catalog.Register(MixedCase)
 assert(MixedCase.id == 'Gear_Case', 'caller id must not be rewritten')
 assert(inventorySystem.GetItem('gear_case') == MixedCase, 'lookup by catalog-normalized id must resolve')
 
+local spaced = { id = '  Gear_Spaced  ', kind = 'item' }
+local spacedUse
+spaced.onUse = function(usedActor, usedItem, stackId)
+    spacedUse = { usedActor, usedItem, stackId }
+end
+catalog.Register(spaced)
+assert(spaced.id == '  Gear_Spaced  ' and inventorySystem.GetItem('gear_spaced') == spaced,
+    'normalized catalog lookup must preserve the original spaced spec')
+
 -- The Build Library is placeables-only; Categories must not advertise an item-only category.
 for _, listed in ipairs(catalog.List('All')) do
     assert(listed.id ~= 'gear_test' and listed.kind ~= 'item', 'items must not appear in the Build Library')
@@ -98,10 +108,44 @@ end
 inventory.Add(actor, 'gear_test', 1)
 hotbar.SetSlot(actor, 1, 'gear_test')
 hotbar.Select(actor, 1)
+local acquire = hotbarSystem.Acquire
+hotbarSystem.Acquire = function(owner, ...)
+    assert(inventorySystem._initialized, 'acquire must refresh after inventory becomes active')
+    return acquire(owner, ...)
+end
 inventorySystem.Init({ actorId = actor, registerDefaults = false, starterGear = false, defaultStats = {} })
+hotbarSystem.Acquire = acquire
 assert(invoke('build_place'))
 assert(inventory.GetEquipped(actor, 'mainhand') == 'gear_test')
 assert(stats.Get(actor, 'build_speed') == 5, 'equipment stats must reach the Stats module')
+inventory.Add(actor, 'gear_spaced', 1)
+hotbar.SetSlot(actor, 1, 'gear_spaced')
+hotbar.Select(actor, 1)
+assert(invoke('build_place'))
+assert(spacedUse[1] == actor and spacedUse[2] == spaced and spacedUse[3] == 'gear_spaced',
+    'normalized stack use must receive the original spec and owned stack id')
+assert(catalog.Unregister('gear_spaced'))
+assert(not inventorySystem.GetItem('gear_spaced'), 'unregister must retract the normalized key')
+catalog.Register({ id = '  Replace_Spaced  ', kind = 'item' })
+local spacedReplacement = { id = ' replace_spaced ', kind = 'item' }
+catalog.Register(spacedReplacement)
+assert(inventorySystem.GetItem('replace_spaced') == spacedReplacement)
+catalog.Register({ id = ' REPLACE_SPACED ', kind = 'entity' })
+assert(not inventorySystem.GetItem('replace_spaced'), 'replacement must retract the normalized key')
+
+local spacedIndependent = { id = 'Spaced_Independent', kind = 'item' }
+inventorySystem.RegisterItem(spacedIndependent)
+catalog.Register({ id = ' spaced_independent ', kind = 'item' })
+assert(inventorySystem.GetItem('spaced_independent') == spacedIndependent)
+local rawIndependent = { id = '  Raw_Independent  ', kind = 'item' }
+inventorySystem.RegisterItem(rawIndependent)
+catalog.Register({ id = '  Raw_Independent  ', kind = 'item' })
+assert(inventorySystem.GetItem('  Raw_Independent  ') == rawIndependent,
+    'forwarding must not take ownership of a directly registered raw id')
+assert(catalog.Unregister('raw_independent'))
+assert(inventorySystem.GetItem('  Raw_Independent  ') == rawIndependent)
+assert(catalog.Unregister('spaced_independent'))
+assert(inventorySystem.GetItem('spaced_independent') == spacedIndependent)
 
 -- Mixed-case legacy ids still work: the stack is keyed by the slot id, not the spec's casing.
 inventory.Add(actor, 'gear_case', 1)
@@ -201,7 +245,13 @@ assert(inventorySystem.GetItem('owned_gear') == shared, 'clear must preserve ind
 assert(not inventorySystem.GetItem('clear_forwarded'), 'clear must retract forwarded items')
 
 -- Shutdown releases the inventory UI through Destroy when it exists.
+local release = hotbarSystem.Release
+hotbarSystem.Release = function(owner)
+    assert(not inventorySystem._initialized, 'release must refresh after inventory becomes inactive')
+    return release(owner)
+end
 inventorySystem.Shutdown()
+hotbarSystem.Release = release
 assert(inventoryUIDestroyed == 1)
 
 -- Builder-only install: with no InventorySystem loaded, catalog registration must not error.
@@ -214,6 +264,12 @@ assert(builderCatalog.Register({ id = 'builder_only_gear', kind = 'item', equipS
 assert(builderCatalog.Register({ id = 'adopt_collision', kind = 'item' }))
 assert(builderCatalog.Register({ id = 'adopt_clear', kind = 'item' }))
 assert(builderCatalog.Register({ id = 'adopt_replace', kind = 'item' }))
+local lateSpaced = { id = '  Adopt_Spaced  ', kind = 'item' }
+local lateUse
+lateSpaced.onUse = function(_, item, stackId) lateUse = { item, stackId } end
+builderCatalog.Register(lateSpaced)
+builderCatalog.Register({ id = '  Adopt_Spaced_Replace  ', kind = 'item' })
+builderCatalog.Register({ id = '  Adopt_Spaced_Clear  ', kind = 'item' })
 assert(builderCatalog.Get('builder_only_gear'))
 assert(not inventorySystem.GetItem('builder_only_gear'))
 
@@ -225,6 +281,16 @@ lateInventory.RegisterItem(lateIndependent)
 lateInventory.Init({ actorId = actor, starterGear = false })
 assert(lateInventory.GetItem('builder_only_gear'), 'catalog gear must be adopted when the inventory loads later')
 assert(lateInventory.GetItem('adopt_collision') == lateIndependent, 'adoption must respect independent casing')
+assert(lateInventory.GetItem('adopt_spaced') == lateSpaced, 'adoption must preserve the original spec')
+inventory.Add(actor, 'adopt_spaced', 1)
+hotbar.SetSlot(actor, 1, 'adopt_spaced')
+hotbar.Select(actor, 1)
+assert(invoke('build_place'))
+assert(lateUse[1] == lateSpaced and lateUse[2] == 'adopt_spaced', 'adopted callback must receive the original spec')
+assert(builderCatalog.Unregister('adopt_spaced'))
+assert(not lateInventory.GetItem('adopt_spaced'), 'unregister must retract a spaced adopted item')
+builderCatalog.Register({ id = ' adopt_spaced_replace ', kind = 'entity' })
+assert(not lateInventory.GetItem('adopt_spaced_replace'), 'replacement must retract a spaced adopted item')
 assert(builderCatalog.Unregister('adopt_collision'))
 assert(lateInventory.GetItem('Adopt_Collision') == lateIndependent, 'unregister must preserve non-adopted items')
 assert(builderCatalog.Unregister('builder_only_gear'))
@@ -233,6 +299,7 @@ builderCatalog.Register({ id = 'adopt_replace', kind = 'entity' })
 assert(not lateInventory.GetItem('adopt_replace'), 'replacement must retract adopted items')
 builderCatalog.Clear()
 assert(not lateInventory.GetItem('adopt_clear'), 'clear must retract adopted items')
+assert(not lateInventory.GetItem('adopt_spaced_clear'), 'clear must retract a spaced adopted item')
 lateInventory.Shutdown()
 
 package.loaded['Core.Build.Catalog'] = catalogModule

@@ -165,8 +165,8 @@ function Build.Shutdown()
     end
     BuildCatalogUI.Close()
     TextureMode.Destroy()
-    HotbarSystem.Release("build")
     Build._initialized = false
+    HotbarSystem.Release("build")
 end
 
 return Build
