@@ -410,12 +410,6 @@ function TextureMode.Update(hitOverride)
     local ctrl = isKeyDown("Ctrl")
     local alt = isKeyDown("Alt")
 
-    if wasKeyPressed("LeftBracket") then
-        TextureMode.CycleFolder(-1)
-    elseif wasKeyPressed("RightBracket") then
-        TextureMode.CycleFolder(1)
-    end
-
     if Input and Input.GetMouseWheel then
         local wheel = Input.GetMouseWheel()
         if wheel and wheel ~= 0 then

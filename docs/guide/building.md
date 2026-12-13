@@ -31,7 +31,7 @@ player-spawned entity or 3D model (`.obj`, `.glb`, `.gltf`, device cubes) per fa
 | Input | Action | What happens |
 |---|---|---|
 | Scroll wheel | Live-paint | Cycles through every texture in the active `Textures/*` folder and paints the aimed face live |
-| <kbd>[</kbd> / <kbd>]</kbd> or <kbd>Shift</kbd>+Scroll | Switch folder | Steps between `Textures/Blocks`, `Textures/Devices`, etc. |
+| <kbd>Shift</kbd>+Scroll | Switch folder | Steps between `Textures/Blocks`, `Textures/Devices`, etc. |
 | Arrow keys | Nudge UVs | Pans `OffsetU` / `OffsetV` on the aimed face (<kbd>Shift</kbd> for fine `1/64` step) |
 | <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Resize UVs | Scales UV tiling up/down (<kbd>Ctrl</kbd> = U only, <kbd>Alt</kbd> = V only) |
 | <kbd>R</kbd> | Rotate | Rotates the face texture 90° |
