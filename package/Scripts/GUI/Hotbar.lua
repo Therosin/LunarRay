@@ -211,8 +211,12 @@ function HotbarUI.Refresh()
 
     if HotbarUI._titleLabel then
         local hints = {}
-        local buildKey = Input and Input.GetBinding and Input.GetBinding("toggle_build")
-        local inventoryKey = Input and Input.GetBinding and Input.GetBinding("toggle_inventory")
+        local buildModule = package.loaded["Core.Build"]
+        local inventoryModule = package.loaded["Core.InventorySystem"]
+        local buildKey = buildModule and buildModule._initialized and Input and Input.GetBinding
+            and Input.GetBinding("toggle_build")
+        local inventoryKey = inventoryModule and inventoryModule._initialized and Input and Input.GetBinding
+            and Input.GetBinding("toggle_inventory")
         if buildKey and buildKey ~= "" then table.insert(hints, buildKey .. ": Build") end
         if inventoryKey and inventoryKey ~= "" then table.insert(hints, inventoryKey .. ": Inventory") end
         local hint = #hints > 0 and ("  |  " .. table.concat(hints, "  ")) or ""

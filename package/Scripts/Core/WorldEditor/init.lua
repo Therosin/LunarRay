@@ -356,7 +356,6 @@ function WorldEditor.Update()
 
     -- Toggle is handled here so the module owns no permanent key handlers.
     if not paused and not suppressed and not textInput
-        and not (Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked())
         and Input and Input.WasPressed and Input.WasPressed("toggle_edit") then
         WorldEditor.Toggle()
     end

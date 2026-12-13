@@ -122,11 +122,15 @@ function Console.Init(opts)
     local winH = math.min(opts.height or 360, math.max(220, screenH - 80))
 
     -- Generic lease token: bound to Screen.Cursor so opening the Console keeps the cursor
-    -- unlocked across titlebar drags, button clicks, and scrolling without fighting Alt or other windows!
+    -- unlocked across titlebar drags, button clicks, and scrolling without fighting Alt or other
+    -- windows, and to Input.Suppress so gameplay handlers stop even when the log pane has focus.
     if Tokens and Tokens.Create then
         Console._token = Tokens.Create("console", { description = "Developer console interaction" })
         if Screen and Screen.Cursor and Screen.Cursor.BindToken then
             Screen.Cursor.BindToken(Console._token)
+        end
+        if Input and Input.Suppress and Input.Suppress.BindToken then
+            Input.Suppress.BindToken(Console._token)
         end
     end
 
@@ -204,7 +208,7 @@ function Console.Init(opts)
                 self:SetText("", true)
                 Console.Execute(text)
             end,
-            -- The toggle is owned by the action system; this window only closes on Escape.
+            -- Escape is the local close path; the action system owns the toggle.
             KeyDown = function(_, e)
                 if e.key == "Escape" then
                     Console.Close()
@@ -252,7 +256,15 @@ function Console.Init(opts)
 
     if opts.bindKey ~= false and Input and Input.RegisterPressAction then
         Console._unsubKey = Input.RegisterPressAction("toggle_console", function()
-            Console.Toggle()
+            -- Closing must work even though the focused command field suppresses gameplay
+            -- actions; opening is still refused while any other text field holds that gate,
+            -- so typing '`' in a code terminal cannot open the console over it.
+            if Console.IsOpen() then
+                Console.Close()
+                return true
+            end
+            if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
+            Console.Open()
             return true
         end, 100, { suppressible = false })
     end

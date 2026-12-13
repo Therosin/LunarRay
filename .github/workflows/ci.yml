@@ -166,6 +166,26 @@ jobs:
           path: dist/${{ matrix.archive }}
           if-no-files-found: error
 
+  lua-tests:
+    name: Lua System Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The suites stub the engine surface and assert the optional inventory/build contracts.
+      # They are plain Lua 5.1 scripts and must run from the repository root.
+      - uses: leafo/gh-actions-lua@v10
+        with:
+          luaVersion: "5.1"
+
+      - name: Run Lua system suites
+        run: |
+          set -euo pipefail
+          for suite in tests/lua/*.lua; do
+            echo "== $suite"
+            lua "$suite"
+          done
+
   docs-check:
     name: Docs Build Check
     runs-on: ubuntu-latest

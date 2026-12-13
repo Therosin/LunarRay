@@ -87,6 +87,25 @@ hotbar.SetSlot(actor, 1, 'suit_lunar')
 assert(invoke('build_place') and data.GetEquipped(actor, 'armor') == 'suit_lunar')
 assert(not catalog.Get('suit_lunar'))
 
+-- Actor ownership is validated before an Init commits state, so a rejected Init can be retried
+-- with the right actor instead of leaving a permanently half-initialized module.
+do
+    local saved = package.loaded['Core.InventorySystem']
+    package.loaded['Core.InventorySystem'] = nil
+    local probe = require('Core.InventorySystem')
+    assert(not pcall(probe.Init, { actorId = 'player:Other' }), 'mismatched actor must throw')
+    assert(not probe._initialized, 'a rejected Init must not commit initialization')
+    package.loaded['Core.InventorySystem'] = saved
+end
+do
+    local saved = package.loaded['Core.Build']
+    package.loaded['Core.Build'] = nil
+    local probe = require('Core.Build')
+    assert(not pcall(probe.Init, { actorId = 'player:Other' }), 'mismatched actor must throw')
+    assert(not probe._initialized, 'a rejected Init must not commit initialization')
+    package.loaded['Core.Build'] = saved
+end
+
 -- Builder joins the same hotbar and opens only its own window.
 local bindingsBefore = copyBindings()
 build.Init()

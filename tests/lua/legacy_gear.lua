@@ -103,6 +103,14 @@ assert(invoke('build_place'))
 assert(inventory.GetEquipped(actor, 'mainhand') == 'gear_test')
 assert(stats.Get(actor, 'build_speed') == 5, 'equipment stats must reach the Stats module')
 
+-- Mixed-case legacy ids still work: the stack is keyed by the slot id, not the spec's casing.
+inventory.Add(actor, 'gear_case', 1)
+hotbar.SetSlot(actor, 1, 'gear_case')
+hotbar.Select(actor, 1)
+assert(invoke('build_place'))
+assert(inventory.GetEquipped(actor, 'offhand') == 'gear_case',
+    'a mixed-case legacy item must equip from its hotbar slot id')
+
 -- When onUse is present it wins and the item is not equipped.
 local usedItems = {}
 local usable
@@ -125,6 +133,20 @@ assert(invoke('build_place'))
 assert(#usedItems == 1 and usedItems[1] == actor)
 assert(inventory.GetEquipped(actor, 'head') == nil, 'onUse must not equip')
 assert(stats.Get(actor, 'armor') == 0)
+
+-- A plain Lua onUse returns nothing; it still claims the press and must not fall through to
+-- equipping the item.
+local nilUseRan = false
+catalog.Register({
+    id = 'gear_niluse', name = 'Nil Use Gear', kind = 'item', equipSlot = 'head',
+    onUse = function() nilUseRan = true end,
+})
+inventory.Add(actor, 'gear_niluse', 1)
+hotbar.SetSlot(actor, 1, 'gear_niluse')
+hotbar.Select(actor, 1)
+assert(invoke('build_place'))
+assert(nilUseRan and inventory.GetEquipped(actor, 'head') == nil,
+    'an onUse without an explicit return must still claim the press')
 
 -- Shutdown releases the inventory UI through Destroy when it exists.
 inventorySystem.Shutdown()

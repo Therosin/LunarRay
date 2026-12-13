@@ -155,7 +155,37 @@ public sealed class KeyBindingRegistry
             else
                 _logger.LogWarning($"Ignoring invalid keybinding '{kv.Key} = {kv.Value}' in engine.toml.");
         }
+        WarnChordConflicts(settings.EffectiveKeyBindings);
         return loaded;
+    }
+
+    private static readonly HashSet<string> _warnedChordConflicts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Warns once per conflict when two configured actions share one chord. A config carried over
+    /// from an older build can collide with a newer default (for example <c>toggle_edit = "B"</c>
+    /// from before <c>toggle_build</c> existed); both then react to one press because handlers and
+    /// pollers do not see each other's claims.
+    /// </summary>
+    private static void WarnChordConflicts(IReadOnlyDictionary<string, string> bindings)
+    {
+        var owners = new Dictionary<InputChord, string>();
+        foreach (var kv in bindings)
+        {
+            if (!TryParseChord(kv.Value, out var chord))
+                continue;
+            if (owners.TryGetValue(chord, out string? other))
+            {
+                string key = $"{other}|{kv.Key}|{kv.Value}";
+                if (_warnedChordConflicts.Add(key))
+                    _logger.LogWarning(
+                        $"Keybinding conflict: '{other}' and '{kv.Key}' both use {kv.Value}; rebind one in Settings.");
+            }
+            else
+            {
+                owners[chord] = kv.Key;
+            }
+        }
     }
 
     public bool UnregisterBinding(string action)
@@ -299,7 +329,15 @@ public sealed class KeyBindingRegistry
 
     public float GetMouseWheelMove() => _backend.GetMouseWheelMove();
 
-    /// <summary>Manually invokes press handlers registered for a specific action.</summary>
+    /// <summary>
+    /// Manually invokes press handlers registered for a specific action.
+    /// </summary>
+    /// <remarks>
+    /// Dispatches with <c>suppressed: false</c>, so it deliberately bypasses the
+    /// <see cref="SuppressGate"/>. Intended for engine code that already decided the action may
+    /// run (e.g. a focused-window fallback); do not expose it to Lua or call it from gameplay
+    /// paths without checking the gate yourself.
+    /// </remarks>
     public bool TriggerActionPress(string action)
     {
         if (string.IsNullOrWhiteSpace(action))
@@ -376,17 +414,29 @@ public sealed class KeyBindingRegistry
 
         RegisterBoth("UnregisterBinding", new Func<string, bool>(UnregisterBinding));
 
-        RegisterBoth("RegisterAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
-            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
+        RegisterBoth("RegisterAction", new Func<string, DynValue, DynValue?, DynValue?, DynValue>((action, fn, prio, opts) =>
+        {
+            var (priority, suppressible) = ReadRegistrationArgs(prio, opts);
+            return WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), priority, suppressible));
+        }));
 
-        RegisterBoth("RegisterPressAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
-            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
+        RegisterBoth("RegisterPressAction", new Func<string, DynValue, DynValue?, DynValue?, DynValue>((action, fn, prio, opts) =>
+        {
+            var (priority, suppressible) = ReadRegistrationArgs(prio, opts);
+            return WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), priority, suppressible));
+        }));
 
-        RegisterBoth("RegisterHoldAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
-            WrapUnsub(RegisterHoldAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
+        RegisterBoth("RegisterHoldAction", new Func<string, DynValue, DynValue?, DynValue?, DynValue>((action, fn, prio, opts) =>
+        {
+            var (priority, suppressible) = ReadRegistrationArgs(prio, opts);
+            return WrapUnsub(RegisterHoldAction(action, () => SafeLuaBool(fn), priority, suppressible));
+        }));
 
-        RegisterBoth("RegisterReleaseAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
-            WrapUnsub(RegisterReleaseAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
+        RegisterBoth("RegisterReleaseAction", new Func<string, DynValue, DynValue?, DynValue?, DynValue>((action, fn, prio, opts) =>
+        {
+            var (priority, suppressible) = ReadRegistrationArgs(prio, opts);
+            return WrapUnsub(RegisterReleaseAction(action, () => SafeLuaBool(fn), priority, suppressible));
+        }));
 
         RegisterBoth("BindKeyPress", new Func<string, DynValue, DynValue>((chordSpec, fn) =>
         {
@@ -749,13 +799,59 @@ public sealed class KeyBindingRegistry
     private static string NormalizeToken(string token)
         => token.Trim().Replace(" ", "").Replace("-", "").Replace("_", "").ToLowerInvariant();
 
-    /// <summary>Reads <c>opts.suppressible</c> from a Lua options table, defaulting to true.</summary>
+    /// <summary>
+    /// Reads the priority/opts pair for a Lua registration. A table in the priority slot is
+    /// tolerated as opts (<c>Input.RegisterPressAction(action, fn, { suppressible = false })</c>)
+    /// instead of failing the conversion and silently registering nothing.
+    /// </summary>
+    private static (int Priority, bool Suppressible) ReadRegistrationArgs(DynValue? prio, DynValue? opts)
+    {
+        if (prio is { Type: DataType.Table } && (opts is null || opts.IsNil()))
+            return (0, ReadSuppressible(prio));
+        return (ReadPriority(prio), ReadSuppressible(opts));
+    }
+
+    /// <summary>Reads the optional Lua priority, defaulting to 0 for absent or unusable values.</summary>
+    private static int ReadPriority(DynValue? prio)
+    {
+        if (prio is null || prio.IsNil())
+            return 0;
+        if (prio.Type != DataType.Number)
+        {
+            _logger.LogWarning("Input.Register*Action: priority must be a number; using 0.");
+            return 0;
+        }
+        double value = prio.Number;
+        if (value < int.MinValue || value > int.MaxValue)
+        {
+            _logger.LogWarning($"Input.Register*Action: priority {value} is out of range; using 0.");
+            return 0;
+        }
+        return (int)value;
+    }
+
+    /// <summary>
+    /// Reads <c>opts.suppressible</c> from a Lua options table, defaulting to true. Only a real
+    /// boolean opts out; anything else warns rather than being truthy-cast.
+    /// </summary>
     private static bool ReadSuppressible(DynValue? opts)
     {
-        if (opts is null || opts.IsNil() || opts.Type != DataType.Table)
+        if (opts is null || opts.IsNil())
             return true;
+        if (opts.Type != DataType.Table)
+        {
+            _logger.LogWarning("Input.Register*Action: opts must be a table; ignoring it.");
+            return true;
+        }
         var value = opts.Table.Get("suppressible");
-        return value.IsNil() || value.CastToBool();
+        if (value.IsNil())
+            return true;
+        if (value.Type != DataType.Boolean)
+        {
+            _logger.LogWarning("Input.Register*Action: opts.suppressible must be a boolean; using true.");
+            return true;
+        }
+        return value.Boolean;
     }
 
     private static bool SafeLuaBool(DynValue func)

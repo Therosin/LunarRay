@@ -84,8 +84,11 @@ local function seed(actor, opts)
 end
 function InventorySystem.Init(opts)
     if InventorySystem._initialized then return InventorySystem end
-    opts = opts or {}; InventorySystem._initialized = true
+    opts = opts or {}
     local actor = opts.actorId or "player:Player01"
+    -- Fail before committing any state, so a corrected retry still initializes.
+    HotbarSystem.ValidateActor(actor)
+    InventorySystem._initialized = true
     if opts.registerDefaults ~= false then registerDefaults() end
     adoptCatalogItems()
     seed(actor, opts)
@@ -102,10 +105,17 @@ function InventorySystem.Init(opts)
         table.insert(InventorySystem._unsubs, Input.RegisterPressAction("build_place", function()
             if HotbarSystem.IsBlocked() then return false end
             if Screen and ((Screen.IsCursorUnlocked and Screen.IsCursorUnlocked()) or (Screen.IsPointerOverUI and Screen.IsPointerOverUI())) then return false end
-            local item = InventorySystem.GetItem(Hotbar.GetActiveItemId(actor))
-            if not item or not Inventory.Has(actor, item.id, 1) then return false end
-            if type(item.onUse) == "function" then return item.onUse(actor, item) == true end
-            if item.equipSlot then return Inventory.Equip(actor, item.equipSlot, item.id, Stats, item.stats) == true end
+            -- Resolve and consume by the hotbar slot id. Catalog ids are lowercase while a legacy
+            -- spec may keep its original case, and the inventory keys stacks by the stored id.
+            local slotId = Hotbar.GetActiveItemId(actor)
+            local item = type(slotId) == "string" and InventorySystem.GetItem(slotId) or nil
+            if not item or not Inventory.Has(actor, slotId, 1) then return false end
+            if type(item.onUse) == "function" then
+                -- Only an explicit `false` declines the press; the common Lua callback that
+                -- returns nothing still counts as handled instead of falling through.
+                return item.onUse(actor, item) ~= false
+            end
+            if item.equipSlot then return Inventory.Equip(actor, item.equipSlot, slotId, Stats, item.stats) == true end
             return false
         end, 10))
     end

@@ -216,7 +216,6 @@ toggle_hud = "F1"
 toggle_debug_renderer = "F10"        # toggle the debug chunk renderer overlay
 lod_override = "F7"                # cycle fixed render quality presets (raw/Q1/Q2/Q4/tess/combined)
 lod_toggle = "F8"                  # toggle distance-based render LOD
-toggle_depth_view = "F3"
 view_dist_down = "["
 view_dist_up = "]"
 edit_undo = "Ctrl+Z"

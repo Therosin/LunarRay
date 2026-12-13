@@ -10,7 +10,7 @@ Input = {
     end,
     GetBinding = function() return binding end,
     -- Text input claims this gate in the engine, so a focused field suppresses normal actions.
-    Suppress = { IsActive = function() return suppressed end },
+    Suppress = { IsActive = function() return suppressed end, BindToken = function() end },
 }
 Screen = { GetWidth = function() return 1280 end, GetHeight = function() return 720 end,
     AddRoot = function() end, RemoveRoot = function() end, Focus = function(el) focused = el end, ClearFocus = function() focused = nil end,
@@ -49,8 +49,11 @@ suppressed = true
 assert(dispatch())
 assert(not console.IsOpen() and leases == 0 and console._input.text == 'h`x',
     'mouse-bound toggle must close the console while text input is focused')
--- Escape stays a focused-window close path.
+-- Another focused text field must not open the console: only the close path ignores suppression.
+suppressed = true
+assert(not dispatch() and not console.IsOpen(), 'a focused text field must not open the console')
 suppressed = false
+-- Escape stays a focused-window close path.
 assert(dispatch()); assert(console.IsOpen() and leases == 1)
 focused:Emit('KeyDown', { key = 'Escape', context = { SetFocus = function() end } }, true)
 assert(not console.IsOpen() and leases == 0)

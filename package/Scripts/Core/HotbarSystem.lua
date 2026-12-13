@@ -23,20 +23,33 @@ local function blocked()
     return false
 end
 
+-- Two owners resolving the same legacy id to the same definition (the Catalog -> Inventory
+-- bridge) are the supported path, not a conflict. Compare normalized ids so the forwarded
+-- spec and the adopted catalog copy do not raise a false warning.
+local function sameEntry(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    local aid, bid = a.id, b.id
+    return type(aid) == "string" and type(bid) == "string" and aid:lower() == bid:lower()
+end
+
 function Shared.Resolve(id)
-    local match, matches = nil, 0
+    local match, conflict = nil, false
     for _, name in ipairs(Shared._order) do
         local owner = Shared._owners[name]
         local entry = owner and owner.resolve and owner.resolve(id)
         if entry then
-            matches = matches + 1
-            if not match then match = entry end
+            if not match then
+                match = entry
+            elseif not sameEntry(match, entry) then
+                conflict = true
+            end
         end
     end
-    if matches > 1 and not Shared._warned[id] then
+    if conflict and not Shared._warned[id] then
         Shared._warned[id] = true
-        print("[HotbarSystem] item id '" .. tostring(id) .. "' is resolved by " .. tostring(matches) ..
-            " owners; using the first acquisition")
+        print("[HotbarSystem] item id '" .. tostring(id) ..
+            "' resolves to different definitions; using the first acquisition")
     end
     return match
 end
@@ -96,6 +109,6 @@ function Shared.Release(name)
     for _, unsub in ipairs(Shared._unsubs) do if type(unsub) == "function" then pcall(unsub) end end
     Shared._unsubs = {}
     if Shared._task and Tasks and Tasks.cancel then Tasks.cancel(Shared._task) end
-    Shared._task = nil; Shared._actor = nil; Shared._order = {}; UI.Destroy()
+    Shared._task = nil; Shared._actor = nil; Shared._order = {}; Shared._warned = {}; UI.Destroy()
 end
 return Shared

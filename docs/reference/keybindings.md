@@ -160,4 +160,8 @@ home for bindings; runtime changes last for the session.
 - Focusing a LunarUI text field claims `ui_text_input`, which is bound to both the cursor and
   the `Input.Suppress` gates: the cursor stays free, the player controller stops reading
   input, and suppressible action handlers are skipped. Window toggles opt out, so the console
-  still toggles while its command field is focused and closes on `Esc`.
+  still toggles while its command field is focused and closes on `Esc`. The console also holds
+  the suppress gate while open, so gameplay actions stay off even when its log pane has focus.
+- Two actions configured on the same chord are a conflict: handlers and pollers do not see each
+  other's claims, so both can react to one press. The engine logs a keybinding-conflict warning
+  when it applies the settings; rebind one of the actions.

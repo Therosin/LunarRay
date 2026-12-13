@@ -20,8 +20,8 @@ local InventoryUI = { _actorId = "player:Player01", _resolve = function() return
 function InventoryUI.EquipItem(actor, id)
     local entry = InventoryUI._resolve and InventoryUI._resolve(id)
     if not (entry and entry.equipSlot) then return false end
-    Inventory.Equip(actor, entry.equipSlot, entry.id or id, Stats, entry.stats)
-    return true
+    -- Equip the stack id, not the resolved spec id: legacy packs may register mixed-case ids.
+    return Inventory.Equip(actor, entry.equipSlot, id, Stats, entry.stats) == true
 end
 
 --- Puts a stack on the active hotbar slot so `build_place` can use/equip it.
@@ -93,7 +93,7 @@ local function buildInventory(body, actor)
         for _, id in ipairs(itemIds) do
             local qty = inv[id]
             local entry = InventoryUI._resolve(id)
-            local row = right:Row({ style = { width = "100%", height = 26, gap = 4, align = "center" } })
+            local row = right:Row({ style = { width = "100%", height = 26, gap = 4, alignItems = "center" } })
             row:Label({
                 text = string.format("%s  x%d", entry and entry.name or id, qty),
                 style = { flexGrow = 1, height = 24, fontSize = 12, color = UI.Theme.text },

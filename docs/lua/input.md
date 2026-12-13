@@ -98,6 +98,11 @@ Input.RegisterPressAction("toggle_my_window", function()
 end, 50, { suppressible = false })
 ```
 
+The third argument is the priority, but a table in that slot is accepted as `opts`, so
+`Input.RegisterPressAction(action, fn, { suppressible = false })` works too. Press, hold and
+release handlers are all skipped while the gate is active, so do not latch state in a
+suppressible hold handler and expect a matching release later.
+
 ## One-shot key bindings
 
 ```lua

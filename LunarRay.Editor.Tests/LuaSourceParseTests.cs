@@ -21,6 +21,10 @@ public sealed class LuaSourceParseTests
     [DataRow("GUI/Hotbar.lua")]
     [DataRow("GUI/Console/init.lua")]
     [DataRow("GUI/SettingsMenu.lua")]
+    [DataRow("Core/Devices/init.lua")]
+    [DataRow("Core/Player.lua")]
+    [DataRow("GUI/MainMenu.lua")]
+    [DataRow("init.lua")]
     [DataRow("main.lua")]
     public void ModifiedLuaSourcesParse(string relativePath)
     {

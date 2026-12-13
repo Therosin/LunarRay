@@ -254,4 +254,72 @@ public sealed class InputBindingTests
             Tokens.Remove(token.Name);
         }
     }
+
+    [TestMethod]
+    public void GateActive_SuppressedChordNotClaimed_SoAnotherActionOnSameChordFires()
+    {
+        var backend = new ScriptedInputBackend();
+        var registry = new KeyBindingRegistry(backend);
+        var token = ActivateSuppression(registry);
+
+        try
+        {
+            using var claim = token.Acquire("InputBindingTests", "suppression");
+            int gameplayCalls = 0;
+            int otherCalls = 0;
+
+            // The only handler for 'gameplay' is suppressible. While the gate is active it is
+            // skipped without claiming the chord, so an unsuppressible handler for another action
+            // bound to the same key still runs (a claim would silence it).
+            registry.RegisterBinding("gameplay", KeyboardKey.F);
+            registry.RegisterBinding("other_action", KeyboardKey.F);
+            registry.RegisterAction("gameplay", () => { gameplayCalls++; return true; });
+            registry.RegisterAction("other_action", () => { otherCalls++; return true; }, suppressible: false);
+            backend.Pressed.Add(KeyboardKey.F);
+
+            registry.Update();
+
+            Assert.AreEqual(0, gameplayCalls);
+            Assert.AreEqual(1, otherCalls);
+            Assert.IsTrue(registry.HandledAny);
+        }
+        finally
+        {
+            Tokens.Remove(token.Name);
+        }
+    }
+
+    [TestMethod]
+    public void LuaRegistration_AcceptsOptsTableInPrioritySlot()
+    {
+        LuaMainThread.MarkMainThread();
+        using var lua = new LuaState();
+        var backend = new ScriptedInputBackend();
+        var registry = new KeyBindingRegistry(backend);
+        var token = ActivateSuppression(registry);
+
+        try
+        {
+            using var claim = token.Acquire("InputBindingTests", "suppression");
+            registry.BindLua(lua);
+            registry.RegisterBinding("lua_press", KeyboardKey.F);
+
+            // A common mistake: opts passed as the third argument. It must register the handler
+            // (and honour the opt-out) instead of silently doing nothing.
+            lua.Global.DoString("""
+                slot_calls = 0
+                Input.RegisterPressAction('lua_press', function() slot_calls = slot_calls + 1; return true end,
+                    { suppressible = false })
+                """);
+            backend.Pressed.Add(KeyboardKey.F);
+
+            registry.Update();
+
+            Assert.AreEqual(1, lua.Global.GetValue("slot_calls").Number);
+        }
+        finally
+        {
+            Tokens.Remove(token.Name);
+        }
+    }
 }

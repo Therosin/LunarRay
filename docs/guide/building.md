@@ -99,7 +99,9 @@ skipped by `Catalog.List`/`Catalog.Categories` and never show up in the Build Li
 `Catalog.Get(id)` still resolves them so hotbar slots saved by older versions keep
 loading. Gear is handled from the Inventory window (`toggle_inventory`): each stack offers
 **Equip** (when it declares an `equipSlot`) and **assign to the active hotbar slot**, so
-tools and `onUse` items stay reachable through `build_place`.
+tools and `onUse` items stay reachable through `build_place`. An `onUse` callback that
+returns `false` declines the press; returning nothing (the usual Lua idiom) still counts as
+handled.
 
 ## Persisted inventory, equipment & stats
 
@@ -133,7 +135,14 @@ BuildSystem.Init({ creativeMode = false })
 equipment, stats, and hotbar data keep their saved sections. The previous `build_pack`
 starter-gear marker is still respected.
 
+The inventory owns item definitions, equipment and stats, so an inventory-only install starts
+with an empty quickbar until you assign a stack (**-> Slot N** in the Inventory window) or seed
+slots yourself, and only `InventorySystem.Init` creates the default `stats` section. A
+builder-only install therefore has no `stats` data.
+
 The terrain editor toggles on F2 and the Build Library on B, so the two keys are distinct
-out of the box. Rebind either in Settings.
+out of the box. Rebind either in Settings. A configuration carried over from an older build
+may still bind `toggle_edit` to `B` (the pre-split default); the engine logs a
+keybinding-conflict warning at startup, so rebind one of them.
 
 Next: [PlayerData & 3D Preview API](/lua/playerdata) · [Saves & InitialData](/guide/persistence).

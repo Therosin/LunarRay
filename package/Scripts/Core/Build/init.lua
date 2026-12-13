@@ -47,10 +47,12 @@ function Build.Init(opts)
     if Build._initialized then
         return Build
     end
-    Build._initialized = true
-
     opts = opts or {}
     local actorId = opts.actorId or "player:Player01"
+    -- Fail before committing any state, so a corrected retry still initializes.
+    HotbarSystem.ValidateActor(actorId)
+    Build._initialized = true
+
     local defaultHotbar = opts.defaultHotbar or DEFAULT_HOTBAR
     GridBuilder._actorId = actorId
     if opts.reach then GridBuilder._reach = tonumber(opts.reach) or 12.0 end
