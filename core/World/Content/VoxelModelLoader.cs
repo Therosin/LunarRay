@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -48,6 +48,7 @@ public sealed class VoxelModelLayer
     public required int Width { get; init; }
     public required int Depth { get; init; }
     public required int[][] Rows { get; init; }
+    public IReadOnlyDictionary<(int X, int Z), Vector3[]>? CornerGeometry { get; init; }
 }
 
 public sealed class VoxelModelData
@@ -175,6 +176,45 @@ public static class VoxelModelLoader
         if (layers.Count == 0)
             throw new FormatException("Voxel model YAML has no layers.");
 
+        if (TryGetIgnoreCase(raw, "CornerGeometry", out var cornerGeoObj) && cornerGeoObj is not null)
+        {
+            if (cornerGeoObj is not IDictionary<object, object?> geoLayersDict)
+                throw new FormatException("Voxel model 'CornerGeometry' must be a mapping.");
+
+            var layersById = new Dictionary<string, int>(layers.Count, StringComparer.Ordinal);
+            for (int i = 0; i < layers.Count; i++)
+                layersById[layers[i].Id] = i;
+
+            var seenGeoLayers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var layerKv in geoLayersDict)
+            {
+                string geoLayerId = layerKv.Key?.ToString()?.Trim() ?? string.Empty;
+                if (!layersById.TryGetValue(geoLayerId, out int layerIdx))
+                    throw new FormatException($"CornerGeometry references unknown layer '{geoLayerId}'.");
+                if (!seenGeoLayers.Add(geoLayerId))
+                    throw new FormatException($"Duplicate CornerGeometry entry for layer '{geoLayerId}'.");
+                if (layerKv.Value is null)
+                    continue;
+                if (layerKv.Value is not IDictionary<object, object?> cellsDict)
+                    throw new FormatException($"CornerGeometry for layer '{geoLayerId}' must be a mapping of cell coordinates.");
+
+                var targetLayer = layers[layerIdx];
+                var cellGeo = ParseLayerCornerGeometry(cellsDict, targetLayer);
+                if (cellGeo.Count > 0)
+                {
+                    layers[layerIdx] = new VoxelModelLayer
+                    {
+                        Id = targetLayer.Id,
+                        Name = targetLayer.Name,
+                        Width = targetLayer.Width,
+                        Depth = targetLayer.Depth,
+                        Rows = targetLayer.Rows,
+                        CornerGeometry = cellGeo,
+                    };
+                }
+            }
+        }
+
         return new VoxelModelData
         {
             BaseWidth = baseW,
@@ -242,6 +282,28 @@ public static class VoxelModelLoader
                     // Stamp across the full [x0..x1] x [y..y+1] x [z0..z1] footprint at subDepth
                     // so coarser layers (e.g. 1x1 inside a 2x2 base grid) and asymmetric X/Z resolutions
                     // fill their entire horizontal extent without gaps.
+                    Vector3[]? worldCorners = null;
+                    if (layer.CornerGeometry is not null && layer.CornerGeometry.TryGetValue((ix, iz), out var studioCorners))
+                    {
+                        worldCorners = new Vector3[8];
+                        for (int k = 0; k < 8; k++)
+                        {
+                            var sc = studioCorners[k];
+                            var cornerPos = new Vector3(
+                                x0 + (sc.X * cellSpanX),
+                                y + sc.Y,
+                                z0 + (sc.Z * cellSpanZ));
+                            worldCorners[k] = cornerPos;
+                            minBound = Vector3.Min(minBound, cornerPos);
+                            maxBound = Vector3.Max(maxBound, cornerPos);
+                        }
+                    }
+                    else
+                    {
+                        minBound = Vector3.Min(minBound, new Vector3(x0, y, z0));
+                        maxBound = Vector3.Max(maxBound, new Vector3(x1, y + 1f, z1));
+                    }
+
                     int maxSubCoord = rootSize * subFactor;
                     int startSubX = Math.Clamp((int)MathF.Floor((x0 / step) + 1e-4f), 0, maxSubCoord - 1);
                     int endSubX = Math.Clamp((int)MathF.Ceiling((x1 / step) - 1e-4f), startSubX + 1, maxSubCoord);
@@ -257,14 +319,37 @@ public static class VoxelModelLoader
                             for (int sy = 0; sy < subFactor; sy++)
                             {
                                 float sampleY = Math.Clamp(y + ((sy + 0.5f) * step), 0.0001f, rootSize - 0.0001f);
-                                SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
+                                var leaf = SetVoxelAtDepth(world.Root, rootSize, subDepth, sampleX, sampleY, sampleZ, spec);
+                                if (worldCorners is not null)
+                                {
+                                    var subOrigin = new Vector3(sx * step, y + (sy * step), sz * step);
+                                    float u0 = Math.Clamp((subOrigin.X - x0) / cellSpanX, 0f, 1f);
+                                    float u1 = Math.Clamp((subOrigin.X + step - x0) / cellSpanX, 0f, 1f);
+                                    float v0 = Math.Clamp(sy * step, 0f, 1f);
+                                    float v1 = Math.Clamp((sy + 1) * step, 0f, 1f);
+                                    float w0 = Math.Clamp((subOrigin.Z - z0) / cellSpanZ, 0f, 1f);
+                                    float w1 = Math.Clamp((subOrigin.Z + step - z0) / cellSpanZ, 0f, 1f);
+
+                                    for (int i = 0; i < 8; i++)
+                                    {
+                                        int a = i & 1;
+                                        int b = (i >> 1) & 1;
+                                        int d = (i >> 2) & 1;
+                                        Vector3 target = SampleTrilinear(
+                                            worldCorners,
+                                            a == 0 ? u0 : u1,
+                                            b == 0 ? v0 : v1,
+                                            d == 0 ? w0 : w1);
+                                        Vector3 subDefault = subOrigin + (step * new Vector3(a, b, d));
+                                        Vector3 disp = (target - subDefault) / step;
+                                        if (disp.LengthSquared() > 1e-12f)
+                                            leaf.AddCornerDisplacement((OctreeCorner)(i ^ 2), disp);
+                                    }
+                                }
                                 filledCount++;
                             }
                         }
                     }
-
-                    minBound = Vector3.Min(minBound, new Vector3(x0, y, z0));
-                    maxBound = Vector3.Max(maxBound, new Vector3(x1, y + 1f, z1));
                 }
             }
         }
@@ -338,7 +423,7 @@ public static class VoxelModelLoader
             filled);
     }
 
-    public static void SetVoxelAtDepth(
+    public static EditableOctreeNode SetVoxelAtDepth(
         EditableOctreeNode root,
         int rootSize,
         int targetDepth,
@@ -375,6 +460,8 @@ public static class VoxelModelLoader
             node.ForceLeafState(OctreeCellState.Solid);
             node.SetLayeredState(brush.BlockId, brush.ResourceId, brush.CoverId, brush.EffectId);
         }
+
+        return node;
     }
 
     public static void CollapseUniformSubtrees(EditableOctreeNode node)
@@ -450,6 +537,93 @@ public static class VoxelModelLoader
         }
 
         return rows;
+    }
+
+    private static Dictionary<(int X, int Z), Vector3[]> ParseLayerCornerGeometry(
+        IDictionary<object, object?> cellsDict,
+        VoxelModelLayer layer)
+    {
+        var result = new Dictionary<(int X, int Z), Vector3[]>();
+
+        foreach (var cellKv in cellsDict)
+        {
+            string keyStr = cellKv.Key?.ToString()?.Trim() ?? string.Empty;
+            if (!TryParseCellCoords(keyStr, out int cx, out int cz))
+                throw new FormatException($"Layer '{layer.Name}' CornerGeometry has invalid cell coordinate '{keyStr}'.");
+
+            if (cx < 0 || cx >= layer.Width || cz < 0 || cz >= layer.Depth || layer.Rows[cz][cx] <= 0)
+                throw new FormatException($"Layer '{layer.Name}' CornerGeometry refers to an empty or missing cell '{cx},{cz}'.");
+
+            if (cellKv.Value is not IDictionary<object, object?> cellMap ||
+                !TryGetIgnoreCase(cellMap, "corners", out var cornersObj) ||
+                cornersObj is not IList<object> cornerList ||
+                cornerList.Count != 8)
+            {
+                throw new FormatException($"Layer '{layer.Name}' cell '{cx},{cz}' CornerGeometry must define exactly 8 corners.");
+            }
+
+            var corners = new Vector3[8];
+            bool isDefault = true;
+            for (int i = 0; i < 8; i++)
+            {
+                if (cornerList[i] is not IList<object> coords || coords.Count != 3 ||
+                    !TryParseFiniteFloat(coords[0], out float px) ||
+                    !TryParseFiniteFloat(coords[1], out float py) ||
+                    !TryParseFiniteFloat(coords[2], out float pz))
+                {
+                    throw new FormatException($"Layer '{layer.Name}' cell '{cx},{cz}' has invalid corner position at index {i}.");
+                }
+
+                corners[i] = new Vector3(px, py, pz);
+                float dx = px - (i & 1);
+                float dy = py - ((i >> 1) & 1);
+                float dz = pz - ((i >> 2) & 1);
+                if (MathF.Abs(dx) >= 1e-7f || MathF.Abs(dy) >= 1e-7f || MathF.Abs(dz) >= 1e-7f)
+                    isDefault = false;
+            }
+
+            if (!isDefault && !result.TryAdd((cx, cz), corners))
+                throw new FormatException($"Layer '{layer.Name}' CornerGeometry has duplicate cell '{cx},{cz}'.");
+        }
+
+        return result;
+    }
+
+    private static Vector3 SampleTrilinear(Vector3[] corners, float u, float v, float w)
+    {
+        Vector3 p = Vector3.Zero;
+        for (int i = 0; i < 8; i++)
+        {
+            float wx = (i & 1) != 0 ? u : 1f - u;
+            float wy = (i & 2) != 0 ? v : 1f - v;
+            float wz = (i & 4) != 0 ? w : 1f - w;
+            p += corners[i] * (wx * wy * wz);
+        }
+        return p;
+    }
+
+    private static bool TryParseCellCoords(string key, out int x, out int z)
+    {
+        x = 0;
+        z = 0;
+        int comma = key.IndexOf(',');
+        if (comma <= 0 || comma >= key.Length - 1 || key.IndexOf(',', comma + 1) >= 0)
+            return false;
+
+        return int.TryParse(key.AsSpan(0, comma).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out x) &&
+               int.TryParse(key.AsSpan(comma + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out z);
+    }
+
+    private static bool TryParseFiniteFloat(object? obj, out float value)
+    {
+        value = 0f;
+        if (obj is null)
+            return false;
+
+        if (!float.TryParse(obj.ToString()?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            return false;
+
+        return float.IsFinite(value);
     }
 
     private static bool TryGetIgnoreCase(IDictionary<object, object?> dict, string key, out object? value)
