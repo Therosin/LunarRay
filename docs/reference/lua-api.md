@@ -349,6 +349,7 @@ Screen.IsCursorUnlocked() / IsPointerOverUI() / IsKeyboardCaptured() / IsTextInp
 Screen.AddRoot(root) / RemoveRoot(root) / ClearRoots()
 Screen.Focus(element) / ClearFocus()
 Screen.RootCount()
+Screen.PushDismissCapture(fn, owner?) -> unsubscribe -- consumes ui_dismiss before window dismissal
 
 Screen.Cursor.BindToken / UnbindToken / IsActive / GetActiveTokens / OnChanged
 

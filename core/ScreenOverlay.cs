@@ -40,6 +40,18 @@ public readonly record struct ScreenUiInputSnapshot(
     IReadOnlyList<string> Keys,
     string Text);
 
+/// <summary>Result of one LunarUI input pass.</summary>
+public readonly record struct ScreenUiInputResult(
+    bool DismissHandled,
+    bool DismissReserved,
+    bool ConsumedPointer,
+    bool PointerPressConsumed,
+    bool ConsumedKeyboard,
+    bool ConsumedTextInput)
+{
+    public static ScreenUiInputResult None => new(false, false, false, false, false, false);
+}
+
 /// <summary>
 /// Abstraction over Raylib 2D screen drawing and UI input polling so <see cref="ScreenOverlay"/>
 /// and <c>lib.LunarUI</c> can run live on GPU and be verified headlessly in unit tests.
@@ -316,16 +328,24 @@ public sealed class ScreenOverlay
         internal bool AfterUI;
     }
 
+    private sealed class DismissCapture
+    {
+        internal Closure Callback = null!;
+        internal DynValue? Owner;
+    }
+
     private readonly IScreenDrawBackend _backend;
     private readonly TokenRegistry _tokenRegistry;
     private readonly List<DrawHook> _drawHooks = new();
     private readonly List<DynValue> _uiRoots = new();
+    private readonly List<DismissCapture> _dismissCaptures = new();
     private readonly LeaseToken _legacyCursorToken;
     private IDisposable? _legacyCursorClaim;
     private IDisposable? _textInputClaim;
 
     private LuaState? _lua;
-    private Closure? _uiFrameFn;
+    private Closure? _uiInputFn;
+    private Closure? _uiRenderFn;
     private Closure? _uiSetFocusFn;
     private Closure? _uiCancelPointerFn;
     private bool _uiInitFailed;
@@ -387,6 +407,7 @@ public sealed class ScreenOverlay
     [LuaBinding("Screen.RootCount", "", "integer", "root count.")]
     [LuaBinding("Screen.GetClipboard", "", "string", "get clipboard.")]
     [LuaBinding("Screen.SetClipboard", "text:string", "void", "set clipboard.")]
+    [LuaBinding("Screen.PushDismissCapture", "fn:function;owner?:table|nil", "function", "push dismiss capture.")]
     public void BindLua(LuaState lua)
     {
         _lua = lua ?? throw new ArgumentNullException(nameof(lua));
@@ -497,12 +518,31 @@ public sealed class ScreenOverlay
         lua.RegisterFunction("Screen.ClearRoots", new Action(() =>
         {
             _uiRoots.Clear();
+            _dismissCaptures.Clear();
             ClearFocus();
         }));
 
         lua.RegisterFunction("Screen.ClearFocus", new Action(ClearFocus));
         lua.RegisterFunction("Screen.Focus", new Action<DynValue>(Focus));
         lua.RegisterFunction("Screen.RootCount", new Func<int>(() => _uiRoots.Count));
+        lua.RegisterFunction("Screen.PushDismissCapture", new Func<DynValue, DynValue?, DynValue>((fn, owner) =>
+        {
+            if (fn is null || fn.Type != DataType.Function)
+                throw new ScriptRuntimeException("Screen.PushDismissCapture expects a function callback.");
+
+            var capture = new DismissCapture
+            {
+                Callback = fn.Function,
+                Owner = owner is not null && !owner.IsNil() ? owner : null,
+            };
+            _dismissCaptures.Add(capture);
+            return DynValue.NewCallback((_, _) =>
+            {
+                _dismissCaptures.Remove(capture);
+                return DynValue.Nil;
+            });
+        }));
+        lua.RegisterFunction("Screen.__TryDismissCaptures", new Func<bool>(TryDismissCaptures));
 
         lua.RegisterFunction("Screen.GetClipboard", new Func<string>(() =>
             Raylib.IsWindowReady() ? (Raylib.GetClipboardText_() ?? string.Empty) : string.Empty));
@@ -579,17 +619,13 @@ public sealed class ScreenOverlay
     }
 
     /// <summary>
-    /// Executes the topmost 2D overlay pass: raw pre-UI draw hooks, retained LunarUI layout/input/render,
-    /// and post-UI draw hooks. Call inside Raylib BeginDrawing()/EndDrawing() after 3D & engine HUD.
+    /// Runs the retained UI input pass at the frame's normal input point, before gameplay
+    /// action dispatch. Dismissal is resolved inside the same pass as pointer/text/key
+    /// routing, so focus and editing state are current-frame. Returns whether UI consumed
+    /// the dismiss intent and whether its chord must be claimed from action dispatch.
     /// </summary>
-    public void RenderFrame(bool cursorUnlocked, Camera3D? camera = null)
+    public ScreenUiInputResult ProcessInput(bool cursorUnlocked, bool dismissPressed, InputChord? dismissChord)
     {
-        if (camera.HasValue)
-        {
-            _lastCamera = camera.Value;
-            _hasCamera = true;
-        }
-
         // On unlocked -> locked transition, cancel active drags/hovers cleanly BEFORE polling
         // so dragged windows never jump to off-screen coordinates, and clear non-text button focus.
         if (_lastCursorUnlocked && !cursorUnlocked)
@@ -598,13 +634,157 @@ public sealed class ScreenOverlay
             if (!ConsumedTextInput)
                 ClearFocus();
         }
-
         _lastCursorUnlocked = cursorUnlocked;
+
+        if (_lua is null || _uiRoots.Count == 0 || !EnsureUiContextReady() || _uiInputFn is null)
+        {
+            ClearConsumedInput();
+            ClearFocus();
+            return ScreenUiInputResult.None;
+        }
+
+        var script = _lua.Global.Script;
+        var rootsTable = BuildRootsTable();
+        if (rootsTable is null)
+        {
+            ClearConsumedInput();
+            ClearFocus();
+            return ScreenUiInputResult.None;
+        }
+
+        var viewport = new Table(script)
+        {
+            ["x"] = 0,
+            ["y"] = 0,
+            ["width"] = _backend.GetWidth(),
+            ["height"] = _backend.GetHeight(),
+        };
+
+        bool pollKeyboard = cursorUnlocked || ConsumedTextInput;
+        var polled = _backend.PollUiInput(pointerEnabled: cursorUnlocked, keyboardEnabled: pollKeyboard);
+        bool suppressText = _suppressCharInputThisFrame;
+        _suppressCharInputThisFrame = false;
+
+        var keysTable = new Table(script);
+        for (int i = 0; i < polled.Keys.Count; i++)
+            keysTable[i + 1] = polled.Keys[i];
+
+        var dismissTable = new Table(script);
+        if (dismissPressed)
+        {
+            dismissTable["pressed"] = true;
+            dismissTable["pointer"] = dismissChord?.Mouse.HasValue == true;
+            if (dismissChord is { } chord)
+            {
+                if (chord.Key is { } key)
+                    dismissTable["key"] = key == KeyboardKey.KpEnter ? "Enter" : key.ToString();
+                dismissTable["protectText"] = UiDismiss.ShouldStayInTextEditing(chord);
+                dismissTable["printable"] = UiDismiss.HasPrintableKey(chord);
+            }
+        }
+
+        var inputTable = new Table(script)
+        {
+            ["pointerActive"] = cursorUnlocked,
+            ["x"] = polled.MouseX,
+            ["y"] = polled.MouseY,
+            ["down"] = polled.Down,
+            ["pressed"] = polled.Pressed,
+            ["released"] = polled.Released,
+            ["wheel"] = polled.Wheel,
+            ["keys"] = keysTable,
+            ["text"] = suppressText ? string.Empty : polled.Text,
+            ["dismiss"] = dismissTable,
+        };
+
+        try
+        {
+            var consumed = _uiInputFn.Call(rootsTable, viewport, inputTable);
+            if (consumed.Type == DataType.Table)
+            {
+                ConsumedPointer = consumed.Table.Get("pointer").CastToBool();
+                ConsumedKeyboard = consumed.Table.Get("keyboard").CastToBool();
+                ConsumedTextInput = consumed.Table.Get("textInput").CastToBool();
+                SyncTextInputToken(ConsumedTextInput);
+                return new ScreenUiInputResult(
+                    consumed.Table.Get("dismiss").CastToBool(),
+                    consumed.Table.Get("dismissReserved").CastToBool(),
+                    ConsumedPointer,
+                    consumed.Table.Get("pointerPress").CastToBool(),
+                    ConsumedKeyboard,
+                    ConsumedTextInput);
+            }
+        }
+        catch (ScriptRuntimeException ex)
+        {
+            string stack = ex.CallStack is { Count: > 0 }
+                ? string.Join(" <- ", ex.CallStack.Select(static f => $"{f.Name ?? "?"}@{f.Location}"))
+                : string.Empty;
+            _logger.LogError($"LunarUI input error: {ex.DecoratedMessage} | {stack}");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError($"LunarUI input exception: {ex.Message}");
+        }
+
+        ClearConsumedInput();
+        ClearFocus();
+        return ScreenUiInputResult.None;
+    }
+
+    private void ClearConsumedInput()
+    {
+        ConsumedPointer = false;
+        ConsumedKeyboard = false;
+        ConsumedTextInput = false;
+        SyncTextInputToken(false);
+    }
+
+    /// <summary>
+    /// Draws the 2D overlay pass: raw pre-UI draw hooks, retained LunarUI roots, and post-UI
+    /// draw hooks. Call inside BeginDrawing/EndDrawing; input was already handled by ProcessInput.
+    /// </summary>
+    public void RenderFrame(Camera3D? camera = null)
+    {
+        if (camera.HasValue)
+        {
+            _lastCamera = camera.Value;
+            _hasCamera = true;
+        }
+
         _backend.SetScissorViewport(_backend.GetWidth(), _backend.GetHeight());
         try
         {
             RunDrawHooks(afterUI: false);
-            RunLunarUiFrame(cursorUnlocked);
+            if (_lua is not null && _uiRoots.Count > 0 && EnsureUiContextReady() && _uiRenderFn is not null)
+            {
+                var rootsTable = BuildRootsTable();
+                if (rootsTable is not null)
+                {
+                    var viewport = new Table(_lua.Global.Script)
+                    {
+                        ["x"] = 0,
+                        ["y"] = 0,
+                        ["width"] = _backend.GetWidth(),
+                        ["height"] = _backend.GetHeight(),
+                    };
+                    try
+                    {
+                        _uiRenderFn.Call(rootsTable, viewport);
+                    }
+                    catch (ScriptRuntimeException ex)
+                    {
+                        string stack = ex.CallStack is { Count: > 0 }
+                            ? string.Join(" <- ", ex.CallStack.Select(static f => $"{f.Name ?? "?"}@{f.Location}"))
+                            : string.Empty;
+                        _logger.LogError($"LunarUI render error: {ex.DecoratedMessage} | {stack}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError($"LunarUI render exception: {ex.Message}");
+                    }
+                }
+            }
             RunDrawHooks(afterUI: true);
         }
         finally
@@ -617,7 +797,9 @@ public sealed class ScreenOverlay
     {
         _drawHooks.Clear();
         _uiRoots.Clear();
-        _uiFrameFn = null;
+        _dismissCaptures.Clear();
+        _uiInputFn = null;
+        _uiRenderFn = null;
         _uiSetFocusFn = null;
         _uiCancelPointerFn = null;
         _uiInitFailed = false;
@@ -679,98 +861,108 @@ public sealed class ScreenOverlay
         }
     }
 
-    private void RunLunarUiFrame(bool cursorUnlocked)
+    /// <summary>
+    /// Gives registered dismiss captures (for example Settings key-rebind listening) first
+    /// refusal inside the same LunarUI input pass. Called from Context:Update via the bridge.
+    /// </summary>
+    private bool TryDismissCaptures()
     {
-        if (_lua is null || _uiRoots.Count == 0)
+        for (int i = _dismissCaptures.Count - 1; i >= 0; i--)
         {
-            ConsumedPointer = false;
-            ConsumedKeyboard = false;
-            ConsumedTextInput = false;
-            return;
+            var capture = _dismissCaptures[i];
+            if (!IsCaptureOwnerActive(capture.Owner))
+            {
+                _dismissCaptures.RemoveAt(i);
+                continue;
+            }
+
+            try
+            {
+                if (capture.Callback.Call().CastToBool())
+                    return true;
+            }
+            catch (ScriptRuntimeException ex)
+            {
+                _dismissCaptures.RemoveAt(i);
+                _logger.LogError($"Screen dismiss capture Lua error: {ex.DecoratedMessage}");
+            }
+            catch (Exception ex)
+            {
+                _dismissCaptures.RemoveAt(i);
+                _logger.LogError($"Screen dismiss capture exception: {ex.Message}");
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Captures may be scoped to the UI layer that owns them. Once that layer is hidden,
+    /// destroyed or reset, the capture must stop consuming dismiss presses.
+    /// </summary>
+    private bool IsCaptureOwnerActive(DynValue? owner)
+    {
+        // Unscoped captures are owned by their explicit unsubscribe/ClearRoots lifetime.
+        if (owner is null || owner.IsNil())
+            return true;
+        if (owner.Type != DataType.Table)
+            return false;
+
+        var current = owner.Table;
+        while (current is not null)
+        {
+            var destroyed = current.Get("destroyed");
+            var visible = current.Get("visible");
+            // A supplied owner must be a real LunarUI element; missing state is treated as
+            // invalid so a stale/incorrect owner cannot swallow dismissal forever.
+            if (destroyed.Type == DataType.Nil || visible.Type == DataType.Nil)
+                return false;
+            if (destroyed.CastToBool() || !visible.CastToBool())
+                return false;
+
+            var parent = current.Get("parent");
+            if (parent.Type == DataType.Table)
+            {
+                current = parent.Table;
+                continue;
+            }
+
+            // The top of the owner chain must still be a registered screen root.
+            for (int i = 0; i < _uiRoots.Count; i++)
+            {
+                if (ReferenceEquals(_uiRoots[i].Table, current))
+                    return true;
+            }
+            return false;
         }
 
-        if (!EnsureUiContextReady())
-            return;
+        return false;
+    }
 
-        var script = _lua.Global.Script;
+    private Table? BuildRootsTable()
+    {
+        if (_lua is null)
+            return null;
 
-        // Prune destroyed roots automatically
-        var rootsTable = new Table(script);
-        int outIdx = 1;
+        // Prune destroyed roots automatically.
         for (int i = _uiRoots.Count - 1; i >= 0; i--)
         {
             var r = _uiRoots[i];
             if (r.Type != DataType.Table || r.Table.Get("destroyed").Boolean)
                 _uiRoots.RemoveAt(i);
         }
-        for (int i = 0; i < _uiRoots.Count; i++)
-            rootsTable[outIdx++] = _uiRoots[i];
 
         if (_uiRoots.Count == 0)
-        {
-            ConsumedPointer = false;
-            ConsumedKeyboard = false;
-            ConsumedTextInput = false;
-            return;
-        }
+            return null;
 
-        var viewport = new Table(script)
-        {
-            ["x"] = 0,
-            ["y"] = 0,
-            ["width"] = _backend.GetWidth(),
-            ["height"] = _backend.GetHeight(),
-        };
-
-        bool pollKeyboard = cursorUnlocked || ConsumedTextInput;
-        var polled = _backend.PollUiInput(pointerEnabled: cursorUnlocked, keyboardEnabled: pollKeyboard);
-        bool suppressText = _suppressCharInputThisFrame;
-        _suppressCharInputThisFrame = false;
-
-        var keysTable = new Table(script);
-        for (int i = 0; i < polled.Keys.Count; i++)
-            keysTable[i + 1] = polled.Keys[i];
-
-        var inputTable = new Table(script)
-        {
-            ["pointerActive"] = cursorUnlocked,
-            ["x"] = polled.MouseX,
-            ["y"] = polled.MouseY,
-            ["down"] = polled.Down,
-            ["pressed"] = polled.Pressed,
-            ["released"] = polled.Released,
-            ["wheel"] = polled.Wheel,
-            ["keys"] = keysTable,
-            ["text"] = suppressText ? string.Empty : polled.Text,
-        };
-
-        try
-        {
-            var consumed = _uiFrameFn!.Call(rootsTable, viewport, inputTable);
-            if (consumed.Type == DataType.Table)
-            {
-                ConsumedPointer = consumed.Table.Get("pointer").CastToBool();
-                ConsumedKeyboard = consumed.Table.Get("keyboard").CastToBool();
-                ConsumedTextInput = consumed.Table.Get("textInput").CastToBool();
-                SyncTextInputToken(ConsumedTextInput);
-            }
-        }
-        catch (ScriptRuntimeException ex)
-        {
-            string stack = ex.CallStack is { Count: > 0 }
-                ? string.Join(" <- ", ex.CallStack.Select(static f => $"{f.Name ?? "?"}@{f.Location}"))
-                : string.Empty;
-            _logger.LogError($"LunarUI frame error: {ex.DecoratedMessage} | {stack}");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError($"LunarUI frame exception: {ex.Message}");
-        }
+        var rootsTable = new Table(_lua.Global.Script);
+        for (int i = 0; i < _uiRoots.Count; i++)
+            rootsTable[i + 1] = _uiRoots[i];
+        return rootsTable;
     }
 
     private bool EnsureUiContextReady()
     {
-        if (_uiFrameFn is not null)
+        if (_uiInputFn is not null)
             return true;
         if (_uiInitFailed || _lua is null)
             return false;
@@ -779,9 +971,13 @@ public sealed class ScreenOverlay
         {
             var bridge = _lua.Global.DoString(@"
                 local UI = require('lib.LunarUI')
-                local ctx = UI.Context({ screen = Screen })
+                local ctx = UI.Context({
+                    screen = Screen,
+                    dismissCaptures = function() return Screen.__TryDismissCaptures() end,
+                })
                 return {
-                    frame = function(roots, viewport, input) return ctx:Frame(roots, viewport, input) end,
+                    input = function(roots, viewport, input) return ctx:Input(roots, viewport, input) end,
+                    render = function(roots, viewport) ctx:EnsureLayout(roots, viewport); ctx:Render(roots, viewport) end,
                     setFocus = function(el) ctx:SetFocus(el) end,
                     cancelPointer = function() ctx:CancelPointer() end,
                 }
@@ -789,10 +985,11 @@ public sealed class ScreenOverlay
 
             if (bridge.Type == DataType.Table)
             {
-                _uiFrameFn = bridge.Table.Get("frame").Function;
+                _uiInputFn = bridge.Table.Get("input").Function;
+                _uiRenderFn = bridge.Table.Get("render").Function;
                 _uiSetFocusFn = bridge.Table.Get("setFocus").Function;
                 _uiCancelPointerFn = bridge.Table.Get("cancelPointer").Function;
-                if (_uiFrameFn is not null)
+                if (_uiInputFn is not null)
                     return true;
             }
         }
@@ -822,6 +1019,12 @@ public sealed class ScreenOverlay
             if (ReferenceEquals(_uiRoots[i].Table, root.Table))
             {
                 _uiRoots.RemoveAt(i);
+                for (int c = _dismissCaptures.Count - 1; c >= 0; c--)
+                {
+                    var owner = _dismissCaptures[c].Owner;
+                    if (owner is { Type: DataType.Table } && ReferenceEquals(owner.Table, root.Table))
+                        _dismissCaptures.RemoveAt(c);
+                }
                 return true;
             }
         }

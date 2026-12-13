@@ -86,15 +86,55 @@ each frame.
 
 ```lua
 Screen.AddRoot(root)        -- register (idempotent)
-Screen.RemoveRoot(root)     -- unregister
-Screen.ClearRoots()         -- remove all
+Screen.RemoveRoot(root)     -- unregister (also drops captures owned by it)
+Screen.ClearRoots()         -- remove all roots and dismiss captures
 Screen.RootCount()
 Screen.Focus(element)       -- keyboard focus; unlocks cursor for text
 Screen.ClearFocus()
+Screen.PushDismissCapture(fn, owner?) -- claim dismiss presses; returns an unsubscribe
 ```
 
 Roots are Lua tables (`LunarUIPanel`). The host validates them but does not own their
 lifetime — call `root:Destroy()` when you are done.
+
+### Contextual dismissal
+
+`ui_dismiss` (Escape by default) is a single rebindable intent. The engine passes it to
+the UI once per press and falls back to pause/resume only when no UI consumes it.
+
+- Exactly one topmost visible dismissible layer closes, in draw order. Nested dialogs and
+  higher `zIndex` windows win; hidden/destroyed layers are skipped.
+- `UI.Window` is dismissible by default. Other elements opt in with `dismissible = true`
+  and implement `Dismiss` returning `true` when handled. A `dismissible` element whose
+  `Dismiss` returns `false`/nil is a no-op and does not swallow the intent.
+- `Window:Dismiss()` calls `Close("dismiss")`; `Close` receives `reason = "dismiss"`.
+  `Closing` can veto with `e:PreventDefault()`, but a vetoed window still counts as having
+  consumed the press. `closeable` only controls the title-bar X.
+- `Screen.PushDismissCapture(fn, owner?)` runs before window dismissal. Return `true` to
+  consume (e.g. while capturing a key rebind). `owner` must be a LunarUI element, normally
+  the owning screen-root `UI.Window`; the capture lapses when that layer or an ancestor is
+  hidden/destroyed, or when the owner is removed/reset. Non-element or incomplete owners are
+  ignored. Omitting `owner` leaves the capture live until the returned unsubscribe runs or
+  `Screen.ClearRoots()` resets UI captures.
+- Dismissal runs inside the normal `Context:Update` input pass. If `ui_dismiss` is rebound
+  to a printable key (for example `J`), typing it in a focused text field inserts `J`
+  instead of dismissing. Text-editing keys (Enter, Tab, Backspace, Delete, arrows,
+  Home/End, printable keys) stay with the field; Escape still dismisses.
+- A consumed/reserved dismiss chord is claimed for that frame, so a different action bound
+  to the same chord (for example `toggle_console`) does not also fire and raw
+  `WasPressed`/`IsDown` queries for it return false.
+- A consumed mouse chord is resolved before hit-testing, so it does not click through to
+  the layer beneath it; pointer capture is cancelled for that frame so no state sticks.
+
+```lua
+local unsaved = false
+window:On("Closing", function(_, e)
+  if e.reason == "dismiss" and unsaved and not confirmed then
+    confirmed = true          -- first press warns; second press discards
+    return e:PreventDefault()
+  end
+end)
+```
 
 ## LunarUI
 
@@ -145,7 +185,7 @@ Input hooks: `OnPointerDown`, `OnPointerUp`, `OnPointerMove`, `OnPointerEnter`,
 | `UI.TextBox(o)` | `text`, `wordWrap`, `maxLines`; `:AddText`, `:ClearText`, `:ScrollToTop`, `:ScrollToBottom` |
 | `UI.TextArea(o)` | Editable multi-line code/text editor: `text`, `showLineNumbers`, `tabSpaces`; `:GetText`, `:SetText`; emits `Change`; supports arrow/Home/End navigation, `Tab` indent, mouse-wheel scroll, and `Ctrl+C`/`Ctrl+V` clipboard |
 | `UI.ScrollView(o)` | Vertical scrollable container with clipped children, mouse-wheel scrolling (`scrollSpeed`), scrollbar thumb overlay, `:ScrollToTop`, `:ScrollToBottom` |
-| `UI.Window(o)` | `title`, `visible`, `closeable`, `resizable`, `draggable`, `titleHeight` |
+| `UI.Window(o)` | `title`, `visible`, `closeable` (title-bar X), `dismissible` (contextual dismiss, default true), `resizable`, `draggable`, `titleHeight` |
 
 Panel convenience methods add and return a child:
 
@@ -190,9 +230,11 @@ Flex-like layout with percentage strings supported for some sizes:
 
 ### Layout invalidation
 
-Layout is the expensive retained pass. `Context:Frame` runs it only when something
-changed — `SetStyle`, `SetText`, `SetVisible`, `Add`/`Remove`, the root count or the
-viewport. A static HUD pays render only.
+Layout is the expensive retained pass. The host's LunarUI input pass (`Context:Input`,
+which composes `Context:Update`) and the render pass (`Context:Render`) share this check;
+it runs only when something changed — `SetStyle`, `SetText`, `SetVisible`, `Add`/`Remove`,
+the root count or the viewport. A static HUD pays render only. `Context:Frame` remains a
+convenience composition of input + render for embedders that do both together.
 
 ```lua
 label:SetText("Idle")             -- no-op when the text is unchanged
@@ -225,8 +267,8 @@ events = {
 `e` carries `context` (the UI context) and event-specific fields such as `value`,
 `previous`, `key`, `text`, `x`, `y`, `delta`.
 
-`Window` emits `Closing` (can call `e:PreventDefault()`), `Closed`, `Dragged` and
-`Resized`.
+`Window` emits `Closing` (`e.reason` is `"close"` or `"dismiss"`; can call
+`e:PreventDefault()`), `Closed`, `Dragged` and `Resized`.
 
 All roots also emit `ViewportResize` (`{ width, height }`) automatically whenever the OS window resizes, keeping centered/anchored HUDs and menus responsive.
 

@@ -82,8 +82,17 @@ unsubscribe()
 Handler return values:
 
 - `true` — the action is **claimed**. Lower-priority handlers are skipped and
-  `HandledAny()` stays true for the frame.
+  `HandledAny()` stays true for the frame. The press claim is scoped to this
+  `Update` pass: it also prevents other actions bound to the same primary key from
+  dispatching a press, but it does not hide raw `WasPressed`/`IsDown`/`WasReleased`
+  queries or hold/release handlers.
 - `false`/`nil` — input continues to other handlers.
+
+LunarUI dismissal runs before action dispatch and reserves the dismiss chord when UI
+consumes it (or a text field owns it). That is why a shared chord such as
+`ui_dismiss = "Grave"` does not also toggle the console on the same press. Only this
+dismiss reservation (and its pause/resume fallback) is frame-wide and hides raw queries
+for the primary key/mouse button; ordinary handler claims remain Update-local.
 
 Item `onUse` callbacks in the inventory/build systems use the inverse rule (only an explicit
 `false` declines); see the building guide.

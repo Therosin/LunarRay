@@ -33,7 +33,11 @@ deliberate boundary; the boot script returns configuration only.
 ```text
 while not close:
   dt = clamp(frameTime, 0.0001, 0.1)
-  resolve cursor leases (Alt hold, Tab latch)
+  KeyBindingManager.BeginFrame()
+  resolve cursor leases (Alt hold, Tab latch; skip a chord shared with ui_dismiss)
+  screenOverlay.ProcessInput()       # LunarUI pointer/key/text pass + contextual dismissal
+  if UI did not consume: pause/resume fallback; reserve the consume/fallback chord
+  recompute cursor lock/camera capture after UI callbacks
   if gameplay input allowed: KeyBindingManager.Update()
   player input snapshot → fixed-step Lua prediction (on_update), queued for remote authority
   if remote client: ClientSession.Pump(), SendCommand per step, reconcile (state + replay), RemotePlayers.SyncFromSession
@@ -55,7 +59,7 @@ while not close:
       water, wire overlay, selection gizmos
     EndMode3D
     underwater tint, RemotePlayers.DrawNametags2D(camera), crosshair, dev HUD
-    screenOverlay.RenderFrame()      # draw hooks + LunarUI roots
+    screenOverlay.RenderFrame()      # draw hooks + LunarUI roots (input already processed)
   EndDrawing
 ```
 

@@ -212,12 +212,6 @@ function Console.Init(opts)
                 self:SetText("", true)
                 Console.Execute(text)
             end,
-            -- Escape is the local close path; the action system owns the toggle.
-            KeyDown = function(_, e)
-                if e.key == "Escape" then
-                    Console.Close()
-                end
-            end,
         },
     })
 

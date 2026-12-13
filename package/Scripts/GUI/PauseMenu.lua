@@ -27,6 +27,11 @@ local function isRemote()
     return Game and Game.IsRemoteClient and Game.IsRemoteClient() == true
 end
 
+local function dismissHint()
+    local chord = Input and Input.GetBinding and Input.GetBinding("ui_dismiss")
+    return "Press " .. tostring(chord or "Esc") .. " to resume"
+end
+
 local function refreshSessionActions()
     local remote = isRemote()
     if PauseMenu._saveButton then PauseMenu._saveButton:SetVisible(not remote) end
@@ -65,7 +70,7 @@ function PauseMenu.Init()
     })
 
     PauseMenu._statusLabel = root:Label({
-        text = "Press Esc to resume",
+        text = dismissHint(),
         align = "center",
         style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
     })
@@ -137,7 +142,7 @@ function PauseMenu.SetVisible(visible)
     if not PauseMenu._root or PauseMenu._root.destroyed then return end
     refreshSessionActions()
     if visible and PauseMenu._statusLabel then
-        PauseMenu._statusLabel:SetText("Press Esc to resume")
+        PauseMenu._statusLabel:SetText(dismissHint())
     end
     PauseMenu._root:SetVisible(visible == true)
     if not visible and SettingsMenu.IsOpen() then

@@ -193,6 +193,7 @@ show_dev_hud = false
 [keybindings]
 cursor_unlock = "LeftAlt"           # hold to unlock cursor for UI; focusing a text Input keeps it unlocked until blurred/tapped
 cursor_toggle = "Tab"               # manual latch toggle for cursor lock/unlock
+ui_dismiss = "Escape"               # contextual dismissal: close the topmost UI layer, otherwise pause/resume
 toggle_console = "Grave"            # open/close the in-game Lua Console (` / ~)
 interact = "E"                      # interact with looked-at entity/device
 wire_toggle = "H"                   # StarMade contextual toggle: show/hide wires for looked-at network

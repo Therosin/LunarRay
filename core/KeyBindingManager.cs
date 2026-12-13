@@ -111,6 +111,9 @@ public sealed class KeyBindingRegistry
     private readonly Dictionary<string, List<HandlerEntry>> _releaseHandlers = new(StringComparer.OrdinalIgnoreCase);
     private long _nextSequence;
     private bool _handledAny;
+    private bool _reservationPending;
+    private HashSet<KeyboardKey>? _reservedPressKeys;
+    private HashSet<MouseButton>? _reservedPressMouse;
 
     public bool HandledAny => _handledAny;
     public TokenGate SuppressGate { get; } = new("Input.Suppress");
@@ -249,13 +252,52 @@ public sealed class KeyBindingRegistry
         _holdHandlers.Clear();
         _releaseHandlers.Clear();
         _handledAny = false;
+        _reservationPending = false;
+        _reservedPressKeys = null;
+        _reservedPressMouse = null;
     }
 
     // -------- Frame Update (Snapshot-Safe + Modifier Specificity) --------
 
-    public void Update()
+    /// <summary>
+    /// Clears per-frame claim state. Call once at the frame's input point; reserved chords
+    /// (for example a chord consumed by LunarUI dismissal) are claimed for this frame and
+    /// are not visible to Update dispatch or action state queries.
+    /// </summary>
+    public void BeginFrame()
     {
         _handledAny = false;
+        _reservationPending = false;
+        _reservedPressKeys = null;
+        _reservedPressMouse = null;
+    }
+
+    /// <summary>
+    /// Reserves one primary key/mouse button for the current frame after the UI input pass.
+    /// Action dispatch and raw WasPressed/IsDown/WasReleased queries for any modifier
+    /// variant of that primary input will not fire this frame.
+    /// </summary>
+    public void ReservePressChord(InputChord chord)
+    {
+        if (!chord.IsValid)
+            return;
+        if (chord.Key.HasValue)
+            (_reservedPressKeys ??= new HashSet<KeyboardKey>()).Add(chord.Key.Value);
+        else if (chord.Mouse.HasValue)
+            (_reservedPressMouse ??= new HashSet<MouseButton>()).Add(chord.Mouse.Value);
+        _reservationPending = true;
+    }
+
+    public void Update()
+    {
+        // Direct callers keep the previous one-Update-per-frame semantics. Program calls
+        // BeginFrame first, then reserves any UI-consumed chord before Update.
+        if (!_reservationPending)
+            BeginFrame();
+        else
+            _handledAny = false;
+        _reservationPending = false;
+
         if (_bindings.Count == 0)
             return;
 
@@ -276,11 +318,12 @@ public sealed class KeyBindingRegistry
             if (!AreModifiersSatisfied(chord))
                 continue;
 
+            bool reserved = IsReserved(chord);
             bool pressed = IsPrimaryPressed(chord);
             bool down = IsPrimaryDown(chord);
             bool released = IsPrimaryReleased(chord);
 
-            if (pressed && !IsClaimed(chord, claimedPressKeys, claimedPressMouse))
+            if (pressed && !reserved && !IsClaimed(chord, claimedPressKeys, claimedPressMouse))
             {
                 if (DispatchHandlers(_pressHandlers, action, suppressed))
                 {
@@ -289,13 +332,13 @@ public sealed class KeyBindingRegistry
                 }
             }
 
-            if (down)
+            if (down && !reserved)
             {
                 if (DispatchHandlers(_holdHandlers, action, suppressed))
                     _handledAny = true;
             }
 
-            if (released)
+            if (released && !reserved)
             {
                 if (DispatchHandlers(_releaseHandlers, action, suppressed))
                     _handledAny = true;
@@ -322,13 +365,16 @@ public sealed class KeyBindingRegistry
     }
 
     public bool IsDown(string actionOrChord)
-        => TryGetBinding(actionOrChord, out var chord) && AreModifiersSatisfied(chord) && IsPrimaryDown(chord);
+        => TryGetBinding(actionOrChord, out var chord) && !IsReserved(chord)
+            && AreModifiersSatisfied(chord) && IsPrimaryDown(chord);
 
     public bool WasPressed(string actionOrChord)
-        => TryGetBinding(actionOrChord, out var chord) && AreModifiersSatisfied(chord) && IsPrimaryPressed(chord);
+        => TryGetBinding(actionOrChord, out var chord) && !IsReserved(chord)
+            && AreModifiersSatisfied(chord) && IsPrimaryPressed(chord);
 
     public bool WasReleased(string actionOrChord)
-        => TryGetBinding(actionOrChord, out var chord) && AreModifiersSatisfied(chord) && IsPrimaryReleased(chord);
+        => TryGetBinding(actionOrChord, out var chord) && !IsReserved(chord)
+            && AreModifiersSatisfied(chord) && IsPrimaryReleased(chord);
 
     public float GetMouseWheelMove() => _backend.GetMouseWheelMove();
 
@@ -781,6 +827,10 @@ public sealed class KeyBindingRegistry
         => chord.Key.HasValue ? _backend.IsKeyReleased(chord.Key.Value)
          : chord.Mouse.HasValue && _backend.IsMouseButtonReleased(chord.Mouse.Value);
 
+    private bool IsReserved(InputChord chord)
+        => (chord.Key.HasValue && _reservedPressKeys is not null && _reservedPressKeys.Contains(chord.Key.Value))
+        || (chord.Mouse.HasValue && _reservedPressMouse is not null && _reservedPressMouse.Contains(chord.Mouse.Value));
+
     private static bool IsClaimed(InputChord chord, HashSet<KeyboardKey>? keys, HashSet<MouseButton>? mouse)
         => (chord.Key.HasValue && keys is not null && keys.Contains(chord.Key.Value))
         || (chord.Mouse.HasValue && mouse is not null && mouse.Contains(chord.Mouse.Value));
@@ -926,6 +976,8 @@ public static class KeyBindingManager
     public static void UnregisterAction(string action) => Default.UnregisterAction(action);
     public static void ClearAll() => Default.ClearAll();
 
+    public static void BeginFrame() => Default.BeginFrame();
+    public static void ReservePressChord(InputChord chord) => Default.ReservePressChord(chord);
     public static void Update() => Default.Update();
     public static bool TryGetBinding(string action, out InputChord chord) => Default.TryGetBinding(action, out chord);
     public static bool IsDown(string actionOrChord) => Default.IsDown(actionOrChord);

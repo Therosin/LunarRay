@@ -36,10 +36,15 @@ The game locks the cursor for mouse-look. UI and editing need it free.
 | Hold <kbd>Alt</kbd> | Temporarily unlock the cursor |
 | <kbd>Tab</kbd> | Toggle a manual cursor latch |
 | Focus a text field | Keeps the cursor unlocked while typing |
-| <kbd>Esc</kbd> while typing in a LunarUI text field | Clears focus (the console window closes on <kbd>Esc</kbd>) |
+| <kbd>Esc</kbd> (`ui_dismiss`) | Contextual dismissal: closes the topmost LunarUI window/dialog. With nothing open it pauses/resumes in a world, and does nothing on the main menu or loading screen. |
 
 The cursor state is coordinated through **lease tokens**, so the console, a text input
 and Alt can overlap without fighting each other. See [Tokens](/lua/state#tokens).
+
+Dismissal is not a per-window key handler. `ui_dismiss` is one rebindable action that
+asks the UI to close its topmost dismissible layer; only if no UI consumes the press does
+the engine pause/resume. Rebind it in Settings → Controls or in `[keybindings]`. See
+[Contextual dismissal](/lua/screen#contextual-dismissal) for the window extension API.
 
 ## Editing
 

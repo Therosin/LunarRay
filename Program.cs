@@ -354,6 +354,17 @@ internal static class Program
             InvokeLuaGlobal("OnGameStateChanged", gameState.ToString().ToLowerInvariant());
         }
 
+        InputChord? ResolveDismissChord()
+            => KeyBindingManager.TryGetBinding("ui_dismiss", out var chord) ? chord : null;
+
+        static bool SharesPrimary(InputChord a, InputChord b)
+            => (a.Key.HasValue && a.Key == b.Key) || (a.Mouse.HasValue && a.Mouse == b.Mouse);
+
+        bool DismissShares(bool pressed, InputChord? chord, string action)
+            => pressed && chord is { } dismiss
+                && KeyBindingManager.TryGetBinding(action, out var other)
+                && SharesPrimary(dismiss, other);
+
         void UnloadActiveWorld(bool saveFirst)
         {
             CleanupPendingConnect();
@@ -598,6 +609,7 @@ internal static class Program
         {
             long frameStart = Stopwatch.GetTimestamp();
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
+            KeyBindingManager.BeginFrame();
 
             // Owner-thread reopen of persistent cache after a settings budget change.
             if (pendingPersistentCacheReopen && pendingPersistentCacheSession is not null)
@@ -843,7 +855,13 @@ internal static class Program
                 LuaMainThread.RunQueued();
                 audioManager.Update(dt, Vector3.Zero, Vector3.UnitZ, Vector3.UnitY);
 
+                // No KeyBindingManager.Update runs outside an active world, so a UI-consumed
+                // chord is already suppressed by the LunarUI input pass; no frame reservation
+                // is needed for subsequent action dispatch here.
                 bool menuUnlocked = screenOverlay.CursorGate.IsActive;
+                screenOverlay.ProcessInput(menuUnlocked,
+                    KeyBindingManager.WasPressed("ui_dismiss"), ResolveDismissChord());
+                menuUnlocked = screenOverlay.CursorGate.IsActive;
                 if (!menuUnlocked != cameraCaptured)
                 {
                     cameraCaptured = !menuUnlocked;
@@ -853,7 +871,7 @@ internal static class Program
 
                 Raylib.BeginDrawing();
                 Raylib.ClearBackground(new Color(14, 18, 26, 255));
-                screenOverlay.RenderFrame(menuUnlocked, null);
+                screenOverlay.RenderFrame();
                 if (captureDirectory is not null && gameState == GameLifecycleState.Loading && !capturedLoading)
                 {
                     capturedLoading = true;
@@ -883,16 +901,74 @@ internal static class Program
             var root = session.SceneRoot;
             var camera = session.Camera;
 
-            // Esc toggles Pause Menu when no text input or other modal is open
-            if (Raylib.IsKeyPressed(KeyboardKey.Escape) && !screenOverlay.ConsumedTextInput)
+            // The UI input pass runs here, at the frame's normal input point and before
+            // gameplay action dispatch. Dismissal is resolved inside it using same-frame
+            // focus/text state; the engine only applies pause/resume when UI did not.
+            bool isPaused = gameState == GameLifecycleState.Paused;
+            bool dismissPressed = KeyBindingManager.WasPressed("ui_dismiss");
+            var dismissChord = ResolveDismissChord();
+
+            // Cursor gates are resolved before the UI input pass so Alt/Tab unlocking is
+            // visible to this frame's pointer. A chord that is itself the dismiss intent
+            // must not also toggle a cursor gate.
+            bool altDown = !isPaused && !DismissShares(dismissPressed, dismissChord, "cursor_unlock")
+                && KeyBindingManager.IsDown("cursor_unlock");
+            if (altDown && altCursorClaim is null)
+                altCursorClaim = altCursorToken.Acquire("Input", "AltHold");
+            else if (!altDown && altCursorClaim is not null)
             {
-                if (gameState == GameLifecycleState.Paused)
-                    SetPaused(false);
-                else if (!KeyBindingManager.SuppressGate.IsActive)
-                    SetPaused(true);
+                altCursorClaim.Dispose();
+                altCursorClaim = null;
             }
 
-            bool isPaused = gameState == GameLifecycleState.Paused;
+            bool tabDismiss = DismissShares(dismissPressed, dismissChord, "cursor_toggle");
+            if (!isPaused && !tabDismiss && !KeyBindingManager.SuppressGate.IsActive
+                && KeyBindingManager.WasPressed("cursor_toggle"))
+            {
+                if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
+                else
+                {
+                    tabCursorClaim.Dispose();
+                    tabCursorClaim = null;
+                }
+            }
+
+            var inputSession = session;
+            var uiInput = screenOverlay.ProcessInput(screenOverlay.CursorGate.IsActive, dismissPressed, dismissChord);
+            // UI click callbacks may unload the world (PauseMenu → Return to Menu/Quit).
+            // Do not continue this frame with disposed session locals.
+            if (quitRequested || !ReferenceEquals(session, inputSession)
+                || gameState is not (GameLifecycleState.Playing or GameLifecycleState.Paused))
+            {
+                continue;
+            }
+            // UI click callbacks may have changed play/pause; use the post-input state.
+            isPaused = gameState == GameLifecycleState.Paused;
+            bool pointerDismiss = dismissChord?.Mouse.HasValue == true;
+            bool dismissConsumed = uiInput.DismissHandled || uiInput.DismissReserved
+                || (dismissPressed && pointerDismiss && uiInput.PointerPressConsumed);
+            var dismissOutcome = UiDismiss.Resolve(dismissPressed, dismissConsumed, isPaused,
+                KeyBindingManager.SuppressGate.IsActive);
+            switch (dismissOutcome)
+            {
+                case UiDismissOutcome.Pause:
+                    SetPaused(true);
+                    break;
+                case UiDismissOutcome.Resume:
+                    SetPaused(false);
+                    break;
+            }
+            if (dismissPressed && dismissChord is { } reservedDismissChord
+                && (dismissConsumed || dismissOutcome is UiDismissOutcome.Pause or UiDismissOutcome.Resume))
+            {
+                KeyBindingManager.ReservePressChord(reservedDismissChord);
+            }
+            isPaused = gameState == GameLifecycleState.Paused;
+            if (isPaused && altCursorClaim is not null)
+            {
+                altCursorClaim.Dispose();
+                altCursorClaim = null;
+            }
 
             if (!isPaused && !session.IsRemoteClient && engineSettings.AutosaveIntervalSeconds > 0)
             {
@@ -910,25 +986,6 @@ internal static class Program
             }
 
             // --- Token-based Cursor & Input Suppression ---
-            bool altDown = !isPaused && KeyBindingManager.IsDown("cursor_unlock");
-            if (altDown && altCursorClaim is null)
-                altCursorClaim = altCursorToken.Acquire("Input", "AltHold");
-            else if (!altDown && altCursorClaim is not null)
-            {
-                altCursorClaim.Dispose();
-                altCursorClaim = null;
-            }
-
-            if (!isPaused && !KeyBindingManager.SuppressGate.IsActive && KeyBindingManager.WasPressed("cursor_toggle"))
-            {
-                if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
-                else
-                {
-                    tabCursorClaim.Dispose();
-                    tabCursorClaim = null;
-                }
-            }
-
             bool cursorUnlocked = screenOverlay.CursorGate.IsActive;
             bool nextCaptured = !cursorUnlocked;
             if (nextCaptured != cameraCaptured)
@@ -1235,7 +1292,7 @@ internal static class Program
 
             // --- Topmost Lua Screen Overlay (raw Screen.Draw.* + retained lib.LunarUI tree) ---
             long tUiStart = Stopwatch.GetTimestamp();
-            screenOverlay.RenderFrame(cursorUnlocked, camera);
+            screenOverlay.RenderFrame(camera);
             long tEndDrawStart = Stopwatch.GetTimestamp();
             double uiMs = Stopwatch.GetElapsedTime(tUiStart, tEndDrawStart).TotalMilliseconds;
 

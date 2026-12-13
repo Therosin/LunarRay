@@ -21,7 +21,15 @@ local CodeTerminal = {
     _release = nil,
     _entityId = nil,
     _vmId = nil,
+    _dismissArmed = false,
 }
+
+local TERMINAL_TITLE = "Programmable Block Terminal"
+
+local function discardHint()
+    local chord = Input and Input.GetBinding and Input.GetBinding("ui_dismiss")
+    return TERMINAL_TITLE .. " — unsaved changes (press " .. tostring(chord or "Esc") .. " again to discard)"
+end
 
 local function releaseLease()
     if CodeTerminal._release then
@@ -46,6 +54,18 @@ end
 local function getActiveVm()
     if not CodeTerminal._vmId or not Sandbox then return nil end
     return Sandbox.Get(CodeTerminal._vmId)
+end
+
+local function normalizeNewlines(text)
+    return (tostring(text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"))
+end
+
+local function hasUnsavedChanges()
+    local editor = CodeTerminal._editor
+    if not editor then return false end
+    local vm = getActiveVm()
+    -- TextArea stores LF; VM sources may still use CRLF and are not edits.
+    return normalizeNewlines(editor:GetText()) ~= normalizeNewlines(vm and vm:GetSource())
 end
 
 local function formatPortsSummary(ent)
@@ -159,7 +179,9 @@ function CodeTerminal.RefreshState()
 end
 
 function CodeTerminal.Close()
+    CodeTerminal._dismissArmed = false
     if CodeTerminal._window then
+        CodeTerminal._window.title = TERMINAL_TITLE
         CodeTerminal._window:SetVisible(false)
     end
     releaseLease()
@@ -182,7 +204,7 @@ function CodeTerminal.Open(entity)
         local sh = (Screen and Screen.GetHeight and Screen.GetHeight()) or 720
         local w, h = 900, 520
         local win = UI.Window({
-            title = "Programmable Block Terminal",
+            title = TERMINAL_TITLE,
             draggable = true,
             resizable = true,
             closeable = true,
@@ -199,7 +221,24 @@ function CodeTerminal.Open(entity)
                 padding = 8,
             },
         })
+        win:On("Closing", function(_, e)
+            -- A contextual dismiss must not silently discard editor changes. The first
+            -- press warns in the title and consumes the intent; a second press discards.
+            -- Explicit Close/X (reason='close') keeps its original close semantics.
+            if e.reason ~= "dismiss" or not hasUnsavedChanges() then
+                CodeTerminal._dismissArmed = false
+                return
+            end
+            if CodeTerminal._dismissArmed then
+                CodeTerminal._dismissArmed = false
+                return
+            end
+            CodeTerminal._dismissArmed = true
+            win.title = discardHint()
+            e:PreventDefault()
+        end)
         win:On("Closed", function()
+            CodeTerminal._dismissArmed = false
             releaseLease()
             if Screen and Screen.ClearFocus then
                 Screen.ClearFocus()
@@ -231,6 +270,10 @@ function CodeTerminal.Open(entity)
             showLineNumbers = true,
             style = { width = "100%", flexGrow = 1, minHeight = 140, fontSize = 13 },
         })
+        CodeTerminal._editor:On("Change", function()
+            CodeTerminal._dismissArmed = false
+            if win and not win.destroyed then win.title = TERMINAL_TITLE end
+        end)
 
         local bar = ActionBar.Create({
             name = "code_terminal_toolbar",
@@ -241,6 +284,8 @@ function CodeTerminal.Open(entity)
                         local vm = getActiveVm()
                         if vm and CodeTerminal._editor then
                             vm:Load(CodeTerminal._editor:GetText())
+                            CodeTerminal._dismissArmed = false
+                            if CodeTerminal._window then CodeTerminal._window.title = TERMINAL_TITLE end
                             CodeTerminal.RefreshState()
                         end
                     end,
@@ -346,6 +391,8 @@ function CodeTerminal.Open(entity)
         end
     end
 
+    CodeTerminal._dismissArmed = false
+    CodeTerminal._window.title = TERMINAL_TITLE
     local vm = getActiveVm()
     if CodeTerminal._editor and vm then
         CodeTerminal._editor:SetText(vm:GetSource() or "", true)

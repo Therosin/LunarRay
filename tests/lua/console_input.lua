@@ -14,8 +14,10 @@ Input = {
     Suppress = { IsActive = function() return suppressed end,
         BindToken = function() suppressBindings = suppressBindings + 1 end },
 }
+local roots = {}
 Screen = { GetWidth = function() return 1280 end, GetHeight = function() return 720 end,
-    AddRoot = function() end, RemoveRoot = function() end, Focus = function(el) focused = el end, ClearFocus = function() focused = nil end,
+    AddRoot = function(root) roots[#roots + 1] = root end, RemoveRoot = function() end,
+    Focus = function(el) focused = el end, ClearFocus = function() focused = nil end,
     Cursor = { BindToken = function() end } }
 local leases = 0
 Tokens = { Create = function() return { Acquire = function() leases = leases + 1; return function() leases = leases - 1 end end } end }
@@ -57,10 +59,19 @@ assert(not console.IsOpen() and leases == 0 and console._input.text == 'h`x',
 suppressed = true
 assert(not dispatch() and not console.IsOpen(), 'a focused text field must not open the console')
 suppressed = false
--- Escape stays a focused-window close path.
+-- Escape is not a console-local exception. It is a contextual dismiss intent: the topmost
+-- dismissible layer closes even when no child (e.g. the command input) has focus.
 assert(dispatch()); assert(console.IsOpen() and leases == 1)
-focused:Emit('KeyDown', { key = 'Escape', context = { SetFocus = function() end } }, true)
-assert(not console.IsOpen() and leases == 0)
+Screen.ClearFocus()
+assert(focused == nil)
+local UI = require('lib.LunarUI')
+local ctx = UI.Context({ renderer = {
+    fill = function() end, border = function() end, text = function() end,
+    measure = function(s, size) return #tostring(s) * (size or 12) * 0.5, size or 12 end,
+    clip = function() return true end, unclip = function() end, clipStack = true,
+} })
+assert(ctx:DismissTop(roots), 'generic dismiss must close the topmost dismissible window')
+assert(not console.IsOpen() and leases == 0, 'Closed lifecycle must release the console lease')
 console.Destroy()
 assert(handler == nil)
 print('console action dispatch and focused text input: ok')

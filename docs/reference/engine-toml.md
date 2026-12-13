@@ -318,11 +318,14 @@ The chunk lifecycle overlay is off by default; **F4** toggles it.
 ## `[keybindings]`
 
 A free-form map of **action name → chord**. Unknown actions are allowed and queryable from
-Lua. Defaults include `lod_override = "F7"` and `lod_toggle = "F8"` in addition to the
-standard movement/editor bindings. See [Keybindings](/reference/keybindings).
+Lua. Defaults include `ui_dismiss = "Escape"`, `lod_override = "F7"` and
+`lod_toggle = "F8"` in addition to the standard movement/editor bindings. `ui_dismiss` is a
+contextual intent: it closes the topmost UI layer and only falls back to pause/resume when
+no UI consumes it. See [Keybindings](/reference/keybindings).
 
 ```toml
 [keybindings]
+ui_dismiss = "Escape"
 toggle_console = "Grave"
 move_forward = "W"
 lod_toggle = "F8"

@@ -66,6 +66,8 @@ function Element:Init(o)
     self.visible=o.visible~=false; self.enabled=o.enabled~=false
     self.pointerEvents=o.pointerEvents~=false; self.focusable=o.focusable==true
     self.acceptsChildren=o.acceptsChildren~=false; self.destroyed=false
+    -- Opt-in for the host's contextual dismiss intent. Windows enable it by default.
+    self.dismissible=o.dismissible==true
     self.bounds=rect(0,0,0,0); self.contentBounds=self.bounds
     self.hovered=false; self.pressed=false; self.focused=false
     for name,fn in pairs(o.events or {}) do self:On(name,fn) end
@@ -186,6 +188,8 @@ function Element:OnWheel(e) end
 function Element:MeasureContent(ctx,w,h) return 0,0 end
 function Element:Draw(ctx) ctx:Box(self.bounds,self.style) end
 function Element:DrawOverlay(ctx) end
+-- Contextual dismissal hook. Elements opt in with dismissible=true and override this.
+function Element:Dismiss() return false end
 
 ---@class LunarUIPanel : LunarUIElement
 local Panel=Element:Extend('LunarUIPanel')
@@ -361,6 +365,7 @@ local Context=class('LunarUIContext')
 function Context:Init(o)
     self.draw=o.renderer or UI.Raylib(o.screen,o.types); self.hover=nil; self.capture=nil; self.focus=nil
     self.mouseX=0; self.mouseY=0; self.down=false; self._clip=nil
+    self.dismissCaptures=o.dismissCaptures
 end
 function Context:Box(r,s)
     if s.background then self.draw.fill(r,s.background) end
@@ -423,6 +428,33 @@ local function sorted(children)
     table.sort(result,function(a,b) local az,bz=a.el.style.zIndex or 0,b.el.style.zIndex or 0; if az==bz then return a.i<b.i end; return az<bz end)
     local r={}; for i,v in ipairs(result) do r[i]=v.el end; return r
 end
+-- Dismissal is contextual: close exactly one topmost visible dismissible layer.
+-- Traversal mirrors draw order (roots by zIndex, children after their parent), so the
+-- last dismissible element found is the one the user perceives as topmost. This also
+-- handles nested dialogs and leaves non-dismissible screens (main menu, loading, pause
+-- fallback) untouched.
+local function collectDismissible(el,out)
+    if not el or el.destroyed or not el.visible or not el.enabled then return end
+    if el.dismissible and el.Dismiss then out[#out+1]=el end
+    local children=sorted(el.children)
+    for i=1,#children do collectDismissible(children[i],out) end
+end
+function Context:DismissTop(roots)
+    local ordered=sorted(roots); local candidates={}
+    for i=1,#ordered do collectDismissible(ordered[i],candidates) end
+    -- Draw order puts later candidates on top; try topmost first. Dismiss returns true
+    -- when it handled the intent (a Window does even if Closing vetoes the close). A
+    -- dismissible element whose Dismiss is a no-op returns false and falls through
+    -- instead of swallowing every future dismiss press.
+    for i=#candidates,1,-1 do
+        if candidates[i]:Dismiss()==true then return true end
+    end
+    return false
+end
+-- Captures (e.g. key-rebind listening) own the intent before any layer is closed.
+function Context:TryDismissCaptures()
+    return self.dismissCaptures ~= nil and self.dismissCaptures() == true
+end
 local function hit(el,x,y,clip)
     if not el.visible or not el.enabled or el.destroyed or (clip and not contains(clip,x,y)) then return end
     local nextClip=el.style.overflow=='hidden' and intersect(clip,el.contentBounds) or clip
@@ -468,8 +500,24 @@ function Context:Update(roots,viewport,input)
     if self.focus and not active(self.focus,roots) then self:SetFocus(nil) end
     if self.capture and not active(self.capture,roots) then self.capture.pressed=false; self.capture:Emit('PointerCancel',{x=self.mouseX,y=self.mouseY,dx=0,dy=0,context=self}); self.capture=nil end
 
+    -- Contextual dismissal is part of this same input pass. A mouse dismiss is resolved
+    -- before hit-testing so it cannot press the layer it closes. Key dismiss is resolved
+    -- after pointer focus updates and before text/keys so the current focus is authoritative.
+    local dismiss=input.dismiss
+    local pointerDismiss=dismiss and dismiss.pressed==true and dismiss.pointer==true
+    local dismissHandled=false
+    local dismissReserved=false
+    local pointerBlocked=false
+    if pointerDismiss then
+        if self:TryDismissCaptures() or self:DismissTop(roots) then
+            dismissHandled=true; dismissReserved=true; pointerBlocked=true
+            self:CancelPointer()
+        end
+    end
+
     local target=nil
-    if input.pointerActive==false then
+    local pointerPress=false
+    if pointerBlocked or input.pointerActive==false then
         self:CancelPointer()
     else
         local x,y=input.x or self.mouseX,input.y or self.mouseY
@@ -486,7 +534,10 @@ function Context:Update(roots,viewport,input)
         if pressed then
             local f=target; while f and not f.focusable do f=f.parent end
             self:SetFocus(f)
-            if active(target,roots) then self.capture=target; target.pressed=true; target:Emit('PointerDown',data,true) end
+            if active(target,roots) then
+                self.capture=target; target.pressed=true; target:Emit('PointerDown',data,true)
+                pointerPress=true
+            end
         end
         local moving=self.capture or target
         if active(moving,roots) and (data.dx~=0 or data.dy~=0) then moving:Emit('PointerMove',data,true) end
@@ -503,17 +554,40 @@ function Context:Update(roots,viewport,input)
         if active(target,roots) and input.wheel and input.wheel~=0 then target:Emit('Wheel',merge(data,{delta=input.wheel}),true) end
     end
 
-    if active(self.focus,roots) and input.text and input.text~='' then self.focus:Emit('TextInput',{text=input.text,context=self},true) end
+    local suppressKey=nil
+    if dismiss and dismiss.pressed==true and not pointerDismiss then
+        local editing=active(self.focus,roots) and self.focus.capturesTextInput==true
+        if self:TryDismissCaptures() then
+            dismissHandled=true; dismissReserved=true; suppressKey=dismiss.key
+        elseif editing and dismiss.protectText==true then
+            dismissReserved=true
+        else
+            if self:DismissTop(roots) then dismissHandled=true; dismissReserved=true end
+            -- The chord belongs to the dismiss intent even when no layer consumed it;
+            -- the engine may pause/resume afterward. Do not also send it to a field.
+            suppressKey=dismiss.key
+        end
+    end
+    local suppressText=suppressKey~=nil and dismiss.printable==true
+
+    if active(self.focus,roots) and input.text and input.text~='' and not suppressText then self.focus:Emit('TextInput',{text=input.text,context=self},true) end
     for _,key in ipairs(input.keys or {}) do
-        if active(self.focus,roots) then self.focus:Emit('KeyDown',{key=key,context=self},true) end
+        if suppressKey~=nil and key==suppressKey then
+            -- The dismiss intent owns this key this frame.
+        elseif active(self.focus,roots) then
+            self.focus:Emit('KeyDown',{key=key,context=self},true)
+        end
     end
     if self.focus and not active(self.focus,roots) then self:SetFocus(nil) end
     if self.capture and not active(self.capture,roots) then self.capture.pressed=false; self.capture:Emit('PointerCancel',{x=self.mouseX,y=self.mouseY,dx=0,dy=0,context=self}); self.capture=nil end
     local hasFocus=active(self.focus,roots)
     return {
         pointer=target~=nil or self.capture~=nil,
+        pointerPress=pointerPress,
         keyboard=hasFocus,
-        textInput=hasFocus and self.focus.capturesTextInput==true
+        textInput=hasFocus and self.focus.capturesTextInput==true,
+        dismiss=dismissHandled,
+        dismissReserved=dismissReserved
     }
 end
 local function render(el,ctx)
@@ -538,40 +612,44 @@ function Context:Render(roots,viewport)
     -- while sub-viewports remain strictly GPU-clipped).
     self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
 end
-function Context:Frame(roots,viewport,input)
+function Context:EnsureLayout(roots,viewport)
     -- Layout depends on the viewport and the identity and order of every root.
-    local function ensureLayout()
-        local w,h,count=viewport.width,viewport.height,#roots
-        local vx,vy=viewport.x or 0,viewport.y or 0
-        local previous=self._layoutRoots
-        local stale=self._layoutVer~=UI._layoutVersion or self._layoutW~=w
-            or self._layoutH~=h or self._layoutX~=vx or self._layoutY~=vy
-            or not previous or #previous~=count
-        if not stale then
-            for i=1,count do
-                if previous[i]~=roots[i] then stale=true; break end
-            end
-        end
-        if stale then
-            local resized = self._layoutW ~= nil and (self._layoutW ~= w or self._layoutH ~= h)
-            if resized then
-                local evt = { width = w, height = h, prevWidth = self._layoutW, prevHeight = self._layoutH }
-                for i=1,count do
-                    local r = roots[i]
-                    if r and not r.destroyed and r.Emit then r:Emit('ViewportResize', evt) end
-                end
-            end
-            self:Layout(roots,viewport)
-            self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
-            self._layoutX,self._layoutY=vx,vy
-            local snapshot={}
-            for i=1,count do snapshot[i]=roots[i] end
-            self._layoutRoots=snapshot
+    local w,h,count=viewport.width,viewport.height,#roots
+    local vx,vy=viewport.x or 0,viewport.y or 0
+    local previous=self._layoutRoots
+    local stale=self._layoutVer~=UI._layoutVersion or self._layoutW~=w
+        or self._layoutH~=h or self._layoutX~=vx or self._layoutY~=vy
+        or not previous or #previous~=count
+    if not stale then
+        for i=1,count do
+            if previous[i]~=roots[i] then stale=true; break end
         end
     end
-    ensureLayout()
+    if stale then
+        local resized = self._layoutW ~= nil and (self._layoutW ~= w or self._layoutH ~= h)
+        if resized then
+            local evt = { width = w, height = h, prevWidth = self._layoutW, prevHeight = self._layoutH }
+            for i=1,count do
+                local r = roots[i]
+                if r and not r.destroyed and r.Emit then r:Emit('ViewportResize', evt) end
+            end
+        end
+        self:Layout(roots,viewport)
+        self._layoutVer,self._layoutW,self._layoutH=UI._layoutVersion,w,h
+        self._layoutX,self._layoutY=vx,vy
+        local snapshot={}
+        for i=1,count do snapshot[i]=roots[i] end
+        self._layoutRoots=snapshot
+    end
+end
+function Context:Input(roots,viewport,input)
+    self:EnsureLayout(roots,viewport)
     local consumed=self:Update(roots,viewport,input)
-    ensureLayout()
+    self:EnsureLayout(roots,viewport)
+    return consumed
+end
+function Context:Frame(roots,viewport,input)
+    local consumed=self:Input(roots,viewport,input)
     self:Render(roots,viewport)
     return consumed
 end
@@ -799,6 +877,8 @@ function Window:Init(o)
     o=copy(o); o.style=s; Panel.Init(self,o)
     self.title=o.title or self.name or 'Window'; self.titleHeight=titleHeight; self.draggable=o.draggable~=false
     self.resizable=o.resizable~=false; self.closeable=o.closeable~=false; self._gesture=nil
+    -- A Window is a floating layer, so the contextual dismiss intent closes it by default.
+    self.dismissible=o.dismissible~=false
 end
 function Window:_TitleRect() local r=self.bounds; return rect(r.x,r.y,r.width,self.titleHeight) end
 function Window:_CloseRect() local r=self:_TitleRect(); return rect(r.x+r.width-self.titleHeight,r.y,self.titleHeight,self.titleHeight) end
@@ -834,7 +914,22 @@ function Window:DefaultPointerUp(e)
     elseif g=='close' and contains(self:_CloseRect(),e.x,e.y) then self:Close() end
 end
 function Window:DefaultPointerCancel(e) self._gesture=nil; self._start=nil end
-function Window:Close() local e=self:Emit('Closing'); if not e.defaultPrevented then self:SetVisible(false); self:Emit('Closed') end; return self end
+function Window:_CloseWithLifecycle(reason)
+    local e=self:Emit('Closing',{reason=reason or 'close'})
+    if e.defaultPrevented then return false end
+    self:SetVisible(false); self:Emit('Closed'); return true
+end
+function Window:Close(reason)
+    self:_CloseWithLifecycle(reason=='dismiss' and 'dismiss' or 'close')
+    return self
+end
+-- closeable controls the title-bar X; dismissible controls the contextual dismiss
+-- intent (Windows default to true). Overriding Close still receives reason='dismiss'.
+function Window:Dismiss()
+    if self.destroyed or not self.visible or self.dismissible==false then return false end
+    self:Close('dismiss')
+    return true
+end
 function Window:Draw(ctx)
     Panel.Draw(self,ctx); local r=self:_TitleRect(); ctx.draw.fill(r,T.control)
     ctx:Text(self.title,rect(r.x+8,r.y,r.width-16-(self.closeable and self.titleHeight or 0),r.height),self.style)

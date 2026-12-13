@@ -223,6 +223,7 @@ public sealed record EngineSettings(
         {
             ["cursor_unlock"] = "LeftAlt",
             ["cursor_toggle"] = "Tab",
+            ["ui_dismiss"] = "Escape",
             ["toggle_console"] = "Grave",
             ["interact"] = "E",
             ["wire_toggle"] = "H",
