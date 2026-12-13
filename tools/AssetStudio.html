@@ -233,31 +233,34 @@ const wall=(x,z,cx,cz,rx,rz,t)=>box(x,z,cx,cz,rx,rz)&&!box(x,z,cx,cz,rx-t,rz-t);
 const mod=(a,b)=>((a%b)+b)%b;
 const B=(v,m)=>v?m:0;
 const presets={
-pagoda:{name:'The Jade Pagoda',base:[19,19],height:16,high:[0,5,6,10,11,13,14,15],labels:['Stone plinth','Stairs','Lower pillars','Lower screens','Lower lintel','Grand eaves','Lower roof','Upper terrace','Upper pillars','Upper screens','Second eaves','Second roof','Lantern room','Crown eaves','Crown roof','Finial'],shape(x,z,y){
- const a=Math.abs(x),b=Math.abs(z),p=(r,t=.8)=>Math.abs(a-r)<t&&Math.abs(b-r)<t;
- if(y===0)return B((a<8.5&&b<8.5&&a+b<15)||box(x,z,0,8.5,2.5,1),3);
- if(y===1)return B(box(x,z,0,0,7,7)||box(x,z,0,7.7,2,1.8),3);
- if(y===2)return B(p(5)||p(4)||wall(x,z,0,0,3.7,3.7,.8)&&!(a<1.4&&z>0),6);
- if(y===3)return B(p(5)||p(3.5,.65)||wall(x,z,0,0,3.7,3.7,.85)&&!(a<1.3||b<1.3),6);
- if(y===4)return B(p(5)||wall(x,z,0,0,5.5,5.5,.85)||wall(x,z,0,0,3.5,3.5,.85),6);
- if(y===5)return B(box(x,z,0,0,7.5,7.5)&&(!(a>6&&b>6)||a+b<14.3),a>6.5||b>6.5?4:3);
- if(y===6)return B(box(x,z,0,0,6.3,6.3)||p(7.1,.55),p(7.1,.55)?4:3);
- if(y===7)return B(box(x,z,0,0,4.8,4.8)||wall(x,z,0,0,5.5,5.5,.55),6);
- if(y===8)return B(p(4)||wall(x,z,0,0,2.8,2.8,.8)&&!(a<.7&&z>0),6);
- if(y===9)return B(p(4)||wall(x,z,0,0,4.4,4.4,.75),6);
- if(y===10)return B(box(x,z,0,0,6.1,6.1)&&(!(a>5&&b>5)||a+b<11.5),a>5.2||b>5.2?4:3);
- if(y===11)return B(box(x,z,0,0,4.9,4.9)||p(5.7,.6),p(5.7,.6)?4:3);
- if(y===12)return B(p(2.7)||wall(x,z,0,0,2.5,2.5,.75)&&!(a<.6),6);
- if(y===13)return B(box(x,z,0,0,4.3,4.3)&&a+b<8.1,a>3.5||b>3.5?4:3);
- if(y===14)return B(box(x,z,0,0,2.7,2.7)||p(4,.5),p(4,.5)?4:3);
- return B(ell(x,z,0,0,.85,.85)||ell(x,z,0,0,1.5,.6)||ell(x,z,0,0,.6,1.5),4);
+pagoda:{name:'The Jade Pagoda',base:[16,16],height:19,scales:[.5,1,1,1,1,2,2,1,1,1,1,2,2,1,1,2,2,2,2],labels:['Stone plinth','Stairs & terrace','Lower pillars','Lower screens','Lower lintel','Grand eaves','Grand roof','Upper terrace','Upper pillars','Upper screens','Upper lintel','Second eaves','Second roof','Lantern pillars','Lantern collar','Crown eaves','Crown roof','Finial base','Finial spire'],shape(x,z,y){
+ const a=Math.abs(x),b=Math.abs(z),p=(r,t=.7)=>Math.abs(a-r)<t&&Math.abs(b-r)<t;
+ if(y===0)return B((box(x,z,0,0,7.5,7.5)&&a+b<13.5)||box(x,z,0,7.5,2.5,1),3);
+ if(y===1)return B(box(x,z,0,0,6,6)||box(x,z,0,6.5,2,1.5),3);
+ if(y===2)return B(p(4.5)||p(3.5)||wall(x,z,0,0,3.2,3.2,.8)&&!(a<1.2&&z>0),6);
+ if(y===3)return B(p(4.5)||wall(x,z,0,0,3.2,3.2,.8)&&!(a<1.1||b<1.1),6);
+ if(y===4)return B(p(4.5)||wall(x,z,0,0,4.6,4.6,.8)||wall(x,z,0,0,3.2,3.2,.8),6);
+ if(y===5)return B(box(x,z,0,0,6.5,6.5)&&(!(a>5&&b>5)||a+b<12.3),a>5.5||b>5.5?4:3);
+ if(y===6)return B(box(x,z,0,0,5.5,5.5)||p(6.1,.5),a>4.8||b>4.8||p(6.1,.5)?4:3);
+ if(y===7)return B(box(x,z,0,0,4.2,4.2)||wall(x,z,0,0,4.7,4.7,.6),6);
+ if(y===8)return B(p(3.5)||wall(x,z,0,0,2.5,2.5,.8)&&!(a<.8&&z>0),6);
+ if(y===9)return B(p(3.5)||wall(x,z,0,0,3.7,3.7,.8)&&!(a<.8||b<.8),6);
+ if(y===10)return B(p(3.5)||wall(x,z,0,0,3.7,3.7,.8),6);
+ if(y===11)return B(box(x,z,0,0,5.2,5.2)&&(!(a>4&&b>4)||a+b<9.8),a>4.2||b>4.2?4:3);
+ if(y===12)return B(box(x,z,0,0,4.2,4.2)||p(4.9,.5),a>3.6||b>3.6||p(4.9,.5)?4:3);
+ if(y===13)return B(p(2.4)||wall(x,z,0,0,2.2,2.2,.8)&&!(a<.7),6);
+ if(y===14)return B(p(2.4)||wall(x,z,0,0,2.4,2.4,.8),6);
+ if(y===15)return B(box(x,z,0,0,3.8,3.8)&&a+b<7.1,a>3||b>3?4:3);
+ if(y===16)return B(box(x,z,0,0,2.6,2.6)||p(3.5,.5),a>2.1||b>2.1||p(3.5,.5)?4:3);
+ if(y===17)return B(ell(x,z,0,0,1.2,1.2)||ell(x,z,0,0,1.6,.5)||ell(x,z,0,0,.5,1.6),4);
+ return B(ell(x,z,0,0,.7,.7),4);
 },decorate(layers){
  const ys=layerYSpans(layers,base).spans;
- const set=(y,f,fn)=>{const l=layers[y],[gw,gd]=size(l),y0=ys[y][0];for(let z=0;z<gd;z++)for(let x=0;x<gw;x++){if(!l.rows[z][x])continue;const wx=(x+.5)/f-9.5,wz=(z+.5)/f-9.5,c=copyCorners(DEFAULT_CORNERS);if(fn(l,x,z,wx,wz,c)&&validateCellForLayer(gw,gd,x,z,c,base,y0))setCorners(l,x,z,c)}};
- set(0,2,(l,x,z,wx,wz,c)=>{if(Math.abs(wx)>=2.5||wz<=8||l.rows[z+1]?.[x])return false;c[6][1]=.25;c[7][1]=.25;return true});
- for(const [y,ref] of [[6,13.4],[11,10.6],[14,7.3]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4)return false;for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(1,Math.max(.35,.35+Math.max(0,(Math.abs(cx)+Math.abs(cz)-ref)*.55))))}return true});
- for(const [y,thresh] of [[5,5.5],[10,4.2],[13,2.8]])set(y,2,(l,x,z,wx,wz,c)=>{if(l.rows[z][x]!==4||Math.abs(wx)<=thresh||Math.abs(wz)<=thresh)return false;for(let i=0;i<8;i++)if(!((i>>1)&1)){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(.35,Math.max(0,(Math.abs(cx)+Math.abs(cz)-thresh*2)*.15)))}return true});
- set(15,2,(l,x,z,wx,wz,c)=>{for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/2-9.5,cz=(z+((i>>2)&1))/2-9.5;c[i][1]=cleanNum(Math.min(1,Math.max(.2,1-Math.hypot(cx,cz)*.55)))}return true});
+ const set=(y,fn)=>{const l=layers[y],[gw,gd]=size(l),f=gw/base[0],y0=ys[y][0];for(let z=0;z<gd;z++)for(let x=0;x<gw;x++){if(!l.rows[z][x])continue;const wx=(x+.5)/f-base[0]/2,wz=(z+.5)/f-base[1]/2,c=copyCorners(DEFAULT_CORNERS);if(fn(l,x,z,f,wx,wz,c)&&validateCellForLayer(gw,gd,x,z,c,base,y0))setCorners(l,x,z,c)}};
+ set(0,(l,x,z,f,wx,wz,c)=>{if(Math.abs(wx)>=2.5||wz<=6||l.rows[z+1]?.[x])return false;c[6][1]=.25;c[7][1]=.25;return true});
+ for(const [y,ref] of [[6,11.2],[12,8.8],[16,6.1]])set(y,(l,x,z,f,wx,wz,c)=>{if(l.rows[z][x]!==4)return false;for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(1,Math.max(.35,.35+Math.max(0,(Math.abs(cx)+Math.abs(cz)-ref)*.55))))}return true});
+ for(const [y,thresh] of [[5,4.5],[11,3.5],[15,2.4]])set(y,(l,x,z,f,wx,wz,c)=>{if(l.rows[z][x]!==4||Math.abs(wx)<=thresh||Math.abs(wz)<=thresh)return false;for(let i=0;i<8;i++)if(!((i>>1)&1)){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(.35,Math.max(0,(Math.abs(cx)+Math.abs(cz)-thresh*2)*.15)))}return true});
+ set(18,(l,x,z,f,wx,wz,c)=>{for(let i=0;i<8;i++)if((i>>1)&1){const cx=(x+(i&1))/f-base[0]/2,cz=(z+((i>>2)&1))/f-base[1]/2;c[i][1]=cleanNum(Math.min(1,Math.max(.2,1-Math.hypot(cx,cz)*.65)))}return true});
 }},
 cathedral:{name:'Gothic Cathedral',base:[23,27],height:16,high:[4,5,6,12,13,14,15],labels:['Foundation','Threshold','Lower masonry','Pillars','Window bases','Lancet windows','Window arches','Cornice','Nave roof I','Nave roof II','Nave ridge','Belfries','Tower crowns','Spire base','Spire taper','Finials'],shape(x,z,y){
  const a=Math.abs(x),tower=(r,t=0)=>[-6.5,6.5].some(cx=>box(x,z,cx,8.5,r,r)&&(!t||!box(x,z,cx,8.5,r-t,r-t)));
@@ -321,7 +324,7 @@ starship:{name:'Asterion Starship',base:[27,25],height:10,high:[2,4,5,6,7,8,9],l
 };
 function loadPreset(key){
  const p=presets[key];if(!p)return;
- clearGeo();base=[...p.base];layers=Array.from({length:p.height},(_,y)=>{const f=p.high.includes(y)?2:1,w=base[0]*f,d=base[1]*f;return {id:'layer_'+y,name:p.labels[y]||'Ring course '+y,rows:Array.from({length:d},(_,z)=>Array.from({length:w},(_,x)=>p.shape((x+.5)/f-base[0]/2,(z+.5)/f-base[1]/2,y)))}});if(p.decorate)p.decorate(layers);active=layers.length-1;hover=null;isolated=false;ghost=true;showGrid=false;panX=panY=0;yaw=key==='gate'?.32:-.65;pitch=key==='starship'?.65:key==='gate'?.36:.48;zoom=1;$('model-name').textContent=p.name;$('presets').value='';$('view-label').textContent='Orthographic';sync();status('Preset loaded');
+ clearGeo();base=[...p.base];layers=Array.from({length:p.height},(_,y)=>{const f=p.scales?p.scales[y]:(p.high.includes(y)?2:1),w=Math.round(base[0]*f),d=Math.round(base[1]*f);return {id:'layer_'+y,name:p.labels[y]||'Ring course '+y,rows:Array.from({length:d},(_,z)=>Array.from({length:w},(_,x)=>p.shape((x+.5)/f-base[0]/2,(z+.5)/f-base[1]/2,y)))}});if(p.decorate)p.decorate(layers);active=layers.length-1;hover=null;isolated=false;ghost=true;showGrid=false;panX=panY=0;yaw=key==='gate'?.32:-.65;pitch=key==='starship'?.65:key==='gate'?.36:.48;zoom=1;$('model-name').textContent=p.name;$('presets').value='';$('view-label').textContent='Orthographic';sync();status('Preset loaded');
 }
 function brushIds(){return [...brushes.keys()].sort((a,b)=>a-b)}
 function widthDigits(){return Math.max(2,...brushIds().map(id=>String(id).length))}
@@ -535,7 +538,7 @@ function defaultLayerGrid(baseSize=base){
  return baseSize[0]%4===0&&baseSize[1]%4===0?[baseSize[0]/4,baseSize[1]/4]:[...baseSize];
 }
 $('subdivide').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w*2>MAX||d*2>MAX)return;const oldH=layerHeightForDims(w,d),newH=layerHeightForDims(w*2,d*2),y0=layerY0(active);if(newH<MIN_CELL_SIZE-1e-6)return;if(newH<oldH){if(layers.length>=128)return;const split=subdivideLayerCubic(l,y0);if(split===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}const doubled=()=>l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]});const bot={id:l.id,name:l.name,rows:doubled(),geometry:split.bottomGeom.size?split.bottomGeom:undefined};const top={id:nextLayerId(),name:l.name+' (upper)',rows:doubled(),geometry:split.topGeom.size?split.topGeom:undefined};layers.splice(active,1,bot,top)}else{const geom=subdivideGeometry(l,y0);if(geom===null){status('Cannot subdivide: resulting corner coordinates exceed valid limits');return}l.geometry=geom;l.rows=l.rows.flatMap(r=>{const v=r.flatMap(n=>[n,n]);return [v,[...v]]})}clearGeo();hover=null;showGrid=true;sync()};
-$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2,nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);const testYs=layerYSpans(testLayers,base).spans;for(let idx=0;idx<testLayers.length;idx++){const item=testLayers[idx];if(!item.geometry?.size)continue;const [gw,gd]=size(item),y0=testYs[idx][0];for(const [k,c] of item.geometry){const [cx,cz]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,cx,cz,c,base,y0)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}}}if(l.geometry?.size&&!confirm('Coarsen this layer by 2×? Corner deformations on this layer will be reset.'))return;l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
+$('coarsen').onclick=()=>{const l=layers[active],[w,d]=size(l);if(w%2!==0||d%2!==0||layerHeightForDims(w/2,d/2)>4+1e-6)return;const nw=w/2,nd=d/2;let lossyBlocks=0;const nextRows=Array.from({length:nd},(_,z)=>Array.from({length:nw},(__,x)=>{const counts=new Map();let first=null,uniform=true,best=0,bestCount=0;for(const dz of [0,1])for(const dx of [0,1]){const v=l.rows[z*2+dz][x*2+dx];if(first===null)first=v;else if(v!==first)uniform=false;if(!v)continue;const c=(counts.get(v)||0)+1;counts.set(v,c);if(c>bestCount){bestCount=c;best=v}}if(!uniform)lossyBlocks++;return best}));const testLayers=layers.map((item,idx)=>idx===active?{...item,rows:nextRows,geometry:undefined}:item);const testYs=layerYSpans(testLayers,base).spans;for(let idx=0;idx<testLayers.length;idx++){const item=testLayers[idx];if(!item.geometry?.size)continue;const [gw,gd]=size(item),y0=testYs[idx][0];for(const [k,c] of item.geometry){const [cx,cz]=k.split(',').map(Number);if(!validateCellForLayer(gw,gd,cx,cz,c,base,y0)){status('Cannot coarsen: CornerGeometry on an upper layer would lose Y alignment');return}}}if(lossyBlocks>0||l.geometry?.size){const parts=[];if(lossyBlocks>0)parts.push(`${lossyBlocks} mixed or partially occupied 2x2 block(s) will merge to dominant material`);if(l.geometry?.size)parts.push(`${l.geometry.size} cell corner deformation(s) on this layer will be reset`);if(!confirm(`Coarsen this layer by 2x?\n\n- ${parts.join('\n- ')}`))return}l.rows=nextRows;l.geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('reset-layer').onclick=()=>{if(!confirm('Reset this layer and clear every cell?'))return;const [gw,gd]=defaultLayerGrid();layers[active].rows=rows(gw,gd);layers[active].geometry=undefined;clearGeo();hover=null;showGrid=true;sync()};
 $('fill').onclick=()=>{layers[active].rows.forEach(r=>r.fill(brush));sync(false)};$('clear-layer').onclick=()=>{layers[active].rows=rows(...size(layers[active]));layers[active].geometry=undefined;clearGeo();sync(false)};
 function nextLayerId(){let i=0;const ids=new Set(layers.map(l=>l.id));while(ids.has('layer_'+i))i++;return 'layer_'+i}
