@@ -2,19 +2,35 @@
 package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
 local handlers, tasks, nextTask, bindings = {}, {}, 0, { toggle_edit = 'B' }
 local pressed, suppressed, typing, paused = {}, false, false, false
+local bindingWrites = {} -- every RegisterBinding call made from Lua
 local sections = {}
+local function copyBindings()
+    local out = {}
+    for k, v in pairs(bindings) do out[k] = v end
+    return out
+end
+local function bindingsEqual(a, b)
+    for k, v in pairs(a) do if b[k] ~= v then return false end end
+    for k, v in pairs(b) do if a[k] ~= v then return false end end
+    return true
+end
 PlayerData = {
     Get = function(actor, section) return sections[actor] and sections[actor][section] end,
     Has = function(actor, section) return sections[actor] ~= nil and sections[actor][section] ~= nil end,
     Set = function(actor, section, value) sections[actor] = sections[actor] or {}; sections[actor][section] = value end,
 }
 Input = {
-    RegisterPressAction = function(action, fn, priority)
-        handlers[action] = handlers[action] or {}; local item = { fn = fn, priority = priority or 0 }
+    RegisterPressAction = function(action, fn, priority, opts)
+        handlers[action] = handlers[action] or {}
+        local item = { fn = fn, priority = priority or 0,
+            suppressible = not (opts and opts.suppressible == false) }
         table.insert(handlers[action], item)
         return function() for i, v in ipairs(handlers[action]) do if v == item then table.remove(handlers[action], i); break end end end
     end,
-    RegisterBinding = function(action, chord) bindings[action] = chord end,
+    RegisterBinding = function(action, chord)
+        table.insert(bindingWrites, { action = action, chord = chord })
+        bindings[action] = chord
+    end,
     GetBinding = function(action) return bindings[action] end,
     WasPressed = function(action) return pressed[action] == true end,
     GetMouseWheel = function() return 0 end,
@@ -51,6 +67,10 @@ local function invoke(action)
     for _, item in ipairs(list) do if item.fn() then return true end end
     return false
 end
+local function isSuppressible(action)
+    for _, item in ipairs(handlers[action] or {}) do if item.suppressible then return true end end
+    return false
+end
 local inventory = require('Core.InventorySystem')
 local data = require('Core.Inventory')
 local hotbar = require('Core.Hotbar')
@@ -68,8 +88,13 @@ assert(invoke('build_place') and data.GetEquipped(actor, 'armor') == 'suit_lunar
 assert(not catalog.Get('suit_lunar'))
 
 -- Builder joins the same hotbar and opens only its own window.
+local bindingsBefore = copyBindings()
 build.Init()
-assert(bindings.toggle_build == 'B' and bindings.toggle_edit == 'F2')
+-- Key defaults belong to the engine (core/EngineSettings.DefaultKeyBindings). Lua must not
+-- register or rewrite bindings, otherwise user rebinds are shadowed and existing configs get
+-- no Settings row for actions invented at runtime.
+assert(#bindingWrites == 0, 'Build.Init must not register keybindings')
+assert(bindingsEqual(bindings, bindingsBefore), 'Build.Init must not mutate keybindings')
 assert(hotbarUI.starts == 2) -- second Init reuses the existing root
 assert(not inventoryUI.IsOpen())
 assert(invoke('toggle_build') and buildUI.IsOpen() and not inventoryUI.IsOpen())
@@ -81,6 +106,14 @@ for i = 1, 100 do
     assert(invoke('toggle_build') and not buildUI.IsOpen())
 end
 suppressed = true; assert(not invoke('toggle_build') and not buildUI.IsOpen()); suppressed = false
+-- Window toggles opt out of suppression (a window holds the suppress lease while open, so a
+-- suppressible toggle could never close it). Gameplay actions stay suppressible.
+assert(not isSuppressible('toggle_build') and not isSuppressible('toggle_inventory'))
+assert(isSuppressible('build_place'))
+assert(invoke('toggle_build'))
+suppressed = true
+assert(invoke('toggle_build') and not buildUI.IsOpen(), 'toggle must close while its own lease suppresses')
+suppressed = false
 pressed.toggle_build = true; frame(); assert(not buildUI.IsOpen(), 'frame tasks must not poll the build key')
 
 -- Removing either owner leaves the other's inputs and UI alive.

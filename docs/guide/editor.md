@@ -26,7 +26,7 @@ Press <kbd>F2</kbd>. A compact panel appears at the bottom of the screen:
 ```text
 TERRAIN EDITOR                                  Active
 [Carve / Place] [Face] [Corner] [Paint]
-Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (B)
+Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (F2)
 Grid 1m (d4)          Brush Stone          Step 0.125m
 ```
 

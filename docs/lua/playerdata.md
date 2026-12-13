@@ -49,10 +49,11 @@ The preview renderer has a single shared slot; only the active mode should write
 
 ## Bundled Lua modules built on `PlayerData`
 
-- `require("lib.Inventory")` — stackable items (`Add`, `Remove`, `Count`, `HasAll`, `ConsumeAll`) and equipment slots (`Equip`, `Unequip`, `GetEquipment`).
-- `require("lib.Stats")` — base numeric stats + named additive modifiers (`SetBase`, `SetModifier`, `RemoveSource`, `Get`, `GetAll`).
-- `require("lib.Hotbar")` — 9-slot quickbar (`SetSlot`, `GetSlot`, `Select`, `Cycle`, `GetActiveItemId`).
-- `require("Build.Catalog")` — placeable buildables & gear registry (`Register`, `Get`, `List`, `Categories`, `RegisterDefaultPack`).
-- `require("Build.GridBuilder")` — interactive grid/entity placer & preview controller.
+- `require("Core.Inventory")` — stackable items (`Add`, `Remove`, `Count`, `HasAll`, `ConsumeAll`) and equipment slots (`Equip`, `Unequip`, `GetEquipment`).
+- `require("Core.Stats")` — base numeric stats + named additive modifiers (`SetBase`, `SetModifier`, `RemoveSource`, `Get`, `GetAll`).
+- `require("Core.Hotbar")` — 9-slot quickbar (`SetSlot`, `GetSlot`, `Select`, `Cycle`, `GetActiveItemId`).
+- `require("Core.InventorySystem")` — optional inventory/equipment module (`Init`, `RegisterItem`, `GetItem`) that opens the character window and owns item ids on the shared hotbar.
+- `require("Core.Build.Catalog")` — placeable buildables registry (`Register`, `Get`, `List`, `Categories`, `RegisterDefaultPack`); item specs registered here are forwarded to the inventory for compatibility.
+- `require("Core.Build.GridBuilder")` — interactive grid/entity placer & preview controller.
 
 Next: [Grid Builder guide](/guide/building) · [Entities API](/lua/entities).

@@ -119,8 +119,27 @@ Input.BindKeyPress("F5", function() print("F5") end)
 ## Priority and claiming
 
 Press/hold/release handlers have priorities. Higher runs first. Returning `true` claims
-the input and skips lower-priority handlers. This is how the console can own a key while
-a UI is focused.
+the input: the remaining handlers for that action are skipped, and so is any other action
+bound to the same chord.
+
+## Suppression and window toggles
+
+While any token is claimed on the `Input.Suppress` gate, `KeyBindingManager.Update()`
+still runs — pause is the only hard stop. Handlers registered as *suppressible* (the
+default) are skipped and claim nothing, and the player controller stops reading input.
+Handlers that must keep working under a claim opt out per handler:
+
+```lua
+Input.RegisterPressAction("toggle_build", function()
+  -- ... open or close the Build Library
+  return true
+end, 50, { suppressible = false })
+```
+
+The bundled window toggles all opt out (`toggle_build`, `toggle_inventory`,
+`toggle_console`): the Build Library and Inventory claim the suppress gate while they are
+open, so their own toggles must stay live to close them, and the console opts out so it
+still toggles while another window holds the gate.
 
 ## Rebinding at runtime
 
@@ -138,5 +157,7 @@ home for bindings; runtime changes last for the session.
   is locked, and the pointer is not over UI (`Screen.IsPointerOverUI()`). It registers no
   permanent key handlers, and its panel hints use `Input.GetBinding(...)`.
 - `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
-- When gameplay input is suppressed by a UI token, action handlers and player input stop.
-  The console uses its focused text field's LunarUI key events to close while typing.
+- Focusing a LunarUI text field claims `ui_text_input`, which is bound to both the cursor and
+  the `Input.Suppress` gates: the cursor stays free, the player controller stops reading
+  input, and suppressible action handlers are skipped. Window toggles opt out, so the console
+  still toggles while its command field is focused and closes on `Esc`.

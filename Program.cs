@@ -941,7 +941,8 @@ internal static class Program
             bool suppressGameplayKeys = isPaused || KeyBindingManager.SuppressGate.IsActive;
 
             // --- Action-based key/mouse bindings (C# & Lua Input.* / KeyBindingManager.*) ---
-            if (!suppressGameplayKeys)
+            // Suppression is now per-handler (Input.Suppress marks individual handlers); pause is a hard stop.
+            if (!isPaused)
             {
                 KeyBindingManager.Update();
             }

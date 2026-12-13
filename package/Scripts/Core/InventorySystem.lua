@@ -16,12 +16,36 @@ local Hotbar = require("Core.Hotbar")
 local HotbarSystem = require("Core.HotbarSystem")
 local InventoryUI = require("GUI.Inventory")
 local InventorySystem = { Inventory = Inventory, Stats = Stats, UI = InventoryUI, _items = {}, _unsubs = {} }
+-- Stores item definitions as-is; Core.Build.Catalog forwards legacy kind="item" specs here.
 function InventorySystem.RegisterItem(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Item needs an id")
     InventorySystem._items[spec.id] = spec
     return spec
 end
-function InventorySystem.GetItem(id) return InventorySystem._items[id] end
+function InventorySystem.GetItem(id)
+    if type(id) ~= "string" then return nil end
+    local item = InventorySystem._items[id]
+    if item then return item end
+    -- Catalog ids are normalized to lowercase, and hotbar slots store that form; legacy packs
+    -- that registered mixed-case ids must still resolve.
+    local lower = id:lower()
+    for key, spec in pairs(InventorySystem._items) do
+        if type(key) == "string" and key:lower() == lower then return spec end
+    end
+    return nil
+end
+
+-- Adopts gear that legacy packs registered through Core.Build.Catalog before this module loaded.
+local function adoptCatalogItems()
+    local catalog = package.loaded["Core.Build.Catalog"]
+    if not (catalog and catalog._entries) then return end
+    for id, entry in pairs(catalog._entries) do
+        if type(entry) == "table" and entry.kind == "item" and type(id) == "string"
+            and not InventorySystem._items[id] then
+            InventorySystem.RegisterItem(entry)
+        end
+    end
+end
 local function registerDefaults()
     -- Example equippable gear.
     InventorySystem.RegisterItem({
@@ -63,6 +87,7 @@ function InventorySystem.Init(opts)
     opts = opts or {}; InventorySystem._initialized = true
     local actor = opts.actorId or "player:Player01"
     if opts.registerDefaults ~= false then registerDefaults() end
+    adoptCatalogItems()
     seed(actor, opts)
     HotbarSystem.Acquire("inventory", actor, InventorySystem.GetItem, opts.showHotbar ~= false)
     if Save and Save.OnWorldLoaded then table.insert(InventorySystem._unsubs, Save.OnWorldLoaded(function()
@@ -73,7 +98,7 @@ function InventorySystem.Init(opts)
             if InventoryUI.IsOpen() then InventoryUI.Close(); return true end
             if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
             InventoryUI.Open(actor, InventorySystem.GetItem); return true
-        end, 50))
+        end, 50, { suppressible = false }))
         table.insert(InventorySystem._unsubs, Input.RegisterPressAction("build_place", function()
             if HotbarSystem.IsBlocked() then return false end
             if Screen and ((Screen.IsCursorUnlocked and Screen.IsCursorUnlocked()) or (Screen.IsPointerOverUI and Screen.IsPointerOverUI())) then return false end
@@ -89,6 +114,10 @@ end
 function InventorySystem.Shutdown()
     if not InventorySystem._initialized then return end
     for _, unsub in ipairs(InventorySystem._unsubs) do if type(unsub) == "function" then pcall(unsub) end end
-    InventorySystem._unsubs = {}; InventoryUI.Close(); HotbarSystem.Release("inventory"); InventorySystem._initialized = false
+    InventorySystem._unsubs = {}
+    InventoryUI.Close()
+    if InventoryUI and InventoryUI.Destroy then InventoryUI.Destroy() end
+    HotbarSystem.Release("inventory")
+    InventorySystem._initialized = false
 end
 return InventorySystem

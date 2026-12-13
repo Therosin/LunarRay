@@ -36,7 +36,7 @@ The game locks the cursor for mouse-look. UI and editing need it free.
 | Hold <kbd>Alt</kbd> | Temporarily unlock the cursor |
 | <kbd>Tab</kbd> | Toggle a manual cursor latch |
 | Focus a text field | Keeps the cursor unlocked while typing |
-| <kbd>Esc</kbd> in a LunarUI window | Close that window |
+| <kbd>Esc</kbd> while typing in a LunarUI text field | Clears focus (the console window closes on <kbd>Esc</kbd>) |
 
 The cursor state is coordinated through **lease tokens**, so the console, a text input
 and Alt can overlap without fighting each other. See [Tokens](/lua/state#tokens).

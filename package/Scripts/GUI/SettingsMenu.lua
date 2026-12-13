@@ -48,7 +48,6 @@ local KEYBIND_ORDER = {
     { key = "wire_select", label = "Select Wire Source" },
     { key = "wire_connect", label = "Connect Wire" },
     { key = "toggle_hud", label = "Toggle Dev HUD" },
-    { key = "toggle_wireframe", label = "Toggle Wireframe" },
     { key = "toggle_depth_view", label = "Toggle Depth View" },
     { key = "view_dist_down", label = "View Distance -" },
     { key = "view_dist_up", label = "View Distance +" },

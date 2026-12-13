@@ -12,60 +12,90 @@
 -- Shared hotbar lifecycle, input and item presentation for optional gameplay systems.
 local Hotbar = require("Core.Hotbar")
 local UI = require("GUI.Hotbar")
-local Shared = { _owners = {}, _unsubs = {}, _actor = nil }
+local Shared = { _owners = {}, _order = {}, _unsubs = {}, _actor = nil, _warned = {} }
+
 local function blocked()
     if World and World.IsEditMode and World.IsEditMode() then return true end
-    for _, owner in pairs(Shared._owners) do if owner.blocked and owner.blocked() then return true end end
+    for _, name in ipairs(Shared._order) do
+        local owner = Shared._owners[name]
+        if owner and owner.blocked and owner.blocked() then return true end
+    end
     return false
 end
-local function resolve(id)
-    for _, owner in pairs(Shared._owners) do
-        local entry = owner.resolve and owner.resolve(id)
-        if entry then return entry end
-    end
-end
-function Shared.Refresh() UI.Refresh() end
-function Shared.IsBlocked() return blocked() end
-function Shared.Acquire(name, actor, resolver, show, isBlocked)
-    assert(not Shared._actor or Shared._actor == actor, "Shared hotbar requires the same actor for all owners")
-    Shared._owners[name] = { resolve = resolver, show = show, blocked = isBlocked }
-    if Shared._actor then
-        if show then UI.Init(actor, resolve) end
-        UI.Refresh(); return
-    end
-    Shared._actor = actor
-    if show then UI.Init(actor, resolve) end
-    if Input and Input.RegisterPressAction then
-        for i = 1, Hotbar.SLOT_COUNT do
-            local index = i
-            table.insert(Shared._unsubs, Input.RegisterPressAction("palette_" .. index, function()
-                if blocked() or (Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked()) then return false end
-                Hotbar.Select(actor, index); return true
-            end))
+
+function Shared.Resolve(id)
+    local match, matches = nil, 0
+    for _, name in ipairs(Shared._order) do
+        local owner = Shared._owners[name]
+        local entry = owner and owner.resolve and owner.resolve(id)
+        if entry then
+            matches = matches + 1
+            if not match then match = entry end
         end
     end
-    if Tasks and Tasks.on_frame then
-        Shared._task = Tasks.on_frame(function()
-            local hidden = blocked()
-            UI.SetVisible(not hidden)
-            if not hidden and Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
-                local wheel = Input.GetMouseWheel()
-                if wheel and wheel ~= 0 then Hotbar.Cycle(actor, wheel > 0 and -1 or 1) end
-            end
-        end)
+    if matches > 1 and not Shared._warned[id] then
+        Shared._warned[id] = true
+        print("[HotbarSystem] item id '" .. tostring(id) .. "' is resolved by " .. tostring(matches) ..
+            " owners; using the first acquisition")
     end
+    return match
+end
+
+function Shared.Refresh()
+    if UI and UI.Refresh then UI.Refresh() end
+end
+function Shared.IsBlocked() return blocked() end
+function Shared.ValidateActor(actor)
+    assert(not Shared._actor or Shared._actor == actor, "Shared hotbar requires the same actor for all owners")
+end
+function Shared.Acquire(name, actor, resolver, show, isBlocked)
+    Shared.ValidateActor(actor)
+    if not Shared._owners[name] then table.insert(Shared._order, name) end
+    Shared._owners[name] = { resolve = resolver, show = show, blocked = isBlocked }
+    if not Shared._actor then
+        Shared._actor = actor
+        if Input and Input.RegisterPressAction then
+            for i = 1, Hotbar.SLOT_COUNT do
+                local index = i
+                table.insert(Shared._unsubs, Input.RegisterPressAction("palette_" .. index, function()
+                    if blocked() or (Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked()) then return false end
+                    Hotbar.Select(actor, index); return true
+                end))
+            end
+        end
+        if Tasks and Tasks.on_frame then
+            Shared._task = Tasks.on_frame(function()
+                local hidden = blocked()
+                UI.SetVisible(not hidden)
+                if not hidden and Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
+                    local wheel = Input.GetMouseWheel()
+                    if wheel and wheel ~= 0 then Hotbar.Cycle(actor, wheel > 0 and -1 or 1) end
+                end
+            end)
+        end
+    end
+    if show then
+        -- Always resolve through the shared chain: a single owner's resolver would hide later owners' items.
+        UI.Init(actor, function(id) return Shared.Resolve(id) end)
+    end
+    Shared.Refresh()
 end
 function Shared.Release(name)
-    Shared._owners[name] = nil
+    if Shared._owners[name] then
+        Shared._owners[name] = nil
+        for i, ownerName in ipairs(Shared._order) do
+            if ownerName == name then table.remove(Shared._order, i); break end
+        end
+    end
     if next(Shared._owners) then
         local visible = false
         for _, owner in pairs(Shared._owners) do if owner.show then visible = true end end
-        if not visible then UI.Destroy() else UI.Refresh() end
+        if not visible then UI.Destroy() else Shared.Refresh() end
         return
     end
     for _, unsub in ipairs(Shared._unsubs) do if type(unsub) == "function" then pcall(unsub) end end
     Shared._unsubs = {}
     if Shared._task and Tasks and Tasks.cancel then Tasks.cancel(Shared._task) end
-    Shared._task = nil; Shared._actor = nil; UI.Destroy()
+    Shared._task = nil; Shared._actor = nil; Shared._order = {}; UI.Destroy()
 end
 return Shared

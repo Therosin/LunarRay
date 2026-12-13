@@ -5,7 +5,7 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-LunarRay ships independent opt-in Lua building and inventory systems (`package/Scripts/Core/Build/`, `Core/Inventory.lua`, `Core/Hotbar.lua`, `Core/Stats.lua`) plus retained UI in `GUI/Hotbar.lua`, `GUI/BuildCatalog.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
+LunarRay ships independent opt-in Lua building and inventory systems — `package/Scripts/Core/Build/` (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`), the `Core/BuildSystem.lua` entry point, and `Core/InventorySystem.lua` with `Core/Inventory.lua`, `Core/Stats.lua`, `Core/Hotbar.lua` and `Core/HotbarSystem.lua` (shared hotbar arbiter) — plus retained UI in `GUI/BuildCatalog.lua`, `GUI/Inventory.lua`, `GUI/Hotbar.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
 
 ::: tip 100% opt-in & Lua-configured
 Enable `require("Core.BuildSystem").Init()` and `require("Core.InventorySystem").Init()` independently in `Scripts/main.lua`. Both use the same persisted hotbar. Extend `Core.Build.Catalog` and register inventory items with `Core.InventorySystem.RegisterItem(...)` from your own scripts.
@@ -17,7 +17,7 @@ Enable `require("Core.BuildSystem").Init()` and `require("Core.InventorySystem")
 |---|---|---|
 | <kbd>1</kbd>–<kbd>9</kbd> or scroll | Hotbar slot | Select active buildable, device, tool, or item (pauses automatically in sculpt mode <kbd>F2</kbd> or Texture Mode <kbd>T</kbd>) |
 | <kbd>Q</kbd> | `build_rotate` | Rotate placement preview 90° clockwise |
-| Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or equip gear |
+| Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or use/equip the selected inventory item |
 | Right click | `build_remove` | Remove targeted voxel grid block or deconstruct targeted entity (checks `configure` access) |
 | <kbd>I</kbd> | `toggle_inventory` | Open/close the inventory and character window |
 | <kbd>B</kbd> | `toggle_build` | Open/close the build library |
@@ -92,6 +92,15 @@ InventorySystem.RegisterItem({
 })
 ```
 
+`Catalog.Register` also forwards `kind = "item"` specs to
+`Core.InventorySystem.RegisterItem` when that module is loaded, which keeps legacy build
+packs working. That path is a compatibility bridge, not a placeables entry: items are
+skipped by `Catalog.List`/`Catalog.Categories` and never show up in the Build Library.
+`Catalog.Get(id)` still resolves them so hotbar slots saved by older versions keep
+loading. Gear is handled from the Inventory window (`toggle_inventory`): each stack offers
+**Equip** (when it declares an `equipSlot`) and **assign to the active hotbar slot**, so
+tools and `onUse` items stay reachable through `build_place`.
+
 ## Persisted inventory, equipment & stats
 
 `Core.Inventory`, `Core.Stats`, and `Core.Hotbar` store all data through `PlayerData.*` under
@@ -124,8 +133,7 @@ BuildSystem.Init({ creativeMode = false })
 equipment, stats, and hotbar data keep their saved sections. The previous `build_pack`
 starter-gear marker is still respected.
 
-The terrain editor now defaults to F2 because B opens the build library. If an older
-configuration still binds both actions to B, the builder moves the editor binding to F2
-for that session. You can change the bindings in Settings.
+The terrain editor toggles on F2 and the Build Library on B, so the two keys are distinct
+out of the box. Rebind either in Settings.
 
 Next: [PlayerData & 3D Preview API](/lua/playerdata) · [Saves & InitialData](/guide/persistence).

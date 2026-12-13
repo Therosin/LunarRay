@@ -210,13 +210,17 @@ function HotbarUI.Refresh()
     end
 
     if HotbarUI._titleLabel then
-        local buildKey = (Input and Input.GetBinding and Input.GetBinding("toggle_build")) or "B"
-        local inventoryKey = (Input and Input.GetBinding and Input.GetBinding("toggle_inventory")) or "I"
+        local hints = {}
+        local buildKey = Input and Input.GetBinding and Input.GetBinding("toggle_build")
+        local inventoryKey = Input and Input.GetBinding and Input.GetBinding("toggle_inventory")
+        if buildKey and buildKey ~= "" then table.insert(hints, buildKey .. ": Build") end
+        if inventoryKey and inventoryKey ~= "" then table.insert(hints, inventoryKey .. ": Inventory") end
+        local hint = #hints > 0 and ("  |  " .. table.concat(hints, "  ")) or ""
         if activeEntry then
-            HotbarUI._titleLabel:SetText(string.format("[%d] %s  (%s)  |  %s: Build  %s: Inventory",
-                activeIdx, activeEntry.name, activeEntry.category or "Item", buildKey, inventoryKey))
+            HotbarUI._titleLabel:SetText(string.format("[%d] %s  (%s)%s",
+                activeIdx, activeEntry.name, activeEntry.category or "Item", hint))
         else
-            HotbarUI._titleLabel:SetText(string.format("[%d] Empty Slot  |  %s: Build  %s: Inventory", activeIdx, buildKey, inventoryKey))
+            HotbarUI._titleLabel:SetText(string.format("[%d] Empty Slot%s", activeIdx, hint))
         end
     end
 end

@@ -70,10 +70,10 @@ unsubscribe()
 
 | Call | Fires |
 |---|---|
-| `Input.RegisterPressAction(action, fn, priority?)` | On press |
-| `Input.RegisterHoldAction(action, fn, priority?)` | Every frame while held |
-| `Input.RegisterReleaseAction(action, fn, priority?)` | On release |
-| `Input.RegisterAction(...)` | Alias for press |
+| `Input.RegisterPressAction(action, fn, priority?, opts?)` | On press |
+| `Input.RegisterHoldAction(action, fn, priority?, opts?)` | Every frame while held |
+| `Input.RegisterReleaseAction(action, fn, priority?, opts?)` | On release |
+| `Input.RegisterAction(action, fn, priority?, opts?)` | Alias for press |
 | `Input.UnregisterPressAction(action)` | Remove all press handlers for the action |
 | `Input.UnregisterHoldAction(action)` | Remove all hold handlers |
 | `Input.UnregisterReleaseAction(action)` | Remove all release handlers |
@@ -86,6 +86,17 @@ Handler return values:
 - `false`/`nil` — input continues to other handlers.
 
 Handlers run from the main loop, on the main thread, before the player update.
+
+`priority` and `opts` are optional. `opts.suppressible` (default `true`) only matters while
+a UI token holds the `Input.Suppress` gate; pass `{ suppressible = false }` for a handler
+that must keep running then — typically a toggle that closes the window holding the lease:
+
+```lua
+Input.RegisterPressAction("toggle_my_window", function()
+  MyWindow.Toggle()
+  return true
+end, 50, { suppressible = false })
+```
 
 ## One-shot key bindings
 
@@ -119,8 +130,10 @@ Input.Suppress.OnChanged(function(active) print(active) end)
 ```
 
 `BindToken` accepts a token handle from `Tokens.Create(...)` or a name string (created
-on demand). While any bound token is claimed, the main loop skips gameplay key updates
-and player input.
+on demand). While any bound token is claimed, `KeyBindingManager.Update()` still runs and
+the player controller stops reading input; each handler decides for itself whether it is
+skipped. Suppressible handlers (the default) do not run and claim nothing; handlers
+registered with `{ suppressible = false }` run as usual.
 
 The same shape exists for the cursor:
 

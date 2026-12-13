@@ -73,13 +73,6 @@ function Build.Init(opts)
     end
 
     HotbarSystem.Acquire("build", actorId, Catalog.Get, opts.showHotbar ~= false, TextureMode.IsActive)
-    if Input and Input.RegisterBinding and (not Input.GetBinding or not Input.GetBinding("toggle_build")) then
-        Input.RegisterBinding("toggle_build", "B")
-    end
-    -- Migrate the old default conflict; explicitly configured other chords are preserved.
-    if Input and Input.GetBinding and Input.RegisterBinding and Input.GetBinding("toggle_build") == "B" and Input.GetBinding("toggle_edit") == "B" then
-        Input.RegisterBinding("toggle_edit", "F2")
-    end
     TextureMode.Init(actorId)
 
     if Input and Input.RegisterPressAction then
@@ -91,7 +84,7 @@ function Build.Init(opts)
             if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
             BuildCatalogUI.Open(actorId)
             return true
-        end, 50))
+        end, 50, { suppressible = false }))
 
         table.insert(Build._unsubs, Input.RegisterPressAction("build_rotate", function()
             if (World and World.IsEditMode and World.IsEditMode()) or TextureMode.IsActive() then

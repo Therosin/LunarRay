@@ -12,6 +12,11 @@
 -- Build/Catalog.lua
 -- Lua-driven library of placeable buildables, voxel grid blocks, devices, and tools.
 -- Everything is registered, instanced, and configured purely in Lua — zero C# item/recipe hardcoding.
+--
+-- Contract: item definitions (kind = "item") are owned by Core.InventorySystem. Registering one
+-- here is a compatibility bridge for legacy packs and for hotbar slot IDs saved by older versions;
+-- Catalog.List/Categories omit them so the Build Library stays placeables-only. Forwarding uses
+-- package.loaded, never require, so a builder-only install never pulls in the inventory or UI modules.
 
 local Catalog = {
     _entries = {},
@@ -67,6 +72,15 @@ function Catalog.Register(spec)
     if isNew then
         table.insert(Catalog._order, id)
     end
+
+    -- Compatibility bridge: gear registered through the catalog belongs to the inventory registry.
+    -- package.loaded avoids requiring the inventory/UI modules in a builder-only install.
+    if spec.kind == "item" then
+        local inv = package.loaded["Core.InventorySystem"]
+        if inv and inv.RegisterItem then
+            inv.RegisterItem(spec)
+        end
+    end
     return entry
 end
 
@@ -95,7 +109,8 @@ function Catalog.List(category)
     local filter = (type(category) == "string" and category ~= "" and category:lower() ~= "all") and category:lower() or nil
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and (not filter or entry.category:lower() == filter) then
+        -- Items live in the Inventory window; the Build Library lists placeables only.
+        if entry and entry.kind ~= "item" and (not filter or entry.category:lower() == filter) then
             table.insert(out, entry)
         end
     end
@@ -108,7 +123,8 @@ function Catalog.Categories()
     local list = {}
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and not seen[entry.category] then
+        -- Do not advertise a category whose only entries are catalog-registered items.
+        if entry and entry.kind ~= "item" and not seen[entry.category] then
             seen[entry.category] = true
             table.insert(list, entry.category)
         end

@@ -11,7 +11,7 @@
 
 -- GUI/BuildCatalog.lua
 -- LunarUI build library for assigning placeables to the shared hotbar.
--- Acquires a dedicated cursor lease while open.
+-- Acquires a dedicated Tokens lease bound to Screen.Cursor and Input.Suppress.
 
 local UI = require("lib.LunarUI")
 local ActionBar = require("GUI.Components.ActionBar")
@@ -41,6 +41,9 @@ local function ensureToken()
         BuildCatalog._token = Tokens.Create("build_catalog", { description = "Build Library window" })
         if Screen and Screen.Cursor and Screen.Cursor.BindToken then
             Screen.Cursor.BindToken(BuildCatalog._token)
+        end
+        if Input and Input.Suppress and Input.Suppress.BindToken then
+            Input.Suppress.BindToken(BuildCatalog._token)
         end
     end
 end

@@ -1,10 +1,36 @@
 -- Run from repository root: lua tests/lua/system_ui.lua
 package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
+-- Model both gates by token claim count: Acquire raises a token's claims, and releasing the
+-- returned lease lowers them, so closing a window must leave Screen.Cursor and Input.Suppress empty.
 local leases, roots, suppressedBindings = 0, {}, 0
-Tokens = { Create = function() return { Acquire = function() leases = leases + 1; local done = false; return function() if not done then leases = leases - 1; done = true end end end } end }
-Input = { Suppress = { BindToken = function() suppressedBindings = suppressedBindings + 1 end } }
-Screen = { Cursor = { BindToken = function() end }, AddRoot = function(root) table.insert(roots, root) end,
+local cursorTokens, suppressTokens = {}, {}
+Tokens = { Create = function()
+    local token = { claims = 0 }
+    function token:Acquire()
+        leases = leases + 1
+        self.claims = self.claims + 1
+        local done = false
+        return function()
+            if done then return end
+            done = true
+            leases = leases - 1
+            self.claims = self.claims - 1
+        end
+    end
+    return token
+end }
+Input = { Suppress = { BindToken = function(token)
+    suppressedBindings = suppressedBindings + 1
+    table.insert(suppressTokens, token)
+end } }
+Screen = { Cursor = { BindToken = function(token) table.insert(cursorTokens, token) end },
+    AddRoot = function(root) table.insert(roots, root) end,
     RemoveRoot = function() end, ClearFocus = function() end }
+local function claims(tokens)
+    local total = 0
+    for _, token in ipairs(tokens) do total = total + (token.claims or 0) end
+    return total
+end
 local inventory = require('Core.Inventory')
 local stats = require('Core.Stats')
 local hotbar = require('Core.Hotbar')
@@ -25,10 +51,27 @@ hotbar.SetSlot(actor, 1, 'helm')
 hotbarUI.Refresh() -- registered items may omit optional color and category
 inventoryUI.Open(actor, function(id) if id == 'helm' then return item end end)
 assert(inventoryUI.IsOpen() and leases == 1)
+assert(suppressedBindings == 1, 'opening the inventory must bind its token to Input.Suppress')
+assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open inventory must claim both gates')
+-- Gear rows keep both actions: Equip and assign-to-hotbar (the pre-split library offered assignment).
+hotbar.Select(actor, 2)
+assert(inventoryUI.AssignToActiveSlot(actor, 'helm'))
+assert(hotbar.GetSlot(actor, 2) == 'helm', 'gear must be assignable to the active hotbar slot')
+assert(inventoryUI.EquipItem(actor, 'helm'))
+assert(inventory.GetEquipped(actor, 'head') == 'helm', 'the equip action must still work')
+assert(not inventoryUI.EquipItem(actor, 'unknown_resource'), 'non-equippable items must not equip')
 inventoryUI.Refresh()
-inventoryUI.Close(); assert(not inventoryUI.IsOpen() and leases == 0 and suppressedBindings == 0)
+inventoryUI.Close()
+assert(not inventoryUI.IsOpen() and leases == 0)
+assert(claims(suppressTokens) == 0 and claims(cursorTokens) == 0, 'closing the inventory must release both gates')
 catalog.Register({ id = 'test_block', name = 'Test Block', kind = 'grid_block' })
 catalogUI.Open(actor); assert(catalogUI.IsOpen() and leases == 1)
-catalogUI.Refresh(); catalogUI.Close(); assert(leases == 0 and suppressedBindings == 0)
+assert(suppressedBindings == 2, 'opening the build catalog must bind its token to Input.Suppress')
+assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open build catalog must claim both gates')
+catalogUI.Refresh(); catalogUI.Close()
+assert(leases == 0 and claims(suppressTokens) == 0 and claims(cursorTokens) == 0)
+inventoryUI.Destroy()
+assert(not inventoryUI.IsOpen() and leases == 0)
+assert(claims(suppressTokens) == 0 and claims(cursorTokens) == 0, 'Destroy must release the lease and both gates')
 hotbarUI.Destroy()
 print('real LunarUI windows and shared hotbar: ok')

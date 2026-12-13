@@ -1,0 +1,153 @@
+-- Run from the repository root: lua tests/lua/legacy_gear.lua
+package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
+
+local handlers, sections = {}, {}
+PlayerData = {
+    Get = function(actor, section) return sections[actor] and sections[actor][section] end,
+    Has = function(actor, section) return sections[actor] ~= nil and sections[actor][section] ~= nil end,
+    Set = function(actor, section, value)
+        sections[actor] = sections[actor] or {}
+        sections[actor][section] = value
+    end,
+}
+Input = {
+    RegisterPressAction = function(action, fn, priority)
+        handlers[action] = handlers[action] or {}
+        local item = { fn = fn, priority = priority or 0 }
+        table.insert(handlers[action], item)
+        return function()
+            for i, v in ipairs(handlers[action]) do
+                if v == item then table.remove(handlers[action], i); break end
+            end
+        end
+    end,
+    RegisterBinding = function() end,
+    GetBinding = function() return nil end,
+}
+Screen = {
+    IsCursorUnlocked = function() return false end,
+    IsPointerOverUI = function() return false end,
+}
+World = { IsEditMode = function() return false end }
+
+local inventoryUIDestroyed = 0
+package.loaded['GUI.Inventory'] = {
+    IsOpen = function() return false end,
+    Open = function() end,
+    Close = function() end,
+    Refresh = function() end,
+    Destroy = function() inventoryUIDestroyed = inventoryUIDestroyed + 1 end,
+}
+package.loaded['GUI.Hotbar'] = {
+    Init = function() end,
+    Refresh = function() end,
+    Destroy = function() end,
+    SetVisible = function() end,
+}
+
+local inventorySystem = require('Core.InventorySystem')
+local catalog = require('Core.Build.Catalog')
+local inventory = require('Core.Inventory')
+local stats = require('Core.Stats')
+local hotbar = require('Core.Hotbar')
+local actor = 'player:Player01'
+
+local function invoke(action)
+    local list = handlers[action] or {}
+    table.sort(list, function(a, b) return a.priority > b.priority end)
+    for _, item in ipairs(list) do
+        if item.fn() then return true end
+    end
+    return false
+end
+
+-- A legacy pack registers gear through the documented catalog API.
+local gear = {
+    id = 'gear_test',
+    name = 'Test Gear',
+    shortLabel = 'TEST',
+    category = 'Gear',
+    kind = 'item',
+    equipSlot = 'mainhand',
+    stats = { build_speed = 5 },
+    description = 'Legacy catalog gear',
+}
+catalog.Register(gear)
+
+local entry = catalog.Get('gear_test')
+assert(entry and entry.kind == 'item', 'legacy hotbar IDs must still resolve through Catalog.Get')
+assert(inventorySystem.GetItem('gear_test') == gear, 'forwarded spec must be stored unchanged')
+assert(gear.id == 'gear_test' and gear.name == 'Test Gear', 'caller spec must not be mutated')
+
+-- Catalog ids are normalized to lowercase and hotbar slots store that form; mixed-case
+-- registrations must still resolve through the inventory.
+local MixedCase = { id = 'Gear_Case', name = 'Case Gear', kind = 'item', equipSlot = 'offhand' }
+catalog.Register(MixedCase)
+assert(MixedCase.id == 'Gear_Case', 'caller id must not be rewritten')
+assert(inventorySystem.GetItem('gear_case') == MixedCase, 'lookup by catalog-normalized id must resolve')
+
+-- The Build Library is placeables-only; Categories must not advertise an item-only category.
+for _, listed in ipairs(catalog.List('All')) do
+    assert(listed.id ~= 'gear_test' and listed.kind ~= 'item', 'items must not appear in the Build Library')
+end
+for _, category in ipairs(catalog.Categories()) do
+    assert(category ~= 'Gear', 'item-only categories must not be advertised')
+end
+
+-- build_place equips forwarded gear and applies its stat modifier.
+inventory.Add(actor, 'gear_test', 1)
+hotbar.SetSlot(actor, 1, 'gear_test')
+hotbar.Select(actor, 1)
+inventorySystem.Init({ actorId = actor, registerDefaults = false, starterGear = false, defaultStats = {} })
+assert(invoke('build_place'))
+assert(inventory.GetEquipped(actor, 'mainhand') == 'gear_test')
+assert(stats.Get(actor, 'build_speed') == 5, 'equipment stats must reach the Stats module')
+
+-- When onUse is present it wins and the item is not equipped.
+local usedItems = {}
+local usable
+usable = {
+    id = 'gear_usable',
+    name = 'Usable Gear',
+    kind = 'item',
+    equipSlot = 'head',
+    stats = { armor = 99 },
+    onUse = function(usedActor, usedItem)
+        table.insert(usedItems, usedActor)
+        return usedItem == usable
+    end,
+}
+catalog.Register(usable)
+inventory.Add(actor, 'gear_usable', 1)
+hotbar.SetSlot(actor, 1, 'gear_usable')
+hotbar.Select(actor, 1)
+assert(invoke('build_place'))
+assert(#usedItems == 1 and usedItems[1] == actor)
+assert(inventory.GetEquipped(actor, 'head') == nil, 'onUse must not equip')
+assert(stats.Get(actor, 'armor') == 0)
+
+-- Shutdown releases the inventory UI through Destroy when it exists.
+inventorySystem.Shutdown()
+assert(inventoryUIDestroyed == 1)
+
+-- Builder-only install: with no InventorySystem loaded, catalog registration must not error.
+local inventoryModule = package.loaded['Core.InventorySystem']
+local catalogModule = package.loaded['Core.Build.Catalog']
+package.loaded['Core.InventorySystem'] = nil
+package.loaded['Core.Build.Catalog'] = nil
+local builderCatalog = require('Core.Build.Catalog')
+assert(builderCatalog.Register({ id = 'builder_only_gear', kind = 'item', equipSlot = 'mainhand' }))
+assert(builderCatalog.Get('builder_only_gear'))
+assert(not inventorySystem.GetItem('builder_only_gear'))
+
+-- Late load: gear registered before the inventory module existed is adopted on Init.
+package.loaded['Core.InventorySystem'] = nil
+local lateInventory = require('Core.InventorySystem')
+lateInventory.Init({ actorId = actor, starterGear = false })
+assert(lateInventory.GetItem('builder_only_gear'), 'catalog gear must be adopted when the inventory loads later')
+lateInventory.Shutdown()
+
+package.loaded['Core.Build.Catalog'] = catalogModule
+package.loaded['Core.InventorySystem'] = inventoryModule
+
+print('legacy catalog gear bridge: ok')

@@ -101,6 +101,7 @@ public sealed class KeyBindingRegistry
         internal Func<bool> Callback = null!;
         internal int Priority;
         internal long Sequence;
+        public bool Suppressible = true;
     }
 
     private readonly IInputBackend _backend;
@@ -160,29 +161,29 @@ public sealed class KeyBindingRegistry
     public bool UnregisterBinding(string action)
         => !string.IsNullOrWhiteSpace(action) && _bindings.Remove(action.Trim());
 
-    public IDisposable RegisterAction(string action, Func<bool> handler, int priority = 0)
-        => RegisterPressAction(action, handler, priority);
+    public IDisposable RegisterAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true)
+        => RegisterPressAction(action, handler, priority, suppressible);
 
-    public IDisposable RegisterAction(string action, Action handler, int priority = 0)
-        => RegisterPressAction(action, handler, priority);
+    public IDisposable RegisterAction(string action, Action handler, int priority = 0, bool suppressible = true)
+        => RegisterPressAction(action, handler, priority, suppressible);
 
-    public IDisposable RegisterPressAction(string action, Func<bool> handler, int priority = 0)
-        => AddHandler(_pressHandlers, action, handler, priority);
+    public IDisposable RegisterPressAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_pressHandlers, action, handler, priority, suppressible);
 
-    public IDisposable RegisterPressAction(string action, Action handler, int priority = 0)
-        => AddHandler(_pressHandlers, action, () => { handler?.Invoke(); return false; }, priority);
+    public IDisposable RegisterPressAction(string action, Action handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_pressHandlers, action, () => { handler?.Invoke(); return false; }, priority, suppressible);
 
-    public IDisposable RegisterHoldAction(string action, Func<bool> handler, int priority = 0)
-        => AddHandler(_holdHandlers, action, handler, priority);
+    public IDisposable RegisterHoldAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_holdHandlers, action, handler, priority, suppressible);
 
-    public IDisposable RegisterHoldAction(string action, Action handler, int priority = 0)
-        => AddHandler(_holdHandlers, action, () => { handler?.Invoke(); return false; }, priority);
+    public IDisposable RegisterHoldAction(string action, Action handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_holdHandlers, action, () => { handler?.Invoke(); return false; }, priority, suppressible);
 
-    public IDisposable RegisterReleaseAction(string action, Func<bool> handler, int priority = 0)
-        => AddHandler(_releaseHandlers, action, handler, priority);
+    public IDisposable RegisterReleaseAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_releaseHandlers, action, handler, priority, suppressible);
 
-    public IDisposable RegisterReleaseAction(string action, Action handler, int priority = 0)
-        => AddHandler(_releaseHandlers, action, () => { handler?.Invoke(); return false; }, priority);
+    public IDisposable RegisterReleaseAction(string action, Action handler, int priority = 0, bool suppressible = true)
+        => AddHandler(_releaseHandlers, action, () => { handler?.Invoke(); return false; }, priority, suppressible);
 
     public void UnregisterPressAction(string action)
     {
@@ -229,6 +230,7 @@ public sealed class KeyBindingRegistry
         var snapshot = _bindings.ToArray();
         Array.Sort(snapshot, static (a, b) => b.Value.ModifierCount.CompareTo(a.Value.ModifierCount));
 
+        bool suppressed = SuppressGate.IsActive;
         HashSet<KeyboardKey>? claimedPressKeys = null;
         HashSet<MouseButton>? claimedPressMouse = null;
 
@@ -247,7 +249,7 @@ public sealed class KeyBindingRegistry
 
             if (pressed && !IsClaimed(chord, claimedPressKeys, claimedPressMouse))
             {
-                if (DispatchHandlers(_pressHandlers, action))
+                if (DispatchHandlers(_pressHandlers, action, suppressed))
                 {
                     _handledAny = true;
                     MarkClaimed(chord, ref claimedPressKeys, ref claimedPressMouse);
@@ -256,13 +258,13 @@ public sealed class KeyBindingRegistry
 
             if (down)
             {
-                if (DispatchHandlers(_holdHandlers, action))
+                if (DispatchHandlers(_holdHandlers, action, suppressed))
                     _handledAny = true;
             }
 
             if (released)
             {
-                if (DispatchHandlers(_releaseHandlers, action))
+                if (DispatchHandlers(_releaseHandlers, action, suppressed))
                     _handledAny = true;
             }
         }
@@ -302,7 +304,7 @@ public sealed class KeyBindingRegistry
     {
         if (string.IsNullOrWhiteSpace(action))
             return false;
-        return DispatchHandlers(_pressHandlers, action.Trim());
+        return DispatchHandlers(_pressHandlers, action.Trim(), suppressed: false);
     }
 
     // -------- Lua Bindings (Input.* + KeyBindingManager.* alias) --------
@@ -312,14 +314,14 @@ public sealed class KeyBindingRegistry
     [LuaBinding("KeyBindingManager.RegisterBinding", "action:string;chordSpec:string", "boolean", "register binding.")]
     [LuaBinding("Input.UnregisterBinding", "action:string", "boolean", "unregister binding.")]
     [LuaBinding("KeyBindingManager.UnregisterBinding", "arg1:string", "boolean", "unregister binding.")]
-    [LuaBinding("Input.RegisterAction", "action:string;fn:function;prio?:integer|nil", "function", "register action.")]
-    [LuaBinding("KeyBindingManager.RegisterAction", "action:string;fn:function;prio?:integer|nil", "function", "register action.")]
-    [LuaBinding("Input.RegisterPressAction", "action:string;fn:function;prio?:integer|nil", "function", "register press action.")]
-    [LuaBinding("KeyBindingManager.RegisterPressAction", "action:string;fn:function;prio?:integer|nil", "function", "register press action.")]
-    [LuaBinding("Input.RegisterHoldAction", "action:string;fn:function;prio?:integer|nil", "function", "register hold action.")]
-    [LuaBinding("KeyBindingManager.RegisterHoldAction", "action:string;fn:function;prio?:integer|nil", "function", "register hold action.")]
-    [LuaBinding("Input.RegisterReleaseAction", "action:string;fn:function;prio?:integer|nil", "function", "register release action.")]
-    [LuaBinding("KeyBindingManager.RegisterReleaseAction", "action:string;fn:function;prio?:integer|nil", "function", "register release action.")]
+    [LuaBinding("Input.RegisterAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register action.")]
+    [LuaBinding("KeyBindingManager.RegisterAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register action.")]
+    [LuaBinding("Input.RegisterPressAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register press action.")]
+    [LuaBinding("KeyBindingManager.RegisterPressAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register press action.")]
+    [LuaBinding("Input.RegisterHoldAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register hold action.")]
+    [LuaBinding("KeyBindingManager.RegisterHoldAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register hold action.")]
+    [LuaBinding("Input.RegisterReleaseAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register release action.")]
+    [LuaBinding("KeyBindingManager.RegisterReleaseAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register release action.")]
     [LuaBinding("Input.BindKeyPress", "chordSpec:string;fn:function", "string|nil", "bind key press.")]
     [LuaBinding("KeyBindingManager.BindKeyPress", "chordSpec:string;fn:function", "string|nil", "bind key press.")]
     [LuaBinding("Input.BindKeyHold", "chordSpec:string;fn:function", "string|nil", "bind key hold.")]
@@ -374,17 +376,17 @@ public sealed class KeyBindingRegistry
 
         RegisterBoth("UnregisterBinding", new Func<string, bool>(UnregisterBinding));
 
-        RegisterBoth("RegisterAction", new Func<string, DynValue, int?, DynValue>((action, fn, prio) =>
-            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0))));
+        RegisterBoth("RegisterAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
+            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
 
-        RegisterBoth("RegisterPressAction", new Func<string, DynValue, int?, DynValue>((action, fn, prio) =>
-            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0))));
+        RegisterBoth("RegisterPressAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
+            WrapUnsub(RegisterPressAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
 
-        RegisterBoth("RegisterHoldAction", new Func<string, DynValue, int?, DynValue>((action, fn, prio) =>
-            WrapUnsub(RegisterHoldAction(action, () => SafeLuaBool(fn), prio ?? 0))));
+        RegisterBoth("RegisterHoldAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
+            WrapUnsub(RegisterHoldAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
 
-        RegisterBoth("RegisterReleaseAction", new Func<string, DynValue, int?, DynValue>((action, fn, prio) =>
-            WrapUnsub(RegisterReleaseAction(action, () => SafeLuaBool(fn), prio ?? 0))));
+        RegisterBoth("RegisterReleaseAction", new Func<string, DynValue, int?, DynValue?, DynValue>((action, fn, prio, opts) =>
+            WrapUnsub(RegisterReleaseAction(action, () => SafeLuaBool(fn), prio ?? 0, ReadSuppressible(opts)))));
 
         RegisterBoth("BindKeyPress", new Func<string, DynValue, DynValue>((chordSpec, fn) =>
         {
@@ -646,7 +648,7 @@ public sealed class KeyBindingRegistry
 
     // -------- Internals --------
 
-    private IDisposable AddHandler(Dictionary<string, List<HandlerEntry>> map, string action, Func<bool> callback, int priority)
+    private IDisposable AddHandler(Dictionary<string, List<HandlerEntry>> map, string action, Func<bool> callback, int priority, bool suppressible = true)
     {
         if (string.IsNullOrWhiteSpace(action) || callback is null)
             return NoOpDisposable.Instance;
@@ -658,7 +660,7 @@ public sealed class KeyBindingRegistry
             map[key] = list;
         }
 
-        var entry = new HandlerEntry { Callback = callback, Priority = priority, Sequence = ++_nextSequence };
+        var entry = new HandlerEntry { Callback = callback, Priority = priority, Sequence = ++_nextSequence, Suppressible = suppressible };
         list.Add(entry);
         list.Sort(static (a, b) =>
         {
@@ -677,7 +679,7 @@ public sealed class KeyBindingRegistry
         });
     }
 
-    private bool DispatchHandlers(Dictionary<string, List<HandlerEntry>> map, string action)
+    private bool DispatchHandlers(Dictionary<string, List<HandlerEntry>> map, string action, bool suppressed)
     {
         if (!map.TryGetValue(action, out var list) || list.Count == 0)
             return false;
@@ -685,6 +687,10 @@ public sealed class KeyBindingRegistry
         var snapshot = list.ToArray();
         for (int i = 0; i < snapshot.Length; i++)
         {
+            // Suppression is per-handler: a suppressed handler is skipped entirely and claims nothing.
+            if (suppressed && snapshot[i].Suppressible)
+                continue;
+
             try
             {
                 if (snapshot[i].Callback())
@@ -743,6 +749,15 @@ public sealed class KeyBindingRegistry
     private static string NormalizeToken(string token)
         => token.Trim().Replace(" ", "").Replace("-", "").Replace("_", "").ToLowerInvariant();
 
+    /// <summary>Reads <c>opts.suppressible</c> from a Lua options table, defaulting to true.</summary>
+    private static bool ReadSuppressible(DynValue? opts)
+    {
+        if (opts is null || opts.IsNil() || opts.Type != DataType.Table)
+            return true;
+        var value = opts.Table.Get("suppressible");
+        return value.IsNil() || value.CastToBool();
+    }
+
     private static bool SafeLuaBool(DynValue func)
     {
         try
@@ -797,14 +812,14 @@ public static class KeyBindingManager
     public static int ApplySettings(EngineSettings settings) => Default.ApplySettings(settings);
     public static bool UnregisterBinding(string action) => Default.UnregisterBinding(action);
 
-    public static IDisposable RegisterAction(string action, Func<bool> handler, int priority = 0) => Default.RegisterAction(action, handler, priority);
-    public static IDisposable RegisterAction(string action, Action handler, int priority = 0) => Default.RegisterAction(action, handler, priority);
-    public static IDisposable RegisterPressAction(string action, Func<bool> handler, int priority = 0) => Default.RegisterPressAction(action, handler, priority);
-    public static IDisposable RegisterPressAction(string action, Action handler, int priority = 0) => Default.RegisterPressAction(action, handler, priority);
-    public static IDisposable RegisterHoldAction(string action, Func<bool> handler, int priority = 0) => Default.RegisterHoldAction(action, handler, priority);
-    public static IDisposable RegisterHoldAction(string action, Action handler, int priority = 0) => Default.RegisterHoldAction(action, handler, priority);
-    public static IDisposable RegisterReleaseAction(string action, Func<bool> handler, int priority = 0) => Default.RegisterReleaseAction(action, handler, priority);
-    public static IDisposable RegisterReleaseAction(string action, Action handler, int priority = 0) => Default.RegisterReleaseAction(action, handler, priority);
+    public static IDisposable RegisterAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true) => Default.RegisterAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterAction(string action, Action handler, int priority = 0, bool suppressible = true) => Default.RegisterAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterPressAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true) => Default.RegisterPressAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterPressAction(string action, Action handler, int priority = 0, bool suppressible = true) => Default.RegisterPressAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterHoldAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true) => Default.RegisterHoldAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterHoldAction(string action, Action handler, int priority = 0, bool suppressible = true) => Default.RegisterHoldAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterReleaseAction(string action, Func<bool> handler, int priority = 0, bool suppressible = true) => Default.RegisterReleaseAction(action, handler, priority, suppressible);
+    public static IDisposable RegisterReleaseAction(string action, Action handler, int priority = 0, bool suppressible = true) => Default.RegisterReleaseAction(action, handler, priority, suppressible);
 
     public static void UnregisterPressAction(string action) => Default.UnregisterPressAction(action);
     public static void UnregisterHoldAction(string action) => Default.UnregisterHoldAction(action);
