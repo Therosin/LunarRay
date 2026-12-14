@@ -57,7 +57,20 @@ local function persistQueues()
     local globalQueues = {}
     local currentColocated = {}
     for queueId, jobs in pairs(Crafting._queues) do
-        if type(jobs) == "table" and jobs[1] and jobs[1].inputId == queueId then
+        -- Co-located only when every job in the queue is a same-container
+        -- craft (queueId == inputId == outputId). A mixed-container or
+        -- split-container queue keeps the legacy global store path.
+        local colocated = type(jobs) == "table" and #jobs > 0
+        if colocated then
+            for i = 1, #jobs do
+                local job = jobs[i]
+                if type(job) ~= "table" or job.inputId ~= queueId or job.outputId ~= queueId then
+                    colocated = false
+                    break
+                end
+            end
+        end
+        if colocated then
             PlayerData.Set("container:" .. queueId, COLOCATED_SECTION, jobs)
             currentColocated[queueId] = true
         else
@@ -88,15 +101,21 @@ local function adoptQueue(queueId)
     end
 end
 
+local adoptedContainers = {}
 local function adoptLoadedQueues()
     if not (Containers.LoadedIds) then return end
+    -- Only probe each container's profile once per session; Tick runs 10x/sec.
     for _, id in ipairs(Containers.LoadedIds()) do
-        adoptQueue(id)
+        if type(id) == "string" and not adoptedContainers[id] then
+            adoptedContainers[id] = true
+            adoptQueue(id)
+        end
     end
 end
 
 local function loadQueues()
     Crafting._queues = {}
+    adoptedContainers = {}
     if not (PlayerData and PlayerData.Get) then return end
     local saved = PlayerData.Get(QUEUE_STORE_KEY, QUEUE_SECTION)
     if type(saved) == "table" then
@@ -306,8 +325,11 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
         outputs = buildOutputItems(recipe),
     }
     Crafting._queues[queueId][#Crafting._queues[queueId] + 1] = job
-    persistQueues()
+    -- Persist the input debit before the reservation. A crash between the two
+    -- writes then loses the inputs instead of persisting a job whose inputs
+    -- were never debited (which would duplicate them on completion).
     Containers.Publish(inputContainerId)
+    persistQueues()
     Session.Dispatch("game.craft.queued", { queueId = queueId, job = job }, false)
     return true, job
 end
@@ -349,36 +371,59 @@ function Crafting.Tick(dt)
     adoptLoadedQueues()
 
     local dirty = false
+    local completed = {}
     for queueId, q in pairs(Crafting._queues) do
-        local job = q[1]
-        if job then
-            if job.elapsed < job.duration then
-                job.elapsed = math.min(job.duration, job.elapsed + dt)
+        local job = type(q) == "table" and q[1] or nil
+        if type(q) ~= "table" then
+            Crafting._queues[queueId] = nil
+            dirty = true
+        elseif job ~= nil and type(job) ~= "table" then
+            -- Corrupt or foreign queue entry: drop it rather than retrying a
+            -- malformed job every tick and stalling every other queue.
+            Crafting._queues[queueId] = nil
+            dirty = true
+        elseif job then
+            local duration = tonumber(job.duration) or 0
+            local elapsed = tonumber(job.elapsed) or 0
+            if elapsed < duration then
+                job.elapsed = math.min(duration, elapsed + dt)
                 dirty = true
             end
-            if job.elapsed >= job.duration then
+            if (tonumber(job.elapsed) or 0) >= duration then
                 local recipe = Crafting.GetRecipe(job.recipeId)
                 local outItems = job.outputs or (recipe and buildOutputItems(recipe))
-                local outOk = outItems and Containers.AddExact(job.outputId, outItems, { silent = true }) or false
+                local outOk = false
+                if type(job.outputId) == "string" and outItems then
+                    outOk = Containers.AddExact(job.outputId, outItems, { silent = true }) == true
+                end
                 if outOk then
                     dirty = true
                     table.remove(q, 1)
                     if #q == 0 then Crafting._queues[queueId] = nil end
-                    Containers.Publish(job.outputId)
-                    Session.Dispatch("game.craft.completed", {
-                        recipeId = job.recipeId,
-                        queueId = queueId,
-                        inputContainerId = job.inputId,
-                        outputContainerId = job.outputId,
-                        actorId = job.actorId,
-                        outputs = outItems,
-                    }, false)
+                    completed[#completed + 1] = { queueId = queueId, job = job, outputs = outItems }
                 end
             end
         end
     end
-    if dirty then
-        persistQueues()
+    if not dirty then return end
+    -- Persist queue state before publishing containers or dispatching
+    -- completion events, so a save or a listener can never observe the
+    -- credited output alongside a stale persisted queue.
+    persistQueues()
+    for i = 1, #completed do
+        Containers.Publish(completed[i].job.outputId)
+    end
+    for i = 1, #completed do
+        local c = completed[i]
+        local job = c.job
+        Session.Dispatch("game.craft.completed", {
+            recipeId = job.recipeId,
+            queueId = c.queueId,
+            inputContainerId = job.inputId,
+            outputContainerId = job.outputId,
+            actorId = job.actorId,
+            outputs = c.outputs,
+        }, false)
     end
 end
 
@@ -484,6 +529,7 @@ function Crafting.Shutdown()
         persistQueues()
     end
     colocatedWritten = {}
+    adoptedContainers = {}
     Crafting._queues = {}
     Crafting._stationsByEntity = {}
     Crafting._initialized = false

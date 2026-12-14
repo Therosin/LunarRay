@@ -34,6 +34,11 @@ assert(Json.Decode('{"a":1} garbage') == nil, 'trailing content must be rejected
 local _, jsonErr = Json.Decode('{"a":1} {"b":2}')
 assert(jsonErr ~= nil and jsonErr:match('trailing'), 'expected trailing-content error, got ' .. tostring(jsonErr))
 assert(Json.Decode('null') == nil and Json.Decode('nullx') == nil, 'null plus junk must be rejected, not silently null')
+local sparse = Json.Decode('[1,null,3]')
+assert(sparse[1] == 1 and sparse[2] == nil and sparse[3] == 3,
+    'a null array element must keep later elements at their original index')
+local roundTrip = Json.Decode(Json.Encode({ 1, { 2 }, 'x' }))
+assert(roundTrip[2][1] == 2 and roundTrip[3] == 'x', 'nested arrays must round-trip')
 print('json trailing content: ok')
 
 -- 2. Vitals: lethal minimum kills via Set, Modify and Tick drain, exactly once.
@@ -107,6 +112,102 @@ local cleared = profiles['container:' .. invId]['crafting_queue']
 assert(type(cleared) ~= 'table' or #cleared == 0, 'completed queue section must be cleared, not resurrected')
 print('co-located craft queues: ok')
 
+-- 4b. A completion listener observing persisted state must never see the
+-- output already credited while the persisted queue still holds the job.
+local observed = nil
+local obsSub = Session.On('game.craft.completed', function()
+    local section = profiles['container:' .. invId]['crafting_queue']
+    observed = {
+        persistedQueueLen = type(section) == 'table' and #section or 0,
+        outputs = Inventory.Count(giver, 'copper_ingot'),
+    }
+end)
+Inventory.Add(giver, 'copper_ore', 1)
+assert(Crafting.Craft('timed_ingot', invId, invId, { actorId = giver }))
+assert(#Crafting.GetQueue(invId) == 1)
+Crafting.Tick(10)
+assert(observed, 'completion listener must run')
+assert(observed.persistedQueueLen == 0,
+    'queue removal must be persisted before game.craft.completed, got ' .. tostring(observed.persistedQueueLen))
+assert(observed.outputs == 2, 'output must be credited before completion is dispatched')
+Session.Off(obsSub)
+print('completion ordering: ok')
+
+-- 4c. A mixed-container queue must not be classified as co-located just
+-- because its first job happens to match the queue id.
+local outId = 'machine_out'
+Containers.Open(outId, { capacity = 8 })
+Inventory.Add(giver, 'copper_ore', 1)
+local job = Crafting.Craft('timed_ingot', invId, outId, { actorId = giver, queueId = invId })
+assert(job, 'split-container timed craft must enqueue')
+local gc = profiles['crafting:queues'] and profiles['crafting:queues']['queues']
+assert(type(gc) == 'table' and type(gc[invId]) == 'table' and #gc[invId] == 1,
+    'split-container queue must use the global store')
+local sectionAfter = profiles['container:' .. invId]['crafting_queue']
+assert(type(sectionAfter) ~= 'table' or #sectionAfter == 0,
+    'split-container queue must not be persisted into the input container profile')
+Crafting.Tick(10)
+assert(Containers.Count(outId, 'copper_ingot') == 1, 'split-container job must credit its output container')
+print('split-container craft persistence: ok')
+
+-- 4d. A corrupt persisted queue entry must be dropped without raising, and
+-- must not stall jobs in other queues.
+Crafting.RegisterRecipe({
+    id = 'timed_short', name = 'Short', craftTime = 1,
+    inputs = { { id = 'copper_ore', count = 1 } },
+    outputs = { { id = 'copper_ingot', count = 1 } },
+})
+Containers.Open('machine2', { capacity = 8 })
+Inventory.Add(giver, 'copper_ore', 1)
+Containers.Add('machine2', 'copper_ore', 1)
+assert(Crafting.Craft('timed_short', 'machine2', 'machine2', { actorId = giver }))
+Inventory.Add(giver, 'copper_ore', 1)
+assert(Crafting.Craft('timed_short', invId, invId, { actorId = giver }))
+local liveQueue = Crafting.GetQueue(invId)
+assert(#liveQueue == 1, 'inv queue must hold one job before corruption')
+liveQueue[1] = 'corrupt'
+local tickOk = pcall(Crafting.Tick, 1)
+assert(tickOk, 'a corrupt queue entry must not raise out of Tick')
+assert(#Crafting.GetQueue(invId) == 0, 'corrupt queue entry must be dropped')
+assert(#Crafting.GetQueue('machine2') == 0, 'a corrupt queue must not stall other queues')
+assert(Containers.Count('machine2', 'copper_ingot') == 1, 'the healthy queue must still complete')
+print('corrupt craft queue entry: ok')
+
+-- 4e. A destination-less MoveSlot must let the authority pick the slot. A
+-- client-computed index that is now occupied would be applied as a swap.
+local chest = 'chest:test'
+Containers.Open(chest, { capacity = 4 })
+assert(Containers.Add(chest, 'stone', 5) == 5)
+assert(Containers.GetSlot(chest, 1).id == 'stone', 'chest slot 1 must hold stone')
+Inventory.Add(giver, 'copper_ore', 2)
+local copperIndex
+for i, s in pairs(Containers.GetSlots(invId)) do
+    if s and s.id == 'copper_ore' then copperIndex = i; break end
+end
+assert(copperIndex, 'inventory must hold copper ore to move')
+assert(Containers.MoveSlot(invId, copperIndex, chest, nil, nil, giver),
+    'a destination-less move must be accepted by the authority')
+assert(Containers.Count(chest, 'stone') == 5, 'the occupied slot must not be swapped away')
+assert(Containers.GetSlot(chest, 2) and Containers.GetSlot(chest, 2).id == 'copper_ore',
+    'the authority must place the stack in the first fitting slot')
+print('authoritative quick move: ok')
+
+-- 4f. A non-decision listener that throws must be reported, not dropped.
+local logged = nil
+local realPrint = print
+print = function(...)
+    local parts = {}
+    for i = 1, select('#', ...) do parts[i] = tostring((select(i, ...))) end
+    logged = table.concat(parts, ' ')
+end
+local badSub = Session.On('test.handler_failure', function() error('boom') end)
+Session.Dispatch('test.handler_failure', {}, false)
+Session.Off(badSub)
+print = realPrint
+assert(logged and logged:match('test%.handler_failure') and logged:match('boom'),
+    'a failing listener must be logged, got ' .. tostring(logged))
+print('failing listener logging: ok')
+
 -- 5. MP build placement/removal goes through the authoritative channel.
 local sessionStub = {
     _isServer = false, _isClient = true, _channel = nil,
@@ -147,6 +248,8 @@ local hotbarStub = { active = 'paid_block' }
 package.loaded['Core.Hotbar'] = { GetActiveItemId = function() return hotbarStub.active end }
 
 local spawnedGrids, spawnedEntities, destroyed, placedVoxels, removedVoxels = 0, 0, {}, {}, {}
+local attachedCalls, attachResult = {}, true
+local lastSpawn = { x = nil, y = nil, z = nil }
 local fakeGrid = { id = 'grid1' }
 function fakeGrid:IsValid() return true end
 function fakeGrid:HasVoxelGrid() return true end
@@ -165,9 +268,12 @@ function fakeChest:GetPosition() return 0, 0, 0 end
 Entities = {
     SnapToGrid = function() return 2, 0, 2 end,
     SpawnBuildableGrid = function() spawnedGrids = spawnedGrids + 1; return fakeGrid end,
-    Spawn = function() spawnedEntities = spawnedEntities + 1; return fakeChest end,
-    SpawnModelYaml = function() spawnedEntities = spawnedEntities + 1; return fakeChest end,
-    AttachToGrid = function() end,
+    Spawn = function(_, x, y, z) spawnedEntities = spawnedEntities + 1; lastSpawn = { x = x, y = y, z = z }; return fakeChest end,
+    SpawnModelYaml = function(_, x, y, z) spawnedEntities = spawnedEntities + 1; lastSpawn = { x = x, y = y, z = z }; return fakeChest end,
+    AttachToGrid = function(child, grid, x, y, z)
+        attachedCalls[#attachedCalls + 1] = { child = child, grid = grid, x = x, y = y, z = z }
+        return attachResult
+    end,
     Destroy = function(ent) destroyed[#destroyed + 1] = ent:GetId(); return true end,
     Get = function(id) return id == 'grid1' and fakeGrid or (id == 'chest9' and fakeChest or nil) end,
 }
@@ -175,7 +281,7 @@ Access = { Can = function() return true end }
 
 local Catalog = require('Core.Build.Catalog')
 Catalog.Register({ id = 'paid_block', name = 'Paid Block', kind = 'grid_block', brush = 'stone', cost = { ore = 1 } })
-Catalog.Register({ id = 'dev1', name = 'Device', kind = 'entity', prefabId = 'dev1' })
+Catalog.Register({ id = 'dev1', name = 'Device', kind = 'entity', prefabId = 'dev1', cost = { ore = 1 } })
 Catalog.Register({ id = 'tool_deconstruct', name = 'Deconstruct', kind = 'tool' })
 local GridBuilder = require('Core.Build.GridBuilder')
 GridBuilder.SetCreativeMode(false)
@@ -221,6 +327,60 @@ local placed = place('peer1', { mode = 'new_grid', entryId = 'paid_block', x = 2
 assert(placed.ok and spawnedGrids == 1 and inventoryStub.consumed == 1, 'server must spawn and debit cost together')
 local extended = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = 4, y = 5, z = 6 })
 assert(extended.ok and #placedVoxels == 1, 'server must extend the authoritative grid')
+
+-- Attached entity placement must derive its position from the parent cell and
+-- never trust the client's x/y/z.
+attachedCalls, attachResult = {}, true
+local consumedBefore = inventoryStub.consumed
+local spawnedBefore = spawnedEntities
+local attached = place('peer1', {
+    mode = 'entity', entryId = 'dev1', attachEntityId = 'grid1',
+    cellX = 1, cellY = 2, cellZ = 3, x = 999, y = 999, z = 999,
+})
+assert(attached.ok, 'attached placement must succeed')
+assert(lastSpawn.x == 1 and lastSpawn.y == 0 and lastSpawn.z == 0,
+    'server must spawn at the derived parent-cell position, got ' .. tostring(lastSpawn.x) .. ',' .. tostring(lastSpawn.y) .. ',' .. tostring(lastSpawn.z))
+assert(#attachedCalls == 1 and attachedCalls[1].x == 1 and attachedCalls[1].y == 2 and attachedCalls[1].z == 3,
+    'server must attach at the requested support cell')
+assert(inventoryStub.consumed == consumedBefore + 1, 'successful attachment debits cost once')
+assert(spawnedEntities == spawnedBefore + 1)
+
+-- A failed attachment must reject the placement, destroy the entity and keep resources.
+attachResult = false
+consumedBefore, spawnedBefore = inventoryStub.consumed, spawnedEntities
+local destroyedBefore = #destroyed
+local attachFail = place('peer1', {
+    mode = 'entity', entryId = 'dev1', attachEntityId = 'grid1',
+    cellX = 1, cellY = 2, cellZ = 3, x = 5, y = 5, z = 5,
+})
+assert(not attachFail.ok and tostring(attachFail.error):match('attach'), 'failed attachment must be rejected')
+assert(inventoryStub.consumed == consumedBefore, 'failed attachment must not consume resources')
+assert(#destroyed == destroyedBefore + 1, 'failed attachment must destroy the spawned entity')
+assert(spawnedEntities == spawnedBefore + 1)
+
+-- Missing/derivation-impossible cell positions must reject, never fall back to client coords.
+local noCell = place('peer1', { mode = 'entity', entryId = 'dev1', attachEntityId = 'grid1' })
+assert(not noCell.ok and noCell.error == 'invalid cell', 'attach without cell coords must be rejected')
+local bareGrid = { id = 'bare1' }
+function bareGrid:IsValid() return true end
+function bareGrid:HasVoxelGrid() return true end
+function bareGrid:GetId() return self.id end
+function bareGrid:GetName() return 'Bare' end
+function bareGrid:GetPosition() return 0, 0, 0 end
+local baseGet = Entities.Get
+Entities.Get = function(id)
+    if id == 'bare1' then return bareGrid end
+    return baseGet(id)
+end
+spawnedBefore = spawnedEntities
+local noDerive = place('peer1', {
+    mode = 'entity', entryId = 'dev1', attachEntityId = 'bare1',
+    cellX = 0, cellY = 0, cellZ = 0, x = 7, y = 7, z = 7,
+})
+assert(not noDerive.ok and tostring(noDerive.error):match('resolve cell'),
+    'attach must reject when the cell position cannot be derived, got ' .. tostring(noDerive.error))
+assert(spawnedEntities == spawnedBefore, 'no entity may be spawned without a validated position')
+Entities.Get = baseGet
 local removed = remove('peer1', { entityId = 'chest9' })
 assert(removed.ok and destroyed[#destroyed] == 'chest9', 'empty chest removal must succeed on the server')
 sessionStub._cancelNextDispatch = true

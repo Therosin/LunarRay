@@ -71,9 +71,26 @@ hotbar.SetSlot(actor, 1, 'helm')
 hotbar.ClearSlot(actor, 1)
 assert(not slot._icon.visible and slot._icon.texture == '' and slot._labelEl.text == '')
 
+-- The hotbar HUD is display-only. LunarUI hit-testing descends into children,
+-- so the grid, its row panels and its slots must all refuse pointer hits or
+-- Screen.IsPointerOverUI() suppresses wheel cycling over the bar.
+assert(hotbarUI._grid.pointerEvents == false, 'the hotbar grid must be click-through')
+assert(hotbarUI._grid:GetSlot(1).pointerEvents == false, 'hotbar slots must not consume pointer hits')
+assert(slot._icon.pointerEvents == false and slot._labelEl.pointerEvents == false,
+    'hotbar slot descendants must not consume pointer hits')
+
 inventoryUI.Open(actor, resolveItem)
 local first = inventoryUI._grid:GetSlot(1)
 assert(first._icon.visible and first._icon.texture == tile and not first._icon.pointerEvents)
+
+-- The inventory grid is sized from the container capacity, not a hard-coded 27.
+assert(inventoryUI._grid:GetSlotCount() == inventory.DEFAULT_CAPACITY,
+    'the inventory grid must size itself from the container capacity')
+inventoryUI._grid:SetLayout(9, 1, 9)
+assert(inventoryUI._grid:GetSlotCount() == 9, 'SetLayout must resize the grid')
+inventoryUI.Refresh()
+assert(inventoryUI._grid:GetSlotCount() == inventory.DEFAULT_CAPACITY,
+    'Refresh must restore the authoritative capacity')
 assert(inventoryUI.IsOpen() and leases == 1)
 assert(suppressedBindings == 1, 'opening the inventory must bind its token to Input.Suppress')
 assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open inventory must claim both gates')
@@ -89,6 +106,20 @@ assert(inventory.GetEquipped(actor, 'head') == 'helm_case',
 assert(not inventoryUI.EquipItem(actor, 'unknown_resource'), 'non-equippable items must not equip')
 
 inventoryUI.Refresh()
+-- A selection is by identity: if the stack at the selected index changed, the
+-- action buttons must not act on whatever moved in.
+local selSlot = inventoryUI._grid:GetSlot(1)
+assert(selSlot, 'slot 1 must exist')
+selSlot:Emit('Click', {})
+assert(inventoryUI._selectedIndex == 1 and inventoryUI._selectedId == 'helm',
+    'clicking a slot must record the selected item id')
+inventory.Remove(actor, 'helm', 1)
+inventory.Add(actor, 'stone', 1)
+inventoryUI.Refresh()
+assert(inventoryUI._selectedIndex == nil,
+    'a changed stack must clear the selection instead of targeting the new item')
+assert(inventoryUI._selection.text:find('Select an item'),
+    'the action label must fall back to the empty-selection hint')
 inventoryUI.Close()
 assert(not inventoryUI.IsOpen() and leases == 0)
 assert(claims(suppressTokens) == 0 and claims(cursorTokens) == 0, 'closing the inventory must release both gates')

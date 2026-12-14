@@ -36,9 +36,10 @@ local ContainerUI = {
 }
 
 local function quickMove(fromId, slotIndex, toId, actorId)
-    local item = Containers.GetSlot(fromId, slotIndex)
-    local target = item and Containers.FindInsertSlot(toId, item)
-    if target then Containers.MoveSlot(fromId, slotIndex, toId, target, nil, actorId) end
+    -- Never send a client-computed destination slot: the local cache can be a
+    -- sync behind, and an index that turned out to be occupied would be applied
+    -- authoritatively as a swap. The server resolves "wherever it fits".
+    Containers.MoveSlot(fromId, slotIndex, toId, nil, nil, actorId)
 end
 
 local function onSlotHover(_, item, entered, slotSelf)

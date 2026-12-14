@@ -119,24 +119,26 @@ local function serverPlace(actor, entry, req)
     if entry.kind == "grid_block" and req.mode == "extend" then
         local ent = Entities.Get(req.entityId)
         if not ent or not ent:IsValid() or not ent:HasVoxelGrid() then return false, "grid not found" end
-        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, tonumber(req.x), tonumber(req.y), tonumber(req.z))
+        local x, y, z = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
         if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
-        local ok = ent:PlaceVoxel(req.x, req.y, req.z, entry.brush or "stone")
+        local ok = ent:PlaceVoxel(x, y, z, entry.brush or "stone")
         if not ok then return false, "Failed to place voxel on grid." end
         if not consumeCost(actor, entry) then
-            ent:RemoveVoxel(req.x, req.y, req.z)
+            ent:RemoveVoxel(x, y, z)
             return false, "Resources changed during placement."
         end
         return true, req.entityId
     end
 
     if entry.kind == "grid_block" and req.mode == "new_grid" then
-        local reachOk, reachErr = reachOkForCoords(actor, req.x, req.y, req.z)
+        local gx, gy, gz = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+        local reachOk, reachErr = reachOkForCoords(actor, gx, gy, gz)
         if not reachOk then return false, reachErr end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
-        local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", req.x, req.y, req.z, {
+        local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", gx, gy, gz, {
             yaw = normalizeYaw(req.yaw),
             voxelScale = entry.voxelScale or 1.0,
             enforceConnectivity = entry.enforceConnectivity ~= false,
@@ -153,35 +155,52 @@ local function serverPlace(actor, entry, req)
 
     if entry.kind == "entity" and req.mode == "entity" then
         local attachParent = nil
+        local cellX, cellY, cellZ = tonumber(req.cellX), tonumber(req.cellY), tonumber(req.cellZ)
+        local spawnX, spawnY, spawnZ
         if req.attachEntityId ~= nil then
             attachParent = Entities.Get(req.attachEntityId)
             if not attachParent or not attachParent:IsValid() then return false, "grid not found" end
-            local reachOk, reachErr = reachOkForEntity(actor, req.attachEntityId, tonumber(req.cellX), tonumber(req.cellY), tonumber(req.cellZ))
+            if cellX == nil or cellY == nil or cellZ == nil then return false, "invalid cell" end
+            local reachOk, reachErr = reachOkForEntity(actor, req.attachEntityId, cellX, cellY, cellZ)
             if not reachOk then return false, reachErr end
             if Access and not Access.Can(actor, attachParent, "configure") then return false, "Permission denied (configure)." end
+            -- The server derives the spawn position from the validated parent
+            -- cell; client-supplied coordinates are never used for attachments.
+            -- If the position cannot be derived, the placement is rejected.
+            if type(attachParent.GetCellBaseWorldPosition) ~= "function" then
+                return false, "cannot resolve cell position"
+            end
+            local bx, by, bz = attachParent:GetCellBaseWorldPosition(cellX, cellY + 1, cellZ)
+            if bx == nil then return false, "cannot resolve cell position" end
+            spawnX, spawnY, spawnZ = bx, by, bz
         else
-            local reachOk, reachErr = reachOkForCoords(actor, req.x, req.y, req.z)
+            spawnX, spawnY, spawnZ = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+            local reachOk, reachErr = reachOkForCoords(actor, spawnX, spawnY, spawnZ)
             if not reachOk then return false, reachErr end
         end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
         local yaw = normalizeYaw(req.yaw)
         local spawned
         if entry.modelYaml and entry.modelYaml ~= "" then
-            spawned = Entities.SpawnModelYaml(entry.modelYaml, req.x, req.y, req.z, {
+            spawned = Entities.SpawnModelYaml(entry.modelYaml, spawnX, spawnY, spawnZ, {
                 yaw = yaw, voxelScale = entry.voxelScale or 1.0, owner = actor, name = entry.name,
             })
         elseif entry.modelPath and Assets and Assets.ReadAllText then
-            spawned = Entities.SpawnModelYaml(Assets.ReadAllText(entry.modelPath), req.x, req.y, req.z, {
+            spawned = Entities.SpawnModelYaml(Assets.ReadAllText(entry.modelPath), spawnX, spawnY, spawnZ, {
                 yaw = yaw, voxelScale = entry.voxelScale or 1.0, owner = actor, name = entry.name,
             })
         elseif entry.prefabId then
-            spawned = Entities.Spawn(entry.prefabId, req.x, req.y, req.z, { yaw = yaw, owner = actor, name = entry.name })
+            spawned = Entities.Spawn(entry.prefabId, spawnX, spawnY, spawnZ, { yaw = yaw, owner = actor, name = entry.name })
         else
             return false, "Entity catalog entry missing prefabId or model."
         end
         if not spawned then return false, "Failed to spawn entity." end
-        if attachParent and tonumber(req.cellX) ~= nil then
-            Entities.AttachToGrid(spawned, attachParent, req.cellX, req.cellY, req.cellZ, { yaw = yaw })
+        if attachParent then
+            local attached = Entities.AttachToGrid(spawned, attachParent, cellX, cellY, cellZ, { yaw = yaw })
+            if not attached then
+                Entities.Destroy(spawned)
+                return false, "Failed to attach entity to grid."
+            end
         end
         if not consumeCost(actor, entry) then
             Entities.Destroy(spawned)
@@ -198,9 +217,10 @@ local function serverRemove(actor, req)
     if not ent or not ent:IsValid() then return false, "entity not found" end
     if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
     if req.x ~= nil then
-        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, tonumber(req.x), tonumber(req.y), tonumber(req.z))
+        local x, y, z = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
-        local removed = ent:RemoveVoxel(req.x, req.y, req.z)
+        local removed = ent:RemoveVoxel(x, y, z)
         return removed == true, removed and nil or "Could not remove voxel."
     end
     local reachOk, reachErr = reachOkForEntity(actor, req.entityId)

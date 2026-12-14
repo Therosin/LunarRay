@@ -400,6 +400,10 @@ function Session.Dispatch(eventName, ctx, decision)
                 ctx.reason = ctx.reason or tostring(err)
                 return false
             end
+            -- Non-decision handlers (HUDs, windows) cannot cancel the event, but
+            -- an error there freezes the UI's view of authoritative state. Never
+            -- drop it silently.
+            print(string.format("[Session] handler for '%s' failed: %s", eventName, tostring(err)))
         elseif decision and ctx.cancel == true then
             return false
         end

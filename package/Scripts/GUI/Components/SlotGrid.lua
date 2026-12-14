@@ -20,6 +20,7 @@ local SlotGrid = UI.Panel:Extend("LunarSlotGrid")
 
 function SlotGrid:Init(opts)
     opts = opts or {}
+    self._opts = opts
     self._cols = math.max(1, tonumber(opts.cols) or 9)
     self._rows = math.max(1, tonumber(opts.rows) or 1)
     self._count = math.max(1, tonumber(opts.count) or (self._cols * self._rows))
@@ -40,12 +41,21 @@ function SlotGrid:Init(opts)
     UI.Panel.Init(self, {
         name = opts.name,
         visible = opts.visible,
+        pointerEvents = opts.pointerEvents,
         style = style,
     })
 
+    self:_BuildSlots()
+end
+
+--- Rebuilds the slot children for the current cols/rows/count.
+function SlotGrid:_BuildSlots()
+    local opts = self._opts or {}
+    self._slots = {}
     local idx = 0
     for r = 1, self._rows do
         local rowEl = self:Add(UI.Panel({
+            pointerEvents = opts.pointerEvents,
             style = {
                 direction = "row",
                 gap = self._gap,
@@ -67,6 +77,7 @@ function SlotGrid:Init(opts)
                 index = slotIndex,
                 size = self._slotSize,
                 hotkey = hotkey,
+                pointerEvents = opts.pointerEvents,
                 onClick = function(slotSelf, i, item, e)
                     if type(opts.onSlotClick) == "function" then
                         opts.onSlotClick(i, item, slotSelf, e)
@@ -81,6 +92,20 @@ function SlotGrid:Init(opts)
             self._slots[slotIndex] = slot
         end
     end
+    return self
+end
+
+--- Resizes the grid in place. Used when a container's real capacity differs
+--- from the value the grid was built with (capacity is data, not 27).
+function SlotGrid:SetLayout(cols, rows, count)
+    local c = math.max(1, tonumber(cols) or self._cols)
+    local r = math.max(1, tonumber(rows) or self._rows)
+    local n = math.max(1, tonumber(count) or (c * r))
+    if c == self._cols and r == self._rows and n == self._count then return self end
+    self._cols, self._rows, self._count = c, r, n
+    self:Clear(true)
+    self:_BuildSlots()
+    return self
 end
 
 function SlotGrid:GetSlotCount()

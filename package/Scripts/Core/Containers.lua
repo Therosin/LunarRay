@@ -733,18 +733,29 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     local okDst, errDst = checkAccess(dst, actorId)
     if not okDst then return false, errDst end
 
-    if type(fromIndex) ~= "number" or type(toIndex) ~= "number"
-        or fromIndex % 1 ~= 0 or toIndex % 1 ~= 0
-        or fromIndex < 1 or fromIndex > src.capacity or toIndex < 1 or toIndex > dst.capacity then
+    if type(fromIndex) ~= "number" or fromIndex % 1 ~= 0
+        or fromIndex < 1 or fromIndex > src.capacity then
         return false, "slot out of bounds"
-    end
-    if fromId == toId and fromIndex == toIndex then
-        return true
     end
 
     local srcSlot = src.slots[fromIndex]
     if not srcSlot or srcSlot.count <= 0 then
         return false, "source slot empty"
+    end
+
+    -- A nil destination means "put this stack wherever it fits". The authority
+    -- resolves it here: clients must never send a slot index computed from a
+    -- possibly stale cache, because an index that is now occupied would turn
+    -- the move into a swap.
+    if toIndex == nil then
+        toIndex = Containers.FindInsertSlot(toId, srcSlot)
+        if not toIndex then return false, "destination full" end
+    elseif type(toIndex) ~= "number" or toIndex % 1 ~= 0
+        or toIndex < 1 or toIndex > dst.capacity then
+        return false, "slot out of bounds"
+    end
+    if fromId == toId and fromIndex == toIndex then
+        return true
     end
 
     local moveCount = amount and math.min(srcSlot.count, math.floor(tonumber(amount) or 0)) or srcSlot.count

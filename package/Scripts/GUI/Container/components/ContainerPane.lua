@@ -68,6 +68,13 @@ function ContainerPane.Create(opts)
         local cid = containerId or self.containerId
         if not cid then return end
         self.containerId = cid
+        -- Capacity is data (a saved profile can win over the requested size).
+        -- Resize the grid to the authoritative value instead of trusting the
+        -- capacity this pane was created with.
+        local cap = Containers.GetCapacity(cid)
+        if cap and cap > 0 then
+            grid:SetLayout(cols, math.max(1, math.ceil(cap / cols)), cap)
+        end
         local raw = Containers.GetSlots(cid)
         local entries = {}
         for i = 1, grid:GetSlotCount() do

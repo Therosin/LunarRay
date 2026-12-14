@@ -88,6 +88,10 @@ function HotbarUI.Init(actorId, resolve)
         slotSize = SLOT_SIZE,
         gap = SLOT_GAP,
         showHotkeys = true,
+        -- The HUD is display-only: slots must not consume pointer hits, or
+        -- Screen.IsPointerOverUI() suppresses wheel cycling and world clicks
+        -- while the cursor is over the bar.
+        pointerEvents = false,
     }))
 
     HotbarUI._root = root

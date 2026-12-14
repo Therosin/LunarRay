@@ -23,7 +23,10 @@ local StatsPanel = require("GUI.Inventory.components.StatsPanel")
 local Session = require("Core.Session")
 local Items = require("Core.Items")
 local Inventory = require("Core.Inventory")
+local Containers = require("Core.Containers")
 local Hotbar = require("Core.Hotbar")
+
+local GRID_COLS = 9
 
 local InventoryUI = {
     _root = nil,
@@ -32,6 +35,7 @@ local InventoryUI = {
     _statsPanel = nil,
     _tooltip = nil,
     _selectedIndex = nil,
+    _selectedId = nil,
     _actorId = nil,
     _resolver = nil,
     _gate = Theme.CreateModalGate("gui_inventory", "Inventory window"),
@@ -49,7 +53,32 @@ end
 local function getSelectedSlot()
     if not InventoryUI._actorId or not InventoryUI._selectedIndex then return nil end
     local slots = Inventory.GetSlots(InventoryUI._actorId)
-    return slots[InventoryUI._selectedIndex]
+    local slot = slots[InventoryUI._selectedIndex]
+    if not slot or not slot.id then return nil end
+    -- Selection is by identity, not by position: the stack at this index can
+    -- change (server reshuffle, another player, a consumed stack), and acting
+    -- on whatever moved in would use a different item than the player picked.
+    if InventoryUI._selectedId and slot.id ~= InventoryUI._selectedId then
+        InventoryUI._selectedIndex = nil
+        InventoryUI._selectedId = nil
+        return nil
+    end
+    return slot
+end
+
+-- Capacity is data: a saved container profile can win over the requested size,
+-- and a client only learns it from the authoritative snapshot. Never assume 27.
+local function gridCapacity()
+    local actor = InventoryUI._actorId or Session.GetLocalActorId()
+    local cap = Containers.GetCapacity(Inventory.GetContainerId(actor))
+    if not cap or cap <= 0 then cap = Inventory.DEFAULT_CAPACITY end
+    return cap
+end
+
+local function syncGridLayout()
+    if not InventoryUI._grid then return end
+    local cap = gridCapacity()
+    InventoryUI._grid:SetLayout(GRID_COLS, math.max(1, math.ceil(cap / GRID_COLS)), cap)
 end
 
 local function ensureBuilt()
@@ -112,13 +141,16 @@ local function ensureBuilt()
         style = { fontSize = Theme.FontSize.sm, color = Theme.Colors.text },
     })
 
+    local initialCap = gridCapacity()
     InventoryUI._grid = rightCol:Add(SlotGrid({
         name = "inventory_slot_grid",
-        cols = 9,
-        rows = 3,
+        cols = GRID_COLS,
+        rows = math.max(1, math.ceil(initialCap / GRID_COLS)),
+        count = initialCap,
         slotSize = 50,
-        onSlotClick = function(idx)
+        onSlotClick = function(idx, item)
             InventoryUI._selectedIndex = idx
+            InventoryUI._selectedId = item and item.id or nil
             InventoryUI.Refresh()
         end,
         onSlotHover = function(_, item, entered, slotSelf)
@@ -214,6 +246,7 @@ end
 
 function InventoryUI.Refresh()
     if not InventoryUI._root or InventoryUI._root.destroyed or not InventoryUI._actorId then return end
+    syncGridLayout()
     local slots = Inventory.GetSlots(InventoryUI._actorId)
     local entries = {}
     for i = 1, InventoryUI._grid:GetSlotCount() do
@@ -229,7 +262,12 @@ function InventoryUI.Refresh()
             }
         end
     end
-    local selected = entries[InventoryUI._selectedIndex]
+    local selected = InventoryUI._selectedIndex and entries[InventoryUI._selectedIndex]
+    if selected and InventoryUI._selectedId and selected.id ~= InventoryUI._selectedId then
+        selected = nil
+        InventoryUI._selectedIndex = nil
+        InventoryUI._selectedId = nil
+    end
     local label = "Select an item to use it or assign it to the hotbar."
     if selected then
         label = selected.item and selected.item.name or selected.id
@@ -277,6 +315,7 @@ function InventoryUI.Destroy()
     InventoryUI._tooltip = nil
     InventoryUI._selection = nil
     InventoryUI._selectedIndex = nil
+    InventoryUI._selectedId = nil
     InventoryUI._resolver = nil
 end
 

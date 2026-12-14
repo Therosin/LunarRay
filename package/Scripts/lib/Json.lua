@@ -143,10 +143,14 @@ local function parseArray(str, idx)
     idx = skipWs(str, idx + 1)
     local arr = {}
     if str:sub(idx, idx) == "]" then return arr, idx + 1 end
+    -- Count positions explicitly: assigning arr[#arr + 1] drops a null element
+    -- and silently shifts every later element into the wrong index.
+    local n = 0
     while idx <= #str do
         local val, nextIdx, err = parseValue(str, idx)
         if err then return nil, nextIdx, err end
-        arr[#arr + 1] = val
+        n = n + 1
+        arr[n] = val
         idx = skipWs(str, nextIdx)
         local c = str:sub(idx, idx)
         if c == "]" then return arr, idx + 1 end

@@ -44,12 +44,20 @@ local function deploy(actor)
     local placed, reason = pcall(function()
         for i, id in ipairs(layout) do
             local hit = sites[i]
-            spawned[i] = Entities.Spawn(id, hit.hitX, hit.hitY, hit.hitZ, { owner = actor })
+            local ent = Entities.Spawn(id, hit.hitX, hit.hitY, hit.hitZ, { owner = actor })
+            if not ent or (ent.IsValid and not ent:IsValid()) then
+                error("failed to deploy " .. id, 0)
+            end
+            spawned[i] = ent
         end
     end)
+    -- A partial deploy must roll back every spawned entity so the kit is only
+    -- consumed when the whole workshop exists.
     if not placed or not Containers.CommitPlan(inv, plan) then
-        for _, entity in ipairs(spawned) do Entities.Destroy(entity) end
-        return false, reason or "Field kit no longer available"
+        for _, entity in ipairs(spawned) do
+            if entity then Entities.Destroy(entity) end
+        end
+        return false, placed and "Field kit no longer available" or tostring(reason)
     end
     return true
 end
@@ -64,7 +72,8 @@ end
 function Fieldwork.Init()
     if removeSub then return end
     removeSub = Session.On("game.build.before_remove", function(ctx)
-        if ctx.entity:GetPrefabId() ~= "treasure_chest" then return end
+        local ent = ctx and ctx.entity
+        if not ent or type(ent.GetPrefabId) ~= "function" or ent:GetPrefabId() ~= "treasure_chest" then return end
         local id = "chest:" .. ctx.entity:GetId()
         if Session.IsAuthoritative() then Containers.Open(id, { entityId = ctx.entity:GetId() }) end
         if Session.IsClient() or next(Containers.GetSlots(id)) then
