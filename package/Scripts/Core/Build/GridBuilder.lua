@@ -83,6 +83,17 @@ end
 -- its own catalog and debits the cost there before spawning.
 local BUILD_CHANNEL = "lr:build"
 
+--- Voxel cell indices reach C# as `int`. tonumber alone accepts fractions and
+--- non-finite values, which the engine binding would truncate or reject
+--- mid-call, so cell indices are validated as finite integers here.
+local function toCellIndex(v)
+    local n = tonumber(v)
+    if not n then return nil end
+    if n ~= n or n == math.huge or n == -math.huge then return nil end
+    if n % 1 ~= 0 then return nil end
+    return n
+end
+
 local function reachOkForCoords(actor, x, y, z)
     x, y, z = tonumber(x), tonumber(y), tonumber(z)
     if not (x and y and z) then return false, "invalid position" end
@@ -119,7 +130,8 @@ local function serverPlace(actor, entry, req)
     if entry.kind == "grid_block" and req.mode == "extend" then
         local ent = Entities.Get(req.entityId)
         if not ent or not ent:IsValid() or not ent:HasVoxelGrid() then return false, "grid not found" end
-        local x, y, z = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+        local x, y, z = toCellIndex(req.x), toCellIndex(req.y), toCellIndex(req.z)
+        if not (x and y and z) then return false, "invalid cell" end
         local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
         if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
@@ -155,7 +167,7 @@ local function serverPlace(actor, entry, req)
 
     if entry.kind == "entity" and req.mode == "entity" then
         local attachParent = nil
-        local cellX, cellY, cellZ = tonumber(req.cellX), tonumber(req.cellY), tonumber(req.cellZ)
+        local cellX, cellY, cellZ = toCellIndex(req.cellX), toCellIndex(req.cellY), toCellIndex(req.cellZ)
         local spawnX, spawnY, spawnZ
         if req.attachEntityId ~= nil then
             attachParent = Entities.Get(req.attachEntityId)
@@ -217,7 +229,8 @@ local function serverRemove(actor, req)
     if not ent or not ent:IsValid() then return false, "entity not found" end
     if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
     if req.x ~= nil then
-        local x, y, z = tonumber(req.x), tonumber(req.y), tonumber(req.z)
+        local x, y, z = toCellIndex(req.x), toCellIndex(req.y), toCellIndex(req.z)
+        if not (x and y and z) then return false, "invalid cell" end
         local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
         local removed = ent:RemoveVoxel(x, y, z)

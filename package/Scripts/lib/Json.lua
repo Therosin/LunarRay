@@ -143,12 +143,14 @@ local function parseArray(str, idx)
     idx = skipWs(str, idx + 1)
     local arr = {}
     if str:sub(idx, idx) == "]" then return arr, idx + 1 end
-    -- Count positions explicitly: assigning arr[#arr + 1] drops a null element
-    -- and silently shifts every later element into the wrong index.
+    -- JSON null has no Lua equivalent. Storing it would leave a hole whose
+    -- behaviour under #, ipairs and re-encoding is undefined, so reject it
+    -- instead of silently shifting or corrupting later elements.
     local n = 0
     while idx <= #str do
         local val, nextIdx, err = parseValue(str, idx)
         if err then return nil, nextIdx, err end
+        if val == nil then return nil, nextIdx, "null array element is not representable" end
         n = n + 1
         arr[n] = val
         idx = skipWs(str, nextIdx)

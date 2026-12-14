@@ -325,9 +325,11 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
         outputs = buildOutputItems(recipe),
     }
     Crafting._queues[queueId][#Crafting._queues[queueId] + 1] = job
-    -- Persist the input debit before the reservation. A crash between the two
-    -- writes then loses the inputs instead of persisting a job whose inputs
-    -- were never debited (which would duplicate them on completion).
+    -- Order mirrors the completion path: persisted state must never hold a
+    -- reservation (or an output) whose debit/removal is not persisted, because
+    -- that state would duplicate items on the next load. Both writes are
+    -- in-memory PlayerData sections, so this is defence in depth, not a crash
+    -- window; it only matters if something starts saving mid-callback.
     Containers.Publish(inputContainerId)
     persistQueues()
     Session.Dispatch("game.craft.queued", { queueId = queueId, job = job }, false)

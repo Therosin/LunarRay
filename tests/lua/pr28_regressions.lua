@@ -34,11 +34,15 @@ assert(Json.Decode('{"a":1} garbage') == nil, 'trailing content must be rejected
 local _, jsonErr = Json.Decode('{"a":1} {"b":2}')
 assert(jsonErr ~= nil and jsonErr:match('trailing'), 'expected trailing-content error, got ' .. tostring(jsonErr))
 assert(Json.Decode('null') == nil and Json.Decode('nullx') == nil, 'null plus junk must be rejected, not silently null')
-local sparse = Json.Decode('[1,null,3]')
-assert(sparse[1] == 1 and sparse[2] == nil and sparse[3] == 3,
-    'a null array element must keep later elements at their original index')
+-- JSON null has no Lua equivalent: an array hole would break #, ipairs and
+-- re-encoding, so a null array element is a decode error, not a shifted array.
+local nullArr, nullArrErr = Json.Decode('[1,null,3]')
+assert(nullArr == nil and tostring(nullArrErr):match('null'), 'null array elements must be rejected')
+local objNull = Json.Decode('{"a":null,"b":1}')
+assert(objNull.a == nil and objNull.b == 1, 'a null object value must just drop the key')
 local roundTrip = Json.Decode(Json.Encode({ 1, { 2 }, 'x' }))
 assert(roundTrip[2][1] == 2 and roundTrip[3] == 'x', 'nested arrays must round-trip')
+assert(Json.Decode(Json.Encode({ 1, 2, 3 }))[3] == 3, 'dense arrays must round-trip by position')
 print('json trailing content: ok')
 
 -- 2. Vitals: lethal minimum kills via Set, Modify and Tick drain, exactly once.
@@ -328,6 +332,26 @@ assert(placed.ok and spawnedGrids == 1 and inventoryStub.consumed == 1, 'server 
 local extended = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = 4, y = 5, z = 6 })
 assert(extended.ok and #placedVoxels == 1, 'server must extend the authoritative grid')
 
+-- Cell indices reach the engine as ints: fractions and non-finite values must
+-- be rejected before anything is placed or debited.
+local placedBefore, consumedBeforeCell = #placedVoxels, inventoryStub.consumed
+local fractional = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = 4.5, y = 5, z = 6 })
+assert(not fractional.ok and fractional.error == 'invalid cell', 'fractional cell indices must be rejected')
+local infinite = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = math.huge, y = 5, z = 6 })
+assert(not infinite.ok and infinite.error == 'invalid cell', 'non-finite cell indices must be rejected')
+local nanCell = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = 0 / 0, y = 5, z = 6 })
+assert(not nanCell.ok and nanCell.error == 'invalid cell', 'NaN cell indices must be rejected')
+local numericStrings = place('peer1', { mode = 'extend', entryId = 'paid_block', entityId = 'grid1', x = '4', y = '5', z = '6' })
+assert(numericStrings.ok, 'numeric strings must still be accepted as cell indices')
+assert(#placedVoxels == placedBefore + 1, 'only the valid placement may reach the grid')
+assert(inventoryStub.consumed == consumedBeforeCell + 1, 'rejected placements must not debit cost')
+
+-- World positions are not cell indices: fractions stay valid for new grids.
+local consumedBeforeWorld = inventoryStub.consumed
+local fractionalWorld = place('peer1', { mode = 'new_grid', entryId = 'paid_block', x = 2.5, y = 0.5, z = 2.5 })
+assert(fractionalWorld.ok and inventoryStub.consumed == consumedBeforeWorld + 1,
+    'fractional world coordinates must remain valid for a new grid')
+
 -- Attached entity placement must derive its position from the parent cell and
 -- never trust the client's x/y/z.
 attachedCalls, attachResult = {}, true
@@ -343,6 +367,17 @@ assert(lastSpawn.x == 1 and lastSpawn.y == 0 and lastSpawn.z == 0,
 assert(#attachedCalls == 1 and attachedCalls[1].x == 1 and attachedCalls[1].y == 2 and attachedCalls[1].z == 3,
     'server must attach at the requested support cell')
 assert(inventoryStub.consumed == consumedBefore + 1, 'successful attachment debits cost once')
+
+-- An attached support cell is an integer index too.
+local consumedBeforeFrac = inventoryStub.consumed
+local spawnedBeforeFrac = spawnedEntities
+local fractionalCell = place('peer1', {
+    mode = 'entity', entryId = 'dev1', attachEntityId = 'grid1',
+    cellX = 1.5, cellY = 2, cellZ = 3, x = 999, y = 999, z = 999,
+})
+assert(not fractionalCell.ok and fractionalCell.error == 'invalid cell', 'fractional support cells must be rejected')
+assert(inventoryStub.consumed == consumedBeforeFrac and spawnedEntities == spawnedBeforeFrac,
+    'a rejected support cell must not spawn or debit')
 assert(spawnedEntities == spawnedBefore + 1)
 
 -- A failed attachment must reject the placement, destroy the entity and keep resources.
@@ -381,6 +416,9 @@ assert(not noDerive.ok and tostring(noDerive.error):match('resolve cell'),
     'attach must reject when the cell position cannot be derived, got ' .. tostring(noDerive.error))
 assert(spawnedEntities == spawnedBefore, 'no entity may be spawned without a validated position')
 Entities.Get = baseGet
+local fractionalRemove = remove('peer1', { entityId = 'grid1', x = 1.5, y = 2, z = 3 })
+assert(not fractionalRemove.ok and fractionalRemove.error == 'invalid cell', 'fractional removal cells must be rejected')
+assert(#removedVoxels == 0, 'a rejected removal cell must not touch the grid')
 local removed = remove('peer1', { entityId = 'chest9' })
 assert(removed.ok and destroyed[#destroyed] == 'chest9', 'empty chest removal must succeed on the server')
 sessionStub._cancelNextDispatch = true
