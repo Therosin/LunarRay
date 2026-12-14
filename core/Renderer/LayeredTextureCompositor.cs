@@ -33,7 +33,13 @@ public sealed class LayeredTextureCompositor : IDisposable
 {
     public const string LayeredKeyPrefix = LayeredMaterialKey.Prefix;
 
-    private readonly Dictionary<string, Image> _sourceImageCache = new(StringComparer.OrdinalIgnoreCase);
+    // Source images are borrowed until the next lookup. Keep only a working set of
+    // decoded sheets and crops, independent of the lifetime of composed GPU tiles.
+    internal const long SourceBudget = 24L * 1024 * 1024;
+    internal long SourceBytes { get; private set; }
+    private readonly LinkedList<string> _recent = new();
+    private readonly Dictionary<string, (Image Image, LinkedListNode<string> Node)> _sourceImageCache =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Texture2D> _compositedTextureCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Texture2D> _foliageTextureCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -389,10 +395,30 @@ public sealed class LayeredTextureCompositor : IDisposable
         Raylib.ImageDraw(ref canvas, overlay, src, dst, Color.White);
     }
 
+    private void CacheSource(string path, Image image)
+    {
+        long bytes = (long)image.Width * image.Height * 4;
+        // A single oversized image must remain alive while the caller uses it.
+        while (SourceBytes + bytes > SourceBudget && _recent.First is { } oldest)
+        {
+            _recent.RemoveFirst();
+            _sourceImageCache.Remove(oldest.Value, out var entry);
+            SourceBytes -= (long)entry.Image.Width * entry.Image.Height * 4;
+            Raylib.UnloadImage(entry.Image);
+        }
+        _sourceImageCache.Add(path, (image, _recent.AddLast(path)));
+        SourceBytes += bytes;
+    }
+
     private bool TryGetSourceImage(string assetPath, out Image image)
     {
-        if (_sourceImageCache.TryGetValue(assetPath, out image))
+        if (_sourceImageCache.TryGetValue(assetPath, out var hit))
+        {
+            _recent.Remove(hit.Node);
+            _recent.AddLast(hit.Node);
+            image = hit.Image;
             return true;
+        }
 
         image = default;
         var atlasRef = TextureAtlasRef.Parse(assetPath);
@@ -418,7 +444,7 @@ public sealed class LayeredTextureCompositor : IDisposable
             if (image.Width <= 0 || image.Height <= 0)
                 return false;
 
-            _sourceImageCache[assetPath] = image;
+            CacheSource(assetPath, image);
             return true;
         }
 
@@ -436,7 +462,7 @@ public sealed class LayeredTextureCompositor : IDisposable
 
         // Normalize indexed/24-bit PNGs to 32-bit RGBA so ImageDraw alpha-blending works reliably
         Raylib.ImageFormat(ref image, PixelFormat.UncompressedR8G8B8A8);
-        _sourceImageCache[assetPath] = image;
+        CacheSource(assetPath, image);
         return true;
     }
 
@@ -458,8 +484,10 @@ public sealed class LayeredTextureCompositor : IDisposable
 
         foreach (var img in _sourceImageCache.Values)
         {
-            Raylib.UnloadImage(img);
+            Raylib.UnloadImage(img.Image);
         }
         _sourceImageCache.Clear();
+        _recent.Clear();
+        SourceBytes = 0;
     }
 }

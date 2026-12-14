@@ -392,6 +392,7 @@ public sealed class EntityNode : Node3D
     private static readonly ConditionalWeakTable<LuaCompositeMaterial, CompositeMaterial> _scriptComposites = new();
     private static readonly Dictionary<string, Texture2D> _labelTextureCache = new(StringComparer.Ordinal);
     private static Shader _emissiveShader;
+    private static int _boxRepeatLocation = -1;
     private static int _emissiveMapLocation = -1;
     private static int _boxAlphaCutoffLocation = -1;
     private static int _boxEmissiveEnabledLocation = -1;
@@ -400,9 +401,9 @@ public sealed class EntityNode : Node3D
 
     // Device box textures are drawn with Raylib's unlit shader. The emissive map is
     // an RGB contribution (black means none), sampled at the current color tile UV.
-    private bool TryBeginBoxMaterialShader(CompositeMaterial material)
+    private bool TryBeginBoxMaterialShader(CompositeMaterial material, Vector4 repeat = default)
     {
-        if (!material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
+        if (repeat == default && !material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
             return false;
         if (!_emissiveShaderAttempted)
         {
@@ -415,20 +416,25 @@ public sealed class EntityNode : Node3D
                 uniform sampler2D emissiveMap;
                 uniform vec4 colDiffuse;
                 uniform vec4 emissiveUv;
+                uniform vec4 repeatRect;
                 uniform float emissiveEnabled;
                 uniform float alphaCutoff;
                 out vec4 finalColor;
                 void main() {
-                    vec4 base = texture(texture0, fragTexCoord) * colDiffuse * fragColor;
+                    vec2 uv = fragTexCoord;
+                    if (repeatRect.z > 0.0)
+                        uv = repeatRect.xy + fract((uv - repeatRect.xy) / repeatRect.zw) * repeatRect.zw;
+                    vec4 base = texture(texture0, uv) * colDiffuse * fragColor;
                     if (base.a < alphaCutoff) discard;
                     vec3 emission = vec3(0.0);
                     if (emissiveEnabled > 0.5)
-                        emission = texture(emissiveMap, fragTexCoord * emissiveUv.xy + emissiveUv.zw).rgb;
+                        emission = texture(emissiveMap, uv * emissiveUv.xy + emissiveUv.zw).rgb;
                     finalColor = vec4(max(base.rgb, emission * base.a), base.a);
                 }
                 """);
             if (_emissiveShader.Id != 0 && _emissiveShader.Id != Rlgl.GetShaderIdDefault())
             {
+                _boxRepeatLocation = Raylib.GetShaderLocation(_emissiveShader, "repeatRect");
                 _emissiveMapLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveMap");
                 _boxAlphaCutoffLocation = Raylib.GetShaderLocation(_emissiveShader, "alphaCutoff");
                 _boxEmissiveEnabledLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveEnabled");
@@ -438,6 +444,7 @@ public sealed class EntityNode : Node3D
         if (_boxAlphaCutoffLocation < 0)
             return false;
         Raylib.BeginShaderMode(_emissiveShader);
+        Raylib.SetShaderValue(_emissiveShader, _boxRepeatLocation, repeat, ShaderUniformDataType.Vec4);
         Raylib.SetShaderValue(_emissiveShader, _boxAlphaCutoffLocation,
             material.Opacity == VoxelOpacity.Cutout ? 0.5f : 0f, ShaderUniformDataType.Float);
         Raylib.SetShaderValue(_emissiveShader, _boxEmissiveEnabledLocation, material.HasEmissive ? 1f : 0f, ShaderUniformDataType.Float);
@@ -867,7 +874,7 @@ public sealed class EntityNode : Node3D
         return true;
     }
 
-    private static Vector2 TransformFaceUv(float lu, float lv, in SurfaceTextureOverride ov, float u0, float v0, float u1, float v1, bool isAtlasTile)
+    internal static Vector2 TransformFaceUv(float lu, float lv, in SurfaceTextureOverride ov, float u0, float v0, float u1, float v1, bool isAtlasTile)
     {
         float x = lu - 0.5f;
         float y = lv - 0.5f;
@@ -885,9 +892,9 @@ public sealed class EntityNode : Node3D
         if (!isAtlasTile)
             return new Vector2(tu, tv);
 
-        float wu = tu - MathF.Floor(tu);
-        float wv = tv - MathF.Floor(tv);
-        return new Vector2(u0 + wu * (u1 - u0), v0 + wv * (v1 - v0));
+        // Preserve distinct endpoints through interpolation. Repeats are local to
+        // the selected rectangle and must be wrapped per fragment.
+        return new Vector2(u0 + tu * (u1 - u0), v0 + tv * (v1 - v0));
     }
 
     private void DrawBoxWithSurfaceOverrides(Vector3 center, Vector3 size, Color fallbackColor)
@@ -921,15 +928,18 @@ public sealed class EntityNode : Node3D
                 if (!isAtlas)
                     Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
 
-                Texture2D faceTexture = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
-                    ? faceComposite.Albedo.Texture
-                    : ovTex;
+                // Companion sheets share the albedo UVs, including the selected cell.
+                var repeat = isAtlas && (ov.ScaleU != 1 || ov.ScaleV != 1 || ov.OffsetU != 0 ||
+                    ov.OffsetV != 0 || ov.RotationDeg != 0)
+                    ? new Vector4(ou0, ov0, ou1 - ou0, ov1 - ov0) : default;
+                bool useShader = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
+                    && TryBeginBoxMaterialShader(faceComposite, repeat);
                 var uv0 = TransformFaceUv(lu0, lv0, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv1 = TransformFaceUv(lu1, lv1, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv2 = TransformFaceUv(lu2, lv2, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv3 = TransformFaceUv(lu3, lv3, ov, ou0, ov0, ou1, ov1, isAtlas);
 
-                Rlgl.SetTexture(faceTexture.Id);
+                Rlgl.SetTexture(ovTex.Id);
                 Rlgl.Begin(DrawMode.Quads);
                 Rlgl.Color4ub(Color.White.R, Color.White.G, Color.White.B, Color.A);
                 Rlgl.Normal3f(n.X, n.Y, n.Z);
@@ -939,6 +949,8 @@ public sealed class EntityNode : Node3D
                 Rlgl.TexCoord2f(uv3.X, uv3.Y); Rlgl.Vertex3f(p3.X, p3.Y, p3.Z);
                 Rlgl.End();
                 Rlgl.SetTexture(0);
+                if (useShader)
+                    Raylib.EndShaderMode();
                 return;
             }
 

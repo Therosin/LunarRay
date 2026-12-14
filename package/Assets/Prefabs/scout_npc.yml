@@ -31,13 +31,17 @@ script:
   events:
     on_spawn: on_spawn
   source: |
-    function on_spawn(ctx)
-      ctx.entity:SetSurfaceOverride("left", "Textures/Atlas/LunarRay/scout.png#0,1@2x2")
-      ctx.entity:SetSurfaceOverride("right", "Textures/Atlas/LunarRay/scout.png#0,1@2x2")
-      ctx.entity:SetSurfaceOverride("back", "Textures/Atlas/LunarRay/scout.png#1,0@2x2")
-      ctx.entity:SetSurfaceOverride("top", "Textures/Atlas/LunarRay/scout.png#1,1@2x2")
-      ctx.entity:SetSurfaceOverride("bottom", "Textures/Atlas/LunarRay/scout.png#1,1@2x2")
+    local function apply_faces(ctx)
+      local tiles = { left = "0,1", right = "0,1", back = "1,0", top = "1,1", bottom = "1,1" }
+      for face, tile in pairs(tiles) do
+        if not ctx.entity:ResolveSurfaceOverride(face) then
+          ctx.entity:SetSurfaceOverride(face, "Textures/Atlas/LunarRay/scout.png#" .. tile .. "@2x2")
+        end
+      end
     end
+
+    on_spawn = apply_faces
+    on_load = apply_faces
 
     function on_ai_decision(ctx)
       ctx.state.last_task = ctx.action.task
