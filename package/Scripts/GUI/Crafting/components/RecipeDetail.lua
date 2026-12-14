@@ -86,7 +86,7 @@ function RecipeDetail.Create(opts)
 
     local ctrl = { root = panel }
 
-    function ctrl:ShowRecipe(recipe, containerId, stationTag)
+    function ctrl:ShowRecipe(recipe, containerId, stationTag, actorId)
         currentRecipe = recipe
         outRow:Clear(true)
         ingList:Clear(true)
@@ -136,7 +136,7 @@ function RecipeDetail.Create(opts)
             })
         end
 
-        local can, reason = Crafting.CanCraft(recipe.id, containerId, { stationTag = stationTag })
+        local can, reason = Crafting.CanCraft(recipe.id, containerId, { stationTag = stationTag, actorId = actorId })
         statusEl:SetText(can and "Ready to craft" or tostring(reason or "Cannot craft"))
         statusEl:SetStyle({ color = can and Theme.Colors.success or Theme.Colors.warning })
     end

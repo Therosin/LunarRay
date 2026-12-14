@@ -72,7 +72,7 @@ local function ensureBuilt()
         style = { width = 280 },
         renderItem = function(recipe)
             local invId = CraftingUI._actorId and Inventory.GetContainerId(CraftingUI._actorId)
-            local can = invId and Crafting.CanCraft(recipe.id, invId, { stationTag = CraftingUI._stationTag })
+            local can = invId and Crafting.CanCraft(recipe.id, invId, { actorId = CraftingUI._actorId, stationTag = CraftingUI._stationTag })
             return SelectableCard({
                 name = "recipe_card_" .. recipe.id,
                 title = recipe.name or recipe.id,
@@ -92,7 +92,6 @@ local function ensureBuilt()
     CraftingUI._detail = RecipeDetail.Create({
         onCraft = function(recipeId)
             Crafting.RequestCraft(recipeId, {
-                stationTag = CraftingUI._stationTag,
                 stationEntityId = CraftingUI._stationEntityId,
             }, function()
                 CraftingUI.Refresh()
@@ -109,6 +108,11 @@ local function ensureBuilt()
     if not CraftingUI._subId then
         CraftingUI._subId = Session.On("game.container.changed", function()
             if CraftingUI.IsOpen() then CraftingUI.Refresh() end
+        end, "gui_crafting")
+        CraftingUI._statsSub = Session.On("game.stats.changed", function(ctx)
+            if CraftingUI.IsOpen() and Session.SameActor(ctx.actorId, CraftingUI._actorId) then
+                CraftingUI.Refresh()
+            end
         end, "gui_crafting")
     end
 end
@@ -135,7 +139,7 @@ function CraftingUI.Refresh()
     CraftingUI._list:SetItems(recipes)
     local selected = CraftingUI._selectedId and Crafting.GetRecipe(CraftingUI._selectedId) or nil
     local invId = CraftingUI._actorId and Inventory.GetContainerId(CraftingUI._actorId) or nil
-    CraftingUI._detail:ShowRecipe(selected, invId, CraftingUI._stationTag)
+    CraftingUI._detail:ShowRecipe(selected, invId, CraftingUI._stationTag, CraftingUI._actorId)
 end
 
 function CraftingUI.Close()
@@ -157,6 +161,8 @@ function CraftingUI.Destroy()
     CraftingUI.Close()
     if CraftingUI._subId then
         Session.Off(CraftingUI._subId)
+        Session.Off(CraftingUI._statsSub)
+        CraftingUI._statsSub = nil
         CraftingUI._subId = nil
     end
     if CraftingUI._root and not CraftingUI._root.destroyed then

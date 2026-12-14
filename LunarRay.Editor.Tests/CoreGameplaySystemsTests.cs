@@ -329,6 +329,22 @@ public sealed class CoreGameplaySystemsTests
 
             -- 3. Overlapping tags conservation: 2 logs carrying both 'wood' and 'fuel' must NOT satisfy 2 wood + 1 fuel
             Items.Register({ id = 'oak_log', name = 'Oak Log', tags = { 'wood', 'fuel' }, maxStack = 16 })
+            -- A decision hook may replace a later ingredient after planning.
+            local testId = 'test:stale'
+            Containers.Open(testId, { capacity = 3 })
+            Containers.Add(testId, 'stone', 2)
+            Containers.Add(testId, 'oak_log', 1, { meta = { origin = { zone = 1 } } })
+            local planned, plan = Containers.PlanRemoval(testId, { { id = 'stone' }, { id = 'oak_log' } })
+            assert(planned and #plan == 2)
+            Containers.GetSlot(testId, 2).meta.origin.zone = 2
+            assert(not Containers.CommitPlan(testId, plan))
+            assert(Containers.Count(testId, 'stone') == 2)
+            assert(not Containers.MoveSlot(testId, 1, testId, 2.5))
+            local valid, repeated = Containers.PlanRemoval(testId, { { id = 'stone' }, { id = 'stone' } })
+            assert(valid and Containers.Remove(testId, 'stone', 1))
+            assert(not Containers.CommitPlan(testId, repeated))
+            assert(Containers.Count(testId, 'stone') == 1)
+
             Containers.Open('test:craft_in', { capacity = 2 })
             Containers.Open('test:craft_out', { capacity = 1 })
             Containers.Add('test:craft_in', 'oak_log', 2)
@@ -389,7 +405,15 @@ public sealed class CoreGameplaySystemsTests
             Crafting.Shutdown()
             Crafting.Init({ registerDefaults = false })
             assert(#Crafting.GetQueue('bench_1') == 1, 'timed queue must persist across Shutdown/Init')
+            local sawRefund = false
+            local sub = Session.On('game.container.changed', function(ctx)
+                if ctx.id == 'test:timed_in' then
+                    sawRefund = #Crafting.GetQueue('bench_1') == 0
+                end
+            end)
             assert(Crafting.CancelJob('bench_1', 1), 'CancelJob failed')
+            Session.Off(sub)
+            assert(sawRefund, 'observers must not see a refundable job after its inputs are returned')
             local refunded = Containers.GetSlot('test:timed_in', 1)
             assert(refunded and refunded.durability == 37 and refunded.meta and refunded.meta.tag == 'keep', 'CancelJob did not restore metadata')
 
@@ -689,18 +713,23 @@ public sealed class CoreGameplaySystemsTests
         // 4. Crafting station spoofing rejected; valid in-reach station entity accepted
         aliceLua.Global.DoString("""
             local Crafting = require('Core.Crafting')
+            local actor = require('Core.Session').GetLocalActorId()
+            local inv = require('Core.Inventory').GetContainerId(actor)
+            assert(Crafting.CanCraft('smelt_copper', inv, { actorId = actor }))
             spoofOk = nil
             farOk = nil
             nearOk = nil
             -- Client attempts to claim stationTag without valid stationEntityId
             Crafting.RequestCraft('anvil_sword', { stationTag = 'anvil' }, function(ok) spoofOk = ok end)
             Crafting.RequestCraft('anvil_sword', { stationEntityId = 'station_far' }, function(ok) farOk = ok end)
-            Crafting.RequestCraft('anvil_sword', { stationEntityId = 'station_near' }, function(ok) nearOk = ok end)
+            Crafting.RequestCraft('anvil_sword', { stationEntityId = 'station_near' }, function(ok, err) nearOk = ok nearError = err end)
             """);
         PumpAll(12, () => aliceLua.Global.GetValue("nearOk").Type == DataType.Boolean && aliceLua.Global.GetValue("spoofOk").Type == DataType.Boolean && aliceLua.Global.GetValue("farOk").Type == DataType.Boolean);
         Assert.IsFalse(aliceLua.Global.GetValue("spoofOk").Boolean, "Client-claimed stationTag without entity must be rejected");
         Assert.IsFalse(aliceLua.Global.GetValue("farOk").Boolean, "Out-of-reach station must be rejected");
         Assert.IsTrue(aliceLua.Global.GetValue("nearOk").Boolean, "In-reach server-registered station must succeed");
+
+        Assert.AreEqual(DataType.Nil, aliceLua.Global.GetValue("nearError").Type);
 
         // 5. Respawn rejected while alive, accepted when dead -> opens/closes RespawnModal + calls Teleport
         aliceLua.Global.DoString("""

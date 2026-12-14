@@ -39,7 +39,9 @@ end
 local function cloneMeta(meta)
     if type(meta) ~= "table" then return nil end
     local copy = {}
-    for k, v in pairs(meta) do copy[k] = v end
+    for k, v in pairs(meta) do
+        copy[k] = type(v) == "table" and cloneMeta(v) or v
+    end
     return copy
 end
 
@@ -56,8 +58,8 @@ end
 local function metaEqual(a, b)
     if a == b then return true end
     if type(a) ~= "table" or type(b) ~= "table" then return false end
-    for k, v in pairs(a) do if b[k] ~= v then return false end end
-    for k, v in pairs(b) do if a[k] ~= v then return false end end
+    for k, v in pairs(a) do if not metaEqual(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
     return true
 end
 
@@ -192,7 +194,7 @@ function Containers.Init()
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor or type(req) ~= "table" then return { ok = false, error = "invalid request" } end
                 local ok, err = Containers.MoveSlot(req.fromId, req.fromIndex, req.toId, req.toIndex, req.amount, actor)
-                return { ok = ok == true, error = ok and nil or tostring(err) }
+                return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
             Containers._channel.Handle("watch", function(peerId, req)
                 local actor = Session.GetSenderActorId(peerId)
@@ -386,8 +388,19 @@ function Containers.SnapshotSlots(containerId)
     return snap
 end
 
+--- Publish a staged change only after all related state (including queues) is committed.
+function Containers.Publish(containerId)
+    if not Session.IsAuthoritative() then return false end
+    local c = Containers._containers[containerId]
+    if not c then return false end
+    persistContainer(c)
+    notifyContainer(c)
+    return true
+end
+
 --- Restores a slot snapshot without discarding container metadata.
 function Containers.RestoreSlots(containerId, snap, notify)
+    if not Session.IsAuthoritative() then return false end
     local c = Containers._containers[containerId]
     if not c or type(snap) ~= "table" then return false end
     c.slots = {}
@@ -409,7 +422,7 @@ end
 --- @param requirements table array of { id = string?, tag = string?, count = number }
 --- @return boolean ok, table|string planOrError
 function Containers.PlanRemoval(containerId, requirements)
-    local c = Containers._containers[containerId]
+    local c = Containers.Get(containerId)
     if not c then return false, "container not found" end
 
     local virtual = {}
@@ -422,42 +435,41 @@ function Containers.PlanRemoval(containerId, requirements)
     local plan = {}
     for rIdx = 1, #(requirements or {}) do
         local req = requirements[rIdx]
-        local need = math.max(0, math.floor(tonumber(req.count) or 0))
-        if need > 0 then
-            local reqId = req.id and normalizeItemId(req.id) or nil
-            local reqTag = req.tag and normalizeItemId(req.tag) or nil
-            if not reqId and not reqTag then
-                return false, "invalid requirement"
-            end
+        local need = tonumber(req.count or 1)
+        if not need or need < 1 or need % 1 ~= 0 then return false, "invalid requirement count" end
+        local reqId = req.id and normalizeItemId(req.id) or nil
+        local reqTag = req.tag and normalizeItemId(req.tag) or nil
+        if not reqId and not reqTag then
+            return false, "invalid requirement"
+        end
 
-            -- Scan highest-to-lowest slot so removals trim trailing partial stacks first
-            for i = c.capacity, 1, -1 do
-                if need <= 0 then break end
-                local avail = virtual[i] or 0
-                local s = c.slots[i]
-                if avail > 0 and s then
-                    local matches = (reqId and s.id == reqId) or (reqTag and Items.HasTag(s.id, reqTag))
-                    if matches then
-                        local take = math.min(avail, need)
-                        virtual[i] = avail - take
-                        need = need - take
-                        plan[#plan + 1] = {
-                            index = i,
-                            take = take,
-                            item = {
-                                id = s.id,
-                                count = take,
-                                durability = s.durability,
-                                meta = cloneMeta(s.meta),
-                            },
-                        }
-                    end
+        -- Scan highest-to-lowest slot so removals trim trailing partial stacks first
+        for i = c.capacity, 1, -1 do
+            if need <= 0 then break end
+            local avail = virtual[i] or 0
+            local s = c.slots[i]
+            if avail > 0 and s then
+                local matches = (reqId and s.id == reqId) or (reqTag and Items.HasTag(s.id, reqTag))
+                if matches then
+                    local take = math.min(avail, need)
+                    virtual[i] = avail - take
+                    need = need - take
+                    plan[#plan + 1] = {
+                        index = i,
+                        take = take,
+                        item = {
+                            id = s.id,
+                            count = take,
+                            durability = s.durability,
+                            meta = cloneMeta(s.meta),
+                        },
+                    }
                 end
             end
+        end
 
-            if need > 0 then
-                return false, reqId and ("missing " .. reqId) or ("missing tag:" .. tostring(reqTag))
-            end
+        if need > 0 then
+            return false, reqId and ("missing " .. reqId) or ("missing tag:" .. tostring(reqTag))
         end
     end
 
@@ -471,13 +483,24 @@ function Containers.CommitPlan(containerId, plan, opts)
     if not c then return false, "container not found" end
     opts = opts or {}
 
+    -- Decision hooks can change slots after planning. Validate every slice,
+    -- including repeated draws from the same slot, before touching live state.
+    local totals = {}
+    for i = 1, #plan do
+        local step = plan[i]
+        local item = step.item
+        if type(step.take) ~= "number" or step.take <= 0 or step.take % 1 ~= 0 or not item
+            or not canStackTogether(c.slots[step.index], item.id, item.durability, item.meta) then
+            return false, "plan stale"
+        end
+        totals[step.index] = (totals[step.index] or 0) + step.take
+        if totals[step.index] > c.slots[step.index].count then return false, "plan stale" end
+    end
+
     local removed = {}
     for i = 1, #plan do
         local step = plan[i]
         local s = c.slots[step.index]
-        if not s or s.count < step.take then
-            return false, "plan stale"
-        end
         removed[#removed + 1] = {
             id = s.id,
             count = step.take,
@@ -545,15 +568,12 @@ function Containers.AddExact(containerId, itemsList, opts)
     for i = 1, #(itemsList or {}) do
         local entry = itemsList[i]
         local key = normalizeItemId(entry.id)
-        local qty = math.floor(tonumber(entry.count) or 0)
-        if key and qty > 0 then
-            local def = Items.Get(key)
-            local dur = entry.durability ~= nil and entry.durability or (def and def.maxDurability or nil)
-            local _, overflow = insertIntoSlotArray(staged, c.capacity, key, qty, dur, entry.meta)
-            if overflow > 0 then
-                return false, "container full"
-            end
-        end
+        local qty = tonumber(entry.count)
+        if not key or not qty or qty <= 0 or qty % 1 ~= 0 then return false, "invalid item" end
+        local def = Items.Get(key)
+        local dur = entry.durability ~= nil and entry.durability or (def and def.maxDurability or nil)
+        local _, overflow = insertIntoSlotArray(staged, c.capacity, key, qty, dur, entry.meta)
+        if overflow > 0 then return false, "container full" end
     end
 
     c.slots = staged
@@ -635,7 +655,9 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     local okDst, errDst = checkAccess(dst, actorId)
     if not okDst then return false, errDst end
 
-    if fromIndex < 1 or fromIndex > src.capacity or toIndex < 1 or toIndex > dst.capacity then
+    if type(fromIndex) ~= "number" or type(toIndex) ~= "number"
+        or fromIndex % 1 ~= 0 or toIndex % 1 ~= 0
+        or fromIndex < 1 or fromIndex > src.capacity or toIndex < 1 or toIndex > dst.capacity then
         return false, "slot out of bounds"
     end
     if fromId == toId and fromIndex == toIndex then
@@ -715,7 +737,8 @@ function Containers.Transfer(fromId, toId, itemId, amount, actorId)
     end
 
     local srcBackup = Containers.SnapshotSlots(fromId)
-    local _, removedSlices = Containers.CommitPlan(fromId, planOrErr, { silent = true })
+    local committed, removedSlices = Containers.CommitPlan(fromId, planOrErr, { silent = true })
+    if not committed then return false, removedSlices end
     local addOk, addErr = Containers.AddExact(toId, removedSlices, { silent = true })
     if not addOk then
         Containers.RestoreSlots(fromId, srcBackup, false)

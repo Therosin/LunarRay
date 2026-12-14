@@ -252,7 +252,7 @@ function Vitals.Init(opts)
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor then return { ok = false, error = "unknown actor" } end
                 local ok, err = Vitals.Respawn(actor)
-                return { ok = ok == true, error = ok and nil or tostring(err) }
+                return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
         end
     end

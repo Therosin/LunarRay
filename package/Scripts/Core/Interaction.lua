@@ -93,7 +93,7 @@ function Interaction.Init()
             local actor = Session.GetSenderActorId(peerId)
             if not actor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
             local ok, err = Interaction.TryInteract(actor, req.targetId, req.ctx)
-            return { ok = ok == true, error = ok and nil or tostring(err) }
+            return { ok = ok == true, error = not ok and tostring(err) or nil }
         end)
     end
     return Interaction

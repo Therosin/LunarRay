@@ -200,19 +200,19 @@ function Inventory.Init(opts)
                 local senderActor = Session.GetSenderActorId(peerId)
                 if not senderActor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
                 local ok, err = Inventory.Equip(senderActor, req.slot, req.itemId)
-                return { ok = ok == true, error = ok and nil or tostring(err) }
+                return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
             Inventory._channel.Handle("unequip", function(peerId, req)
                 local senderActor = Session.GetSenderActorId(peerId)
                 if not senderActor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
                 local ok, err = Inventory.Unequip(senderActor, req.slot)
-                return { ok = ok == true, error = ok and nil or tostring(err) }
+                return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
             Inventory._channel.Handle("use", function(peerId, req)
                 local senderActor = Session.GetSenderActorId(peerId)
                 if not senderActor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
                 local ok, err = Inventory.UseItem(senderActor, req.itemId, req.ctx)
-                return { ok = ok == true, error = ok and nil or tostring(err) }
+                return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
         end
     end
