@@ -11,6 +11,11 @@ visual:
   color: [110, 185, 220, 255]
   emissive: false
   wireframe_border: true
+  texture: Textures/Atlas/LunarRay/scout.png
+  emissiveTexture: Textures/Atlas/LunarRay/scout_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [0, 0]
 ai:
   enabled: true
   role: scout
@@ -23,7 +28,17 @@ ai:
     curiosity: 18
     courage: 10
 script:
+  events:
+    on_spawn: on_spawn
   source: |
+    function on_spawn(ctx)
+      ctx.entity:SetSurfaceOverride("left", "Textures/Atlas/LunarRay/scout.png#0,1@2x2")
+      ctx.entity:SetSurfaceOverride("right", "Textures/Atlas/LunarRay/scout.png#0,1@2x2")
+      ctx.entity:SetSurfaceOverride("back", "Textures/Atlas/LunarRay/scout.png#1,0@2x2")
+      ctx.entity:SetSurfaceOverride("top", "Textures/Atlas/LunarRay/scout.png#1,1@2x2")
+      ctx.entity:SetSurfaceOverride("bottom", "Textures/Atlas/LunarRay/scout.png#1,1@2x2")
+    end
+
     function on_ai_decision(ctx)
       ctx.state.last_task = ctx.action.task
     end

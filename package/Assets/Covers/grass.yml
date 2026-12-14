@@ -3,8 +3,8 @@ name: Grass Cover
 feather: medium
 biomeBlend: true
 overlay:
-  top: Textures/Covers/default_grass.png
-  sides: Textures/Covers/default_grass_side.png
+  top: Textures/Atlas/LunarRay/meadow.png#0,0@2x2
+  sides: Textures/Atlas/LunarRay/cover-sides.png#0,0@2x3
 foliageDensity: 0.42
 foliage:
   - texture: Textures/Foliage/default_grass_1.png

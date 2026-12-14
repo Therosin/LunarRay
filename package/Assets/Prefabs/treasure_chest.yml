@@ -11,7 +11,11 @@ visual:
   color: [195, 145, 70, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Objects/default_chest_side.png
+  texture: Textures/Atlas/LunarRay/outpost.png
+  emissiveTexture: Textures/Atlas/LunarRay/outpost_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [1, 1]
 affordances:
   reward: 0.90
   curiosity: 0.75
@@ -23,10 +27,10 @@ script:
   source: |
     function on_spawn(ctx)
       ctx.state.opened = false
-      ctx.entity:SetSurfaceOverride("sides", "Textures/Objects/default_chest_side.png")
-      ctx.entity:SetSurfaceOverride("front", "Textures/Objects/default_chest_front.png")
-      ctx.entity:SetSurfaceOverride("top", "Textures/Objects/default_chest_top.png")
-      ctx.entity:SetSurfaceOverride("bottom", "Textures/Objects/default_chest_top.png")
+      ctx.entity:SetSurfaceOverride("sides", "Textures/Atlas/LunarRay/outpost.png#1,1@2x2")
+      ctx.entity:SetSurfaceOverride("front", "Textures/Atlas/LunarRay/outpost.png#0,1@2x2")
+      ctx.entity:SetSurfaceOverride("top", "Textures/Atlas/LunarRay/outpost.png#1,1@2x2")
+      ctx.entity:SetSurfaceOverride("bottom", "Textures/Atlas/LunarRay/outpost.png#1,1@2x2")
     end
 
     function on_interact(ctx)

@@ -11,10 +11,11 @@ visual:
   color: [122, 134, 150, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Atlas/DirtySpaceRedux/t002.png
-  atlasCols: 16
-  atlasRows: 16
-  tile: [11, 1]
+  texture: Textures/Atlas/LunarRay/outpost.png
+  emissiveTexture: Textures/Atlas/LunarRay/outpost_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [0, 0]
 io:
   inputs:
     open:
