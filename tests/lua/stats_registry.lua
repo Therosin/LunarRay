@@ -75,6 +75,18 @@ assert(Stats.GetAll(actor).hp == nil, 'hidden legacy hp must not be seeded')
 Stats.SetBase(actor, 'max_hp', 140)
 Stats.EnsureDefaults(actor)
 assert(value('max_hp') == 140, 'EnsureDefaults must not clobber an existing stat')
+
+-- An explicit default pins a starting value on a fresh actor (overriding the
+-- registry seed), but never resets a value the actor already has.
+local freshActor = 'player:Fresh'
+Stats.EnsureDefaults(freshActor, { armor = 100, max_hp = 250 })
+assert(Stats.Get(freshActor, 'armor') == 100,
+    'an explicit default must override the registry seed on a fresh actor')
+assert(Stats.Get(freshActor, 'max_hp') == 250)
+assert(Stats.Get(freshActor, 'stamina_regen') == 14, 'other registry defaults still seed')
+Stats.EnsureDefaults(freshActor, { armor = 0 })
+assert(Stats.Get(freshActor, 'armor') == 100,
+    'a later explicit default must not reset an existing value')
 print('seeded defaults: ok')
 
 -- 3. Content can register a stat and it becomes part of the seeded set.

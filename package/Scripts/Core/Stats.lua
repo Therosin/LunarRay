@@ -238,16 +238,20 @@ function Stats.Shutdown()
 end
 
 --- Seeds every registered stat a actor does not have yet, then applies any
---- explicit overrides (content may pin a different starting value).
+--- explicit overrides. An override replaces a value this call just seeded
+--- (content pinning a different starting value) but never a value the actor
+--- already had, so saved progress is not reset.
 function Stats.EnsureDefaults(actorId, defaults)
     if not Session.IsAuthoritative() then return end
     local base = readSection(actorId, SECTION_BASE)
     local changed = false
+    local seeded = {}
     local function seed(key, value)
         if base[key] == nil then
             local n = tonumber(value)
             if n and n == n and n ~= math.huge and n ~= -math.huge then
                 base[key] = n
+                seeded[key] = true
                 changed = true
             end
         end
@@ -257,7 +261,14 @@ function Stats.EnsureDefaults(actorId, defaults)
         if def and not def.hidden then seed(def.id, def.default) end
     end
     if type(defaults) == "table" then
-        for k, v in pairs(defaults) do seed(k, v) end
+        for k, v in pairs(defaults) do
+            local n = tonumber(v)
+            if n and n == n and n ~= math.huge and n ~= -math.huge
+                and (base[k] == nil or seeded[k]) then
+                base[k] = n
+                changed = true
+            end
+        end
     end
     if changed then
         writeSection(actorId, SECTION_BASE, base)

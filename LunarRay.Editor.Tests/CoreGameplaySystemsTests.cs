@@ -1098,7 +1098,8 @@ public sealed class CoreGameplaySystemsTests
             local actor = require('Core.Session').GetLocalActorId()
             local inv = require('Core.Inventory').GetContainerId(actor)
             assert(require('Core.Progression').Get(actor, 'engineering') == 1)
-            assert(require('Core.Stats').Get(actor, 'build_speed') == 5)
+            assert(require('Core.Stats').Get(actor, 'build_speed') == 105,
+                'the registry seeds the 100% work-speed baseline, plus 5 per Engineering level')
             local Crafting = require('Core.Crafting')
             assert(Crafting.CanCraft('craft_plasma_wrench', inv, {actorId = actor}))
             Crafting.RequestCraft('craft_plasma_wrench', {}, function(ok) crafted = ok end)
