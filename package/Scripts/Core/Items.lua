@@ -193,6 +193,21 @@ function Items.RegisterDefaults()
             maxStack = 10,
             color = { r = 82, g = 204, b = 124, a = 255 },
             description = "Restores 35 Health on use.",
+            onUse = function(actor, item)
+                local Containers = require("Core.Containers")
+                local cid = require("Core.Inventory").GetContainerId(actor)
+                local ok, plan = Containers.PlanRemoval(cid, { { id = item.id, count = 1 } })
+                if not ok then return false, plan end
+                local healed, result = require("Core.Vitals").Heal(actor, 35, {
+                    source = item.id,
+                    commitCost = function()
+                        return Containers.CommitPlan(cid, plan, { silent = true })
+                    end,
+                })
+                if not healed then return false, result end
+                Containers.Publish(cid)
+                return true
+            end,
         },
     }
     for i = 1, #defaults do

@@ -455,7 +455,14 @@ function Vitals.Heal(actorId, amount, opts)
     end
 
     local maxV = Vitals.GetMax(actor, poolId)
-    local nextV = clamp(Vitals.Get(actor, poolId) + ctx.amount, def.min, maxV)
+    local current = Vitals.Get(actor, poolId)
+    local nextV = clamp(current + tonumber(ctx.amount), def.min, maxV)
+    if st.dead or not (nextV > current) then return false, "cannot heal" end
+    -- Charge consumables only after all decision hooks have accepted the heal.
+    if opts.commitCost then
+        local paid, reason = opts.commitCost()
+        if not paid then return false, reason end
+    end
     st.pools[poolId] = nextV
     persistState(actor)
     ctx.value = nextV

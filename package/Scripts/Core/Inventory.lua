@@ -130,16 +130,19 @@ function Inventory.ReconcileEquipment(actorId, reapplyStats)
     return res
 end
 
---- One-time idempotent migration from legacy PlayerData ("inventory" count map) to slot container.
+-- Once a marker exists only the unclaimed remainder can be imported.
+local pendingOverflow = {}
 local function migrateLegacyInventory(actor)
     if not (PlayerData and PlayerData.Get and PlayerData.Has and PlayerData.Set) then return false end
-    if PlayerData.Has(actor, "inventory_migrated") then return false end
-    if not PlayerData.Has(actor, "inventory") then return false end
-
-    local legacy = PlayerData.Get(actor, "inventory")
-    if type(legacy) ~= "table" then
-        PlayerData.Set(actor, "inventory_migrated", { migrated = true, items = 0 })
-        return false
+    local marker = PlayerData.Get(actor, "inventory_migrated")
+    local legacy
+    if marker ~= nil then
+        if type(marker) ~= "table" or type(marker.overflow) ~= "table" then return false end
+        legacy = marker.overflow
+    else
+        if not PlayerData.Has(actor, "inventory") then return false end
+        legacy = PlayerData.Get(actor, "inventory")
+        if type(legacy) ~= "table" then legacy = {} end
     end
 
     local cid = Inventory.GetContainerId(actor)
@@ -155,12 +158,14 @@ local function migrateLegacyInventory(actor)
             end
         end
     end
-    if migratedCount > 0 then Containers.Publish(cid) end
+    pendingOverflow[actor] = next(overflow) and true or nil
+    if marker and migratedCount == 0 then return false end
     PlayerData.Set(actor, "inventory_migrated", {
         migrated = true,
-        items = migratedCount,
+        items = (marker and tonumber(marker.items) or 0) + migratedCount,
         overflow = next(overflow) and overflow or nil,
     })
+    if migratedCount > 0 then Containers.Publish(cid) end
     return migratedCount > 0
 end
 
@@ -247,7 +252,9 @@ function Inventory.Init(opts)
     if Session.IsAuthoritative() and not Inventory._containerSub then
         Inventory._containerSub = Session.On("game.container.changed", function(snap)
             if snap and type(snap.id) == "string" and snap.id:sub(1, 4) == "inv:" then
-                Inventory.ReconcileEquipment(snap.id:sub(5))
+                local owner = snap.id:sub(5)
+                Inventory.ReconcileEquipment(owner)
+                if pendingOverflow[owner] then migrateLegacyInventory(owner) end
             end
         end, "core_inventory")
     end
@@ -328,6 +335,7 @@ function Inventory.Shutdown()
         Inventory._channel = nil
     end
     Inventory._clientEquip = {}
+    pendingOverflow = {}
 end
 
 function Inventory.EnsureActor(actorId, capacity)

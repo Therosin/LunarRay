@@ -485,6 +485,38 @@ public sealed class CoreGameplaySystemsTests
             assert(Inventory.Count(actor, 'stone') == 3, 'legacy stone count=' .. tostring(Inventory.Count(actor, 'stone')))
             assert(Inventory.Count(actor, 'suit_lunar') == 0, 'legacy save must not re-grant starter gear')
 
+            local full = 'player:Full'
+            PlayerData.Set(full, 'inventory', { stone = 70 })
+            Inventory.EnsureActor(full, 1)
+            assert(Inventory.Count(full, 'stone') == 64)
+            assert(PlayerData.Get(full, 'inventory_migrated').overflow.stone == 6)
+            assert(Inventory.Remove(full, 'stone', 2))
+            assert(Inventory.Count(full, 'stone') == 64)
+            assert(PlayerData.Get(full, 'inventory_migrated').overflow.stone == 4)
+            assert(Inventory.Remove(full, 'stone', 64))
+            assert(Inventory.Count(full, 'stone') == 4)
+            assert(PlayerData.Get(full, 'inventory_migrated').overflow == nil)
+            assert(Inventory.Remove(full, 'stone', 4))
+            assert(Inventory.Count(full, 'stone') == 0)
+
+            local patient = 'player:Patient'
+            local Vitals = require('Core.Vitals')
+            Vitals.Init()
+            Inventory.Add(patient, 'medkit', 2)
+            assert(not Inventory.UseItem(patient, 'medkit'))
+            Vitals.Set(patient, 'health', 50)
+            local veto = Session.On('game.vitals.before_heal', function(ctx) ctx.cancel = true end)
+            assert(not Inventory.UseItem(patient, 'medkit'))
+            Session.Off(veto)
+            assert(Inventory.Count(patient, 'medkit') == 2 and Vitals.Get(patient, 'health') == 50)
+            assert(Inventory.UseItem(patient, 'medkit'))
+            assert(Inventory.Count(patient, 'medkit') == 1 and Vitals.Get(patient, 'health') == 85)
+            local stale = Session.On('game.vitals.before_heal', function() Inventory.Remove(patient, 'medkit', 1) end)
+            assert(not Inventory.UseItem(patient, 'medkit'))
+            Session.Off(stale)
+            assert(Inventory.Count(patient, 'medkit') == 0 and Vitals.Get(patient, 'health') == 85)
+            Vitals.Shutdown()
+
             -- 2. HasAll / ConsumeAll atomic survival build helpers
             assert(Inventory.HasAll(actor, { copper_ore = 2, stone = 2 }), 'HasAll should be true')
             assert(not Inventory.HasAll(actor, { copper_ore = 10 }), 'HasAll 10 should be false')

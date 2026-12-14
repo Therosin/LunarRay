@@ -158,7 +158,11 @@ end
 
 local function notifyContainer(c)
     local snap = buildSnapshot(c)
+    local revision = (c.revision or 0) + 1
+    c.revision = revision
     Session.Dispatch("game.container.changed", snap, false)
+    -- A listener may publish a newer snapshot, e.g. while reclaiming legacy overflow.
+    if c.revision ~= revision then return end
     local channel = Containers._channel
     if not (channel and Session.IsServer()) then return end
     local owner = not c.entityId and c.ownerActorId and Session.GetPeerForActor(c.ownerActorId)
