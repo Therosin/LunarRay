@@ -68,7 +68,8 @@ export default defineConfig({
   base,
   cleanUrls: true,
   lastUpdated: true,
-  srcExclude: ['README.md'],
+  // Synced tool READMEs are downloadable files, not VitePress pages.
+  srcExclude: ['README.md', 'public/tools/**/*.md'],
 
   vite: {
     plugins: [
