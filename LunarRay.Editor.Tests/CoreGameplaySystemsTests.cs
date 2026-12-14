@@ -698,7 +698,7 @@ public sealed class CoreGameplaySystemsTests
             """);
         var b = host.Players[bob.PeerId];
         host.EntityManager.Spawn("treasure_chest", a.Node.Position + Vector3.UnitX, customId: "supply");
-        b.Node.Position = a.Node.Position + Vector3.UnitX * 40;
+        b.Node.Position = a.Node.Position + (Vector3.UnitX * 40);
         host.Lua.Global.SetValue("alice", DynValue.NewString(a.ActorId));
         host.Lua.Global.SetValue("bob", DynValue.NewString(b.ActorId));
         host.Lua.Global.DoString("""
