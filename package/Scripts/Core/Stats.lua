@@ -36,6 +36,12 @@ local function clientKey(actorId)
     return resolveActor(actorId):lower()
 end
 
+local function fallbackSections(actor)
+    local key = actor:lower()
+    Stats._fallback[key] = Stats._fallback[key] or {}
+    return Stats._fallback[key]
+end
+
 local function readSection(actorId, section)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
@@ -47,9 +53,7 @@ local function readSection(actorId, section)
         if type(data) == "table" then return data end
         return {}
     end
-    Stats._fallback[actor] = Stats._fallback[actor] or {}
-    Stats._fallback[actor][section] = Stats._fallback[actor][section] or {}
-    return Stats._fallback[actor][section]
+    return fallbackSections(actor)[section] or {}
 end
 
 local function writeSection(actorId, section, tbl)
@@ -57,8 +61,7 @@ local function writeSection(actorId, section, tbl)
     if PlayerData and PlayerData.Set then
         PlayerData.Set(actor, section, tbl)
     else
-        Stats._fallback[actor] = Stats._fallback[actor] or {}
-        Stats._fallback[actor][section] = tbl
+        fallbackSections(actor)[section] = tbl
     end
 end
 
@@ -238,15 +241,13 @@ function Stats.RemoveSource(actorId, sourceId)
     end
 end
 
-function Stats.Get(actorId, statName)
-    local total = Stats.GetBase(actorId, statName)
-    local mods = readSection(actorId, SECTION_MODS)
+local function calculate(statName, base, mods, mults)
+    local total = tonumber(base[statName]) or 0
     for _, perSource in pairs(mods) do
         if type(perSource) == "table" and perSource[statName] ~= nil then
             total = total + (tonumber(perSource[statName]) or 0)
         end
     end
-    local mults = readSection(actorId, SECTION_MULTS)
     local product = 1
     for _, perSource in pairs(mults) do
         if type(perSource) == "table" and perSource[statName] ~= nil then
@@ -254,6 +255,11 @@ function Stats.Get(actorId, statName)
         end
     end
     return total * product
+end
+
+function Stats.Get(actorId, statName)
+    return calculate(statName, readSection(actorId, SECTION_BASE),
+        readSection(actorId, SECTION_MODS), readSection(actorId, SECTION_MULTS))
 end
 
 function Stats.GetAll(actorId)
@@ -274,7 +280,7 @@ function Stats.GetAll(actorId)
     end
     local out = {}
     for k in pairs(keys) do
-        out[k] = Stats.Get(actorId, k)
+        out[k] = calculate(k, base, mods, mults)
     end
     return out
 end

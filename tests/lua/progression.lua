@@ -1,0 +1,72 @@
+-- Run from the repository root with lua5.1 tests/lua/progression.lua
+package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
+local Session = require('Core.Session')
+local Stats = require('Core.Stats')
+local Items = require('Core.Items')
+local Inventory = require('Core.Inventory')
+local Containers = require('Core.Containers')
+local Crafting = require('Core.Crafting')
+local Harvesting = require('Core.Harvesting')
+local Progression = require('Core.Progression')
+local Engineering = require('Core.Engineering')
+
+local actor = 'player:Miner'
+Session.SetLocalActorId(actor)
+Items.RegisterDefaults()
+Harvesting.RegisterDefaults()
+Crafting.Init()
+Engineering.Init()
+Engineering.Init()
+local inv = Inventory.GetContainerId(actor)
+Inventory.EnsureActor(actor)
+local function xp()
+    local _, total = Progression.Get(actor, 'engineering')
+    return total
+end
+
+assert(not Progression.Award(nil, 'engineering', 10))
+assert(not Progression.Award(actor, 'engineering', 0/0))
+assert(not Progression.Award(actor, 'engineering', 1.5))
+assert(not Progression.Award(actor, 'engineering', math.huge))
+assert(not pcall(Progression.RegisterTrack, 'invalid', { thresholds = { 10, 10 } }))
+assert(not Harvesting.Harvest(actor, 'copper', { toolItemId = 'tool_plasma_wrench' }))
+Inventory.Add(actor, 'tool_plasma_wrench', 1)
+assert(Inventory.Equip(actor, 'mainhand', 'tool_plasma_wrench'))
+Containers.Open('full', { capacity = 1 })
+Containers.Add('full', 'stone', 64)
+assert(Harvesting.Harvest(actor, 'copper', { containerId = 'full' }))
+assert(xp() == 0)
+assert(Harvesting.Harvest(actor, 'copper', { rng = function() return 0.5 end }))
+assert(xp() == 5)
+Inventory.Add(actor, 'copper_ore', 4)
+assert(not Crafting.Craft('smelt_copper', inv, 'full', { actorId = actor }))
+assert(xp() == 5)
+local callbackOk
+assert(Crafting.RequestCraft('smelt_copper', {}, function(ok, err) callbackOk = ok and err == nil end))
+assert(callbackOk and xp() == 15)
+
+Harvesting.RegisterTarget('vein', {
+    condition = Progression.Requires('engineering', 1),
+    drops = { { id = 'stone', count = 1 } },
+})
+Stats.SetModifier(actor, 'gear', 'xp:engineering', 100)
+assert(not Harvesting.StartProgress(actor, 'vein'))
+Engineering.Shutdown()
+assert(Crafting.RequestCraft('smelt_copper'))
+assert(xp() == 15)
+Engineering.Init()
+local events = {}
+Session.On('game.progression.level_up', function(ctx) events[#events + 1] = ctx end)
+assert(Harvesting.Harvest(actor, 'copper'))
+assert(xp() == 20 and #events == 1)
+assert(Harvesting.StartProgress(actor, 'vein'))
+assert(Harvesting.AdvanceProgress(actor, 2))
+assert(Stats.Get(actor, 'build_speed') == 20)
+assert(Progression.Award(actor, 'engineering', 500))
+local level, total, nextXP = Progression.Get(actor:upper(), 'engineering')
+assert(level == 3 and total == 100 and not nextXP)
+assert(Progression.Award(actor, 'engineering', 1))
+assert(#events == 2 and events[2].previousLevel == 1 and events[2].level == 3)
+assert(Stats.Get(actor, 'build_speed') == 30)
+assert(Progression.Get('player:Other', 'engineering') == 0)
+print('progression gates, rewards, lifecycle and stat stacking: ok')

@@ -24,6 +24,7 @@ local Inventory = require("Core.Inventory")
 local Interaction = require("Core.Interaction")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
+local Engineering = require("Core.Engineering")
 local BuildSystem = require("Core.BuildSystem")
 local WorldEditor = require("Core.WorldEditor")
 
@@ -77,6 +78,7 @@ function OnInitAllLoaded()
     Interaction.Init()
     Harvesting.RegisterDefaults()
     Crafting.Init()
+    Engineering.Init()
     Devices.Init()
     BuildSystem.Init()
     WorldEditor.Init()
@@ -120,6 +122,7 @@ function OnWorldUnloading()
         WorldEditor.Shutdown,
         BuildSystem.Shutdown,
         Devices.Shutdown,
+        Engineering.Shutdown,
         Crafting.Shutdown,
         Interaction.Shutdown,
         Inventory.Shutdown,

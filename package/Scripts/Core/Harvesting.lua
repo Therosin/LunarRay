@@ -46,7 +46,7 @@ end
 
 --- Registers a harvestable block, resource, or world node type.
 --- @param targetId string
---- @param spec table { hardness?, requiredToolTag?, minToolTier?, lootTable?, drops? }
+--- @param spec table { hardness?, requiredToolTag?, minToolTier?, condition?, lootTable?, drops? }
 function Harvesting.RegisterTarget(targetId, spec)
     local key = normalizeId(targetId)
     assert(key, "Harvest target requires an id")
@@ -56,6 +56,7 @@ function Harvesting.RegisterTarget(targetId, spec)
         hardness = math.max(0, tonumber(spec.hardness) or 1.0),
         requiredToolTag = spec.requiredToolTag and normalizeId(spec.requiredToolTag) or nil,
         minToolTier = math.max(0, tonumber(spec.minToolTier) or 0),
+        condition = spec.condition,
         lootTable = spec.lootTable and normalizeId(spec.lootTable) or nil,
         drops = spec.drops, -- fallback static array: { { id = "stone", count = 1 } }
     }
@@ -71,7 +72,12 @@ function Harvesting.CanHarvest(actorId, targetId, toolItemId)
     local target = Harvesting.GetTarget(targetId)
     if not target then return false, "not harvestable" end
 
+    if target.condition then
+        local allowed, reason = target.condition(actorId, target)
+        if not allowed then return false, reason or "requirements not met" end
+    end
     local toolId = toolItemId or Inventory.GetEquipped(actorId, "mainhand")
+    if toolId and not Inventory.Has(actorId, toolId, 1) then return false, "tool not owned" end
     local toolDef = toolId and Items.Get(toolId) or nil
 
     if target.requiredToolTag and not hasToolTag(toolDef, target.requiredToolTag) then
@@ -132,7 +138,7 @@ function Harvesting.StartProgress(actorId, targetId, opts)
     local actor = Session.NormalizeActorId(actorId)
     local ok, err, target = Harvesting.CanHarvest(actor, targetId, opts and opts.toolItemId)
     if not ok then return false, err end
-    Harvesting._active[actor] = {
+    Harvesting._active[actor:lower()] = {
         targetId = target.id,
         elapsed = 0,
         duration = math.max(0.05, target.hardness),
@@ -143,12 +149,12 @@ end
 
 function Harvesting.AdvanceProgress(actorId, dt)
     local actor = Session.NormalizeActorId(actorId)
-    local job = Harvesting._active[actor]
+    local job = Harvesting._active[actor:lower()]
     if not job then return false, 0 end
     job.elapsed = job.elapsed + math.max(0, tonumber(dt) or 0)
     local ratio = math.min(1, job.elapsed / job.duration)
     if job.elapsed >= job.duration then
-        Harvesting._active[actor] = nil
+        Harvesting._active[actor:lower()] = nil
         local ok, drops = Harvesting.Harvest(actor, job.targetId, job.opts)
         return ok, 1, drops
     end
@@ -156,7 +162,7 @@ function Harvesting.AdvanceProgress(actorId, dt)
 end
 
 function Harvesting.CancelProgress(actorId)
-    Harvesting._active[Session.NormalizeActorId(actorId)] = nil
+    Harvesting._active[Session.NormalizeActorId(actorId):lower()] = nil
 end
 
 function Harvesting.RegisterDefaults()

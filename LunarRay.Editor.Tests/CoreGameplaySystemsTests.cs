@@ -467,6 +467,36 @@ public sealed class CoreGameplaySystemsTests
     }
 
     [TestMethod]
+    public void ProgressionSurvivesLuaRestartWithoutStackingLevelBonuses()
+    {
+        var store = new PlayerDataStore();
+        using (var first = CreateHostLua())
+        {
+            store.BindLua(first);
+            first.Global.DoString("""
+                require('Core.Engineering').Init()
+                assert(require('Core.Progression').Award('player:Miner', 'engineering', 51))
+                require('Core.Engineering').Shutdown()
+                """);
+        }
+
+        using var second = CreateHostLua();
+        store.BindLua(second);
+        second.Global.DoString("""
+            require('Core.Engineering').Init()
+            local p = require('Core.Progression')
+            local actor = 'PLAYER:MINER'
+            local level, xp, threshold = p.Get(actor, 'engineering')
+            assert(level == 2 and xp == 51 and threshold == 100)
+            assert(p.Requires('engineering', 2)(actor))
+            local stats = require('Core.Stats')
+            assert(stats.Get(actor, 'build_speed') == 10)
+            assert(p.Award(actor, 'engineering', 49))
+            assert(stats.Get(actor, 'build_speed') == 15)
+            """);
+    }
+
+    [TestMethod]
     public void MultiplayerChannelsSyncSecurityAndTeardownWorkOverRealNetExpose()
     {
         var network = new LoopbackNetwork();
@@ -556,6 +586,8 @@ public sealed class CoreGameplaySystemsTests
             local bob = 'player:uid_bob'
             Inventory.EnsureActor(alice)
             Inventory.EnsureActor(bob)
+            require('Core.Engineering').Init()
+            assert(require('Core.Progression').Award(alice, 'engineering', 10))
             Stats.EnsureDefaults(alice, { hp = 100, max_hp = 100, armor = 0 })
             Vitals.SetSpawnPoint(alice, { x = 10, y = 20, z = 30 })
 
@@ -604,6 +636,7 @@ public sealed class CoreGameplaySystemsTests
             Inventory.Init({ showHotbar = false, bindInputs = false })
             Interaction.Init()
             Crafting.Init()
+            require('Core.Engineering').Init()
             RespawnModal.Init()
 
             syncDone = false
@@ -731,6 +764,59 @@ public sealed class CoreGameplaySystemsTests
 
         Assert.AreEqual(DataType.Nil, aliceLua.Global.GetValue("nearError").Type);
 
+        // XP uses the owner-only Stats snapshot. Even a client that skips the
+        // recipe preview must satisfy the server's gate before spending inputs.
+        aliceLua.Global.DoString("""
+            local actor = require('Core.Session').GetLocalActorId()
+            local P = require('Core.Progression')
+            local level, xp = P.Get(actor:lower(), 'engineering')
+            assert(level == 0 and xp == 10)
+            assert(not P.Award(actor, 'engineering', 100))
+            local ui = require('GUI.Crafting')
+            ui.Open()
+            assert(ui.IsOpen())
+            require('Core.Crafting').RequestCraft('craft_plasma_wrench', {}, function(ok, err)
+                lockedReason = err
+            end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("lockedReason").Type == DataType.String);
+        Assert.AreEqual("Requires Engineering 1 (10/20 XP)", aliceLua.Global.GetValue("lockedReason").String);
+        aliceLua.Global.DoString("""
+            require('Core.Crafting').RequestCraft('smelt_copper', {}, function(ok, err)
+                smelted = ok and not err
+            end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("smelted").Boolean);
+        Assert.IsTrue(aliceLua.Global.GetValue("smelted").Boolean);
+        aliceLua.Global.DoString("""
+            local actor = require('Core.Session').GetLocalActorId()
+            local inv = require('Core.Inventory').GetContainerId(actor)
+            assert(require('Core.Progression').Get(actor, 'engineering') == 1)
+            assert(require('Core.Stats').Get(actor, 'build_speed') == 5)
+            local Crafting = require('Core.Crafting')
+            assert(Crafting.CanCraft('craft_plasma_wrench', inv, {actorId = actor}))
+            Crafting.RequestCraft('craft_plasma_wrench', {}, function(ok) crafted = ok end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("crafted").Boolean);
+        Assert.IsTrue(aliceLua.Global.GetValue("crafted").Boolean);
+        aliceLua.Global.DoString("""
+            local actor = require('Core.Session').GetLocalActorId()
+            local inventory = require('Core.Inventory')
+            assert(inventory.Count(actor, 'tool_plasma_wrench') == 1)
+            assert(inventory.Count(actor, 'copper_ingot') == 0)
+            require('GUI.Crafting').Destroy()
+            """);
+        bobLua.Global.DoString("""
+            local Stats = require('Core.Stats')
+            assert(Stats.GetBase('player:uid_alice', 'xp:engineering') == 0)
+            assert(Stats.GetBase('player:uid_bob', 'xp:engineering') == 0)
+            """);
+        serverLua.Global.DoString("""
+            local actor = 'PLAYER:UID_ALICE'
+            assert(PlayerData.Get(actor, 'stats')['xp:engineering'] == 20)
+            assert(require('Core.Inventory').Count(actor, 'tool_plasma_wrench') == 1)
+            """);
+
         // 5. Respawn rejected while alive, accepted when dead -> opens/closes RespawnModal + calls Teleport
         aliceLua.Global.DoString("""
             local Vitals = require('Core.Vitals')
@@ -788,6 +874,7 @@ public sealed class CoreGameplaySystemsTests
             local RespawnModal = require('GUI.RespawnModal')
 
             RespawnModal.Destroy()
+            require('Core.Engineering').Shutdown()
             Crafting.Shutdown()
             Interaction.Shutdown()
             Inventory.Shutdown()
@@ -808,6 +895,7 @@ public sealed class CoreGameplaySystemsTests
             Inventory.Init({ showHotbar = false, bindInputs = false })
             Interaction.Init()
             Crafting.Init()
+            require('Core.Engineering').Init()
             assert(Crafting._initialized and Inventory._initialized and Session._initialized)
             """);
     }

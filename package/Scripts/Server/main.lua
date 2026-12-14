@@ -22,6 +22,7 @@ local Inventory = require("Core.Inventory")
 local Interaction = require("Core.Interaction")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
+local Engineering = require("Core.Engineering")
 
 Server.ClearOwner("server_main")
 
@@ -35,6 +36,7 @@ Server.On("world.ready", function(event)
     Interaction.Init()
     Harvesting.RegisterDefaults()
     Crafting.Init()
+    Engineering.Init()
     print("Lua server ready: " .. tostring(event.worldId))
 end, "server_main")
 
@@ -49,6 +51,7 @@ end, "server_main")
 
 Server.On("shutdown", function(event)
     local shutdowns = {
+        Engineering.Shutdown,
         Crafting.Shutdown,
         Interaction.Shutdown,
         Inventory.Shutdown,
