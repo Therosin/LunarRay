@@ -402,10 +402,9 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
     if not hit then return false, "No placement target." end
 
     if entry.kind == "grid_block" then
-        if not canAfford(actor, entry) then
-            return false, "Insufficient resources."
-        end
-
+        -- On a client, affordability is preview-only (UpdatePreview): the
+        -- local container cache may be stale, so always forward the request
+        -- and let the server authoritatively accept or reject it.
         if Session.IsClient() then
             if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
                 and hit.entity:HasVoxelGrid() and hit.adjacentCellX ~= nil then
@@ -420,6 +419,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
                 mode = "new_grid", entryId = entry.id, x = gx, y = gy, z = gz, yaw = GridBuilder._yawDeg,
             })
             return sent, sent and "placement requested" or "build channel unavailable"
+        end
+
+        if not canAfford(actor, entry) then
+            return false, "Insufficient resources."
         end
 
         -- Extend an existing buildable grid when aiming at its face
@@ -462,10 +465,7 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
     end
 
     if entry.kind == "entity" then
-        if not canAfford(actor, entry) then
-            return false, "Insufficient resources."
-        end
-
+        -- Same preview-only rule as above: forward and let the server decide.
         if Session.IsClient() then
             local payload = { mode = "entity", entryId = entry.id, yaw = GridBuilder._yawDeg }
             if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
@@ -479,6 +479,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             end
             local sent = requestBuild("place", payload)
             return sent, sent and "placement requested" or "build channel unavailable"
+        end
+
+        if not canAfford(actor, entry) then
+            return false, "Insufficient resources."
         end
 
         local attachParent = nil

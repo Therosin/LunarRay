@@ -188,21 +188,21 @@ assert(#channelStub.requests == 1 and channelStub.requests[1].event == 'place'
     and channelStub.requests[1].payload.mode == 'new_grid'
     and channelStub.requests[1].payload.entryId == 'paid_block', 'client must request authoritative new_grid placement')
 inventoryStub.affordable = false
-assert(not GridBuilder.PrimaryAction('player:Builder', terrainHit), 'unaffordable preview must still fail fast')
-assert(#channelStub.requests == 1, 'unaffordable placement must not reach the server')
+assert(GridBuilder.PrimaryAction('player:Builder', terrainHit), 'client forwards even when the local preview says unaffordable; the server decides')
+assert(#channelStub.requests == 2, 'local affordability must not suppress the authoritative request')
 inventoryStub.affordable = true
 local extendHit = { kind = 'entity', entity = fakeGrid, adjacentCellX = 1, adjacentCellY = 2, adjacentCellZ = 3 }
 assert(GridBuilder.PrimaryAction('player:Builder', extendHit))
-assert(channelStub.requests[2].payload.mode == 'extend' and channelStub.requests[2].payload.entityId == 'grid1')
+assert(channelStub.requests[3].payload.mode == 'extend' and channelStub.requests[3].payload.entityId == 'grid1')
 hotbarStub.active = 'dev1'
 assert(GridBuilder.PrimaryAction('player:Builder', terrainHit))
-assert(channelStub.requests[3].payload.mode == 'entity' and channelStub.requests[3].payload.entryId == 'dev1')
+assert(channelStub.requests[4].payload.mode == 'entity' and channelStub.requests[4].payload.entryId == 'dev1')
 assert(spawnedEntities == 0, 'client must not spawn devices locally in MP')
 hotbarStub.active = 'tool_deconstruct'
 sessionStub._lastDispatch = nil
 assert(GridBuilder.SecondaryAction('player:Builder', { kind = 'entity', entity = fakeChest }))
-assert(channelStub.requests[4].event == 'remove' and channelStub.requests[4].payload.entityId == 'chest9'
-    and channelStub.requests[4].payload.x == nil, 'chest removal must go to the server without voxel coords')
+assert(channelStub.requests[5].event == 'remove' and channelStub.requests[5].payload.entityId == 'chest9'
+    and channelStub.requests[5].payload.x == nil, 'chest removal must go to the server without voxel coords')
 assert(sessionStub._lastDispatch == nil, 'client must not run before_remove locally (it cannot see contents)')
 
 -- Server side: handlers validate, debit and spawn.
