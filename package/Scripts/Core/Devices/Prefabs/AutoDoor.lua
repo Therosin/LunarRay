@@ -1,11 +1,28 @@
 -- Devices/Prefabs/AutoDoor.lua
--- Flyweight automatic door: toggles collision (SetSolid) and visual slide/tint.
+-- Flyweight automatic door: toggles collision (SetSolid) and animates visual slide/tint.
 -- Driven by 'open' input when wired, or toggled manually via interact when unwired.
 
-local function setDoorOpen(ctx, open)
-    ctx.state.is_open = open
-    ctx.entity:SetSolid(not open)
-    ctx.entity:SetOutput("is_open", open)
+local openAnim = Animation and Animation()
+    :parallel(function(anim)
+        anim:tween { duration = 0.35, easing = "outCubic" }
+            :visualScaleTo(1.0, 0.14, 1.0)
+        anim:tween { duration = 0.35, easing = "outCubic" }
+            :visualOffsetTo(0.0, 0.86, 0.0)
+        anim:tween { duration = 0.25, easing = "outQuad" }
+            :colorTo(78, 178, 162, 150)
+    end) or nil
+
+local closeAnim = Animation and Animation()
+    :parallel(function(anim)
+        anim:tween { duration = 0.35, easing = "inOutCubic" }
+            :visualScaleTo(1.0, 1.0, 1.0)
+        anim:tween { duration = 0.35, easing = "inOutCubic" }
+            :visualOffsetTo(0.0, 0.0, 0.0)
+        anim:tween { duration = 0.25, easing = "outQuad" }
+            :colorTo(122, 134, 150, 255)
+    end) or nil
+
+local function applyInstant(ctx, open)
     if open then
         ctx.entity:SetColor(78, 178, 162, 150)
         ctx.entity:SetVisualScale(1.0, 0.14, 1.0)
@@ -17,13 +34,30 @@ local function setDoorOpen(ctx, open)
     end
 end
 
+local function setDoorOpen(ctx, open, instant)
+    ctx.state.is_open = open
+    ctx.entity:SetSolid(not open)
+    ctx.entity:SetOutput("is_open", open)
+
+    if instant or not openAnim or not closeAnim then
+        applyInstant(ctx, open)
+        return
+    end
+
+    if open then
+        openAnim:run(ctx, { replace = true })
+    else
+        closeAnim:run(ctx, { replace = true })
+    end
+end
+
 function on_spawn(ctx)
-    setDoorOpen(ctx, false)
+    setDoorOpen(ctx, false, true)
 end
 
 function on_input_changed(ctx)
     if ctx.port ~= "open" then return end
-    setDoorOpen(ctx, ctx.value == true)
+    setDoorOpen(ctx, ctx.value == true, false)
 end
 
 function on_interact(ctx)
@@ -34,5 +68,5 @@ function on_interact(ctx)
             return
         end
     end
-    setDoorOpen(ctx, not ctx.state.is_open)
+    setDoorOpen(ctx, not ctx.state.is_open, false)
 end

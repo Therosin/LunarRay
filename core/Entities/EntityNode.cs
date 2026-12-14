@@ -22,6 +22,7 @@ using System.Runtime.CompilerServices;
 using LunarRay.Assets;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
 using LunarRay.Core.IO;
 using LunarRay.Core.Rendering;
 using LunarRay.Core.World;
@@ -67,6 +68,7 @@ public sealed class EntityNode : Node3D
 
     public Color Color { get; set; } = new(165, 175, 190, 255);
     public bool IsEmissive { get; set; }
+    public float EmissionIntensity { get; set; }
     public bool DrawWireframeBorder { get; set; } = true;
     public string VisualShape { get; set; } = "box";
     public string? VisualTexture { get; set; }
@@ -103,6 +105,8 @@ public sealed class EntityNode : Node3D
     public EntityIOComponent? IO { get; internal set; }
     internal IONetworkManager? IONetwork { get; set; }
     public NpcAgentComponent? Ai { get; internal set; }
+    public SkeletalAnimationState? SkeletalAnimation { get; internal set; }
+    public SkeletalAnimationState EnsureSkeletalAnimation() => SkeletalAnimation ??= new SkeletalAnimationState();
     public EntityAffordances? CustomAffordances { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
@@ -146,6 +150,15 @@ public sealed class EntityNode : Node3D
     public void SetYaw(float yawDeg)
     {
         RotationEulerDeg = new Vector3(RotationEulerDeg.X, NormalizeYaw(yawDeg), RotationEulerDeg.Z);
+        NotifyBoundsChanged();
+    }
+
+    public void SetRotationEuler(Vector3 eulerDeg)
+    {
+        RotationEulerDeg = new Vector3(
+            float.IsFinite(eulerDeg.X) ? eulerDeg.X : 0f,
+            NormalizeYaw(eulerDeg.Y),
+            float.IsFinite(eulerDeg.Z) ? eulerDeg.Z : 0f);
         NotifyBoundsChanged();
     }
 
@@ -989,6 +1002,9 @@ public sealed class EntityNode : Node3D
 
     private void DrawModelWithOptionalOverride(LoadedModelAsset modelAsset, Matrix4x4 worldTransform, Material? litMat)
     {
+        if (SkeletalAnimation is { IsPlaying: true } skeletal && modelAsset.HasRaylibModel)
+            skeletal.ApplyPoseForDraw(modelAsset);
+
         if (SurfaceOverrides is not { Count: > 0 } || !modelAsset.HasRaylibModel || !Raylib.IsWindowReady())
         {
             ModelAssetCache.Shared.DrawModelAsset(modelAsset, worldTransform, litMat, Color);

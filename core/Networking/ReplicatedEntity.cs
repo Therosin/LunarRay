@@ -25,6 +25,7 @@ public sealed record ReplicatedEntity
     public required string Name { get; init; }
     public float[] Position { get; init; } = [0, 0, 0];
     public float Yaw { get; init; }
+    public float[]? Rotation { get; init; }
     public float[] Scale { get; init; } = [1, 1, 1];
     public float[] Size { get; init; } = [1, 1, 1];
     public float[] Offset { get; init; } = [0, 0, 0];
@@ -32,6 +33,7 @@ public sealed record ReplicatedEntity
     public bool Visible { get; init; }
     public byte[] Color { get; init; } = [255, 255, 255, 255];
     public bool Emissive { get; init; }
+    public float EmissionIntensity { get; init; }
     public string Shape { get; init; } = "box";
     public string? Texture { get; init; }
     public string? ActiveTexture { get; init; }
@@ -48,6 +50,7 @@ public sealed record ReplicatedEntity
     public int[]? SupportCell { get; init; }
     public float[]? AttachedOffset { get; init; }
     public float AttachedYaw { get; init; }
+    public ReplicatedAnimationState? Animation { get; init; }
 
     internal static float[] Array(Vector3 v) => [v.X, v.Y, v.Z];
     internal static Vector3 Vector(float[] v) => v is {Length: 3} && v.All(float.IsFinite)
@@ -56,10 +59,14 @@ public sealed record ReplicatedEntity
     public static ReplicatedEntity Capture(EntityNode entity) => new()
     {
         Id = entity.EntityId, Prefab = entity.PrefabId, Name = entity.DisplayName,
-        Position = Array(entity.Position), Yaw = entity.GetYaw(), Scale = Array(entity.Scale),
+        Position = Array(entity.Position), Yaw = entity.GetYaw(),
+        Rotation = (MathF.Abs(entity.RotationEulerDeg.X) > 1e-4f || MathF.Abs(entity.RotationEulerDeg.Z) > 1e-4f)
+            ? Array(entity.RotationEulerDeg) : null,
+        Scale = Array(entity.Scale),
         Size = Array(entity.LocalSize), Offset = Array(entity.LocalOffset), Solid = entity.IsSolid,
         Visible = entity.Visible, Color = [entity.Color.R, entity.Color.G, entity.Color.B, entity.Color.A],
-        Emissive = entity.IsEmissive, Shape = entity.VisualShape, Texture = entity.VisualTexture,
+        Emissive = entity.IsEmissive, EmissionIntensity = entity.EmissionIntensity,
+        Shape = entity.VisualShape, Texture = entity.VisualTexture,
         ActiveTexture = entity.VisualActiveTexture, EmissiveTexture = entity.VisualEmissiveTexture,
         Label = entity.VisualLabel, Model = entity.VisualModel, Mtl = entity.VisualMtlOverride,
         VisualScale = Array(entity.VisualScale), VisualOffset = Array(entity.VisualOffset),
@@ -70,6 +77,7 @@ public sealed record ReplicatedEntity
         SupportCell = entity.AttachedSupportCell is { } cell ? [cell.X, cell.Y, cell.Z] : null,
         AttachedOffset = entity.ParentGrid is null ? null : Array(entity.AttachedLocalOffset),
         AttachedYaw = entity.AttachedLocalYawDeg,
+        Animation = entity.SkeletalAnimation is { } anim ? ReplicatedAnimationState.Capture(anim) : null,
     };
 
     internal VoxelGridComponent? Validate(ReplicatedEntity? previous = null)
@@ -80,6 +88,8 @@ public sealed record ReplicatedEntity
         _ = Vector(Position); _ = Vector(Scale); _ = Vector(Size); _ = Vector(Offset);
         _ = Vector(VisualScale); _ = Vector(VisualOffset);
         if (AttachedOffset is not null) _ = Vector(AttachedOffset);
+        if (Rotation is not null) _ = Vector(Rotation);
+        if (!float.IsFinite(EmissionIntensity)) throw new InvalidDataException("Invalid replicated emission intensity.");
         if (SupportCell is not null && SupportCell.Length != 3) throw new InvalidDataException("Invalid support cell.");
         if (Grid is null) return null;
         if (Grid.HasSameGridBytes(previous?.Grid)) return null;
@@ -88,15 +98,18 @@ public sealed record ReplicatedEntity
 
     internal bool SamePublicState(ReplicatedEntity other) => Id == other.Id && Prefab == other.Prefab && Name == other.Name
         && Yaw == other.Yaw && Solid == other.Solid && Visible == other.Visible && Emissive == other.Emissive
+        && EmissionIntensity == other.EmissionIntensity
         && Shape == other.Shape && Texture == other.Texture && ActiveTexture == other.ActiveTexture && EmissiveTexture == other.EmissiveTexture
         && Label == other.Label && Model == other.Model && Mtl == other.Mtl && ParentId == other.ParentId && AttachedYaw == other.AttachedYaw
         && Position.SequenceEqual(other.Position) && Scale.SequenceEqual(other.Scale) && Size.SequenceEqual(other.Size)
+        && (Rotation ?? []).SequenceEqual(other.Rotation ?? [])
         && Offset.SequenceEqual(other.Offset) && Color.SequenceEqual(other.Color) && VisualScale.SequenceEqual(other.VisualScale)
         && VisualOffset.SequenceEqual(other.VisualOffset) && Tags.SequenceEqual(other.Tags)
         && (SupportCell ?? []).SequenceEqual(other.SupportCell ?? []) && (AttachedOffset ?? []).SequenceEqual(other.AttachedOffset ?? [])
         && (Surfaces?.Count ?? 0) == (other.Surfaces?.Count ?? 0)
         && (Surfaces is null || Surfaces.All(p => other.Surfaces?.GetValueOrDefault(p.Key) == p.Value))
-        && (Grid is null ? other.Grid is null : other.Grid is not null && Grid.SameState(other.Grid));
+        && (Grid is null ? other.Grid is null : other.Grid is not null && Grid.SameState(other.Grid))
+        && Equals(Animation, other.Animation);
 
     public EntityNode Apply(EntityManager manager, ReplicatedEntity? previous = null, VoxelGridComponent? prevalidatedGrid = null)
     {
@@ -148,11 +161,46 @@ public sealed record ReplicatedEntity
         entity.VisualTexture = Texture; entity.VisualActiveTexture = ActiveTexture;
         entity.VisualEmissiveTexture = EmissiveTexture; entity.VisualLabel = Label;
         entity.VisualModel = Model; entity.VisualMtlOverride = Mtl;
+        entity.EmissionIntensity = EmissionIntensity;
+        if (Rotation is not null)
+            entity.SetRotationEuler(Vector(Rotation));
+        else if (MathF.Abs(entity.RotationEulerDeg.X) > 1e-4f || MathF.Abs(entity.RotationEulerDeg.Z) > 1e-4f)
+            entity.SetRotationEuler(new Vector3(0f, Yaw, 0f));
+
+        if (manager.ContentRegistry.TryGetPrefab(Prefab, out var prefabDef) && prefabDef.Animation is not null)
+            entity.EnsureSkeletalAnimation().Configure(prefabDef.Animation);
+
+        if (Animation is not null)
+        {
+            entity.EnsureSkeletalAnimation().ApplyReplicated(
+                Animation.State, Animation.Clip, Animation.Loop, Animation.Speed,
+                Animation.Blend, Animation.Revision, Animation.Playing);
+        }
+
         entity.ClearSurfaceOverride();
         if (Surfaces is not null)
             foreach (var pair in Surfaces) entity.SetSurfaceOverride(pair.Key, pair.Value);
         return entity;
     }
+}
+
+public sealed record ReplicatedAnimationState(
+    string? State,
+    string? Clip,
+    bool Loop,
+    float Speed,
+    float Blend,
+    int Revision,
+    bool Playing)
+{
+    public static ReplicatedAnimationState Capture(LunarRay.Core.Animation.SkeletalAnimationState anim) => new(
+        anim.ActiveState,
+        anim.ActiveClip,
+        anim.Loop,
+        anim.Speed,
+        anim.BlendDuration,
+        anim.Revision,
+        anim.IsPlaying);
 }
 
 public sealed record ReplicatedGrid(byte[] Octree, int RootSize, int BaseDepth, float VoxelScale,

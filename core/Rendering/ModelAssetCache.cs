@@ -10,6 +10,7 @@
  */
 
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using LunarRay.Assets;
@@ -40,6 +41,56 @@ public readonly record struct ObjGpuSubMesh(
     bool UsesVertexColor);
 
 /// <summary>
+/// Cached standalone skeletal animation clip bank loaded from an external .glb/.gltf/.iqm file
+/// (e.g. KayKit shared rig packs like Rig_Medium_MovementBasic.glb).
+/// </summary>
+public sealed unsafe class LoadedAnimationBank : IDisposable
+{
+    public required string AssetPath { get; init; }
+    internal ModelAnimation* RawAnimations { get; set; }
+    internal int RawAnimationCount { get; set; }
+    private readonly List<ModelAnimationInfo> _animations = [];
+    public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
+    public int AnimationCount => _animations.Count;
+
+    internal void SetAnimationInfos(IEnumerable<ModelAnimationInfo> infos)
+    {
+        _animations.Clear();
+        _animations.AddRange(infos);
+    }
+
+    public bool TryFindAnimationInfo(string clipName, out ModelAnimationInfo info)
+    {
+        info = default;
+        if (string.IsNullOrWhiteSpace(clipName) || _animations.Count == 0)
+            return false;
+
+        string trimmed = clipName.Trim();
+        for (int i = 0; i < _animations.Count; i++)
+        {
+            if (string.Equals(_animations[i].Name, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                info = _animations[i];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void Dispose()
+    {
+        if (RawAnimations is not null && RawAnimationCount > 0)
+        {
+            if (Raylib.IsWindowReady())
+                Raylib.UnloadModelAnimations(RawAnimations, RawAnimationCount);
+            RawAnimations = null;
+            RawAnimationCount = 0;
+        }
+        _animations.Clear();
+    }
+}
+
+/// <summary>
 /// Unified cached 3D model asset supporting collapsed Wavefront .obj meshes and animated
 /// .gltf/.glb/.iqm/.m3d Raylib models. CPU bounds are always populated; GPU buffers & clips are
 /// loaded lazily when an OpenGL context is active.
@@ -62,6 +113,8 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     internal ModelAnimation* RawAnimations { get; set; }
     internal int RawAnimationCount { get; set; }
     private readonly List<ModelAnimationInfo> _animations = [];
+    private Transform[]? _blendPoseScratch;
+    private readonly Dictionary<nint, int[]> _boneRemapCache = [];
     public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
     public int AnimationCount => _animations.Count;
 
@@ -81,6 +134,281 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         info = default;
         return false;
     }
+
+    public bool TryFindAnimationInfo(string clipName, out ModelAnimationInfo info)
+    {
+        info = default;
+        if (string.IsNullOrWhiteSpace(clipName) || _animations.Count == 0)
+            return false;
+
+        string trimmed = clipName.Trim();
+        for (int i = 0; i < _animations.Count; i++)
+        {
+            if (string.Equals(_animations[i].Name, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                info = _animations[i];
+                return true;
+            }
+        }
+
+        if (int.TryParse(trimmed, out int parsedIdx) && parsedIdx >= 0 && parsedIdx < _animations.Count)
+        {
+            info = _animations[parsedIdx];
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Evaluates a sub-frame interpolated pose (Lerp/Slerp between adjacent keyframes) and applies it
+    /// to the cached Raylib model immediately before drawing.
+    /// </summary>
+    public bool TryApplyInterpolatedPose(int clipIndex, float framePos)
+    {
+        if (!HasRaylibModel || RawAnimations is null || clipIndex < 0 || clipIndex >= RawAnimationCount)
+            return false;
+        if (clipIndex >= _animations.Count || !_animations[clipIndex].IsValid || !Raylib.IsWindowReady())
+            return false;
+
+        ref var anim = ref RawAnimations[clipIndex];
+        int frameCount = anim.FrameCount;
+        int boneCount = anim.BoneCount;
+        if (frameCount <= 0 || boneCount <= 0 || anim.FramePoses is null)
+            return false;
+
+        if (frameCount == 1)
+        {
+            Raylib.UpdateModelAnimation(RaylibModel, anim, 0);
+            return true;
+        }
+
+        SampleClipIndices(framePos, frameCount, out int f0, out int f1, out float frac);
+        if (frac <= 0.0001f || f0 == f1)
+        {
+            Raylib.UpdateModelAnimation(RaylibModel, anim, f0);
+            return true;
+        }
+
+        EnsureBlendScratch(boneCount);
+        Transform* pose0 = anim.FramePoses[f0];
+        Transform* pose1 = anim.FramePoses[f1];
+        if (pose0 is null || pose1 is null)
+            return false;
+
+        for (int b = 0; b < boneCount; b++)
+            _blendPoseScratch![b] = LerpTransform(pose0[b], pose1[b], frac);
+
+        return ApplyScratchPose(anim);
+    }
+
+    /// <summary>
+    /// Crossfades between two sub-frame interpolated clips (weight 0 = clipA, weight 1 = clipB)
+    /// into a reusable scratch pose buffer and applies it to the cached Raylib model.
+    /// </summary>
+    public bool TryApplyBlendedPose(int clipIndexA, float framePosA, int clipIndexB, float framePosB, float blendWeight)
+    {
+        if (!HasRaylibModel || RawAnimations is null)
+            return false;
+        if (clipIndexA < 0 || clipIndexA >= RawAnimationCount || clipIndexB < 0 || clipIndexB >= RawAnimationCount)
+            return TryApplyInterpolatedPose(clipIndexB, framePosB);
+        return TryApplyBlendedExternalPose(ref RawAnimations[clipIndexA], framePosA, ref RawAnimations[clipIndexB], framePosB, blendWeight);
+    }
+
+    /// <summary>
+    /// Applies a single sub-frame interpolated clip from either this model or an external LoadedAnimationBank,
+    /// automatically remapping bone indices by bone name so shared rig packs work regardless of joint export order.
+    /// </summary>
+    public bool TryApplyExternalInterpolatedPose(ref ModelAnimation anim, float framePos, IReadOnlyDictionary<string, string>? boneMap = null)
+    {
+        if (!HasRaylibModel || !Raylib.IsWindowReady())
+            return false;
+
+        int modelBoneCount = RaylibModel.BoneCount;
+        int frameCount = anim.FrameCount;
+        int animBoneCount = anim.BoneCount;
+        if (modelBoneCount <= 0 || frameCount <= 0 || animBoneCount <= 0 || anim.FramePoses is null)
+            return false;
+
+        SampleClipIndices(framePos, frameCount, out int f0, out int f1, out float frac);
+        Transform* pose0 = anim.FramePoses[f0];
+        Transform* pose1 = anim.FramePoses[f1];
+        if (pose0 is null || pose1 is null)
+            return false;
+
+        int[] remap = GetOrBuildBoneRemap(anim, boneMap);
+        EnsureBlendScratch(modelBoneCount);
+
+        for (int b = 0; b < modelBoneCount; b++)
+        {
+            int src = remap[b];
+            if (src >= 0 && src < animBoneCount)
+                _blendPoseScratch![b] = (frac > 0.0001f && f0 != f1) ? LerpTransform(pose0[src], pose1[src], frac) : pose0[src];
+            else if (RaylibModel.BindPose is not null)
+                _blendPoseScratch![b] = RaylibModel.BindPose[b];
+        }
+
+        return ApplyScratchPose(anim);
+    }
+
+    /// <summary>
+    /// Crossfades between two sub-frame interpolated clips from any compatible source (embedded or external bank),
+    /// remapping both clips onto the target model's bone order by bone name (with optional explicit boneMap overrides).
+    /// </summary>
+    public bool TryApplyBlendedExternalPose(
+        ref ModelAnimation animA,
+        float framePosA,
+        ref ModelAnimation animB,
+        float framePosB,
+        float blendWeight,
+        IReadOnlyDictionary<string, string>? boneMap = null)
+    {
+        float w = Math.Clamp(blendWeight, 0f, 1f);
+        if (w <= 0.0001f)
+            return TryApplyExternalInterpolatedPose(ref animA, framePosA, boneMap);
+        if (w >= 0.9999f)
+            return TryApplyExternalInterpolatedPose(ref animB, framePosB, boneMap);
+
+        if (!HasRaylibModel || !Raylib.IsWindowReady())
+            return false;
+
+        int modelBoneCount = RaylibModel.BoneCount;
+        if (modelBoneCount <= 0 || animA.BoneCount <= 0 || animB.BoneCount <= 0 ||
+            animA.FrameCount <= 0 || animB.FrameCount <= 0 ||
+            animA.FramePoses is null || animB.FramePoses is null)
+            return TryApplyExternalInterpolatedPose(ref animB, framePosB, boneMap);
+
+        SampleClipIndices(framePosA, animA.FrameCount, out int a0, out int a1, out float fa);
+        SampleClipIndices(framePosB, animB.FrameCount, out int b0, out int b1, out float fb);
+
+        Transform* poseA0 = animA.FramePoses[a0];
+        Transform* poseA1 = animA.FramePoses[a1];
+        Transform* poseB0 = animB.FramePoses[b0];
+        Transform* poseB1 = animB.FramePoses[b1];
+        if (poseA0 is null || poseA1 is null || poseB0 is null || poseB1 is null)
+            return TryApplyExternalInterpolatedPose(ref animB, framePosB, boneMap);
+
+        int[] remapA = GetOrBuildBoneRemap(animA, boneMap);
+        int[] remapB = GetOrBuildBoneRemap(animB, boneMap);
+        EnsureBlendScratch(modelBoneCount);
+
+        for (int b = 0; b < modelBoneCount; b++)
+        {
+            int srcA = remapA[b];
+            int srcB = remapB[b];
+            Transform bind = RaylibModel.BindPose is not null ? RaylibModel.BindPose[b] : new Transform { Scale = Vector3.One, Rotation = Quaternion.Identity };
+
+            Transform tA = (srcA >= 0 && srcA < animA.BoneCount)
+                ? ((fa > 0.0001f && a0 != a1) ? LerpTransform(poseA0[srcA], poseA1[srcA], fa) : poseA0[srcA])
+                : bind;
+            Transform tB = (srcB >= 0 && srcB < animB.BoneCount)
+                ? ((fb > 0.0001f && b0 != b1) ? LerpTransform(poseB0[srcB], poseB1[srcB], fb) : poseB0[srcB])
+                : bind;
+
+            _blendPoseScratch![b] = LerpTransform(tA, tB, w);
+        }
+
+        return ApplyScratchPose(animB);
+    }
+
+    private int[] GetOrBuildBoneRemap(in ModelAnimation anim, IReadOnlyDictionary<string, string>? boneMap = null)
+    {
+        bool hasCustomMap = boneMap is { Count: > 0 };
+        nint key = (nint)anim.Bones;
+        if (!hasCustomMap && key != 0 && _boneRemapCache.TryGetValue(key, out var cached) && cached.Length == RaylibModel.BoneCount)
+            return cached;
+
+        int modelBones = RaylibModel.BoneCount;
+        var remap = new int[modelBones];
+        if (RaylibModel.Bones is null || anim.Bones is null || anim.BoneCount <= 0)
+        {
+            for (int i = 0; i < modelBones; i++)
+                remap[i] = i < anim.BoneCount ? i : -1;
+            return remap;
+        }
+
+        var animByName = new Dictionary<string, int>(anim.BoneCount, StringComparer.OrdinalIgnoreCase);
+        for (int j = 0; j < anim.BoneCount; j++)
+        {
+            string name = ExtractBoneName(anim.Bones[j]);
+            if (!string.IsNullOrEmpty(name))
+                animByName.TryAdd(name, j);
+        }
+
+        for (int i = 0; i < modelBones; i++)
+        {
+            string modelName = ExtractBoneName(RaylibModel.Bones[i]);
+            string lookupName = modelName;
+            if (hasCustomMap && !string.IsNullOrEmpty(modelName) && boneMap!.TryGetValue(modelName, out var mappedName) && !string.IsNullOrWhiteSpace(mappedName))
+                lookupName = mappedName.Trim();
+
+            if (!string.IsNullOrEmpty(lookupName) && animByName.TryGetValue(lookupName, out int mapped))
+                remap[i] = mapped;
+            else
+                remap[i] = -1;
+        }
+
+        if (!hasCustomMap && key != 0)
+            _boneRemapCache[key] = remap;
+        return remap;
+    }
+
+    private static string ExtractBoneName(in BoneInfo bone)
+    {
+        fixed (sbyte* ptr = bone.Name)
+        {
+            int len = 0;
+            while (len < 32 && ptr[len] != 0)
+                len++;
+            if (len == 0)
+                return string.Empty;
+            return Encoding.UTF8.GetString((byte*)ptr, len).Trim();
+        }
+    }
+
+    private void EnsureBlendScratch(int boneCount)
+    {
+        if (_blendPoseScratch is null || _blendPoseScratch.Length < boneCount)
+            _blendPoseScratch = new Transform[boneCount];
+    }
+
+    private bool ApplyScratchPose(in ModelAnimation template)
+    {
+        fixed (Transform* posePtr = _blendPoseScratch)
+        {
+            Transform* singleFrame = posePtr;
+            ModelAnimation blended = template;
+            Unsafe.AsRef(in blended.BoneCount) = RaylibModel.BoneCount;
+            Unsafe.AsRef(in blended.FrameCount) = 1;
+            *(BoneInfo**)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.Bones))) = RaylibModel.Bones;
+            *(Transform***)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
+            Raylib.UpdateModelAnimation(RaylibModel, blended, 0);
+            return true;
+        }
+    }
+
+    private static void SampleClipIndices(float framePos, int frameCount, out int f0, out int f1, out float frac)
+    {
+        if (frameCount <= 1)
+        {
+            f0 = 0;
+            f1 = 0;
+            frac = 0f;
+            return;
+        }
+
+        float clamped = Math.Clamp(framePos, 0f, frameCount - 1);
+        f0 = (int)MathF.Floor(clamped);
+        f1 = Math.Min(f0 + 1, frameCount - 1);
+        frac = clamped - f0;
+    }
+
+    private static Transform LerpTransform(in Transform a, in Transform b, float t) => new()
+    {
+        Translation = Vector3.Lerp(a.Translation, b.Translation, t),
+        Rotation = Quaternion.Slerp(a.Rotation, b.Rotation, t),
+        Scale = Vector3.Lerp(a.Scale, b.Scale, t),
+    };
 
     /// <summary>
     /// Applies an animation frame via Raylib CPU skinning (UpdateModelAnimation).
@@ -143,6 +471,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             RawAnimationCount = 0;
         }
         _animations.Clear();
+        _boneRemapCache.Clear();
 
         if (HasRaylibModel)
         {
@@ -169,7 +498,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LoadedAnimationBank> _animationBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _failedBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
     private readonly MaterialChannelCache _channelCache = new();
@@ -196,6 +527,60 @@ public sealed unsafe class ModelAssetCache : IDisposable
             || ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".iqm", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".m3d", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Loads and caches an external animation clip bank (.glb/.gltf/.iqm/.m3d) shared across
+    /// multiple character models using the same skeleton (e.g. KayKit Rig_Medium_* packs).
+    /// Returns null when headless (no OpenGL context) or when the file cannot be loaded.
+    /// </summary>
+    public LoadedAnimationBank? GetOrLoadAnimationBank(string animationPath)
+    {
+        if (string.IsNullOrWhiteSpace(animationPath) || !SupportsAnimations(animationPath) || !Raylib.IsWindowReady())
+            return null;
+
+        string normPath = ObjModelLoader.NormalizePath(animationPath);
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var existing))
+                return existing;
+            if (_failedBanks.Contains(normPath))
+                return null;
+
+            string? fullPath = ResolveModelFileOnDisk(normPath);
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                _failedBanks.Add(normPath);
+                return null;
+            }
+
+            int animCount = 0;
+            ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
+            if (rawAnims is null || animCount <= 0)
+            {
+                if (rawAnims is not null)
+                    Raylib.UnloadModelAnimations(rawAnims, animCount);
+                _failedBanks.Add(normPath);
+                return null;
+            }
+
+            var bank = new LoadedAnimationBank
+            {
+                AssetPath = normPath,
+                RawAnimations = rawAnims,
+                RawAnimationCount = animCount,
+            };
+            var infos = new List<ModelAnimationInfo>(animCount);
+            for (int i = 0; i < animCount; i++)
+            {
+                var anim = rawAnims[i];
+                string name = ExtractAnimationName(anim, i);
+                infos.Add(new ModelAnimationInfo(i, name, anim.FrameCount, anim.BoneCount, IsValid: anim.BoneCount > 0 && anim.FrameCount > 0));
+            }
+            bank.SetAnimationInfos(infos);
+            _animationBanks[normPath] = bank;
+            return bank;
+        }
     }
 
     public LoadedModelAsset? GetOrLoad(
@@ -570,7 +955,11 @@ public sealed unsafe class ModelAssetCache : IDisposable
             foreach (var asset in _assets.Values)
                 asset.Dispose();
             _assets.Clear();
+            foreach (var bank in _animationBanks.Values)
+                bank.Dispose();
+            _animationBanks.Clear();
             _failed.Clear();
+            _failedBanks.Clear();
 
             if (Raylib.IsWindowReady())
             {

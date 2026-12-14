@@ -49,6 +49,9 @@ public sealed class PointLightLuaHandle
     private readonly PointLightNode _light;
     private readonly PointLightManager _manager;
 
+    [MoonSharpHidden]
+    internal PointLightNode Node => _light;
+
     internal PointLightLuaHandle(PointLightNode light, PointLightManager manager)
     {
         _light = light;
@@ -122,6 +125,19 @@ public sealed class PointLightManager
         _entities = entities;
         entities.PointLights = this;
         entities.OnEntityDestroying += OnEntityDestroying;
+    }
+
+    public IEnumerable<PointLightNode> GetAttachedLights(string entityId)
+    {
+        if (string.IsNullOrWhiteSpace(entityId))
+            yield break;
+
+        if (_entityLightMap.TryGetValue(entityId, out var lightId)
+            && _lights.TryGetValue(lightId, out var mapped)
+            && mapped.IsAlive)
+        {
+            yield return mapped;
+        }
     }
 
     public PointLightNode Create(

@@ -22,6 +22,7 @@ using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
 using LunarRay.Core.Materials;
 using LunarRay.Core.Rendering;
 using LunarRay.Core.World;
@@ -92,6 +93,7 @@ public sealed class EntityManager
     public BrushRegistry Brushes => _brushes;
     public PointLightManager? PointLights { get; internal set; }
     public AiSimulationManager Ai { get; } = new();
+    public AnimationScheduler Animations { get; } = new();
 
     /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs. Prefab is null for ad-hoc grids/models.</summary>
     public event Action<EntityNode, PrefabDefinition?>? OnEntitySpawned;
@@ -412,6 +414,7 @@ public sealed class EntityManager
 
             OnEntityDestroying?.Invoke(entity);
             DispatchEntityEvent(entity, "on_destroy");
+            Animations.CancelForTarget($"entity:{entity.EntityId}");
 
             entity.IsAlive = false;
             entity.OnBoundsChanged = null;
@@ -430,6 +433,7 @@ public sealed class EntityManager
 
     public void ClearAll()
     {
+        Animations.Clear();
         var ids = _entities.Keys.ToArray();
         for (int i = 0; i < ids.Length; i++)
             Destroy(ids[i]);
@@ -973,6 +977,16 @@ public sealed class EntityManager
         }
 
         Ai.Tick(dt, this, _entities, _contentRegistry, _renderStreamer);
+        Animations.Tick(dt);
+
+        if (_entities.Count > 0)
+        {
+            foreach (var ent in _entities.Values)
+            {
+                if (ent.IsAlive && ent.SkeletalAnimation is { IsPlaying: true } skeletal)
+                    skeletal.Tick(dt);
+            }
+        }
     }
 
     public bool DispatchEntityEvent(EntityNode entity, string eventName, string? actorId = null, float dt = 0f)
@@ -1041,6 +1055,7 @@ public sealed class EntityManager
         lua.RegisterType<EntityScriptContext>();
         lua.RegisterType<AiActionView>();
         CompositeMaterialLuaBindings.Install(lua.Global.Globals, LayeredTextureCompositor.ComposeKey);
+        AnimationLuaBindings.Install(lua.Global.Globals, Animations, this);
 
         lua.RegisterFunction("Entities.Spawn", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((prefabId, x, y, z, opts) =>
         {
@@ -1399,6 +1414,8 @@ public sealed class EntityManager
             entity.VoxelVisuals = prefab.Voxels;
 
         string? modelPath = prefab.Visual?.Model;
+        if (string.IsNullOrWhiteSpace(modelPath) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation?.Model))
+            modelPath = prefab.Animation!.Model;
         if (string.IsNullOrWhiteSpace(modelPath) && ModelAssetCache.IsSupportedModelExtension(prefab.Model))
             modelPath = prefab.Model;
 
@@ -1458,6 +1475,9 @@ public sealed class EntityManager
         {
             entity.VisualShape = "voxels";
         }
+
+        if (prefab.Animation is not null)
+            entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
 
         if (prefab.Bounds is not null)
         {
