@@ -27,15 +27,17 @@ public sealed class LuaAnimationBuilder
 {
     private readonly AnimationScheduler _scheduler;
     private readonly EntityManager? _entityManager;
+    private readonly Script? _ownerScript;
     private readonly List<AnimationNode> _steps = [];
 
     private float _defaultDuration = 0.5f;
     private EasingKind _defaultEasing = EasingKind.Linear;
 
-    internal LuaAnimationBuilder(AnimationScheduler scheduler, EntityManager? entityManager = null)
+    internal LuaAnimationBuilder(AnimationScheduler scheduler, EntityManager? entityManager = null, Script? ownerScript = null)
     {
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         _entityManager = entityManager;
+        _ownerScript = ownerScript;
     }
 
     // --- Scoped tween options ---
@@ -262,6 +264,8 @@ public sealed class LuaAnimationBuilder
 
     public LuaAnimationBuilder Wait(double seconds)
     {
+        if (!double.IsFinite(seconds) || seconds < 0 || !float.IsFinite((float)seconds))
+            throw new ScriptRuntimeException("wait() requires a finite non-negative duration.");
         _steps.Add(new WaitNode((float)seconds));
         return this;
     }
@@ -272,12 +276,12 @@ public sealed class LuaAnimationBuilder
         if (fn.Type != DataType.Function && fn.Type != DataType.ClrFunction)
             throw new ScriptRuntimeException("parallel() requires a builder function: parallel(function(anim) ... end).");
 
-        var childBuilder = new LuaAnimationBuilder(_scheduler, _entityManager)
+        var childBuilder = new LuaAnimationBuilder(_scheduler, _entityManager, _ownerScript)
         {
             _defaultDuration = _defaultDuration,
             _defaultEasing = _defaultEasing,
         };
-        fn.Function.Call(UserData.Create(childBuilder));
+        InvokeLuaCallback(fn, UserData.Create(childBuilder));
         if (childBuilder._steps.Count > 0)
             _steps.Add(new ParallelNode(childBuilder._steps.ToArray()));
         return this;
@@ -310,13 +314,32 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new CallbackNode(ctx =>
         {
             if (ctx is DynValue dv)
-                fn.Function.Call(dv);
+                InvokeLuaCallback(fn, dv);
             else if (ctx is not null)
-                fn.Function.Call(UserData.Create(ctx));
+                InvokeLuaCallback(fn, UserData.Create(ctx));
             else
-                fn.Function.Call();
+                InvokeLuaCallback(fn);
         }));
         return this;
+    }
+
+    private void InvokeLuaCallback(DynValue fn, params DynValue[] args)
+    {
+        if (fn.Type == DataType.Function)
+        {
+            fn.Function.Call(args);
+            return;
+        }
+
+        if (fn.Type == DataType.ClrFunction)
+        {
+            if (_ownerScript is not null)
+            {
+                _ownerScript.Call(fn, args);
+                return;
+            }
+            throw new ScriptRuntimeException("Native CLR animation callbacks require an owning Lua script.");
+        }
     }
     public LuaAnimationBuilder call(DynValue fn) => Call(fn);
 
@@ -406,7 +429,9 @@ public sealed class LuaAnimationBuilder
 
         if (opts.Type == DataType.Number)
         {
-            duration = MathF.Max(0f, (float)opts.Number);
+            if (!double.IsFinite(opts.Number) || opts.Number < 0 || !float.IsFinite((float)opts.Number))
+                throw new ScriptRuntimeException("Animation duration must be a finite non-negative number.");
+            duration = (float)opts.Number;
             return;
         }
 
@@ -414,7 +439,11 @@ public sealed class LuaAnimationBuilder
         {
             var dv = tbl.Get("duration");
             if (dv.Type == DataType.Number)
-                duration = MathF.Max(0f, (float)dv.Number);
+            {
+                if (!double.IsFinite(dv.Number) || dv.Number < 0 || !float.IsFinite((float)dv.Number))
+                    throw new ScriptRuntimeException("Animation duration must be a finite non-negative number.");
+                duration = (float)dv.Number;
+            }
 
             var ev = tbl.Get("easing");
             if (ev.Type == DataType.String)
@@ -489,7 +518,7 @@ public static class AnimationLuaBindings
         if (!UserData.IsTypeRegistered<EntityAnimationHandle>())
             UserData.RegisterType<EntityAnimationHandle>();
 
-        globals.Set("Animation", DynValue.NewCallback((_, _) =>
-            UserData.Create(new LuaAnimationBuilder(scheduler, entityManager))));
+        globals.Set("Animation", DynValue.NewCallback((ctx, _) =>
+            UserData.Create(new LuaAnimationBuilder(scheduler, entityManager, ctx.GetScript()))));
     }
 }

@@ -34,7 +34,7 @@ public sealed class PrefabAnimationSpec
     public string? Model { get; init; }
     public List<string> Sources { get; init; } = [];
     public string? Default { get; init; }
-    public float Fps { get; init; } = 30f;
+    public float Fps { get; init; } = 60f;
     public Dictionary<string, string> BoneMap { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, PrefabAnimationStateSpec> States { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -46,7 +46,7 @@ public sealed class PrefabAnimationSpec
 /// </summary>
 public sealed class SkeletalAnimationState
 {
-    public const float DefaultClipFps = 30f;
+    public const float DefaultClipFps = 60f;
 
     public PrefabAnimationSpec? Controller { get; private set; }
     private Dictionary<string, string>? _runtimeBoneMap;
@@ -74,6 +74,7 @@ public sealed class SkeletalAnimationState
 
     public string? PreviousClip { get; private set; }
     public float PreviousTime { get; private set; }
+    public float PreviousSpeed { get; private set; } = 1f;
     public bool PreviousLoop { get; private set; } = true;
     public float BlendDuration { get; private set; }
     public float BlendElapsed { get; private set; }
@@ -112,11 +113,12 @@ public sealed class SkeletalAnimationState
         float speed = speedOverride ?? (stateSpec.Speed > 0f ? stateSpec.Speed : 1f);
         float blend = blendOverride ?? MathF.Max(0f, stateSpec.Blend);
 
-        // Avoid restarting the same looping state if already active.
+        // Avoid restarting the same looping state if already active; non-looping one-shots always restart.
         if (IsPlaying
+            && loop
+            && Loop
             && string.Equals(ActiveState, key, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(ActiveClip, clipName, StringComparison.OrdinalIgnoreCase)
-            && Loop == loop)
+            && string.Equals(ActiveClip, clipName, StringComparison.OrdinalIgnoreCase))
         {
             Speed = MathF.Max(0f, speed);
             return true;
@@ -133,8 +135,9 @@ public sealed class SkeletalAnimationState
 
         string trimmed = clipName.Trim();
         if (IsPlaying
-            && string.Equals(ActiveClip, trimmed, StringComparison.OrdinalIgnoreCase)
-            && Loop == loop)
+            && loop
+            && Loop
+            && string.Equals(ActiveClip, trimmed, StringComparison.OrdinalIgnoreCase))
         {
             Speed = MathF.Max(0f, speed);
             return;
@@ -171,7 +174,7 @@ public sealed class SkeletalAnimationState
         if (BlendDuration > 0f && !string.IsNullOrWhiteSpace(PreviousClip))
         {
             BlendElapsed += dt;
-            PreviousTime += dt * Speed;
+            PreviousTime += dt * PreviousSpeed;
             if (BlendElapsed >= BlendDuration)
             {
                 PreviousClip = null;
@@ -301,6 +304,7 @@ public sealed class SkeletalAnimationState
         {
             PreviousClip = ActiveClip;
             PreviousTime = Time;
+            PreviousSpeed = Speed;
             PreviousLoop = Loop;
             BlendDuration = blend;
             BlendElapsed = 0f;

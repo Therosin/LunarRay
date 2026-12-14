@@ -501,7 +501,11 @@ public sealed class EntityManager
             VisualActiveTexture = prefab?.Visual?.ResolveActiveTextureSpec(),
             VisualEmissiveTexture = prefab?.Visual?.EmissiveTexture,
             VisualLabel = string.IsNullOrWhiteSpace(prefab?.Visual?.Label) ? null : prefab!.Visual!.Label!.Trim(),
-            VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model) ? prefab!.Visual!.Model!.Trim() : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null),
+            VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model)
+                ? prefab!.Visual!.Model!.Trim()
+                : (!string.IsNullOrWhiteSpace(prefab?.Animation?.Model) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation.Model)
+                    ? prefab!.Animation!.Model!.Trim()
+                    : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null)),
             VisualMtlOverride = string.IsNullOrWhiteSpace(prefab?.Visual?.Mtl) ? null : prefab!.Visual!.Mtl!.Trim(),
             VisualScale = visualScale,
             VisualOffset = visualOffset,
@@ -522,6 +526,9 @@ public sealed class EntityManager
 
         if (voxelGrid is not null)
             entity.SyncBoundsFromVoxelGrid();
+
+        if (prefab?.Animation is not null)
+            entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
 
         if (tags is not null)
         {

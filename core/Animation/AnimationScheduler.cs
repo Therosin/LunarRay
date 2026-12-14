@@ -35,7 +35,7 @@ public sealed class AnimationScheduler
         if (replaceExistingForTarget)
             CancelForTarget(target.TargetKey);
 
-        var playback = new AnimationPlayback(Interlocked.Increment(ref _nextPlaybackId), definition, target, context);
+        var playback = new AnimationPlayback(Interlocked.Increment(ref _nextPlaybackId), definition, target, context, this);
         playback.Prime();
         if (playback.IsActive)
             _active.Add(playback);
@@ -43,9 +43,17 @@ public sealed class AnimationScheduler
         return playback;
     }
 
+    internal void EnsureEnrolled(AnimationPlayback playback)
+    {
+        if (playback is null || !playback.IsActive)
+            return;
+        if (!_active.Contains(playback))
+            _active.Add(playback);
+    }
+
     public void Tick(float dt)
     {
-        if (dt <= 0f || _active.Count == 0)
+        if (!float.IsFinite(dt) || dt <= 0f || _active.Count == 0)
             return;
 
         _tickScratch.Clear();

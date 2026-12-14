@@ -162,6 +162,15 @@ public sealed class EntityNode : Node3D
         NotifyBoundsChanged();
     }
 
+    public void SetScale(Vector3 scale)
+    {
+        Scale = new Vector3(
+            MathF.Max(0.001f, float.IsFinite(scale.X) ? scale.X : 1f),
+            MathF.Max(0.001f, float.IsFinite(scale.Y) ? scale.Y : 1f),
+            MathF.Max(0.001f, float.IsFinite(scale.Z) ? scale.Z : 1f));
+        NotifyBoundsChanged();
+    }
+
     public float GetYaw() => RotationEulerDeg.Y;
 
     public void SetLocalBounds(Vector3 size, Vector3 offset)
@@ -303,14 +312,19 @@ public sealed class EntityNode : Node3D
 
             if (modelAsset is not null)
             {
-                float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
+                const float deg2Rad = MathF.PI / 180f;
+                var rotMat = (MathF.Abs(RotationEulerDeg.X) > 1e-4f || MathF.Abs(RotationEulerDeg.Z) > 1e-4f)
+                    ? Matrix4x4.CreateRotationX(RotationEulerDeg.X * deg2Rad)
+                      * Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad)
+                      * Matrix4x4.CreateRotationZ(RotationEulerDeg.Z * deg2Rad)
+                    : Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad);
                 var combinedScale = new Vector3(
                     MathF.Max(0.01f, VisualScale.X * Scale.X),
                     MathF.Max(0.01f, VisualScale.Y * Scale.Y),
                     MathF.Max(0.01f, VisualScale.Z * Scale.Z));
                 var worldTransform = Matrix4x4.CreateTranslation(modelAsset.OriginOffset)
                                    * Matrix4x4.CreateScale(combinedScale)
-                                   * Matrix4x4.CreateRotationY(rad)
+                                   * rotMat
                                    * Matrix4x4.CreateTranslation(Position + VisualOffset);
 
                 if (SurfaceOverrides is { Count: > 0 } && modelAsset.IsObjFormat && modelAsset.CpuObj is not null)
@@ -1002,8 +1016,13 @@ public sealed class EntityNode : Node3D
 
     private void DrawModelWithOptionalOverride(LoadedModelAsset modelAsset, Matrix4x4 worldTransform, Material? litMat)
     {
-        if (SkeletalAnimation is { IsPlaying: true } skeletal && modelAsset.HasRaylibModel)
-            skeletal.ApplyPoseForDraw(modelAsset);
+        if (modelAsset.HasRaylibModel)
+        {
+            if (SkeletalAnimation is { IsPlaying: true } skeletal)
+                skeletal.ApplyPoseForDraw(modelAsset);
+            else if (modelAsset.HasAppliedNonBindPose)
+                modelAsset.TryApplyBindPose();
+        }
 
         if (SurfaceOverrides is not { Count: > 0 } || !modelAsset.HasRaylibModel || !Raylib.IsWindowReady())
         {

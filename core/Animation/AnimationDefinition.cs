@@ -121,7 +121,7 @@ public sealed class WaitNode : AnimationNode
 
     public WaitNode(float duration)
     {
-        Duration = MathF.Max(0f, duration);
+        Duration = float.IsFinite(duration) && duration > 0f ? duration : 0f;
     }
 
     public override float EstimateDuration() => Duration;
@@ -140,7 +140,7 @@ public sealed class TweenNode : AnimationNode
         Property = property;
         Target = target;
         IsRelative = isRelative;
-        Duration = MathF.Max(0f, duration);
+        Duration = float.IsFinite(duration) && duration > 0f ? duration : 0f;
         Easing = easing;
     }
 

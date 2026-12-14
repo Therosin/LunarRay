@@ -191,20 +191,16 @@ public sealed class EntityAnimationTarget : IAnimationTarget
                 _entity.SetRotationEuler(new Vector3(_entity.RotationEulerDeg.X, _entity.RotationEulerDeg.Y, value.AsScalar()));
                 return true;
             case "scale":
-                _entity.Scale = ClampScale(value.AsVec3());
-                _entity.RecalculateWorldBounds();
+                _entity.SetScale(ClampScale(value.AsVec3()));
                 return true;
             case "scalex":
-                _entity.Scale = ClampScale(new Vector3(value.AsScalar(), _entity.Scale.Y, _entity.Scale.Z));
-                _entity.RecalculateWorldBounds();
+                _entity.SetScale(ClampScale(new Vector3(value.AsScalar(), _entity.Scale.Y, _entity.Scale.Z)));
                 return true;
             case "scaley":
-                _entity.Scale = ClampScale(new Vector3(_entity.Scale.X, value.AsScalar(), _entity.Scale.Z));
-                _entity.RecalculateWorldBounds();
+                _entity.SetScale(ClampScale(new Vector3(_entity.Scale.X, value.AsScalar(), _entity.Scale.Z)));
                 return true;
             case "scalez":
-                _entity.Scale = ClampScale(new Vector3(_entity.Scale.X, _entity.Scale.Y, value.AsScalar()));
-                _entity.RecalculateWorldBounds();
+                _entity.SetScale(ClampScale(new Vector3(_entity.Scale.X, _entity.Scale.Y, value.AsScalar())));
                 return true;
             case "visualscale":
                 _entity.VisualScale = ClampScale(value.AsVec3());
@@ -255,8 +251,11 @@ public sealed class EntityAnimationTarget : IAnimationTarget
             return false;
 
         var anim = _entity.EnsureSkeletalAnimation();
-        if (anim.TryPlayState(clipOrState, loop, speed, blend, out clipDuration))
+        if (anim.TryPlayState(clipOrState, loop, speed, blend, out _))
+        {
+            clipDuration = anim.GetActiveClipDurationSeconds(_entity.VisualModel);
             return true;
+        }
 
         anim.PlayClip(clipOrState, loop ?? true, speed ?? 1f, blend ?? 0f);
         clipDuration = anim.GetActiveClipDurationSeconds(_entity.VisualModel);
