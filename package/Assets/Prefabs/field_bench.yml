@@ -9,3 +9,8 @@ visual:
   shape: box
   color: [47, 132, 148, 255]
   wireframe_border: true
+  texture: Textures/Atlas/LunarRay/outpost.png
+  emissiveTexture: Textures/Atlas/LunarRay/outpost_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [1, 0]

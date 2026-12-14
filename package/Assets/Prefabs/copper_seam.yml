@@ -9,3 +9,7 @@ visual:
   shape: box
   color: [186, 101, 54, 255]
   wireframe_border: true
+  texture: Textures/Atlas/LunarRay/wilds.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [1, 0]
