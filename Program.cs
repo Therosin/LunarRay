@@ -2137,6 +2137,7 @@ internal static class Program
             brushRegistry.BindLua(lua);
             var accessManager = new AccessManager();
             var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+            ModelAssetCache.Shared.WarmupPrefabAnimationBanks(contentRegistry);
             remoteClient?.BindEntities(entityManager);
             if (streamerNode is not null) remoteClient?.BindTerrain(streamerNode);
             var atmosphere = new AtmosphereManager(engineSettings);

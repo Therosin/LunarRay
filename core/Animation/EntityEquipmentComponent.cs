@@ -182,6 +182,9 @@ public sealed class EntityEquipmentComponent
                 if (!part.Visible || string.IsNullOrWhiteSpace(part.ModelPath))
                     continue;
 
+                if (!ModelAssetCache.Shared.IsGpuCached(part.ModelPath) && !ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget())
+                    continue;
+
                 var partAsset = ModelAssetCache.Shared.GetOrLoad(part.ModelPath, ensureGpu: true, litShader: litMat?.Shader);
                 if (partAsset is null)
                     continue;
@@ -202,6 +205,9 @@ public sealed class EntityEquipmentComponent
                     continue;
 
                 if (!baseModelAsset.TryGetBoneTransform(item.BoneName, out var boneModelMatrix))
+                    continue;
+
+                if (!ModelAssetCache.Shared.IsGpuCached(item.ModelPath) && !ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget())
                     continue;
 
                 var equipAsset = ModelAssetCache.Shared.GetOrLoad(item.ModelPath, ensureGpu: true, litShader: litMat?.Shader);

@@ -542,8 +542,13 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LoadedAnimationBank> _animationBanks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _loadingBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failedBanks = new(StringComparer.OrdinalIgnoreCase);
+    private int _cacheGeneration;
+    private double _lastBudgetFrameTime = -1.0;
+    private int _frameAttachmentUploads;
+    private const int MaxAttachmentUploadsPerFrame = 2;
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
     private readonly MaterialChannelCache _channelCache = new();
@@ -573,9 +578,140 @@ public sealed unsafe class ModelAssetCache : IDisposable
     }
 
     /// <summary>
-    /// Loads and caches an external animation clip bank (.glb/.gltf/.iqm/.m3d) shared across
-    /// multiple character models using the same skeleton (e.g. KayKit Rig_Medium_* packs).
-    /// Returns null when headless (no OpenGL context) or when the file cannot be loaded.
+    /// Returns true if the given model path is already GPU-uploaded in the cache (0ms draw cost).
+    /// </summary>
+    public bool IsGpuCached(string modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+            return false;
+        string normPath = ObjModelLoader.NormalizePath(modelPath);
+        lock (_lock)
+        {
+            return _assets.TryGetValue(normPath, out var existing) && existing.GpuReady;
+        }
+    }
+
+    /// <summary>
+    /// Frame-budget gate for lazy GPU uploads of modular clothing/equipment attachments so
+    /// spawning a character with many uncached parts spreads uploads across a few frames instead of hitching.
+    /// </summary>
+    public bool TryConsumeAttachmentUploadBudget()
+    {
+        double now = Raylib.IsWindowReady() ? Raylib.GetTime() : 0.0;
+        if (Math.Abs(now - _lastBudgetFrameTime) > 1e-6)
+        {
+            _lastBudgetFrameTime = now;
+            _frameAttachmentUploads = 0;
+        }
+
+        if (_frameAttachmentUploads >= MaxAttachmentUploadsPerFrame)
+            return false;
+
+        _frameAttachmentUploads++;
+        return true;
+    }
+
+    /// <summary>
+    /// Starts background CPU parsing of all external animation banks referenced by registered prefabs.
+    /// Safe to call during world startup/loading so skeletal clips are ready without stalling the render thread.
+    /// </summary>
+    public void WarmupPrefabAnimationBanks(LunarRay.Core.World.Content.WorldContentRegistry registry)
+    {
+        if (registry is null || !Raylib.IsWindowReady())
+            return;
+
+        foreach (var prefab in registry.Prefabs.Values)
+        {
+            if (prefab.Animation?.Sources is not { Count: > 0 } sources)
+                continue;
+            for (int i = 0; i < sources.Count; i++)
+                PreloadAnimationBankAsync(sources[i]);
+        }
+    }
+
+    /// <summary>
+    /// Non-blocking lookup for a cached external animation bank. If not yet loaded, kicks off
+    /// background CPU parsing via <see cref="PreloadAnimationBankAsync"/> and returns null until ready.
+    /// </summary>
+    public LoadedAnimationBank? TryGetOrBeginLoadAnimationBank(string animationPath)
+    {
+        if (string.IsNullOrWhiteSpace(animationPath) || !SupportsAnimations(animationPath) || !Raylib.IsWindowReady())
+            return null;
+
+        string normPath = ObjModelLoader.NormalizePath(animationPath);
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var existing))
+                return existing;
+            if (_failedBanks.Contains(normPath))
+                return null;
+        }
+
+        PreloadAnimationBankAsync(animationPath);
+        return null;
+    }
+
+    /// <summary>
+    /// Parses an external skeletal animation bank (.glb/.gltf/.iqm) on a background thread.
+    /// Raylib's LoadModelAnimations performs pure CPU parsing (no OpenGL calls), avoiding main-thread stalls.
+    /// </summary>
+    public void PreloadAnimationBankAsync(string animationPath)
+    {
+        if (string.IsNullOrWhiteSpace(animationPath) || !SupportsAnimations(animationPath) || !Raylib.IsWindowReady())
+            return;
+
+        string normPath = ObjModelLoader.NormalizePath(animationPath);
+        int generation;
+        lock (_lock)
+        {
+            if (_animationBanks.ContainsKey(normPath) || _failedBanks.Contains(normPath) || !_loadingBanks.Add(normPath))
+                return;
+            generation = _cacheGeneration;
+        }
+
+        string? fullPath = ResolveModelFileOnDisk(normPath);
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            lock (_lock)
+            {
+                _loadingBanks.Remove(normPath);
+                _failedBanks.Add(normPath);
+            }
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            LoadedAnimationBank? loaded = null;
+            try
+            {
+                loaded = LoadAnimationBankFromDisk(normPath, fullPath);
+            }
+            catch
+            {
+                loaded = null;
+            }
+
+            lock (_lock)
+            {
+                _loadingBanks.Remove(normPath);
+                if (generation != _cacheGeneration)
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+
+                if (loaded is not null)
+                    _animationBanks[normPath] = loaded;
+                else
+                    _failedBanks.Add(normPath);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Loads and caches an external animation clip bank (.glb/.gltf/.iqm/.m3d) synchronously.
+    /// Prefer <see cref="TryGetOrBeginLoadAnimationBank"/> on the render thread to avoid frame hitches.
     /// </summary>
     public LoadedAnimationBank? GetOrLoadAnimationBank(string animationPath)
     {
@@ -589,41 +725,57 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 return existing;
             if (_failedBanks.Contains(normPath))
                 return null;
+        }
 
-            string? fullPath = ResolveModelFileOnDisk(normPath);
-            if (string.IsNullOrEmpty(fullPath))
+        string? fullPath = ResolveModelFileOnDisk(normPath);
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            lock (_lock) { _failedBanks.Add(normPath); }
+            return null;
+        }
+
+        var bank = LoadAnimationBankFromDisk(normPath, fullPath);
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var raced))
             {
+                bank?.Dispose();
+                return raced;
+            }
+            if (bank is not null)
+                _animationBanks[normPath] = bank;
+            else
                 _failedBanks.Add(normPath);
-                return null;
-            }
-
-            int animCount = 0;
-            ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
-            if (rawAnims is null || animCount <= 0)
-            {
-                if (rawAnims is not null)
-                    Raylib.UnloadModelAnimations(rawAnims, animCount);
-                _failedBanks.Add(normPath);
-                return null;
-            }
-
-            var bank = new LoadedAnimationBank
-            {
-                AssetPath = normPath,
-                RawAnimations = rawAnims,
-                RawAnimationCount = animCount,
-            };
-            var infos = new List<ModelAnimationInfo>(animCount);
-            for (int i = 0; i < animCount; i++)
-            {
-                var anim = rawAnims[i];
-                string name = ExtractAnimationName(anim, i);
-                infos.Add(new ModelAnimationInfo(i, name, anim.FrameCount, anim.BoneCount, IsValid: anim.BoneCount > 0 && anim.FrameCount > 0));
-            }
-            bank.SetAnimationInfos(infos);
-            _animationBanks[normPath] = bank;
             return bank;
         }
+    }
+
+    private static LoadedAnimationBank? LoadAnimationBankFromDisk(string normPath, string fullPath)
+    {
+        int animCount = 0;
+        ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
+        if (rawAnims is null || animCount <= 0)
+        {
+            if (rawAnims is not null)
+                Raylib.UnloadModelAnimations(rawAnims, animCount);
+            return null;
+        }
+
+        var bank = new LoadedAnimationBank
+        {
+            AssetPath = normPath,
+            RawAnimations = rawAnims,
+            RawAnimationCount = animCount,
+        };
+        var infos = new List<ModelAnimationInfo>(animCount);
+        for (int i = 0; i < animCount; i++)
+        {
+            var anim = rawAnims[i];
+            string name = ExtractAnimationName(anim, i);
+            infos.Add(new ModelAnimationInfo(i, name, anim.FrameCount, anim.BoneCount, IsValid: anim.BoneCount > 0 && anim.FrameCount > 0));
+        }
+        bank.SetAnimationInfos(infos);
+        return bank;
     }
 
     public LoadedModelAsset? GetOrLoad(
@@ -995,12 +1147,14 @@ public sealed unsafe class ModelAssetCache : IDisposable
     {
         lock (_lock)
         {
+            _cacheGeneration++;
             foreach (var asset in _assets.Values)
                 asset.Dispose();
             _assets.Clear();
             foreach (var bank in _animationBanks.Values)
                 bank.Dispose();
             _animationBanks.Clear();
+            _loadingBanks.Clear();
             _failed.Clear();
             _failedBanks.Clear();
 
