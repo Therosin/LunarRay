@@ -83,7 +83,7 @@ function WorldEditor.Init(opts)
     root:Add(WorldEditor._toolCards.root)
 
     -- Actions row
-    root:Add(ActionBar.Create({
+    WorldEditor._actionBar = ActionBar.Create({
         name = "world_editor_actions",
         height = 26,
         items = {
@@ -93,7 +93,8 @@ function WorldEditor.Init(opts)
             { name = "btn_redo",   text = "Redo",   onClick = function() if WorldEditor._callbacks.onRedo then WorldEditor._callbacks.onRedo() end end },
             { name = "btn_exit",   text = "Exit",   tone = "danger", onClick = function() if WorldEditor._callbacks.onExit then WorldEditor._callbacks.onExit() end end },
         },
-    }))
+    })
+    root:Add(WorldEditor._actionBar)
 
     -- Status line
     WorldEditor._statusLbl = root:Label({
@@ -131,6 +132,12 @@ function WorldEditor.UpdateView(view)
     if WorldEditor._footer then
         WorldEditor._footer:Update(view)
     end
+    if WorldEditor._actionBar then
+        local undoBtn = WorldEditor._actionBar:Get("btn_undo")
+        if undoBtn and view.undoEnabled ~= nil then undoBtn:SetEnabled(view.undoEnabled == true) end
+        local redoBtn = WorldEditor._actionBar:Get("btn_redo")
+        if redoBtn and view.redoEnabled ~= nil then redoBtn:SetEnabled(view.redoEnabled == true) end
+    end
     if WorldEditor._statusLbl then
         local msg = view.status or view.target or ""
         WorldEditor._statusLbl:SetText(tostring(msg))
@@ -150,6 +157,7 @@ function WorldEditor.Destroy()
         WorldEditor._root:Destroy()
     end
     WorldEditor._root = nil
+    WorldEditor._actionBar = nil
     WorldEditor._toolCards = nil
     WorldEditor._footer = nil
     WorldEditor._statusLbl = nil

@@ -172,7 +172,9 @@ function Session.OpenChannel(name, owner)
         local subId = raw.On(eventName, function(senderPeerId, jsonStr)
             local payload = nil
             if type(jsonStr) == "string" and jsonStr ~= "" then
-                payload = Json.Decode(jsonStr)
+                local err
+                payload, err = Json.Decode(jsonStr)
+                if err then return end
             elseif type(jsonStr) == "table" then
                 payload = jsonStr
             end
@@ -187,7 +189,11 @@ function Session.OpenChannel(name, owner)
         local subId = raw.Handle(eventName, function(senderPeerId, jsonStr)
             local payload = nil
             if type(jsonStr) == "string" and jsonStr ~= "" then
-                payload = Json.Decode(jsonStr)
+                local err
+                payload, err = Json.Decode(jsonStr)
+                if err then
+                    return Json.Encode({ ok = false, error = err })
+                end
             elseif type(jsonStr) == "table" then
                 payload = jsonStr
             end
@@ -221,7 +227,12 @@ function Session.OpenChannel(name, owner)
             end
             local decoded = nil
             if type(respJson) == "string" and respJson ~= "" then
-                decoded = Json.Decode(respJson)
+                local err
+                decoded, err = Json.Decode(respJson)
+                if err then
+                    callback(err, nil)
+                    return
+                end
             elseif type(respJson) == "table" then
                 decoded = respJson
             end

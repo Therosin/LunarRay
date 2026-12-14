@@ -41,11 +41,15 @@ function GridBuilder.GetYaw()
     return GridBuilder._yawDeg
 end
 
-function GridBuilder.SetYaw(deg)
+local function normalizeYaw(deg)
     local y = (math.floor(((tonumber(deg) or 0) + 45) / 90) * 90) % 360
     if y < 0 then y = y + 360 end
-    GridBuilder._yawDeg = y
     return y
+end
+
+function GridBuilder.SetYaw(deg)
+    GridBuilder._yawDeg = normalizeYaw(deg)
+    return GridBuilder._yawDeg
 end
 
 function GridBuilder.Rotate(deltaDeg)
@@ -70,6 +74,188 @@ local function getActiveEntry(actor)
     local itemId = Hotbar.GetActiveItemId(actor)
     if not itemId then return nil end
     return Catalog.Get(itemId)
+end
+
+-- Multiplayer placement/removal is authoritative: a client-side spawn is
+-- local-only (replication flows server -> client), and Inventory.ConsumeAll
+-- always fails on a client. So on a client we send the derived placement to
+-- the server channel below, which re-validates entry, reach and access from
+-- its own catalog and debits the cost there before spawning.
+local BUILD_CHANNEL = "lr:build"
+
+local function reachOkForCoords(actor, x, y, z)
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not (x and y and z) then return false, "invalid position" end
+    local player = Session.GetServerPlayer(actor)
+    local pos = player and player:GetPosition()
+    if not pos then return false, "player position unavailable" end
+    local reach = GridBuilder._reach + 2 -- slack for camera-vs-feet offset
+    local dx, dy, dz = pos.x - x, pos.y - y, pos.z - z
+    if dx * dx + dy * dy + dz * dz <= reach * reach then return true end
+    return false, "out of reach"
+end
+
+local function reachOkForEntity(actor, entityId, cellX, cellY, cellZ)
+    -- Prefer the targeted cell's world position; fall back to the entity origin.
+    local ent = Entities and Entities.Get and Entities.Get(entityId)
+    if ent and ent.IsValid and ent:IsValid() and cellX ~= nil and ent.GetCellBaseWorldPosition then
+        local bx, by, bz = ent:GetCellBaseWorldPosition(cellX, cellY, cellZ)
+        if bx ~= nil then return reachOkForCoords(actor, bx, by, bz) end
+    end
+    return Session.IsWithinReach(actor, entityId, GridBuilder._reach + 2)
+end
+
+local function requestBuild(event, payload)
+    if not GridBuilder._channel then return false, "build channel unavailable" end
+    GridBuilder._channel.RequestServer(event, payload, function(err, res)
+        if err or not (res and res.ok) then
+            print("[Build] server rejected " .. event .. ": " .. tostring(err or (res and res.error)))
+        end
+    end)
+    return true
+end
+
+local function serverPlace(actor, entry, req)
+    if entry.kind == "grid_block" and req.mode == "extend" then
+        local ent = Entities.Get(req.entityId)
+        if not ent or not ent:IsValid() or not ent:HasVoxelGrid() then return false, "grid not found" end
+        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, tonumber(req.x), tonumber(req.y), tonumber(req.z))
+        if not reachOk then return false, reachErr end
+        if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
+        if not canAfford(actor, entry) then return false, "Insufficient resources." end
+        local ok = ent:PlaceVoxel(req.x, req.y, req.z, entry.brush or "stone")
+        if not ok then return false, "Failed to place voxel on grid." end
+        if not consumeCost(actor, entry) then
+            ent:RemoveVoxel(req.x, req.y, req.z)
+            return false, "Resources changed during placement."
+        end
+        return true, req.entityId
+    end
+
+    if entry.kind == "grid_block" and req.mode == "new_grid" then
+        local reachOk, reachErr = reachOkForCoords(actor, req.x, req.y, req.z)
+        if not reachOk then return false, reachErr end
+        if not canAfford(actor, entry) then return false, "Insufficient resources." end
+        local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", req.x, req.y, req.z, {
+            yaw = normalizeYaw(req.yaw),
+            voxelScale = entry.voxelScale or 1.0,
+            enforceConnectivity = entry.enforceConnectivity ~= false,
+            owner = actor,
+            name = entry.name .. " Grid",
+        })
+        if not grid then return false, "Failed to create grid." end
+        if not consumeCost(actor, entry) then
+            Entities.Destroy(grid)
+            return false, "Resources changed during placement."
+        end
+        return true, grid:GetId()
+    end
+
+    if entry.kind == "entity" and req.mode == "entity" then
+        local attachParent = nil
+        if req.attachEntityId ~= nil then
+            attachParent = Entities.Get(req.attachEntityId)
+            if not attachParent or not attachParent:IsValid() then return false, "grid not found" end
+            local reachOk, reachErr = reachOkForEntity(actor, req.attachEntityId, tonumber(req.cellX), tonumber(req.cellY), tonumber(req.cellZ))
+            if not reachOk then return false, reachErr end
+            if Access and not Access.Can(actor, attachParent, "configure") then return false, "Permission denied (configure)." end
+        else
+            local reachOk, reachErr = reachOkForCoords(actor, req.x, req.y, req.z)
+            if not reachOk then return false, reachErr end
+        end
+        if not canAfford(actor, entry) then return false, "Insufficient resources." end
+        local yaw = normalizeYaw(req.yaw)
+        local spawned
+        if entry.modelYaml and entry.modelYaml ~= "" then
+            spawned = Entities.SpawnModelYaml(entry.modelYaml, req.x, req.y, req.z, {
+                yaw = yaw, voxelScale = entry.voxelScale or 1.0, owner = actor, name = entry.name,
+            })
+        elseif entry.modelPath and Assets and Assets.ReadAllText then
+            spawned = Entities.SpawnModelYaml(Assets.ReadAllText(entry.modelPath), req.x, req.y, req.z, {
+                yaw = yaw, voxelScale = entry.voxelScale or 1.0, owner = actor, name = entry.name,
+            })
+        elseif entry.prefabId then
+            spawned = Entities.Spawn(entry.prefabId, req.x, req.y, req.z, { yaw = yaw, owner = actor, name = entry.name })
+        else
+            return false, "Entity catalog entry missing prefabId or model."
+        end
+        if not spawned then return false, "Failed to spawn entity." end
+        if attachParent and tonumber(req.cellX) ~= nil then
+            Entities.AttachToGrid(spawned, attachParent, req.cellX, req.cellY, req.cellZ, { yaw = yaw })
+        end
+        if not consumeCost(actor, entry) then
+            Entities.Destroy(spawned)
+            return false, "Resources changed during placement."
+        end
+        return true, spawned:GetId()
+    end
+
+    return false, "invalid placement"
+end
+
+local function serverRemove(actor, req)
+    local ent = Entities and Entities.Get and Entities.Get(req.entityId)
+    if not ent or not ent:IsValid() then return false, "entity not found" end
+    if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
+    if req.x ~= nil then
+        local reachOk, reachErr = reachOkForEntity(actor, req.entityId, tonumber(req.x), tonumber(req.y), tonumber(req.z))
+        if not reachOk then return false, reachErr end
+        local removed = ent:RemoveVoxel(req.x, req.y, req.z)
+        return removed == true, removed and nil or "Could not remove voxel."
+    end
+    local reachOk, reachErr = reachOkForEntity(actor, req.entityId)
+    if not reachOk then return false, reachErr end
+    -- Authoritative before_remove (e.g. Fieldwork's stocked-chest guard)
+    -- runs here on the server, where container contents are visible.
+    local ctx = { actorId = actor, entity = ent }
+    if not Session.Dispatch("game.build.before_remove", ctx, true) then
+        return false, ctx.reason or "Removal cancelled"
+    end
+    local ok = Entities.Destroy(ent)
+    return ok == true, ok and nil or "Could not destroy entity."
+end
+
+--- Opens the build channel. On a dedicated server this also registers the
+--- default catalog and the authoritative place/remove handlers; the server's
+--- own creative-mode/reach settings govern cost debiting there. Call from
+--- Build.Init (client/standalone) and from the server entry point.
+function GridBuilder.Init(opts)
+    if GridBuilder._channelInit then return GridBuilder end
+    GridBuilder._channelInit = true
+    opts = opts or {}
+    if opts.creativeMode ~= nil then GridBuilder.SetCreativeMode(opts.creativeMode == true) end
+    if opts.reach then GridBuilder._reach = tonumber(opts.reach) or GridBuilder._reach end
+    GridBuilder._channel = Session.OpenChannel(BUILD_CHANNEL, "core_build")
+    if GridBuilder._channel and Session.IsServer() then
+        Catalog.RegisterDefaultPack()
+        GridBuilder._channel.Handle("place", function(peerId, req)
+            local actor = Session.GetSenderActorId(peerId)
+            if not actor or type(req) ~= "table" or type(req.entryId) ~= "string" then
+                return { ok = false, error = "invalid" }
+            end
+            local entry = Catalog.Get(req.entryId)
+            if not entry or entry.kind == "tool" or entry.kind == "item" then
+                return { ok = false, error = "unknown entry" }
+            end
+            local ok, err = serverPlace(actor, entry, req)
+            return { ok = ok == true, error = not ok and tostring(err) or nil }
+        end)
+        GridBuilder._channel.Handle("remove", function(peerId, req)
+            local actor = Session.GetSenderActorId(peerId)
+            if not actor or type(req) ~= "table" or type(req.entityId) ~= "string" then
+                return { ok = false, error = "invalid" }
+            end
+            local ok, err = serverRemove(actor, req)
+            return { ok = ok == true, error = not ok and tostring(err) or nil }
+        end)
+    end
+    return GridBuilder
+end
+
+function GridBuilder.Shutdown()
+    if GridBuilder._channel then GridBuilder._channel.Close() end
+    GridBuilder._channel = nil
+    GridBuilder._channelInit = false
 end
 
 function GridBuilder.UpdatePreview(actorId, hitOverride)
@@ -220,6 +406,22 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             return false, "Insufficient resources."
         end
 
+        if Session.IsClient() then
+            if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
+                and hit.entity:HasVoxelGrid() and hit.adjacentCellX ~= nil then
+                local sent = requestBuild("place", {
+                    mode = "extend", entryId = entry.id, entityId = hit.entity:GetId(),
+                    x = hit.adjacentCellX, y = hit.adjacentCellY, z = hit.adjacentCellZ,
+                })
+                return sent, sent and "placement requested" or "build channel unavailable"
+            end
+            local gx, gy, gz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
+            local sent = requestBuild("place", {
+                mode = "new_grid", entryId = entry.id, x = gx, y = gy, z = gz, yaw = GridBuilder._yawDeg,
+            })
+            return sent, sent and "placement requested" or "build channel unavailable"
+        end
+
         -- Extend an existing buildable grid when aiming at its face
         if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
             and hit.entity:HasVoxelGrid() and hit.adjacentCellX ~= nil then
@@ -262,6 +464,21 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
     if entry.kind == "entity" then
         if not canAfford(actor, entry) then
             return false, "Insufficient resources."
+        end
+
+        if Session.IsClient() then
+            local payload = { mode = "entity", entryId = entry.id, yaw = GridBuilder._yawDeg }
+            if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
+                and hit.entity:HasVoxelGrid() and hit.hitCellX ~= nil then
+                payload.attachEntityId = hit.entity:GetId()
+                payload.cellX, payload.cellY, payload.cellZ = hit.hitCellX, hit.hitCellY, hit.hitCellZ
+                local bx, by, bz = hit.entity:GetCellBaseWorldPosition(hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ)
+                payload.x, payload.y, payload.z = bx, by, bz
+            else
+                payload.x, payload.y, payload.z = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
+            end
+            local sent = requestBuild("place", payload)
+            return sent, sent and "placement requested" or "build channel unavailable"
         end
 
         local attachParent = nil
@@ -344,6 +561,16 @@ function GridBuilder.SecondaryAction(actorId, hitOverride)
     end
 
     local tx, ty, tz = target:GetPosition()
+    if Session.IsClient() then
+        -- Never spawn/destroy locally on a client: ask the authority, whose
+        -- before_remove hooks see the real container contents (stocked chests).
+        local payload = { entityId = target:GetId() }
+        if target:HasVoxelGrid() and hit.hitCellX ~= nil then
+            payload.x, payload.y, payload.z = hit.hitCellX, hit.hitCellY, hit.hitCellZ
+        end
+        local sent = requestBuild("remove", payload)
+        return sent, sent and "removal requested" or "build channel unavailable"
+    end
     if target:HasVoxelGrid() and hit.hitCellX ~= nil then
         local removed = target:RemoveVoxel(hit.hitCellX, hit.hitCellY, hit.hitCellZ)
         if removed and Audio and Audio.Play3D then

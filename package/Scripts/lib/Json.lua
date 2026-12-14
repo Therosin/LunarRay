@@ -202,8 +202,11 @@ end
 
 function Json.Decode(str)
     if type(str) ~= "string" or str == "" then return nil, "empty input" end
-    local val, _, err = parseValue(str, 1)
+    local val, nextIdx, err = parseValue(str, 1)
     if err then return nil, err end
+    if skipWs(str, nextIdx or #str + 1) <= #str then
+        return nil, "trailing content at " .. tostring(skipWs(str, nextIdx or #str + 1))
+    end
     return val, nil
 end
 

@@ -356,6 +356,18 @@ function Containers.Get(containerId)
     return Containers._containers[containerId]
 end
 
+--- IDs of containers currently loaded in memory (authoritative side only).
+--- Lets sibling systems lazily adopt per-container persisted state (e.g.
+--- Crafting's co-located queues) once a container has been opened.
+function Containers.LoadedIds()
+    local ids = {}
+    if Session.IsClient() then return ids end
+    for id in pairs(Containers._containers or {}) do
+        ids[#ids + 1] = id
+    end
+    return ids
+end
+
 function Containers.GetCapacity(containerId)
     local c = Containers.Get(containerId)
     return c and c.capacity or 0
@@ -773,7 +785,11 @@ end
 
 --- Atomic cross-container transfer by item ID preserving exact durability and metadata.
 --- Validates capacity before publishing any state change.
-function Containers.Transfer(fromId, toId, itemId, amount, actorId)
+--- opts.trusted skips generic container access checks for authority-only moves
+--- (e.g. gifting between two actors' private inventories); actorId still
+--- identifies the initiator to before_transfer hooks. Client-driven moves
+--- must not pass trusted.
+function Containers.Transfer(fromId, toId, itemId, amount, actorId, opts)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     local key = normalizeItemId(itemId)
     local qty = math.floor(tonumber(amount) or 0)
@@ -783,10 +799,12 @@ function Containers.Transfer(fromId, toId, itemId, amount, actorId)
     local dst = Containers._containers[toId]
     if not src or not dst then return false, "container not found" end
 
-    local okSrc, errSrc = checkAccess(src, actorId)
-    if not okSrc then return false, errSrc end
-    local okDst, errDst = checkAccess(dst, actorId)
-    if not okDst then return false, errDst end
+    if not (opts and opts.trusted) then
+        local okSrc, errSrc = checkAccess(src, actorId)
+        if not okSrc then return false, errSrc end
+        local okDst, errDst = checkAccess(dst, actorId)
+        if not okDst then return false, errDst end
+    end
 
     local planOk, planOrErr = Containers.PlanRemoval(fromId, { { id = key, count = qty } })
     if not planOk then return false, planOrErr end

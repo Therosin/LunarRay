@@ -62,6 +62,8 @@ function Build.Init(opts)
         Catalog.RegisterDefaultPack()
     end
 
+    GridBuilder.Init(opts)
+
     Hotbar.EnsureDefaults(actorId, defaultHotbar)
 
     if Save and Save.OnWorldLoaded then
@@ -150,6 +152,7 @@ function Build.Init(opts)
 end
 
 function Build.Shutdown()
+    GridBuilder.Shutdown()
     for _, unsub in ipairs(Build._unsubs) do
         if type(unsub) == "function" then
             pcall(unsub)

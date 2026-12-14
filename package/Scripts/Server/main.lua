@@ -24,6 +24,7 @@ local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
 local Fieldwork = require("Core.Fieldwork")
+local GridBuilder = require("Core.Build.GridBuilder")
 
 Server.ClearOwner("server_main")
 
@@ -39,6 +40,7 @@ Server.On("world.ready", function(event)
     Crafting.Init()
     Engineering.Init()
     Fieldwork.Init()
+    GridBuilder.Init()
     print("Lua server ready: " .. tostring(event.worldId))
 end, "server_main")
 
@@ -55,6 +57,7 @@ end, "server_main")
 
 Server.On("shutdown", function(event)
     local shutdowns = {
+        GridBuilder.Shutdown,
         Fieldwork.Shutdown,
         Engineering.Shutdown,
         Crafting.Shutdown,

@@ -334,6 +334,26 @@ function Vitals.GetSnapshot(actorId)
     return buildSnapshot(actor)
 end
 
+-- Shared lethal transition: any path that brings a lethal pool to its minimum
+-- kills the actor exactly once, regardless of which API drove the value there.
+local function checkLethal(st, def, nextV)
+    if def.lethal and not st.dead and nextV <= def.min then
+        st.dead = true
+        return true
+    end
+    return false
+end
+
+local function dispatchDied(actor, poolId, source, dmgType)
+    StatusEffects.ClearOnDeath(actor)
+    Session.Dispatch("game.vitals.died", {
+        actorId = actor,
+        source = source,
+        type = dmgType,
+        pool = poolId,
+    }, false)
+end
+
 function Vitals.Set(actorId, poolId, value)
     if not Session.IsAuthoritative() then return Vitals.Get(actorId, poolId) end
     local id = type(poolId) == "string" and poolId:lower() or ""
@@ -343,9 +363,11 @@ function Vitals.Set(actorId, poolId, value)
     local st = ensureState(actor)
     local maxV = Vitals.GetMax(actor, id)
     local nextV = clamp(tonumber(value) or 0, def.min, maxV)
-    if st.pools[id] ~= nextV then
+    local died = checkLethal(st, def, nextV)
+    if st.pools[id] ~= nextV or died then
         st.pools[id] = nextV
         persistState(actor)
+        if died then dispatchDied(actor, id, nil) end
         syncActor(actor)
     end
     return nextV
@@ -407,24 +429,14 @@ function Vitals.Damage(actorId, amount, opts)
         st.invulnUntil = Vitals._clock + opts.invulnDuration
     end
 
-    local died = false
-    if def.lethal and nextV <= def.min then
-        st.dead = true
-        died = true
-    end
+    local died = checkLethal(st, def, nextV)
 
     persistState(actor)
     ctx.value = nextV
     ctx.died = died
     Session.Dispatch("game.vitals.damaged", ctx, false)
     if died then
-        StatusEffects.ClearOnDeath(actor)
-        Session.Dispatch("game.vitals.died", {
-            actorId = actor,
-            source = opts.source,
-            type = ctx.type,
-            pool = poolId,
-        }, false)
+        dispatchDied(actor, poolId, opts.source, ctx.type)
     end
     syncActor(actor)
     return true, ctx
@@ -546,6 +558,7 @@ function Vitals.Tick(dt)
     for actor, st in pairs(Vitals._state) do
         if not st.dead then
             local changed = false
+            local diedPool = nil
             for i = 1, #Vitals._poolOrder do
                 local id = Vitals._poolOrder[i]
                 local def = Vitals._pools[id]
@@ -558,11 +571,14 @@ function Vitals.Tick(dt)
                     if math.abs(nextV - cur) > 1e-6 then
                         st.pools[id] = nextV
                         changed = true
+                        if def.lethal and nextV <= def.min then diedPool = diedPool or id end
                     end
                 end
             end
+            if diedPool then st.dead = true end
             if changed then
                 persistState(actor)
+                if diedPool then dispatchDied(actor, diedPool, nil) end
                 syncActor(actor)
             end
         end

@@ -423,7 +423,12 @@ function Inventory.GetAll(actorId)
     return totals
 end
 
+--- Authority-only gift between two actors' private inventories. The caller
+--- names both actors explicitly, so generic per-container access (which would
+--- reject a deposit into another player's private inventory) does not apply;
+--- client-driven container moves keep their access checks in Containers.
 function Inventory.Transfer(fromActor, toActor, itemId, amount)
+    if not Session.IsAuthoritative() then return false, "not authoritative" end
     Inventory.EnsureActor(fromActor)
     Inventory.EnsureActor(toActor)
     return Containers.Transfer(
@@ -431,7 +436,8 @@ function Inventory.Transfer(fromActor, toActor, itemId, amount)
         Inventory.GetContainerId(toActor),
         itemId,
         amount,
-        fromActor
+        fromActor,
+        { trusted = true }
     )
 end
 

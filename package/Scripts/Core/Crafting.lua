@@ -32,6 +32,16 @@ local Crafting = {
 
 local QUEUE_STORE_KEY = "crafting:queues"
 local QUEUE_SECTION = "queues"
+-- Timed-craft queues whose queueId is their input container are persisted
+-- INTO that container's PlayerData profile (one section alongside its
+-- slots). A world save flushes each profile as a single atomic file, so
+-- the input debit and its reservation can no longer be split across an
+-- interrupted save. Split-container jobs (queueId ~= inputId, or a
+-- different output container) keep the legacy global store and remain
+-- best-effort across profiles; same-container jobs (the bundled
+-- inventory/machine paths) are single-file atomic.
+local COLOCATED_SECTION = "crafting_queue"
+local colocatedWritten = {}
 local CHANNEL_NAME = "lr:crafting"
 local TICK_MS = 100
 
@@ -44,7 +54,45 @@ end
 
 local function persistQueues()
     if not (PlayerData and PlayerData.Set) then return end
-    PlayerData.Set(QUEUE_STORE_KEY, QUEUE_SECTION, Crafting._queues)
+    local globalQueues = {}
+    local currentColocated = {}
+    for queueId, jobs in pairs(Crafting._queues) do
+        if type(jobs) == "table" and jobs[1] and jobs[1].inputId == queueId then
+            PlayerData.Set("container:" .. queueId, COLOCATED_SECTION, jobs)
+            currentColocated[queueId] = true
+        else
+            globalQueues[queueId] = jobs
+        end
+    end
+    -- Clear sections of queues that emptied since the last persist, so a
+    -- completed colocated queue is not resurrected on the next load.
+    for queueId in pairs(colocatedWritten) do
+        if not currentColocated[queueId] then
+            PlayerData.Set("container:" .. queueId, COLOCATED_SECTION, {})
+        end
+    end
+    colocatedWritten = currentColocated
+    PlayerData.Set(QUEUE_STORE_KEY, QUEUE_SECTION, globalQueues)
+end
+
+--- Adopts a persisted co-located queue for `queueId` on first touch. The
+--- section lives in the container's own profile, so it is discoverable
+--- without enumerating profiles: we only need the container ID.
+local function adoptQueue(queueId)
+    if type(queueId) ~= "string" or Crafting._queues[queueId] then return end
+    if not (PlayerData and PlayerData.Get) then return end
+    local saved = PlayerData.Get("container:" .. queueId, COLOCATED_SECTION)
+    if type(saved) == "table" and #saved > 0 then
+        Crafting._queues[queueId] = saved
+        colocatedWritten[queueId] = true
+    end
+end
+
+local function adoptLoadedQueues()
+    if not (Containers.LoadedIds) then return end
+    for _, id in ipairs(Containers.LoadedIds()) do
+        adoptQueue(id)
+    end
 end
 
 local function loadQueues()
@@ -243,6 +291,7 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
     if not cOk then return false, reservedItems end
 
     local queueId = opts.queueId or inputContainerId
+    adoptQueue(queueId)
     Crafting._queues[queueId] = Crafting._queues[queueId] or {}
     local speed = recipe.useBuildSpeed and opts.actorId and Stats.Get(opts.actorId, "build_speed") or 0
     local job = {
@@ -266,6 +315,7 @@ end
 --- Cancels a queued timed craft and refunds exact reserved inputs back into its input container.
 function Crafting.CancelJob(queueId, jobIndex)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
+    adoptQueue(queueId)
     local q = Crafting._queues[queueId]
     if not q or #q == 0 then return false, "queue empty" end
     local idx = jobIndex or 1
@@ -288,6 +338,7 @@ function Crafting.CancelJob(queueId, jobIndex)
 end
 
 function Crafting.GetQueue(queueId)
+    adoptQueue(queueId)
     return Crafting._queues[queueId] or {}
 end
 
@@ -295,6 +346,7 @@ function Crafting.Tick(dt)
     if not Session.IsAuthoritative() then return end
     dt = tonumber(dt) or 0
     if dt <= 0 then return end
+    adoptLoadedQueues()
 
     local dirty = false
     for queueId, q in pairs(Crafting._queues) do
@@ -431,6 +483,7 @@ function Crafting.Shutdown()
     if Crafting._initialized and Session.IsAuthoritative() then
         persistQueues()
     end
+    colocatedWritten = {}
     Crafting._queues = {}
     Crafting._stationsByEntity = {}
     Crafting._initialized = false
