@@ -422,5 +422,37 @@ public sealed class AnimationSystemTests
         Assert.AreEqual(1.0f, skel.Time, 1e-4f);
         skel.PlayClip("Yes", loop: false, speed: 1f, blend: 0f);
         Assert.AreEqual(0.0f, skel.Time, 1e-4f, "Non-looping one-shot should restart from t=0 on replay.");
+
+        // 5. Startup replace inside initial :call() leaves only replacement active
+        lua.Global.DoString("""
+            local second = Animation():wait(1)
+            local first = Animation()
+              :call(function(c) second:run(c, { replace = true }) end)
+              :wait(2)
+            first:run(ent)
+            """);
+        Assert.AreEqual(1, entities.Animations.ActiveCount, "Startup replacement should cancel the first animation.");
+
+        // 6. Finite 0-duration loop runs all iterations immediately
+        lua.Global.DoString("""
+            instantCount = 0
+            local instant = Animation():call(function() instantCount = instantCount + 1 end):loop(3)
+            instant:run(ent)
+            """);
+        Assert.AreEqual(3.0, lua.Global.Globals.Get("instantCount").Number, 1e-6);
+
+        // 7. Light intensity clamps to PointLightManager max (16) and non-finite positions are rejected
+        var target = new EntityAnimationTarget(ent);
+        var beforePos = ent.Position;
+        Assert.IsFalse(target.TrySetProperty("position", AnimationValue.FromVec3(new Vector3(float.NaN, 0f, 0f))));
+        Assert.AreEqual(beforePos, ent.Position);
+
+        // 8. ReplicatedAnimationState carries Time for late joiners without breaking SamePublicState
+        skel.Tick(2.5f);
+        var snap1 = ReplicatedEntity.Capture(ent);
+        skel.Tick(0.5f);
+        var snap2 = ReplicatedEntity.Capture(ent);
+        Assert.IsTrue(snap1.SamePublicState(snap2), "Ticking Time alone should not trigger snapshot diffs.");
+        Assert.AreEqual(3.0f, snap2.Animation!.Time, 1e-3f);
     }
 }

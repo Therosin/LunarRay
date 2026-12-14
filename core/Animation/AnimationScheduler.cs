@@ -36,9 +36,11 @@ public sealed class AnimationScheduler
             CancelForTarget(target.TargetKey);
 
         var playback = new AnimationPlayback(Interlocked.Increment(ref _nextPlaybackId), definition, target, context, this);
-        playback.Prime();
         if (playback.IsActive)
             _active.Add(playback);
+        playback.Prime();
+        if (!playback.IsActive)
+            _active.Remove(playback);
 
         return playback;
     }

@@ -20,6 +20,11 @@ local closeAnim = Animation and Animation()
             :visualOffsetTo(0.0, 0.0, 0.0)
         anim:tween { duration = 0.25, easing = "outQuad" }
             :colorTo(122, 134, 150, 255)
+    end)
+    :call(function(ctx)
+        if ctx and ctx.entity and ctx.entity:IsValid() then
+            ctx.entity:SetSolid(true)
+        end
     end) or nil
 
 local function applyInstant(ctx, open)
@@ -36,15 +41,16 @@ end
 
 local function setDoorOpen(ctx, open, instant)
     ctx.state.is_open = open
-    ctx.entity:SetSolid(not open)
     ctx.entity:SetOutput("is_open", open)
 
     if instant or not openAnim or not closeAnim then
+        ctx.entity:SetSolid(not open)
         applyInstant(ctx, open)
         return
     end
 
     if open then
+        ctx.entity:SetSolid(false)
         openAnim:run(ctx, { replace = true })
     else
         closeAnim:run(ctx, { replace = true })

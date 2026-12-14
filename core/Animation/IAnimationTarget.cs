@@ -146,7 +146,7 @@ public sealed class EntityAnimationTarget : IAnimationTarget
 
     public bool TrySetProperty(string property, AnimationValue value)
     {
-        if (!_entity.IsAlive)
+        if (!_entity.IsAlive || !IsFiniteValue(value))
             return false;
 
         switch (NormalizeProperty(property))
@@ -237,7 +237,7 @@ public sealed class EntityAnimationTarget : IAnimationTarget
                 return true;
             }
             case "lightintensity":
-                SetAttachedLightIntensity(MathF.Max(0f, value.AsScalar()));
+                SetAttachedLightIntensity(Math.Clamp(value.AsScalar(), 0f, 16f));
                 return true;
             default:
                 return false;
@@ -289,6 +289,14 @@ public sealed class EntityAnimationTarget : IAnimationTarget
         MathF.Max(0.001f, s.X),
         MathF.Max(0.001f, s.Y),
         MathF.Max(0.001f, s.Z));
+
+    internal static bool IsFiniteValue(AnimationValue v) => v.Kind switch
+    {
+        AnimationValueKind.Scalar => float.IsFinite(v.Components.X),
+        AnimationValueKind.Vec3 => float.IsFinite(v.Components.X) && float.IsFinite(v.Components.Y) && float.IsFinite(v.Components.Z),
+        AnimationValueKind.Color => float.IsFinite(v.Components.X) && float.IsFinite(v.Components.Y) && float.IsFinite(v.Components.Z) && float.IsFinite(v.Components.W),
+        _ => false,
+    };
 
     internal static string NormalizeProperty(string property)
     {
@@ -360,7 +368,7 @@ public sealed class PointLightAnimationTarget : IAnimationTarget
 
     public bool TrySetProperty(string property, AnimationValue value)
     {
-        if (!_light.IsAlive)
+        if (!_light.IsAlive || !EntityAnimationTarget.IsFiniteValue(value))
             return false;
 
         switch (EntityAnimationTarget.NormalizeProperty(property))
@@ -379,11 +387,11 @@ public sealed class PointLightAnimationTarget : IAnimationTarget
                 return true;
             case "intensity":
             case "lightintensity":
-                _light.Intensity = MathF.Max(0f, value.AsScalar());
+                _light.Intensity = Math.Clamp(value.AsScalar(), 0f, 16f);
                 _light.Enabled = _light.Intensity > 0.001f;
                 return true;
             case "radius":
-                _light.Radius = MathF.Max(0.1f, value.AsScalar());
+                _light.Radius = Math.Clamp(value.AsScalar(), 0.5f, 128f);
                 return true;
             case "color":
             {

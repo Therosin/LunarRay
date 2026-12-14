@@ -82,8 +82,8 @@ public sealed unsafe class LoadedAnimationBank : IDisposable
     {
         if (RawAnimations is not null && RawAnimationCount > 0)
         {
-            if (Raylib.IsWindowReady())
-                Raylib.UnloadModelAnimations(RawAnimations, RawAnimationCount);
+            // ModelAnimation allocations live in CPU memory (no OpenGL resources), so always free them.
+            Raylib.UnloadModelAnimations(RawAnimations, RawAnimationCount);
             RawAnimations = null;
             RawAnimationCount = 0;
         }
@@ -117,7 +117,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     private readonly List<ModelAnimationInfo> _animations = [];
     private Transform[]? _blendPoseScratch;
     private bool _hasLastAppliedPose;
-    private readonly Dictionary<nint, int[]> _boneRemapCache = [];
+    private readonly Dictionary<(nint AnimBones, IReadOnlyDictionary<string, string>? BoneMap), int[]> _boneRemapCache = [];
     private Dictionary<string, int>? _boneNameIndex;
     public bool HasAppliedNonBindPose { get; private set; }
     public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
@@ -320,7 +320,8 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     {
         bool hasCustomMap = boneMap is { Count: > 0 };
         nint key = (nint)anim.Bones;
-        if (!hasCustomMap && key != 0 && _boneRemapCache.TryGetValue(key, out var cached) && cached.Length == RaylibModel.BoneCount)
+        var cacheKey = (key, hasCustomMap ? boneMap : null);
+        if (key != 0 && _boneRemapCache.TryGetValue(cacheKey, out var cached) && cached.Length == RaylibModel.BoneCount)
             return cached;
 
         int modelBones = RaylibModel.BoneCount;
@@ -353,8 +354,8 @@ public sealed unsafe class LoadedModelAsset : IDisposable
                 remap[i] = -1;
         }
 
-        if (!hasCustomMap && key != 0)
-            _boneRemapCache[key] = remap;
+        if (key != 0)
+            _boneRemapCache[cacheKey] = remap;
         return remap;
     }
 
@@ -541,8 +542,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
 
         if (RawAnimations is not null && RawAnimationCount > 0)
         {
-            if (windowReady)
-                Raylib.UnloadModelAnimations(RawAnimations, RawAnimationCount);
+            Raylib.UnloadModelAnimations(RawAnimations, RawAnimationCount);
             RawAnimations = null;
             RawAnimationCount = 0;
         }

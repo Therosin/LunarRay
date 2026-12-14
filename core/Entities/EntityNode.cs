@@ -364,15 +364,19 @@ public sealed class EntityNode : Node3D
             MathF.Max(0.02f, _localSize.Z * VisualScale.Z * Scale.Z));
 
         var localCenter = _localOffset + VisualOffset;
-        var fillColor = IsEmissive ? BoostEmissive(Color) : Color;
+        var fillColor = IsEmissive ? BoostEmissive(Color, EmissionIntensity > 0f ? EmissionIntensity : 1f) : Color;
         var borderColor = IsEmissive
             ? new Color(255, 250, 210, 240)
             : new Color(24, 28, 36, 210);
 
         Rlgl.PushMatrix();
         Rlgl.Translatef(Position.X, Position.Y, Position.Z);
+        if (MathF.Abs(RotationEulerDeg.Z) > 0.001f)
+            Rlgl.Rotatef(RotationEulerDeg.Z, 0f, 0f, 1f);
         if (MathF.Abs(RotationEulerDeg.Y) > 0.001f)
             Rlgl.Rotatef(RotationEulerDeg.Y, 0f, 1f, 0f);
+        if (MathF.Abs(RotationEulerDeg.X) > 0.001f)
+            Rlgl.Rotatef(RotationEulerDeg.X, 1f, 0f, 0f);
 
         if (string.Equals(VisualShape, "voxels", StringComparison.OrdinalIgnoreCase) &&
             VoxelVisuals is { Count: > 0 })
@@ -1413,11 +1417,12 @@ public sealed class EntityNode : Node3D
         _voxelUnoverriddenMeshes.Clear();
     }
 
-    private static Color BoostEmissive(Color c)
+    private static Color BoostEmissive(Color c, float intensity = 1f)
     {
-        byte r = (byte)Math.Clamp((int)(c.R * 1.35f) + 35, 0, 255);
-        byte g = (byte)Math.Clamp((int)(c.G * 1.35f) + 35, 0, 255);
-        byte b = (byte)Math.Clamp((int)(c.B * 1.35f) + 35, 0, 255);
+        float scale = float.IsFinite(intensity) && intensity > 0f ? Math.Clamp(intensity, 0f, 4f) : 1f;
+        byte r = (byte)Math.Clamp((int)MathF.Round(c.R * (1f + (0.35f * scale)) + (35f * scale)), 0, 255);
+        byte g = (byte)Math.Clamp((int)MathF.Round(c.G * (1f + (0.35f * scale)) + (35f * scale)), 0, 255);
+        byte b = (byte)Math.Clamp((int)MathF.Round(c.B * (1f + (0.35f * scale)) + (35f * scale)), 0, 255);
         return new Color(r, g, b, c.A);
     }
 

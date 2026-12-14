@@ -198,7 +198,7 @@ public sealed record ReplicatedEntity
         {
             entity.EnsureSkeletalAnimation().ApplyReplicated(
                 Animation.State, Animation.Clip, Animation.Loop, Animation.Speed,
-                Animation.Blend, Animation.Revision, Animation.Playing);
+                Animation.Blend, Animation.Revision, Animation.Playing, Animation.Time);
         }
 
         if (Clothing is { Count: > 0 } || Equipment is { Count: > 0 })
@@ -243,7 +243,8 @@ public sealed record ReplicatedAnimationState(
     float Speed,
     float Blend,
     int Revision,
-    bool Playing)
+    bool Playing,
+    float Time = 0f)
 {
     public static ReplicatedAnimationState Capture(LunarRay.Core.Animation.SkeletalAnimationState anim) => new(
         anim.ActiveState,
@@ -252,7 +253,21 @@ public sealed record ReplicatedAnimationState(
         anim.Speed,
         anim.BlendDuration,
         anim.Revision,
-        anim.IsPlaying);
+        anim.IsPlaying,
+        anim.Time);
+
+    // Exclude Time from equality so ticking clips do not trigger per-tick snapshot diffs,
+    // while late joiners still receive the server's current Time on initial sync.
+    public bool Equals(ReplicatedAnimationState? other) => other is not null
+        && State == other.State
+        && Clip == other.Clip
+        && Loop == other.Loop
+        && Speed == other.Speed
+        && Blend == other.Blend
+        && Revision == other.Revision
+        && Playing == other.Playing;
+
+    public override int GetHashCode() => HashCode.Combine(State, Clip, Loop, Speed, Blend, Revision, Playing);
 }
 
 public sealed record ReplicatedClothingPart(
