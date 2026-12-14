@@ -197,7 +197,7 @@ end
 
 function InventoryUI.AssignToActiveSlot(actorId, itemId)
     if type(itemId) ~= "string" or itemId == "" then return false end
-    local active = (Hotbar.GetActiveIndex and Hotbar.GetActiveIndex(actorId)) or 1
+    local active = Hotbar.GetActiveIndex(actorId)
     Hotbar.SetSlot(actorId, active, itemId)
     return true
 end

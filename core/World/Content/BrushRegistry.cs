@@ -206,6 +206,20 @@ public sealed class BrushRegistry
                     t["name"] = block.Name;
                 if (block.ResolveBaseTexture(OctreeFace.Top) is { Length: > 0 } icon)
                     t["icon"] = icon;
+
+                // Preserve the base texture for existing scripts. Draw transparent layers in terrain order.
+                var overlays = state.CreateTable();
+                int count = 0;
+                if (_contentRegistry.TryGetResource(spec.ResourceId, out var resource)
+                    && resource.ResolveOverlayTexture(OctreeFace.Top) is { Length: > 0 } ore)
+                    overlays[++count] = ore;
+                if (_contentRegistry.TryGetCover(spec.CoverId, out var cover)
+                    && cover.ResolveOverlayTexture(OctreeFace.Top) is { Length: > 0 } surface)
+                    overlays[++count] = surface;
+                if (_contentRegistry.TryGetEffect(spec.EffectId, out var effect)
+                    && effect.ResolveOverlayTexture(OctreeFace.Top) is { Length: > 0 } fx)
+                    overlays[++count] = fx;
+                if (count > 0) t["iconOverlays"] = overlays;
             }
             return DynValue.NewTable(t);
         }

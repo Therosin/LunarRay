@@ -78,14 +78,14 @@ local function ensureBuilt()
                 name = "catalog_card_" .. tostring(entry.id),
                 title = entry.name or entry.id,
                 subtitle = entry.category or "General",
+                icon = entry.icon,
+                iconOverlays = entry.iconOverlays,
                 swatchColor = entry.color or Theme.Colors.accent,
                 badgeText = entry.shortLabel or "ADD",
                 badgeTone = "neutral",
                 height = 46,
                 onClick = function()
-                    local activeSlot = (Hotbar.GetActiveIndex and Hotbar.GetActiveIndex(BuildCatalog._actorId))
-                        or (Hotbar.GetSelected and Hotbar.GetSelected(BuildCatalog._actorId))
-                        or 1
+                    local activeSlot = Hotbar.GetActiveIndex(BuildCatalog._actorId)
                     Hotbar.SetSlot(BuildCatalog._actorId, activeSlot, entry.id)
                     if BuildCatalog._statusLabel then
                         BuildCatalog._statusLabel:SetText(string.format("Assigned %s to slot %d", entry.name or entry.id, activeSlot))
@@ -129,7 +129,7 @@ function BuildCatalog.Refresh()
         end
     end
     BuildCatalog._tabs:SetTabs(cats, BuildCatalog._activeCategory)
-    local entries = Catalog.List and Catalog.List(BuildCatalog._activeCategory) or {}
+    local entries = Catalog.List(BuildCatalog._activeCategory)
     BuildCatalog._list:SetItems(entries)
 end
 

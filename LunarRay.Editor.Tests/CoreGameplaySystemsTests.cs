@@ -17,6 +17,11 @@ public sealed class CoreGameplaySystemsTests
 {
     private sealed class NoopScreenBackend : IScreenDrawBackend
     {
+        public List<string> Textures { get; } = [];
+        public void DrawTexture(string textureSpec, float x, float y, float width, float height, Color tint)
+        {
+            if (width > 0 && height > 0) Textures.Add(textureSpec);
+        }
         public int GetWidth() => 1280;
         public int GetHeight() => 720;
         public void DrawRect(float x, float y, float width, float height, Color color) { }
@@ -109,6 +114,7 @@ public sealed class CoreGameplaySystemsTests
     [TestMethod]
     public void BundledWindowsRenderAndReleaseTheirRoots()
     {
+        string originalDirectory = Directory.GetCurrentDirectory();
         bool gpu = Environment.GetEnvironmentVariable("LUNARRAY_TEST_NATIVE_GPU") == "1";
         if (gpu)
         {
@@ -120,7 +126,12 @@ public sealed class CoreGameplaySystemsTests
             using var lua = CreateHostLua();
             var tokens = new TokenRegistry();
             tokens.BindLua(lua);
-            var screen = new ScreenOverlay(gpu ? null : new NoopScreenBackend(), tokens);
+            if (gpu) Directory.SetCurrentDirectory(Path.GetDirectoryName(TestLua.AssetsRoot)!);
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestLua.AssetsRoot));
+            var content = WorldContentRegistry.LoadFromAssetsVfs(lua);
+            BrushRegistry.FromSettings(EngineSettings.Default, content).BindLua(lua);
+            var backend = new NoopScreenBackend();
+            var screen = new ScreenOverlay(gpu ? null : backend, tokens);
             screen.BindLua(lua);
             new KeyBindingRegistry().BindLua(lua, tokens);
             new PlayerDataStore().BindLua(lua);
@@ -130,12 +141,23 @@ public sealed class CoreGameplaySystemsTests
                 require('Core.Engineering').Init()
                 require('Core.Fieldwork').Init()
                 require('Core.Containers').Open('storage', {capacity = 18})
+                local actor = require('Core.Session').GetLocalActorId()
+                require('Core.Inventory').Add(actor, 'copper_ore', 32)
+                require('Core.Inventory').Add(actor, 'copper_ingot', 4)
+                local catalog = require('Core.Build.Catalog')
+                catalog.RegisterDefaultPack()
+                assert(catalog.Get('grid_stone').icon)
+                for index, id in ipairs({'grid_stone', 'grid_wood', 'lamp', 'logic_and', 'treasure_chest', 'tool_deconstruct'}) do
+                    require('Core.Hotbar').SetSlot(actor, index, id)
+                end
                 """);
             int initial = screen.RootCount;
             foreach (var (name, open) in new[] {
                 ("MainMenu", "Show()"), ("LoadingScreen", "Show()"),
                 ("Progression", "Open()"), ("Crafting", "Open()"),
-                ("Inventory", "Open()"), ("Container", "Open('storage')") })
+                ("Inventory", "Open()"), ("Container", "Open('storage')"),
+                ("BuildCatalog", "Open()"),
+                ("Hotbar", "Init(require('Core.Session').GetLocalActorId(), require('Core.Build.Catalog').Get)") })
             {
                 lua.Global.DoString($"view = require('GUI.{name}'); view.{open}");
                 Assert.IsGreaterThan(initial, screen.RootCount, name);
@@ -161,12 +183,37 @@ public sealed class CoreGameplaySystemsTests
                         finally { Raylib.UnloadImage(image); }
                     }
                 }
+                if (!gpu)
+                {
+                    if (name is "Inventory" or "Container")
+                        CollectionAssert.Contains(backend.Textures, "Textures/Resources/default_mineral_copper.png", name);
+                    if (name is "BuildCatalog" or "Hotbar")
+                        CollectionAssert.Contains(backend.Textures, "Textures/Blocks/default_stone.png", name);
+                    if (name == "BuildCatalog")
+                    {
+                        CollectionAssert.Contains(backend.Textures, "Textures/Covers/default_grass.png");
+                        CollectionAssert.Contains(backend.Textures, "Textures/Resources/default_mineral_copper.png");
+                    }
+                    if (name == "Hotbar")
+                    {
+                        CollectionAssert.Contains(backend.Textures, "Textures/Atlas/LunarRay/indicator-lamps.png#1,0@2x4");
+                        CollectionAssert.Contains(backend.Textures, "Textures/UI/treasure_chest.png");
+                    }
+                    backend.Textures.Clear();
+                }
                 lua.Global.DoString("view.Destroy()");
                 Assert.AreEqual(initial, screen.RootCount, name);
                 Assert.IsFalse(screen.CursorGate.IsActive, name);
             }
         }
-        finally { if (gpu) Raylib.CloseWindow(); }
+        finally
+        {
+            if (gpu)
+            {
+                Directory.SetCurrentDirectory(originalDirectory);
+                Raylib.CloseWindow();
+            }
+        }
     }
 
     private sealed class TestPlayerHandle

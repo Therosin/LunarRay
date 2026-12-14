@@ -26,7 +26,7 @@ local function normalizeId(id)
 end
 
 --- Registers an item definition.
---- @param spec table { id, name?, shortLabel?, description?, category?, tags?, maxStack?, weight?, maxDurability?, equipSlot?, stats?, color?, toolTier?, toolTags?, onUse? }
+--- @param spec table { id, name?, shortLabel?, description?, category?, tags?, maxStack?, weight?, maxDurability?, equipSlot?, stats?, icon?, iconOverlays?, color?, toolTier?, toolTags?, onUse? }
 function Items.Register(spec)
     assert(type(spec) == "table", "Items.Register expects a spec table")
     local id = normalizeId(spec.id)
@@ -54,6 +54,8 @@ function Items.Register(spec)
         maxDurability = spec.maxDurability and math.max(1, tonumber(spec.maxDurability)) or nil,
         equipSlot = spec.equipSlot and normalizeId(spec.equipSlot) or nil,
         stats = type(spec.stats) == "table" and spec.stats or nil,
+        icon = spec.icon,
+        iconOverlays = spec.iconOverlays,
         color = spec.color,
         toolTier = tonumber(spec.toolTier) or 0,
         toolTags = type(spec.toolTags) == "table" and spec.toolTags or nil,
@@ -152,6 +154,7 @@ function Items.RegisterDefaults()
             id = "stone",
             name = "Stone",
             shortLabel = "STN",
+            icon = "Textures/Blocks/default_stone.png",
             category = "Resources",
             tags = { "mineral", "stone", "building" },
             maxStack = 64,
@@ -162,6 +165,8 @@ function Items.RegisterDefaults()
             id = "copper_ore",
             name = "Copper Ore",
             shortLabel = "CU",
+            icon = "Textures/Blocks/default_stone.png",
+            iconOverlays = { "Textures/Resources/default_mineral_copper.png" },
             category = "Resources",
             tags = { "ore", "metal" },
             maxStack = 64,
@@ -172,6 +177,7 @@ function Items.RegisterDefaults()
             id = "copper_ingot",
             name = "Copper Ingot",
             shortLabel = "CUI",
+            icon = "Textures/Blocks/default_copper_block.png",
             category = "Materials",
             tags = { "ingot", "metal" },
             maxStack = 64,

@@ -45,6 +45,7 @@ function Catalog.Register(spec)
         kind = spec.kind or "entity", -- "grid_block" | "entity" | "tool" | "item"
         color = spec.color or { r = 130, g = 148, b = 175, a = 255 },
         icon = spec.icon,
+        iconOverlays = spec.iconOverlays,
         brush = spec.brush,
         prefabId = spec.prefabId,
         modelPath = spec.modelPath,
@@ -157,11 +158,11 @@ function Catalog.SyncBrushes()
         if type(brush.label) == "string" and brush.label ~= "" then
             local name = brush.name or brush.label:gsub("[%+_%-]+", " "):gsub("^%l", string.upper)
             local id = gridId(brush.label)
-            add(id, { name = name, category = "Blocks", kind = "grid_block", brush = brush.label, icon = brush.icon })
+            add(id, { name = name, category = "Blocks", kind = "grid_block", brush = brush.label, icon = brush.icon, iconOverlays = brush.iconOverlays })
             if id == "grid_stone" then
                 add("grid_micro_stone", {
                     name = "Micro Stone (0.5m)", shortLabel = "M.5", category = "Blocks",
-                    kind = "grid_block", brush = brush.label, icon = brush.icon, voxelScale = 0.5,
+                    kind = "grid_block", brush = brush.label, icon = brush.icon, iconOverlays = brush.iconOverlays, voxelScale = 0.5,
                 })
             end
         end

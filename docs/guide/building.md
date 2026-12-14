@@ -88,6 +88,19 @@ Items.Register({
 })
 ```
 
+The backpack, equipment, containers, crafting outputs and hotbar use the same slot widget.
+Set `icon` to an asset path or atlas tile. Optional `iconOverlays` draw over it in order,
+just like a brush with a resource or cover. Omit `icon` to show the short label and color.
+
+```lua
+Items.Register({
+  id = "copper_sample",
+  name = "Copper Sample",
+  icon = "Textures/Blocks/default_stone.png",
+  iconOverlays = { "Textures/Resources/default_mineral_copper.png" },
+})
+```
+
 Select an owned stack in Inventory and choose **Use / Equip** or **Assign Hotbar**. For a consumable, define `onUse(actor, item, context)` and check ownership on the authority. Use `item.id` for the registered item key. Return `false, reason` to reject use. Network requests carry only the item ID.
 
 ## Persisted inventory, equipment & stats

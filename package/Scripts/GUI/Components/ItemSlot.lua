@@ -13,6 +13,7 @@
 -- Reusable item cell shared by Hotbar, Inventory, Containers, Crafting, Equipment, and Loot.
 
 local UI = require("lib.LunarUI")
+local ItemIcon = require("GUI.Components.ItemIcon")
 local Theme = require("GUI.Components.Theme")
 
 local ItemSlot = UI.Panel:Extend("LunarItemSlot")
@@ -58,6 +59,12 @@ function ItemSlot:Init(opts)
         style = style,
         events = opts.events,
     })
+
+    -- Keep the corners free for the hotkey and quantity, and the bottom for wear.
+    self._icon = self:Add(ItemIcon({
+        visible = false,
+        style = { position = "absolute", left = "16%", right = "16%", top = "16%", bottom = "16%" },
+    }))
 
     -- Top row: optional hotkey badge
     self._hotkeyEl = self:Label({
@@ -126,8 +133,8 @@ function ItemSlot:Draw(ctx)
 
     local r = self.contentBounds
     -- Optional color swatch strip on left edge when item has a color
-    if self._item and self._item.color and r.width > 6 and r.height > 6 then
-        ctx.draw.fill({ x = r.x, y = r.y + 2, width = 4, height = math.max(4, r.height - 4) }, self._item.color)
+    if not self._icon.visible and self._item and self._item.color and r.width > 6 and r.height > 6 then
+        ctx.draw.fill({ x = r.x, y = r.y + 11, width = 3, height = math.max(1, r.height - 16) }, self._item.color)
     end
 
     -- Optional durability bar along bottom
@@ -154,6 +161,7 @@ end
 --- Sets the visual state from a slot descriptor:
 --- { item = itemSpecOrNil, id = string?, count = number?, label = string?, color = Color?, durability = number?, maxDurability = number? }
 function ItemSlot:SetSlotData(data)
+    self._icon:SetItem(data and data.item)
     if not data or (not data.id and not data.item and (tonumber(data.count) or 0) <= 0) then
         self._item = nil
         self._count = 0
@@ -174,7 +182,7 @@ function ItemSlot:SetSlotData(data)
     if #short > 7 then
         short = short:sub(1, 7)
     end
-    self._labelEl:SetText(short)
+    self._labelEl:SetText(self._icon.visible and "" or short)
     self._countEl:SetText(self._count > 1 and tostring(self._count) or "")
     return self
 end

@@ -43,7 +43,8 @@ local hotbarUI = require('GUI.Hotbar')
 local catalog = require('Core.Build.Catalog')
 local actor = 'player:Player01'
 
-local item = items.Register({ id = 'helm', name = 'Helmet', equipSlot = 'head', stats = { armor = 2 } })
+local tile = 'Textures/Atlas/LunarRay/indicator-lamps.png#1,0@2x4'
+local item = items.Register({ id = 'helm', icon = tile, name = 'Helmet', equipSlot = 'head', stats = { armor = 2 } })
 local mixed = items.Register({ id = 'Helm_Case', name = 'Mixed Helmet', equipSlot = 'head' })
 local function resolveItem(id)
     if id == 'helm' then return item end
@@ -62,7 +63,17 @@ assert(hotbarUI._titleLabel.text:find('unknown_resource'))
 hotbar.SetSlot(actor, 1, 'helm')
 hotbarUI.Refresh()
 
+local slot = hotbarUI._grid:GetSlot(1)
+assert(slot._icon.visible and slot._icon.texture == tile and slot._labelEl.text == '')
+hotbar.SetSlot(actor, 1, 'helm_case')
+assert(not slot._icon.visible and slot._labelEl.text == mixed.shortLabel)
+hotbar.SetSlot(actor, 1, 'helm')
+hotbar.ClearSlot(actor, 1)
+assert(not slot._icon.visible and slot._icon.texture == '' and slot._labelEl.text == '')
+
 inventoryUI.Open(actor, resolveItem)
+local first = inventoryUI._grid:GetSlot(1)
+assert(first._icon.visible and first._icon.texture == tile and not first._icon.pointerEvents)
 assert(inventoryUI.IsOpen() and leases == 1)
 assert(suppressedBindings == 1, 'opening the inventory must bind its token to Input.Suppress')
 assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open inventory must claim both gates')

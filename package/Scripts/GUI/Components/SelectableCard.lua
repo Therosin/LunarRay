@@ -14,6 +14,7 @@
 -- with hover, pressed, selected, and active-indicator visual states.
 
 local UI = require("lib.LunarUI")
+local ItemIcon = require("GUI.Components.ItemIcon")
 local Theme = require("GUI.Components.Theme")
 local Badge = require("GUI.Components.Badge")
 
@@ -58,6 +59,9 @@ function SelectableCard:Init(opts)
             },
         }))
         self._icon.Draw = opts.drawIcon
+    elseif type(opts.icon) == "string" and opts.icon ~= "" then
+        local size = opts.iconSize or 30
+        self:Add(ItemIcon({ style = { width = size, height = size } })):SetItem(opts)
     elseif opts.swatchColor then
         self._swatch = self:Add(UI.Panel({
             pointerEvents = false,
