@@ -1179,13 +1179,19 @@ public sealed class EntityNode : Node3D
                     {
                         if (hasAtlas)
                         {
+                            streamer.BindAtlasChannels();
                             Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
                             drawCalls++;
                         }
                     }
                     else
                     {
-                        Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                        // DrawMesh binds the material's maps but not this shader's
+                        // channel mode/strength uniforms, so bind them per material
+                        // or the draw inherits whatever the previous mesh set.
+                        var material = entry.Material;
+                        MaterialChannelBinder.Bind(ref material);
+                        Raylib.DrawMesh(entry.Mesh, material, transform);
                         drawCalls++;
                     }
                 }
@@ -1233,6 +1239,9 @@ public sealed class EntityNode : Node3D
                 var mat = baseMat;
                 if (tex is { Id: > 0 } validTex)
                     Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, validTex);
+                // These override meshes carry no channel maps; bind so they do not
+                // sample a previous material's normal/specular/emissive.
+                MaterialChannelBinder.Bind(ref mat);
                 Raylib.DrawMesh(mesh, mat, transform);
                 drawCalls++;
             }

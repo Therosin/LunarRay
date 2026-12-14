@@ -23,6 +23,7 @@ using LunarRay.Core.World.Content;
 using Raylib_cs;
 using LunarRay.Core.Mesher;
 using LunarRay.Core.Renderer;
+using LunarRay.Core.Materials;
 
 namespace LunarRay.Core.Entities;
 
@@ -535,13 +536,19 @@ public sealed class VoxelGridComponent : IDisposable
                 {
                     if (hasAtlas)
                     {
+                        streamer.BindAtlasChannels();
                         Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
                         drawCalls++;
                     }
                 }
                 else
                 {
-                    Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                    // Bind channel state per material: DrawMesh does not set this
+                    // shader's normal/specular/emissive mode uniforms, so faces
+                    // without overrides would inherit the previous draw's channels.
+                    var material = entry.Material;
+                    MaterialChannelBinder.Bind(ref material);
+                    Raylib.DrawMesh(entry.Mesh, material, transform);
                     drawCalls++;
                 }
             }
