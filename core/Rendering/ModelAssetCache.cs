@@ -13,6 +13,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using LunarRay.Assets;
 using LunarRay.Core.Renderer;
 using Raylib_cs;
@@ -110,6 +111,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
 
     internal Model RaylibModel;
     internal bool HasRaylibModel { get; set; }
+    internal bool UsesSharedMaterials { get; set; }
     internal ModelAnimation* RawAnimations { get; set; }
     internal int RawAnimationCount { get; set; }
     private readonly List<ModelAnimationInfo> _animations = [];
@@ -519,9 +521,24 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         if (HasRaylibModel)
         {
             if (windowReady)
+            {
+                if (UsesSharedMaterials && RaylibModel.Materials is not null)
+                {
+                    for (int m = 0; m < RaylibModel.MaterialCount; m++)
+                    {
+                        var maps = RaylibModel.Materials[m].Maps;
+                        if (maps is null) continue;
+                        maps[(int)MaterialMapIndex.Albedo].Texture = default;
+                        maps[(int)MaterialMapIndex.Normal].Texture = default;
+                        maps[(int)MaterialMapIndex.Metalness].Texture = default;
+                        maps[(int)MaterialMapIndex.Roughness].Texture = default;
+                    }
+                }
                 Raylib.UnloadModel(RaylibModel);
+            }
             RaylibModel = default;
             HasRaylibModel = false;
+            UsesSharedMaterials = false;
         }
 
         GpuReady = false;
@@ -548,7 +565,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private int _cacheGeneration;
     private double _lastBudgetFrameTime = -1.0;
     private int _frameAttachmentUploads;
-    private const int MaxAttachmentUploadsPerFrame = 2;
+    private const int MaxAttachmentUploadsPerFrame = 1;
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
     private readonly MaterialChannelCache _channelCache = new();
@@ -932,6 +949,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
         asset.RaylibModel = model;
         asset.HasRaylibModel = true;
 
+        if (fullPath.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
+            DeduplicateGltfTextures(asset, fullPath);
+
         var bb = Raylib.GetModelBoundingBox(model);
         var span = bb.Max - bb.Min;
         asset.BoundsMin = bb.Min;
@@ -942,8 +962,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
             -(bb.Min.Z + (span.Z * 0.5f)));
         asset.HorizontalRadius = MathF.Max(0.1f, new Vector2(span.X, span.Z).Length() * 0.5f);
 
-        // Load skeletal animation clips when present (.gltf/.glb/.iqm/.m3d)
-        if (SupportsAnimations(asset.AssetPath))
+        // Load skeletal animation clips when present (.gltf/.glb/.iqm/.m3d); skip .gltf files with no animations array.
+        if (SupportsAnimations(asset.AssetPath) && (!fullPath.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase) || GltfHasAnimations(fullPath)))
         {
             int animCount = 0;
             ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
@@ -1028,6 +1048,113 @@ public sealed unsafe class ModelAssetCache : IDisposable
         }
 
         return draws;
+    }
+
+    private static bool GltfHasAnimations(string fullPath)
+    {
+        try
+        {
+            using var fs = File.OpenRead(fullPath);
+            using var doc = JsonDocument.Parse(fs);
+            return doc.RootElement.TryGetProperty("animations", out var anims)
+                && anims.ValueKind == JsonValueKind.Array
+                && anims.GetArrayLength() > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Deduplicates GPU textures loaded by Raylib for external .gltf image URIs so modular
+    /// character/clothing parts referencing the same PNGs share a single Texture2D in VRAM.
+    /// </summary>
+    private void DeduplicateGltfTextures(LoadedModelAsset asset, string fullPath)
+    {
+        if (!asset.HasRaylibModel || asset.RaylibModel.Materials is null || asset.RaylibModel.MaterialCount <= 0)
+            return;
+
+        try
+        {
+            using var fs = File.OpenRead(fullPath);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("materials", out var mats) || mats.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("textures", out var texs) || texs.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("images", out var imgs) || imgs.ValueKind != JsonValueKind.Array)
+                return;
+
+            string dir = Path.GetDirectoryName(asset.AssetPath)?.Replace('\\', '/') ?? string.Empty;
+
+            string? ResolveImageVfsPath(JsonElement matElem, string propName, string? nestedProp = null)
+            {
+                JsonElement target = matElem;
+                if (nestedProp is not null)
+                {
+                    if (!target.TryGetProperty(nestedProp, out target) || target.ValueKind != JsonValueKind.Object)
+                        return null;
+                }
+                if (!target.TryGetProperty(propName, out var texRef) || texRef.ValueKind != JsonValueKind.Object)
+                    return null;
+                if (!texRef.TryGetProperty("index", out var idxProp) || !idxProp.TryGetInt32(out int texIdx))
+                    return null;
+                if (texIdx < 0 || texIdx >= texs.GetArrayLength())
+                    return null;
+                var texObj = texs[texIdx];
+                if (!texObj.TryGetProperty("source", out var srcProp) || !srcProp.TryGetInt32(out int imgIdx))
+                    return null;
+                if (imgIdx < 0 || imgIdx >= imgs.GetArrayLength())
+                    return null;
+                if (!imgs[imgIdx].TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String)
+                    return null;
+                string? uri = uriProp.GetString();
+                if (string.IsNullOrWhiteSpace(uri) || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    return null;
+                return ObjModelLoader.NormalizePath(string.IsNullOrEmpty(dir) ? uri : $"{dir}/{uri}");
+            }
+
+            // Raylib material[0] is the default material; glTF materials start at index 1 when MaterialCount == mats + 1.
+            int matCount = mats.GetArrayLength();
+            int offset = asset.RaylibModel.MaterialCount == matCount + 1 ? 1 : 0;
+
+            void ShareSlot(ref Material mat, MaterialMapIndex slot, string? vfsKey)
+            {
+                if (string.IsNullOrEmpty(vfsKey) || mat.Maps is null)
+                    return;
+                var current = mat.Maps[(int)slot].Texture;
+                if (current.Id <= 0)
+                    return;
+
+                if (_textureCache.TryGetValue(vfsKey, out var cached) && cached.Id > 0)
+                {
+                    if (cached.Id != current.Id)
+                    {
+                        Raylib.UnloadTexture(current);
+                        mat.Maps[(int)slot].Texture = cached;
+                    }
+                    asset.UsesSharedMaterials = true;
+                }
+                else
+                {
+                    _textureCache[vfsKey] = current;
+                    asset.UsesSharedMaterials = true;
+                }
+            }
+
+            for (int i = 0; i < matCount && (i + offset) < asset.RaylibModel.MaterialCount; i++)
+            {
+                var matElem = mats[i];
+                ref var rlMat = ref asset.RaylibModel.Materials[i + offset];
+                ShareSlot(ref rlMat, MaterialMapIndex.Albedo, ResolveImageVfsPath(matElem, "baseColorTexture", "pbrMetallicRoughness"));
+                ShareSlot(ref rlMat, MaterialMapIndex.Normal, ResolveImageVfsPath(matElem, "normalTexture"));
+                ShareSlot(ref rlMat, MaterialMapIndex.Metalness, ResolveImageVfsPath(matElem, "metallicRoughnessTexture"));
+            }
+        }
+        catch
+        {
+            // Keep Raylib's directly loaded textures if JSON inspection fails.
+        }
     }
 
     private Material GetOrCreateDefaultMaterial()
