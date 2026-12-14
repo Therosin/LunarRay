@@ -164,6 +164,15 @@ public sealed class EntityNode : Node3D
         NotifyBoundsChanged();
     }
 
+    public void SetScale(Vector3 scale)
+    {
+        Scale = new Vector3(
+            MathF.Max(0.001f, float.IsFinite(scale.X) ? scale.X : 1f),
+            MathF.Max(0.001f, float.IsFinite(scale.Y) ? scale.Y : 1f),
+            MathF.Max(0.001f, float.IsFinite(scale.Z) ? scale.Z : 1f));
+        NotifyBoundsChanged();
+    }
+
     public float GetYaw() => RotationEulerDeg.Y;
 
     public void SetLocalBounds(Vector3 size, Vector3 offset)
@@ -1012,8 +1021,13 @@ public sealed class EntityNode : Node3D
 
     private void DrawModelWithOptionalOverride(LoadedModelAsset modelAsset, Matrix4x4 worldTransform, Material? litMat)
     {
-        if (SkeletalAnimation is { IsPlaying: true } skeletal && modelAsset.HasRaylibModel)
-            skeletal.ApplyPoseForDraw(modelAsset);
+        if (modelAsset.HasRaylibModel)
+        {
+            if (SkeletalAnimation is { IsPlaying: true } skeletal)
+                skeletal.ApplyPoseForDraw(modelAsset);
+            else if (modelAsset.HasAppliedNonBindPose)
+                modelAsset.TryApplyBindPose();
+        }
 
         if (SurfaceOverrides is not { Count: > 0 } || !modelAsset.HasRaylibModel || !Raylib.IsWindowReady())
         {

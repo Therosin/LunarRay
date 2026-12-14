@@ -119,6 +119,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     private bool _hasLastAppliedPose;
     private readonly Dictionary<nint, int[]> _boneRemapCache = [];
     private Dictionary<string, int>? _boneNameIndex;
+    public bool HasAppliedNonBindPose { get; private set; }
     public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
     public int AnimationCount => _animations.Count;
 
@@ -414,6 +415,37 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Resets the shared model's skinned vertices back to its bind pose so entities without an
+    /// active animation do not inherit another entity's last applied pose.
+    /// </summary>
+    public bool TryApplyBindPose()
+    {
+        if (!HasAppliedNonBindPose || !HasRaylibModel || !Raylib.IsWindowReady())
+            return false;
+        int modelBoneCount = RaylibModel.BoneCount;
+        if (modelBoneCount <= 0 || RaylibModel.BindPose is null)
+            return false;
+
+        EnsureBlendScratch(modelBoneCount);
+        for (int b = 0; b < modelBoneCount; b++)
+            _blendPoseScratch![b] = RaylibModel.BindPose[b];
+
+        fixed (Transform* posePtr = _blendPoseScratch)
+        {
+            Transform* singleFrame = posePtr;
+            ModelAnimation bindAnim = default;
+            Unsafe.AsRef(in bindAnim.BoneCount) = modelBoneCount;
+            Unsafe.AsRef(in bindAnim.FrameCount) = 1;
+            *(BoneInfo**)((byte*)&bindAnim + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.Bones))) = RaylibModel.Bones;
+            *(Transform***)((byte*)&bindAnim + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
+            Raylib.UpdateModelAnimation(RaylibModel, bindAnim, 0);
+            HasAppliedNonBindPose = false;
+            _hasLastAppliedPose = false;
+            return true;
+        }
+    }
+
     private bool ApplyScratchPose(in ModelAnimation template)
     {
         fixed (Transform* posePtr = _blendPoseScratch)
@@ -426,6 +458,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             *(Transform***)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
             Raylib.UpdateModelAnimation(RaylibModel, blended, 0);
             _hasLastAppliedPose = true;
+            HasAppliedNonBindPose = true;
             return true;
         }
     }
@@ -517,6 +550,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         _boneRemapCache.Clear();
         _boneNameIndex = null;
         _hasLastAppliedPose = false;
+        HasAppliedNonBindPose = false;
 
         if (HasRaylibModel)
         {

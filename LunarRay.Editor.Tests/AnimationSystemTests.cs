@@ -362,4 +362,65 @@ public sealed class AnimationSystemTests
         Assert.AreEqual(9, restored.Equipment?.Clothing.Count);
         Assert.AreEqual(2, restored.Equipment?.Equipment.Count);
     }
+
+    [TestMethod]
+    public void ReviewRegressions_SeekAfterComplete_CancelInCallback_NonFiniteGuard_OneShotReplay()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        var ent = SpawnTestEntity(entities, "reg_ent");
+        lua.Global.Globals.Set("ent", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ent)));
+
+        // 1. Seek after completion re-enrolls in scheduler so subsequent ticks advance
+        var pb = lua.Global.DoString("""
+            local a = Animation():moveTo(10, 0, 0, { duration = 1, easing = "linear" })
+            return a:run(ent)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(1.0f);
+        Assert.IsTrue(pb.IsFinished);
+        Assert.AreEqual(0, entities.Animations.ActiveCount);
+
+        pb.Seek(0.25);
+        Assert.AreEqual(2.5f, ent.Position.X, 1e-2f);
+        Assert.IsTrue(pb.IsPlaying());
+        Assert.AreEqual(1, entities.Animations.ActiveCount);
+
+        entities.Tick(0.25f);
+        Assert.AreEqual(5.0f, ent.Position.X, 1e-2f);
+
+        // 2. Non-finite tick deltas must not poison position or playback
+        entities.Tick(float.NaN);
+        entities.Tick(float.PositiveInfinity);
+        Assert.AreEqual(5.0f, ent.Position.X, 1e-2f);
+
+        // 3. Cancelling inside :call(fn) prevents subsequent steps from running
+        lua.Global.DoString("""
+            afterCancel = false
+            local p
+            local c = Animation()
+              :call(function() if p then p:cancel() end end)
+              :moveTo(99, 0, 0, { duration = 0 })
+              :call(function() afterCancel = true end)
+            -- Delay slightly so p is assigned before callback runs
+            local c2 = Animation()
+              :wait(0.1)
+              :call(function() p:cancel() end)
+              :moveTo(99, 0, 0, { duration = 0 })
+              :call(function() afterCancel = true end)
+            p = c2:run(ent)
+            """);
+        entities.Tick(0.2f);
+        Assert.IsFalse(lua.Global.Globals.Get("afterCancel").Boolean);
+        Assert.AreNotEqual(99f, ent.Position.X);
+
+        // 4. Non-looping one-shot clips can replay cleanly
+        var skel = ent.EnsureSkeletalAnimation();
+        skel.PlayClip("Yes", loop: false, speed: 1f, blend: 0f);
+        skel.Tick(1.0f);
+        Assert.AreEqual(1.0f, skel.Time, 1e-4f);
+        skel.PlayClip("Yes", loop: false, speed: 1f, blend: 0f);
+        Assert.AreEqual(0.0f, skel.Time, 1e-4f, "Non-looping one-shot should restart from t=0 on replay.");
+    }
 }

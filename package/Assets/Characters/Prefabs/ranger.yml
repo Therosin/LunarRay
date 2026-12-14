@@ -38,7 +38,7 @@ animation:
     - Animations/Characters/UAL1_Standard.glb
     - Animations/Characters/UAL2_Standard.glb
   default: idle
-  fps: 30
+  fps: 60
   states:
     idle:
       clip: Idle_Loop
