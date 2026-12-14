@@ -9,10 +9,11 @@
  (at your option) any later version.
 --]]
 
--- GUI/MainMenu.lua
+-- GUI/MainMenu/init.lua
 -- Pre-world LunarUI Main Menu shown on OnInitPreloaded and OnReturnToMenu.
 
 local UI = require("lib.LunarUI")
+local Theme = require("GUI.Components.Theme")
 local SettingsMenu = require("GUI.SettingsMenu")
 
 local MainMenu = {
@@ -20,19 +21,9 @@ local MainMenu = {
     _worldNameInput = nil,
     _seedInput = nil,
     _worldsLabel = nil,
-    _serverAddrInput = nil,
-    _playerNameInput = nil,
 }
 
-local function parseHostPort(raw)
-    local text = tostring(raw or ""):match("^%s*(.-)%s*$")
-    if text == "" then return "127.0.0.1", 27015 end
-    local h, p = text:match("^([^:]+):(%d+)$")
-    if h and p then
-        return h, math.max(1, math.min(65535, tonumber(p) or 27015))
-    end
-    return text, 27015
-end
+local Multiplayer = require("GUI.MainMenu.components.Multiplayer")
 
 local function refreshWorldList()
     if not MainMenu._worldsLabel then return end
@@ -40,7 +31,7 @@ local function refreshWorldList()
     if #worlds > 0 then
         MainMenu._worldsLabel:SetText("Saved worlds: " .. table.concat(worlds, ", "))
     else
-        MainMenu._worldsLabel:SetText("No saved worlds yet — click Play to create 'default'.")
+        MainMenu._worldsLabel:SetText("Click Play to create your first world.")
     end
 end
 
@@ -58,7 +49,7 @@ function MainMenu.Show()
                 gap = 9,
                 padding = 22,
                 background = UI.Color(16, 22, 32, 235),
-                borderColor = UI.Theme.accent,
+                borderColor = Theme.Colors.accent,
                 borderWidth = 2,
                 zIndex = 100,
             },
@@ -67,18 +58,18 @@ function MainMenu.Show()
         root:Label({
             text = "LUNARRAY",
             align = "center",
-            style = { width = "100%", height = 34, fontSize = 28, color = UI.Theme.text },
+            style = { width = "100%", height = 34, fontSize = 28, color = Theme.Colors.text },
         })
         root:Label({
             text = "Octree Voxel World Engine",
             align = "center",
-            style = { width = "100%", height = 20, fontSize = 13, color = UI.Theme.muted },
+            style = { width = "100%", height = 20, fontSize = 13, color = Theme.Colors.muted },
         })
 
         MainMenu._worldsLabel = root:Label({
             text = "",
             align = "center",
-            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
+            style = { width = "100%", height = 18, fontSize = 12, color = Theme.Colors.muted },
         })
 
         local function inputText(widget, fallback)
@@ -100,7 +91,7 @@ function MainMenu.Show()
         local worldRow = root:Row({ style = { width = "100%", height = 32, gap = 8 } })
         worldRow:Label({
             text = "World:",
-            style = { width = 58, height = 28, fontSize = 14, color = UI.Theme.text },
+            style = { width = 58, height = 28, fontSize = 14, color = Theme.Colors.text },
         })
         MainMenu._worldNameInput = worldRow:Input({
             text = "default",
@@ -111,7 +102,7 @@ function MainMenu.Show()
         local seedRow = root:Row({ style = { width = "100%", height = 32, gap = 8 } })
         seedRow:Label({
             text = "Seed:",
-            style = { width = 58, height = 28, fontSize = 14, color = UI.Theme.text },
+            style = { width = 58, height = 28, fontSize = 14, color = Theme.Colors.text },
         })
         MainMenu._seedInput = seedRow:Input({
             text = "183694",
@@ -128,7 +119,7 @@ function MainMenu.Show()
 
         local playBtn = root:Button({
             text = "Play / Continue World",
-            style = { width = "100%", height = 38, borderColor = UI.Theme.accent },
+            style = { width = "100%", height = 38, borderColor = Theme.Colors.accent },
         })
         playBtn:On("Click", function()
             local wid = inputText(MainMenu._worldNameInput, "default")
@@ -144,45 +135,7 @@ function MainMenu.Show()
             Game.LoadWorld({ world_id = wid, seed = loadSeed(), new_world = true })
         end)
 
-        root:Label({
-            text = "Multiplayer",
-            align = "center",
-            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
-        })
-
-        local serverRow = root:Row({ style = { width = "100%", height = 30, gap = 8 } })
-        serverRow:Label({
-            text = "Server:",
-            style = { width = 58, height = 26, fontSize = 13, color = UI.Theme.text },
-        })
-        MainMenu._serverAddrInput = serverRow:Input({
-            text = "127.0.0.1:27015",
-            placeholder = "127.0.0.1:27015",
-            style = { flexGrow = 1, height = 28 },
-        })
-
-        local nameRow = root:Row({ style = { width = "100%", height = 30, gap = 8 } })
-        nameRow:Label({
-            text = "Name:",
-            style = { width = 58, height = 26, fontSize = 13, color = UI.Theme.text },
-        })
-        MainMenu._playerNameInput = nameRow:Input({
-            text = "Player",
-            placeholder = "Player",
-            style = { flexGrow = 1, height = 28 },
-        })
-
-        local joinBtn = root:Button({
-            text = "Join Server",
-            style = { width = "100%", height = 34, borderColor = UI.Theme.accent },
-        })
-        joinBtn:On("Click", function()
-            local host, port = parseHostPort(MainMenu._serverAddrInput and MainMenu._serverAddrInput.text)
-            local pname = inputText(MainMenu._playerNameInput, "Player")
-            if Game and Game.ConnectServer then
-                Game.ConnectServer({ host = host, port = port, player_name = pname })
-            end
-        end)
+        Multiplayer(root, inputText)
 
         local settingsBtn = root:Button({
             text = "Settings",

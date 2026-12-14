@@ -1,4 +1,4 @@
--- GUI/DeviceEditor/PortPicker.lua
+-- GUI/DeviceEditor/components/PortPicker.lua
 -- Compact LunarUI window for wiring multi-port IO entities.
 -- Uses its own Tokens lease bound to Screen.Cursor and Input.Suppress.
 
@@ -8,33 +8,13 @@ local PortPicker = {
     _window = nil,
     _content = nil,
     _statusLabel = nil,
-    _token = nil,
-    _release = nil,
     _srcId = nil,
     _dstId = nil,
     _actorId = "player:Player01",
     _selectedOut = nil,
 }
 
-local function releaseLease()
-    if PortPicker._release then
-        local rel = PortPicker._release
-        PortPicker._release = nil
-        rel()
-    end
-end
-
-local function ensureToken()
-    if not PortPicker._token and Tokens and Tokens.Create then
-        PortPicker._token = Tokens.Create("port_picker", { description = "IO Port Picker window" })
-        if Screen and Screen.Cursor and Screen.Cursor.BindToken then
-            Screen.Cursor.BindToken(PortPicker._token)
-        end
-        if Input and Input.Suppress and Input.Suppress.BindToken then
-            Input.Suppress.BindToken(PortPicker._token)
-        end
-    end
-end
+local gate = require("GUI.Components.Theme").CreateModalGate("port_picker", "PortPicker")
 
 local function findWireBetween(srcId, srcPort, dstId, dstPort)
     local wires = IO and IO.GetWires and IO.GetWires(srcId) or nil
@@ -51,7 +31,7 @@ function PortPicker.Close()
     if PortPicker._window then
         PortPicker._window:SetVisible(false)
     end
-    releaseLease()
+    gate:Release()
     if Screen and Screen.ClearFocus then
         Screen.ClearFocus()
     end
@@ -132,7 +112,6 @@ end
 
 function PortPicker.Open(srcEnt, dstEnt, actorId)
     if not srcEnt or not dstEnt then return end
-    ensureToken()
 
     PortPicker._srcId = srcEnt:GetId()
     PortPicker._dstId = dstEnt:GetId()
@@ -162,7 +141,7 @@ function PortPicker.Open(srcEnt, dstEnt, actorId)
             },
         })
         win:On("Closed", function()
-            releaseLease()
+            gate:Release()
             if Screen and Screen.ClearFocus then
                 Screen.ClearFocus()
             end
@@ -188,9 +167,7 @@ function PortPicker.Open(srcEnt, dstEnt, actorId)
 
     PortPicker.Refresh()
     PortPicker._window:SetVisible(true)
-    if PortPicker._token and not PortPicker._release then
-        PortPicker._release = PortPicker._token:Acquire({ owner = "PortPicker", reason = "open" })
-    end
+    gate:Acquire()
 end
 
 return PortPicker

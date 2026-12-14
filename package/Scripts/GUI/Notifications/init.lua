@@ -40,6 +40,9 @@ function Notifications.Init(opts)
     end
 
     if opts.autoSubscribe ~= false then
+        Notifications._subs[#Notifications._subs + 1] = Session.On("game.inventory.use_failed", function(ctx)
+            Notifications.Push(ctx.reason or "Cannot use item", { tone = "warning" })
+        end, "gui_notifications")
         Notifications._subs[#Notifications._subs + 1] = Session.On("game.loot.granted", function(ctx)
             if not ctx or type(ctx.drops) ~= "table" then return end
             for i = 1, #ctx.drops do

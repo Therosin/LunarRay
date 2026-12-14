@@ -47,7 +47,9 @@ function StatsPanel.Create()
         list:Clear(true)
         local all = Stats.GetAll(actorId)
         local keys = {}
-        for k in pairs(all) do keys[#keys + 1] = k end
+        for k in pairs(all) do
+            if k:sub(1, 3) ~= "xp:" then keys[#keys + 1] = k end
+        end
         table.sort(keys)
         if #keys == 0 then
             list:Label({ text = "No stats", style = { fontSize = Theme.FontSize.xs, color = Theme.Colors.dim } })
@@ -56,10 +58,10 @@ function StatsPanel.Create()
         for i = 1, #keys do
             local k = keys[i]
             local row = list:Add(UI.Panel({
-                style = { direction = "row", justifyContent = "between" },
+                style = { direction = "row", justifyContent = "space-between" },
             }))
-            row:Label({ text = k, style = { fontSize = Theme.FontSize.xs, color = Theme.Colors.muted } })
-            row:Label({ text = tostring(math.floor(all[k] * 100 + 0.5) / 100), style = { fontSize = Theme.FontSize.xs, color = Theme.Colors.text, align = "right" } })
+            row:Label({ text = k:gsub("_", " "), style = { fontSize = Theme.FontSize.xs, color = Theme.Colors.muted } })
+            row:Label({ text = tostring(math.floor(all[k] * 100 + 0.5) / 100), style = { fontSize = Theme.FontSize.xs, color = Theme.Colors.text } })
         end
     end
 

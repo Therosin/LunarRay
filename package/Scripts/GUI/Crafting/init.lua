@@ -93,7 +93,12 @@ local function ensureBuilt()
         onCraft = function(recipeId)
             Crafting.RequestCraft(recipeId, {
                 stationEntityId = CraftingUI._stationEntityId,
-            }, function()
+            }, function(ok, reason)
+                if not ok then
+                    require("GUI.Notifications").Push(reason or "Craft failed", { tone = "warning" })
+                elseif Session.IsClient() then
+                    require("GUI.Notifications").Push("Recipe accepted", { tone = "success" })
+                end
                 CraftingUI.Refresh()
             end)
         end,

@@ -17,6 +17,7 @@
 local Session = require("Core.Session")
 local Containers = require("Core.Containers")
 local Inventory = require("Core.Inventory")
+local Stats = require("Core.Stats")
 
 local Crafting = {
     _recipes = {},
@@ -84,8 +85,8 @@ function Crafting.ResolveStationTag(actorId, stationEntityId)
     local entry = Crafting._stationsByEntity[stationEntityId]
     if not entry and Entities and Entities.Get then
         local ent = Entities.Get(stationEntityId)
-        if ent and ent.prefabId then
-            entry = Crafting._stationsByPrefab[ent.prefabId]
+        if ent and ent:IsValid() then
+            entry = Crafting._stationsByPrefab[ent:GetPrefabId()]
         end
     end
     if not entry then return nil, "unknown crafting station" end
@@ -93,8 +94,8 @@ function Crafting.ResolveStationTag(actorId, stationEntityId)
     local reachOk, reachErr = Session.IsWithinReach(actorId, stationEntityId, entry.range)
     if not reachOk then return nil, reachErr or "station out of reach" end
 
-    if entry.accessAction and Access and Access.Can then
-        if Access.Can(actorId, stationEntityId, entry.accessAction) ~= true then
+    if entry.accessAction then
+        if not (Access and Access.Can) or Access.Can(actorId, stationEntityId, entry.accessAction) ~= true then
             return nil, "station access denied"
         end
     end
@@ -108,11 +109,17 @@ function Crafting.RegisterRecipe(spec)
     assert(id, "Recipe requires a non-empty id")
     assert(type(spec.inputs) == "table" and type(spec.outputs) == "table", "Recipe requires inputs and outputs")
 
+    assert(#spec.outputs > 0, "recipe needs at least one output")
+    for _, o in ipairs(spec.outputs) do
+        local qty = tonumber(o.count or 1)
+        assert(normalizeId(o.id) and qty and qty > 0 and qty % 1 == 0, "invalid recipe output")
+    end
     local def = {
         id = id,
         name = spec.name or spec.id,
         category = spec.category or "General",
         stationTag = spec.stationTag and normalizeId(spec.stationTag) or nil,
+        useBuildSpeed = spec.useBuildSpeed == true,
         craftTime = math.max(0, tonumber(spec.craftTime) or 0),
         inputs = spec.inputs,
         outputs = spec.outputs,
@@ -171,7 +178,7 @@ local function buildOutputItems(recipe)
     for i = 1, #recipe.outputs do
         local o = recipe.outputs[i]
         local qty = math.max(1, math.floor(tonumber(o.count) or 1))
-        out[#out + 1] = { id = normalizeId(o.id), count = qty }
+        out[#out + 1] = { id = normalizeId(o.id), count = qty, durability = o.durability, meta = o.meta }
     end
     return out
 end
@@ -237,6 +244,7 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
 
     local queueId = opts.queueId or inputContainerId
     Crafting._queues[queueId] = Crafting._queues[queueId] or {}
+    local speed = recipe.useBuildSpeed and opts.actorId and Stats.Get(opts.actorId, "build_speed") or 0
     local job = {
         recipeId = recipe.id,
         name = recipe.name,
@@ -244,8 +252,9 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
         outputId = outputContainerId,
         actorId = opts.actorId,
         elapsed = 0,
-        duration = recipe.craftTime,
+        duration = recipe.craftTime * 100 / (speed > 0 and speed or 100),
         reservedItems = reservedItems,
+        outputs = buildOutputItems(recipe),
     }
     Crafting._queues[queueId][#Crafting._queues[queueId] + 1] = job
     persistQueues()
@@ -291,13 +300,16 @@ function Crafting.Tick(dt)
     for queueId, q in pairs(Crafting._queues) do
         local job = q[1]
         if job then
-            job.elapsed = job.elapsed + dt
-            dirty = true
+            if job.elapsed < job.duration then
+                job.elapsed = math.min(job.duration, job.elapsed + dt)
+                dirty = true
+            end
             if job.elapsed >= job.duration then
                 local recipe = Crafting.GetRecipe(job.recipeId)
-                local outItems = recipe and buildOutputItems(recipe) or {}
-                local outOk = recipe and Containers.AddExact(job.outputId, outItems, { silent = true }) or false
+                local outItems = job.outputs or (recipe and buildOutputItems(recipe))
+                local outOk = outItems and Containers.AddExact(job.outputId, outItems, { silent = true }) or false
                 if outOk then
+                    dirty = true
                     table.remove(q, 1)
                     if #q == 0 then Crafting._queues[queueId] = nil end
                     Containers.Publish(job.outputId)
@@ -309,8 +321,6 @@ function Crafting.Tick(dt)
                         actorId = job.actorId,
                         outputs = outItems,
                     }, false)
-                else
-                    job.elapsed = job.duration
                 end
             end
         end
@@ -422,6 +432,7 @@ function Crafting.Shutdown()
         persistQueues()
     end
     Crafting._queues = {}
+    Crafting._stationsByEntity = {}
     Crafting._initialized = false
 end
 

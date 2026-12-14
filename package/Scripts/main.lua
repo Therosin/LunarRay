@@ -16,6 +16,7 @@
 local Console = require("GUI.Console")
 local Session = require("Core.Session")
 local Devices = require("Core.Devices")
+local DeviceEditor = require("GUI.DeviceEditor")
 local Stats = require("Core.Stats")
 local StatusEffects = require("Core.StatusEffects")
 local Vitals = require("Core.Vitals")
@@ -25,6 +26,7 @@ local Interaction = require("Core.Interaction")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
+local Fieldwork = require("Core.Fieldwork")
 local BuildSystem = require("Core.BuildSystem")
 local WorldEditor = require("Core.WorldEditor")
 
@@ -35,6 +37,7 @@ local InteractionHud = require("GUI.InteractionHud")
 local Notifications = require("GUI.Notifications")
 local InventoryUI = require("GUI.Inventory")
 local CraftingUI = require("GUI.Crafting")
+local ProgressionUI = require("GUI.Progression")
 local ContainerUI = require("GUI.Container")
 local PauseMenu = require("GUI.PauseMenu")
 
@@ -79,8 +82,10 @@ function OnInitAllLoaded()
     Harvesting.RegisterDefaults()
     Crafting.Init()
     Engineering.Init()
-    Devices.Init()
-    BuildSystem.Init()
+    Fieldwork.Init()
+    local actor = Session.GetLocalActorId()
+    Devices.Init({ actorId = actor })
+    BuildSystem.Init({ actorId = actor })
     WorldEditor.Init()
 
     -- Initialize componentized HUDs & menus
@@ -90,9 +95,11 @@ function OnInitAllLoaded()
     RespawnModal.Init()
     InteractionHud.Init()
     Notifications.Init()
+    ProgressionUI.Init()
     PauseMenu.Init()
 
-    bindWindowToggle("toggle_crafting", CraftingUI, function() CraftingUI.Open() end)
+    bindWindowToggle("toggle_crafting", CraftingUI, CraftingUI.Open)
+    bindWindowToggle("toggle_progression", ProgressionUI, ProgressionUI.Open)
 
     -- Acquire authoritative actor identity and initial snapshots in MP
     Session.RequestInitialSync()
@@ -113,6 +120,7 @@ function OnWorldUnloading()
         PauseMenu.Destroy,
         ContainerUI.Destroy,
         CraftingUI.Destroy,
+        ProgressionUI.Destroy,
         InventoryUI.Destroy,
         Notifications.Destroy,
         InteractionHud.Destroy,
@@ -121,7 +129,9 @@ function OnWorldUnloading()
         VitalsHud.Destroy,
         WorldEditor.Shutdown,
         BuildSystem.Shutdown,
+        DeviceEditor.Destroy,
         Devices.Shutdown,
+        Fieldwork.Shutdown,
         Engineering.Shutdown,
         Crafting.Shutdown,
         Interaction.Shutdown,

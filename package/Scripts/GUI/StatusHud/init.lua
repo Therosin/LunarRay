@@ -51,7 +51,7 @@ function StatusHud.Init(opts)
     end
 
     StatusHud._subId = Session.On("game.status.changed", function(ctx)
-        if not ctx or ctx.actorId == Session.NormalizeActorId(StatusHud._actorId) then
+        if not ctx or Session.SameActor(ctx.actorId, StatusHud._actorId) then
             StatusHud.Refresh(ctx and ctx.effects or nil)
         end
     end, "gui_status_hud")

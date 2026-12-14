@@ -31,8 +31,8 @@ local function resolveSpec(targetId)
     end
     if Entities and Entities.Get then
         local ent = Entities.Get(targetId)
-        if ent and ent.prefabId and Interaction._byPrefab[ent.prefabId] then
-            return Interaction._byPrefab[ent.prefabId]
+        if ent and ent:IsValid() then
+            return Interaction._byPrefab[ent:GetPrefabId()]
         end
     end
     return nil
@@ -92,7 +92,7 @@ function Interaction.Init()
         Interaction._channel.Handle("use", function(peerId, req)
             local actor = Session.GetSenderActorId(peerId)
             if not actor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
-            local ok, err = Interaction.TryInteract(actor, req.targetId, req.ctx)
+            local ok, err = Interaction.TryInteract(actor, req.targetId)
             return { ok = ok == true, error = not ok and tostring(err) or nil }
         end)
     end
@@ -104,6 +104,8 @@ function Interaction.Shutdown()
         Interaction._channel.Close()
         Interaction._channel = nil
     end
+    Interaction._byTarget = {}
+    Interaction._byPrefab = {}
     Interaction._initialized = false
 end
 
@@ -119,8 +121,8 @@ function Interaction.TryInteract(actorId, targetId, ctx)
         return false, reachErr or "out of reach"
     end
 
-    if spec.accessAction and Access and Access.Can then
-        if not Access.Can(actor, targetId, spec.accessAction) then
+    if spec.accessAction then
+        if not (Access and Access.Can) or not Access.Can(actor, targetId, spec.accessAction) then
             return false, "access denied"
         end
     end
@@ -150,7 +152,7 @@ end
 --- or routes through lr:interact JSON channel in MP; executes locally in standalone.
 function Interaction.Request(targetId, ctx, callback)
     if Session.IsClient() then
-        local isWorldEntity = Entities and Entities.Get and Entities.Get(targetId) ~= nil
+        local isWorldEntity = not resolveSpec(targetId) and Entities and Entities.Get and Entities.Get(targetId) ~= nil
         if Net and Net.Interact and isWorldEntity and ctx == nil then
             Net.Interact(targetId, callback or function() end)
             return true

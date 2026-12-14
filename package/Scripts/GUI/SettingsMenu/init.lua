@@ -9,10 +9,11 @@
  (at your option) any later version.
 --]]
 
--- GUI/SettingsMenu.lua
+-- GUI/SettingsMenu/init.lua
 -- Tabbed LunarUI Settings dialog backed by Settings.* (saves user overrides to <data_dir>/user.toml).
 
 local UI = require("lib.LunarUI")
+local Theme = require("GUI.Components.Theme")
 
 local SettingsMenu = {
     _window = nil,
@@ -39,6 +40,8 @@ local KEYBIND_ORDER = {
     { key = "build_remove", label = "Remove / Deconstruct" },
     { key = "build_rotate", label = "Rotate Build" },
     { key = "toggle_inventory", label = "Inventory" },
+    { key = "toggle_crafting", label = "Crafting" },
+    { key = "toggle_progression", label = "Progression" },
     { key = "toggle_build", label = "Build Library" },
     { key = "toggle_fly", label = "Toggle Fly Mode" },
     { key = "toggle_edit", label = "Toggle Sculpt Edit Mode" },
@@ -108,45 +111,7 @@ local function beginListening(actionKey, displayLabel, btn)
     end
 end
 
-local function addSliderRow(parent, label, sec, key, minV, maxV, step, fmt, fallback)
-    local cur = tonumber(getVal(sec, key, fallback)) or fallback
-    local row = parent:Row({
-        style = { width = "100%", height = 34, gap = 10, align = "center" },
-    })
-    row:Label({
-        text = label,
-        style = { width = 195, height = 24, fontSize = 14, color = UI.Theme.text },
-    })
-    local valLabel = row:Label({
-        text = string.format(fmt or "%.0f", cur),
-        align = "end",
-        style = { width = 62, height = 24, fontSize = 14, color = UI.Theme.accent },
-    })
-    local slider = row:Slider({
-        min = minV,
-        max = maxV,
-        step = step,
-        value = cur,
-        style = { flexGrow = 1, height = 26 },
-    })
-    slider:On("Change", function(_, e)
-        local v = e.value
-        valLabel:SetText(string.format(fmt or "%.0f", v))
-        setVal(sec, key, v)
-    end)
-end
-
-local function addToggleRow(parent, label, sec, key, fallback)
-    local cur = getVal(sec, key, fallback) == true
-    local toggle = parent:Toggle({
-        text = label,
-        value = cur,
-        style = { width = "100%", height = 32 },
-    })
-    toggle:On("Change", function(_, e)
-        setVal(sec, key, e.value == true)
-    end)
-end
+local addSliderRow, addToggleRow = require("GUI.SettingsMenu.components.Controls")(getVal, setVal)
 
 local function populateTab()
     if not SettingsMenu._body then return end
@@ -177,7 +142,7 @@ local function populateTab()
 
         SettingsMenu._body:Label({
             text = "Keybindings (click a key to rebind, Esc to cancel):",
-            style = { width = "100%", height = 20, fontSize = 13, color = UI.Theme.accent },
+            style = { width = "100%", height = 20, fontSize = 13, color = Theme.Colors.accent },
         })
 
         local scroll = SettingsMenu._body:ScrollView({
@@ -187,7 +152,7 @@ local function populateTab()
                 gap = 4,
                 padding = 4,
                 background = UI.Color(10, 14, 22, 220),
-                borderColor = UI.Theme.border,
+                borderColor = Theme.Colors.border,
                 borderWidth = 1,
             },
         })
@@ -200,7 +165,7 @@ local function populateTab()
             local row = scroll:Row({ style = { width = "100%", height = 30, gap = 8, align = "center" } })
             row:Label({
                 text = displayLabel,
-                style = { flexGrow = 1, height = 24, fontSize = 13, color = UI.Theme.text },
+                style = { flexGrow = 1, height = 24, fontSize = 13, color = Theme.Colors.text },
             })
             local btn = row:Button({
                 text = tostring(chord),
@@ -292,21 +257,21 @@ function SettingsMenu.Open(onClose)
                 gap = 6,
                 padding = 6,
                 background = UI.Color(14, 18, 26, 200),
-                borderColor = UI.Theme.border,
+                borderColor = Theme.Colors.border,
                 borderWidth = 1,
             },
         })
 
         SettingsMenu._statusLabel = win:Label({
             text = "Changes apply live; click Save to write data/user.toml.",
-            style = { width = "100%", height = 18, fontSize = 12, color = UI.Theme.muted },
+            style = { width = "100%", height = 18, fontSize = 12, color = Theme.Colors.muted },
         })
 
         -- Footer action buttons
         local footer = win:Row({ style = { width = "100%", height = 36, gap = 8 } })
         local saveBtn = footer:Button({
             text = "Save (user.toml)",
-            style = { flexGrow = 1, height = 34, borderColor = UI.Theme.accent },
+            style = { flexGrow = 1, height = 34, borderColor = Theme.Colors.accent },
         })
         saveBtn:On("Click", function()
             local ok = Settings and Settings.Save and Settings.Save()

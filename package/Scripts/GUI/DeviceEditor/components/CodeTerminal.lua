@@ -1,4 +1,4 @@
--- GUI/DeviceEditor/CodeTerminal.lua
+-- GUI/DeviceEditor/components/CodeTerminal.lua
 -- Space Engineers-inspired Programmable Block code editor window built in Lua with LunarUI.TextArea.
 -- Acquires its own Tokens lease bound to Screen.Cursor and Input.Suppress.
 
@@ -17,8 +17,6 @@ local CodeTerminal = {
     _memValHeader = nil,
     _memValueBox = nil,
     _selectedMemKey = nil,
-    _token = nil,
-    _release = nil,
     _entityId = nil,
     _vmId = nil,
     _dismissArmed = false,
@@ -31,25 +29,7 @@ local function discardHint()
     return TERMINAL_TITLE .. " — unsaved changes (press " .. tostring(chord or "Esc") .. " again to discard)"
 end
 
-local function releaseLease()
-    if CodeTerminal._release then
-        local rel = CodeTerminal._release
-        CodeTerminal._release = nil
-        rel()
-    end
-end
-
-local function ensureToken()
-    if not CodeTerminal._token and Tokens and Tokens.Create then
-        CodeTerminal._token = Tokens.Create("code_terminal", { description = "Programmable Block Code Terminal" })
-        if Screen and Screen.Cursor and Screen.Cursor.BindToken then
-            Screen.Cursor.BindToken(CodeTerminal._token)
-        end
-        if Input and Input.Suppress and Input.Suppress.BindToken then
-            Input.Suppress.BindToken(CodeTerminal._token)
-        end
-    end
-end
+local gate = require("GUI.Components.Theme").CreateModalGate("code_terminal", "CodeTerminal")
 
 local function getActiveVm()
     if not CodeTerminal._vmId or not Sandbox then return nil end
@@ -184,7 +164,7 @@ function CodeTerminal.Close()
         CodeTerminal._window.title = TERMINAL_TITLE
         CodeTerminal._window:SetVisible(false)
     end
-    releaseLease()
+    gate:Release()
     if Screen and Screen.ClearFocus then
         Screen.ClearFocus()
     end
@@ -192,7 +172,6 @@ end
 
 function CodeTerminal.Open(entity)
     if not entity or not entity:IsValid() then return end
-    ensureToken()
 
     local state = entity:GetState()
     local vmId = state and state.vmId or ("pb_" .. entity:GetId())
@@ -239,7 +218,7 @@ function CodeTerminal.Open(entity)
         end)
         win:On("Closed", function()
             CodeTerminal._dismissArmed = false
-            releaseLease()
+            gate:Release()
             if Screen and Screen.ClearFocus then
                 Screen.ClearFocus()
             end
@@ -400,9 +379,7 @@ function CodeTerminal.Open(entity)
     CodeTerminal.RefreshState()
     CodeTerminal._window:SetVisible(true)
 
-    if CodeTerminal._token and not CodeTerminal._release then
-        CodeTerminal._release = CodeTerminal._token:Acquire({ owner = "CodeTerminal", reason = "open" })
-    end
+    gate:Acquire()
     if CodeTerminal._editor and Screen and Screen.Focus then
         Screen.Focus(CodeTerminal._editor)
     end

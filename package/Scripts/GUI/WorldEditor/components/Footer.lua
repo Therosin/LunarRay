@@ -35,7 +35,7 @@ function Footer.Create()
         name = "world_editor_footer",
         style = {
             direction = "row",
-            justifyContent = "between",
+            justifyContent = "space-between",
             alignItems = "center",
             padding = { x = 4, y = 2 },
         },

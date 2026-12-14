@@ -114,9 +114,7 @@ function HotbarUI.Refresh()
     if not HotbarUI._root or HotbarUI._root.destroyed or not HotbarUI._grid then return end
     local actor = HotbarUI._actorId
     local count = HotbarData.SLOT_COUNT or 9
-    local activeIdx = (HotbarData.GetActiveIndex and HotbarData.GetActiveIndex(actor))
-        or (HotbarData.GetSelected and HotbarData.GetSelected(actor))
-        or 1
+    local activeIdx = HotbarData.GetActiveIndex(actor)
 
     local entries = {}
     local activeTitle = ""

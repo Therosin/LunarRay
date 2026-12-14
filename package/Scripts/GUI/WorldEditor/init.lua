@@ -62,7 +62,7 @@ function WorldEditor.Init(opts)
 
     -- Header row
     local header = root:Add(UI.Panel({
-        style = { direction = "row", justifyContent = "between", alignItems = "center" },
+        style = { direction = "row", justifyContent = "space-between", alignItems = "center" },
     }))
     header:Label({
         text = "World Editor",

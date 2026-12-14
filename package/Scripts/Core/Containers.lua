@@ -81,6 +81,7 @@ local function persistContainer(c)
         slots = c.slots,
         ownerActorId = c.ownerActorId,
         entityId = c.entityId,
+        accessAction = c.accessAction,
         public = c.public,
         range = c.range,
     })
@@ -109,57 +110,60 @@ local function buildSnapshot(c)
     }
 end
 
+local function checkAccess(c, actorId)
+    if not c then return false, "container not found" end
+    if actorId == nil then return true end -- trusted automation
+    if c.entityId then
+        local near, reason = Session.IsWithinReach(actorId, c.entityId, c.range)
+        if not near then return false, reason end
+        if not (Access and Access.Can and Access.Can(actorId, c.entityId, c.accessAction)) then
+            return false, "access denied"
+        end
+    elseif c.ownerActorId and not c.public and not Session.SameActor(c.ownerActorId, actorId) then
+        return false, "access denied"
+    end
+    return true
+end
+
+function Containers.FindInsertSlot(containerId, item)
+    local c = Containers.Get(containerId)
+    if not c then return nil end
+    local empty
+    for i = 1, c.capacity do
+        local slot = c.slots[i]
+        if not slot then
+            empty = empty or i
+        elseif canStackTogether(slot, item.id, item.durability, item.meta) and slot.count < getMaxStack(item.id) then
+            return i
+        end
+    end
+    return empty
+end
+
+local watched = {}
+
+local function updateViewers(c, snap, owner)
+    local channel = Containers._channel
+    for peer, watchedBy in pairs(c.viewers) do
+        local actor = Session.GetSenderActorId(peer)
+        if not Session.SameActor(actor, watchedBy) or not checkAccess(c, actor) then
+            c.viewers[peer] = nil
+            if actor then channel.Emit(peer, "revoked", { id = c.id }) end
+        elseif snap and peer ~= owner then
+            channel.Emit(peer, "sync", snap)
+        end
+    end
+    if not next(c.viewers) then watched[c] = nil end
+end
+
 local function notifyContainer(c)
     local snap = buildSnapshot(c)
     Session.Dispatch("game.container.changed", snap, false)
-    if Containers._channel and Session.IsServer() then
-        local sent = {}
-        if c.ownerActorId then
-            local peer = Session.GetPeerForActor(c.ownerActorId)
-            if peer then
-                sent[peer] = true
-                Containers._channel.Emit(peer, "sync", snap)
-            end
-        end
-        for peerId in pairs(c.viewers) do
-            if not sent[peerId] then
-                Containers._channel.Emit(peerId, "sync", snap)
-            end
-        end
-    end
-end
-
-local function checkAccess(c, actorId)
-    if not c then return false, "container not found" end
-    -- Internal / programmatic authoritative call without an actorId
-    if actorId == nil then return true end
-
-    if c.entityId then
-        local reachOk, reachErr = Session.IsWithinReach(actorId, c.entityId, c.range or 6.0)
-        if not reachOk then
-            return false, reachErr or "out of reach"
-        end
-    end
-
-    if c.ownerActorId then
-        if Session.SameActor(c.ownerActorId, actorId) then
-            return true
-        end
-        if c.entityId and Access and Access.Can and Access.Can(actorId, c.entityId, c.accessAction or "container") == true then
-            return true
-        end
-        if c.public == true then
-            return true
-        end
-        return false, "access denied"
-    end
-
-    if c.entityId and Access and Access.Can then
-        if Access.Can(actorId, c.entityId, c.accessAction or "container") ~= true then
-            return false, "access denied"
-        end
-    end
-    return true
+    local channel = Containers._channel
+    if not (channel and Session.IsServer()) then return end
+    local owner = not c.entityId and c.ownerActorId and Session.GetPeerForActor(c.ownerActorId)
+    if owner then channel.Emit(owner, "sync", snap) end
+    updateViewers(c, snap, owner)
 end
 
 local function normalizeSnapshot(snap)
@@ -183,6 +187,11 @@ function Containers.Init()
     Containers._channel = Session.OpenChannel(CHANNEL_NAME, "core_containers")
     if Containers._channel then
         if Session.IsClient() then
+            Containers._channel.On("revoked", function(_, payload)
+                if type(payload) ~= "table" or type(payload.id) ~= "string" then return end
+                Containers._clientCache[payload.id] = nil
+                Session.Dispatch("game.container.changed", { id = payload.id, revoked = true }, false)
+            end)
             Containers._channel.On("sync", function(_, payload)
                 if type(payload) ~= "table" or type(payload.id) ~= "string" then return end
                 local snap = normalizeSnapshot(payload)
@@ -203,19 +212,32 @@ function Containers.Init()
                 end
                 local c = Containers._containers[req.id]
                 if not c then return { ok = false, error = "container not found" } end
-                local allowed, err = checkAccess(c, actor)
-                if not allowed then return { ok = false, error = err or "access denied" } end
                 if req.watch == false then
                     c.viewers[peerId] = nil
+                    if not next(c.viewers) then watched[c] = nil end
                     return { ok = true }
                 end
-                c.viewers[peerId] = true
+                local allowed, err = checkAccess(c, actor)
+                if not allowed then return { ok = false, error = err or "access denied" } end
+                c.viewers[peerId] = actor
+                watched[c] = true
                 return { ok = true, snapshot = buildSnapshot(c) }
             end)
         end
     end
 
     if Session.IsServer() and not Containers._syncSub then
+        if Tasks and Tasks.set_interval then
+            Containers._watchTask = Tasks.set_interval(function()
+                for c in pairs(watched) do updateViewers(c) end
+            end, 500)
+        end
+        Containers._leaveSub = Session.On("player.left", function(ctx)
+            for c in pairs(watched) do
+                c.viewers[ctx.peerId] = nil
+                if not next(c.viewers) then watched[c] = nil end
+            end
+        end, "core_containers")
         Containers._syncSub = Session.On("game.session.client_sync", function(ctx)
             if ctx and ctx.peerId and ctx.actorId and Containers._channel then
                 local norm = Session.NormalizeActorId(ctx.actorId)
@@ -229,7 +251,12 @@ function Containers.Init()
 end
 
 function Containers.Shutdown()
+    if Containers._watchTask then Tasks.cancel(Containers._watchTask) end
+    Containers._watchTask = nil
+    watched = {}
     if Containers._syncSub then
+        Session.Off(Containers._leaveSub)
+        Containers._leaveSub = nil
         Session.Off(Containers._syncSub)
         Containers._syncSub = nil
     end
@@ -249,13 +276,14 @@ function Containers.Open(containerId, opts)
     if existing then
         if opts.ownerActorId then existing.ownerActorId = Session.NormalizeActorId(opts.ownerActorId) end
         if opts.entityId then existing.entityId = opts.entityId end
+        if opts.accessAction then existing.accessAction = opts.accessAction end
         if opts.public ~= nil then existing.public = opts.public == true end
         if opts.range ~= nil then existing.range = tonumber(opts.range) end
         return existing
     end
 
     local saved = loadPersistedContainer(containerId)
-    local capacity = math.max(1, tonumber(opts.capacity) or (saved and tonumber(saved.capacity)) or 27)
+    local capacity = math.max(1, (saved and tonumber(saved.capacity)) or tonumber(opts.capacity) or 27)
     local slots = {}
     if saved and type(saved.slots) == "table" then
         for i = 1, capacity do
@@ -277,7 +305,7 @@ function Containers.Open(containerId, opts)
         slots = slots,
         ownerActorId = opts.ownerActorId and Session.NormalizeActorId(opts.ownerActorId) or (saved and saved.ownerActorId) or nil,
         entityId = opts.entityId or (saved and saved.entityId) or nil,
-        accessAction = opts.accessAction or "container",
+        accessAction = opts.accessAction or (saved and saved.accessAction) or "operate",
         public = opts.public == true or (saved and saved.public == true) or false,
         range = tonumber(opts.range) or (saved and tonumber(saved.range)) or 6.0,
         viewers = {},
@@ -312,6 +340,7 @@ end
 
 function Containers.Unwatch(containerId)
     if Session.IsClient() and Containers._channel and containerId then
+        Containers._clientCache[containerId] = nil
         Containers._channel.RequestServer("watch", { id = containerId, watch = false }, nil)
     end
 end
@@ -417,7 +446,7 @@ function Containers.RestoreSlots(containerId, snap, notify)
 end
 
 --- Plans a multi-requirement removal against exact per-slot virtual remaining counts
---- in a single combined pass. Prevents double-counting slots with overlapping tags.
+--- without double-counting slots with overlapping tags.
 --- @param containerId string
 --- @param requirements table array of { id = string?, tag = string?, count = number }
 --- @return boolean ok, table|string planOrError
@@ -425,54 +454,68 @@ function Containers.PlanRemoval(containerId, requirements)
     local c = Containers.Get(containerId)
     if not c then return false, "container not found" end
 
-    local virtual = {}
-    for i = 1, c.capacity do
-        if c.slots[i] and c.slots[i].count > 0 then
-            virtual[i] = c.slots[i].count
-        end
-    end
-
-    local plan = {}
-    for rIdx = 1, #(requirements or {}) do
-        local req = requirements[rIdx]
-        local need = tonumber(req.count or 1)
-        if not need or need < 1 or need % 1 ~= 0 then return false, "invalid requirement count" end
-        local reqId = req.id and normalizeItemId(req.id) or nil
-        local reqTag = req.tag and normalizeItemId(req.tag) or nil
-        if not reqId and not reqTag then
-            return false, "invalid requirement"
-        end
-
-        -- Scan highest-to-lowest slot so removals trim trailing partial stacks first
-        for i = c.capacity, 1, -1 do
-            if need <= 0 then break end
-            local avail = virtual[i] or 0
-            local s = c.slots[i]
-            if avail > 0 and s then
-                local matches = (reqId and s.id == reqId) or (reqTag and Items.HasTag(s.id, reqTag))
-                if matches then
-                    local take = math.min(avail, need)
-                    virtual[i] = avail - take
-                    need = need - take
-                    plan[#plan + 1] = {
-                        index = i,
-                        take = take,
-                        item = {
-                            id = s.id,
-                            count = take,
-                            durability = s.durability,
-                            meta = cloneMeta(s.meta),
-                        },
-                    }
+    -- Each row owns slices of compatible slots. If a later requirement needs
+    -- a reserved stack, recursively move the earlier allocation to an alternative.
+    local rows, free = {}, {}
+    for i, slot in pairs(c.slots) do free[i] = slot.count end
+    local function reserve(row, amount, seen)
+        for _, i in ipairs(row.matches) do
+            if not seen[i] then
+                seen[i] = true
+                local take = math.min(amount, free[i])
+                if take == 0 then
+                    for _, other in ipairs(rows) do
+                        local held = other.used[i] or 0
+                        if held > 0 then
+                            take = reserve(other, math.min(amount, held), seen)
+                            if take > 0 then
+                                other.used[i] = held - take
+                                free[i] = free[i] + take
+                                break
+                            end
+                        end
+                    end
+                end
+                if take > 0 then
+                    free[i] = free[i] - take
+                    row.used[i] = (row.used[i] or 0) + take
+                    return take
                 end
             end
         end
-
-        if need > 0 then
-            return false, reqId and ("missing " .. reqId) or ("missing tag:" .. tostring(reqTag))
-        end
+        return 0
     end
 
+    for _, req in ipairs(requirements or {}) do
+        local need = tonumber(req.count or 1)
+        if not need or need < 1 or need % 1 ~= 0 then return false, "invalid requirement count" end
+        local id, tag = normalizeItemId(req.id), normalizeItemId(req.tag)
+        if not id and not tag then return false, "invalid requirement" end
+        local row = { matches = {}, used = {} }
+        for i = c.capacity, 1, -1 do
+            local slot = c.slots[i]
+            if slot and (slot.id == id or (tag and Items.HasTag(slot.id, tag))) then
+                row.matches[#row.matches + 1] = i
+            end
+        end
+        while need > 0 do
+            local taken = reserve(row, need, {})
+            if taken == 0 then return false, "missing " .. (id or "tag:" .. tag) end
+            need = need - taken
+        end
+        rows[#rows + 1] = row
+    end
+
+    local plan = {}
+    for _, row in ipairs(rows) do
+        for _, i in ipairs(row.matches) do
+            if (row.used[i] or 0) > 0 then
+                local item = cloneSlot(c.slots[i])
+                item.count = row.used[i]
+                plan[#plan + 1] = { index = i, take = item.count, item = item }
+            end
+        end
+    end
     return true, plan
 end
 
@@ -582,6 +625,25 @@ function Containers.AddExact(containerId, itemsList, opts)
         notifyContainer(c)
     end
     return true
+end
+
+--- Wear the first owned instance, matching equipment's item-ID semantics.
+function Containers.WearTool(containerId, itemId, silent)
+    if not Session.IsAuthoritative() then return false, "not authoritative" end
+    local c = Containers.Get(containerId)
+    if not c then return false, "container not found" end
+    for i = 1, c.capacity do
+        local slot = c.slots[i]
+        if slot and slot.id == itemId then
+            if not slot.durability then return true end
+            if slot.count ~= 1 then return false, "durable tools must be unstacked" end
+            slot.durability = slot.durability - 1
+            if slot.durability <= 0 then c.slots[i] = nil end
+            if not silent then Containers.Publish(containerId) end
+            return true
+        end
+    end
+    return false, "tool not owned"
 end
 
 --- Adds items to a container, stacking onto compatible slots first.

@@ -35,31 +35,10 @@ local ContainerUI = {
     _subId = nil,
 }
 
-local function findFirstEmptySlot(containerId)
-    local cap = Containers.GetCapacity(containerId)
-    local slots = Containers.GetSlots(containerId)
-    for i = 1, cap do
-        if slots[i] == nil then return i end
-    end
-    return nil
-end
-
 local function quickMove(fromId, slotIndex, toId, actorId)
-    local srcSlot = Containers.GetSlot(fromId, slotIndex)
-    if not srcSlot then return end
-    local cap = Containers.GetCapacity(toId)
-    local dstSlots = Containers.GetSlots(toId)
-    for i = 1, cap do
-        if dstSlots[i] and dstSlots[i].id == srcSlot.id then
-            if Containers.MoveSlot(fromId, slotIndex, toId, i, nil, actorId) then
-                return
-            end
-        end
-    end
-    local empty = findFirstEmptySlot(toId)
-    if empty then
-        Containers.MoveSlot(fromId, slotIndex, toId, empty, nil, actorId)
-    end
+    local item = Containers.GetSlot(fromId, slotIndex)
+    local target = item and Containers.FindInsertSlot(toId, item)
+    if target then Containers.MoveSlot(fromId, slotIndex, toId, target, nil, actorId) end
 end
 
 local function onSlotHover(_, item, entered, slotSelf)
@@ -152,7 +131,7 @@ local function ensureBuilt()
     })
 
     ContainerUI._row = win:Add(UI.Panel({
-        style = { direction = "row", gap = 12, alignItems = "start", justifyContent = "between" },
+        style = { direction = "row", gap = 12, alignItems = "start", justifyContent = "space-between" },
     }))
 
     ContainerUI._tooltip = win:Add(Tooltip({ name = "container_tooltip" }))
@@ -166,7 +145,9 @@ local function ensureBuilt()
         ContainerUI._subId = Session.On("game.container.changed", function(snap)
             if not ContainerUI.IsOpen() or not snap then return end
             local invId = ContainerUI._actorId and Inventory.GetContainerId(ContainerUI._actorId)
-            if snap.id == invId or snap.id == ContainerUI._targetContainerId then
+            if snap.revoked and snap.id == ContainerUI._targetContainerId then
+                ContainerUI.Close()
+            elseif snap.id == invId or snap.id == ContainerUI._targetContainerId then
                 ContainerUI.Refresh()
             end
         end, "gui_container")
@@ -176,19 +157,24 @@ end
 function ContainerUI.Open(targetContainerId, opts)
     opts = opts or {}
     ensureBuilt()
+    if ContainerUI.IsOpen() then ContainerUI.Close() end
     ContainerUI._actorId = opts.actorId or Session.GetLocalActorId()
     ContainerUI._targetContainerId = targetContainerId
 
     local invId = Inventory.GetContainerId(ContainerUI._actorId)
-    local playerCap = math.max(1, Containers.GetCapacity(invId))
+    local playerCap = Containers.GetCapacity(invId)
     if playerCap == 0 then playerCap = Inventory.DEFAULT_CAPACITY end
     local targetCap = Containers.GetCapacity(targetContainerId)
     if targetCap == 0 then targetCap = tonumber(opts.capacity) or Inventory.DEFAULT_CAPACITY end
 
     rebuildPanes(playerCap, targetCap, opts.title or "Container")
     ContainerUI._root.title = opts.title or "Container"
+    ContainerUI._root:SetVisible(true)
+    ContainerUI._gate:Acquire()
     Containers.Watch(targetContainerId, function(ok)
-        if ok and ContainerUI.IsOpen() then
+        if ContainerUI._targetContainerId ~= targetContainerId then return end
+        if not ok then ContainerUI.Close() return end
+        if ContainerUI.IsOpen() then
             local watchedCap = Containers.GetCapacity(targetContainerId)
             if watchedCap > 0 and watchedCap ~= ContainerUI._targetCap then
                 rebuildPanes(ContainerUI._playerCap, watchedCap, opts.title or "Container")
@@ -198,8 +184,6 @@ function ContainerUI.Open(targetContainerId, opts)
     end)
 
     ContainerUI.Refresh()
-    ContainerUI._root:SetVisible(true)
-    ContainerUI._gate:Acquire()
     return ContainerUI
 end
 

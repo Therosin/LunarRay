@@ -119,15 +119,7 @@ local function ensureBuilt()
         slotSize = 50,
         onSlotClick = function(idx)
             InventoryUI._selectedIndex = idx
-            InventoryUI._grid:SetSelected(idx)
-        end,
-        onSlotRightClick = function(idx)
-            InventoryUI._selectedIndex = idx
-            local slot = getSelectedSlot()
-            if slot and slot.id and InventoryUI._actorId then
-                Inventory.UseItem(InventoryUI._actorId, slot.id)
-                InventoryUI.Refresh()
-            end
+            InventoryUI.Refresh()
         end,
         onSlotHover = function(_, item, entered, slotSelf)
             if not InventoryUI._tooltip then return end
@@ -155,7 +147,7 @@ local function ensureBuilt()
                 onClick = function()
                     local slot = getSelectedSlot()
                     if slot and slot.id and InventoryUI._actorId then
-                        InventoryUI.EquipItem(InventoryUI._actorId, slot.id)
+                        Inventory.UseItem(InventoryUI._actorId, slot.id)
                     end
                 end,
             },
@@ -172,6 +164,9 @@ local function ensureBuilt()
         },
     }))
 
+    InventoryUI._selection = rightCol:Label({
+        text = "", style = { fontSize = Theme.FontSize.sm, color = Theme.Colors.muted },
+    })
     InventoryUI._tooltip = win:Add(Tooltip({ name = "inventory_tooltip" }))
     InventoryUI._root = win
 
@@ -234,6 +229,15 @@ function InventoryUI.Refresh()
             }
         end
     end
+    local selected = entries[InventoryUI._selectedIndex]
+    local label = "Select an item to use it or assign it to the hotbar."
+    if selected then
+        label = selected.item and selected.item.name or selected.id
+        if selected.durability then
+            label = label .. string.format("   /   Durability %d of %d", selected.durability, selected.maxDurability or selected.durability)
+        end
+    end
+    InventoryUI._selection:SetText(label)
     InventoryUI._grid:SetSlots(entries)
     InventoryUI._grid:SetSelected(InventoryUI._selectedIndex)
     InventoryUI._equipPanel:Refresh(InventoryUI._actorId, resolveItem)
@@ -271,6 +275,9 @@ function InventoryUI.Destroy()
     InventoryUI._equipPanel = nil
     InventoryUI._statsPanel = nil
     InventoryUI._tooltip = nil
+    InventoryUI._selection = nil
+    InventoryUI._selectedIndex = nil
+    InventoryUI._resolver = nil
 end
 
 return InventoryUI

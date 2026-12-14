@@ -1,8 +1,12 @@
 using System.Numerics;
 using LunarRay.Core;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
+using LunarRay.Core.World.Content;
 using LunarRay.Core.Networking;
 using LunarRay.Core.Persistence;
 using LunarRay.Lua;
+using LunarRay.FileSystem;
 using MoonSharp.Interpreter;
 using Raylib_cs;
 
@@ -52,6 +56,117 @@ public sealed class CoreGameplaySystemsTests
             return module;
         }));
         return lua;
+    }
+
+    private static EntityManager BindEntities(LuaState lua)
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterPrefab(new PrefabDefinition { Id = "bench", Kind = "entity" });
+        var access = new AccessManager();
+        var entities = new EntityManager(registry, access, lua: lua);
+        entities.BindLua(lua);
+        access.BindLua(lua, entities);
+        return entities;
+    }
+
+    [TestMethod]
+    public void ShippedEntryPointBindsAndReleasesGameplayWindowsAcrossWorlds()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestLua.ScriptsRoot));
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestLua.AssetsRoot));
+        using var lua = new LuaState();
+        var tokens = new TokenRegistry();
+        tokens.BindLua(lua);
+        var screen = new ScreenOverlay(new NoopScreenBackend(), tokens);
+        screen.BindLua(lua);
+        var keys = new KeyBindingRegistry();
+        keys.BindLua(lua, tokens);
+        TaskManager.BindLua(lua);
+        new PlayerDataStore().BindLua(lua);
+        BindEntities(lua);
+        lua.Global.DoString(TestLua.ReadScript("init.lua"));
+        lua.Global.DoString(TestLua.ReadScript("main.lua"));
+        for (int world = 0; world < 2; world++)
+        {
+            lua.Global.DoString("OnInitAllLoaded()");
+            foreach (var action in new[] { "toggle_inventory", "toggle_crafting", "toggle_progression" })
+            {
+                Assert.IsTrue(keys.TriggerActionPress(action), action);
+                Assert.IsTrue(keys.SuppressGate.IsActive, action);
+                Assert.IsTrue(screen.CursorGate.IsActive, action);
+                screen.RenderFrame();
+                Assert.IsTrue(keys.TriggerActionPress(action), action);
+                Assert.IsFalse(keys.SuppressGate.IsActive, action);
+                Assert.IsFalse(screen.CursorGate.IsActive, action);
+            }
+            lua.Global.DoString("OnWorldUnloading()");
+            Assert.AreEqual(0, screen.RootCount);
+            Assert.IsFalse(keys.TriggerActionPress("toggle_progression"));
+        }
+    }
+
+    [TestMethod]
+    public void BundledWindowsRenderAndReleaseTheirRoots()
+    {
+        bool gpu = Environment.GetEnvironmentVariable("LUNARRAY_TEST_NATIVE_GPU") == "1";
+        if (gpu)
+        {
+            Raylib.SetConfigFlags(ConfigFlags.HiddenWindow);
+            Raylib.InitWindow(1000, 680, "LunarUI smoke test");
+        }
+        try
+        {
+            using var lua = CreateHostLua();
+            var tokens = new TokenRegistry();
+            tokens.BindLua(lua);
+            var screen = new ScreenOverlay(gpu ? null : new NoopScreenBackend(), tokens);
+            screen.BindLua(lua);
+            new KeyBindingRegistry().BindLua(lua, tokens);
+            new PlayerDataStore().BindLua(lua);
+            lua.Global.DoString("""
+                require('Core.Inventory').Init({showHotbar = false, bindInputs = false})
+                require('Core.Crafting').Init()
+                require('Core.Engineering').Init()
+                require('Core.Fieldwork').Init()
+                require('Core.Containers').Open('storage', {capacity = 18})
+                """);
+            int initial = screen.RootCount;
+            foreach (var (name, open) in new[] {
+                ("MainMenu", "Show()"), ("LoadingScreen", "Show()"),
+                ("Progression", "Open()"), ("Crafting", "Open()"),
+                ("Inventory", "Open()"), ("Container", "Open('storage')") })
+            {
+                lua.Global.DoString($"view = require('GUI.{name}'); view.{open}");
+                Assert.IsGreaterThan(initial, screen.RootCount, name);
+                if (gpu)
+                {
+                    Raylib.BeginDrawing();
+                    Raylib.ClearBackground(new Color(42, 60, 71, 255));
+                }
+                screen.RenderFrame();
+                if (gpu)
+                {
+                    Raylib.EndDrawing();
+                    // Both buffers must contain this view before reading the back buffer.
+                    Raylib.BeginDrawing();
+                    Raylib.ClearBackground(new Color(42, 60, 71, 255));
+                    screen.RenderFrame();
+                    Raylib.EndDrawing();
+                    var dir = Environment.GetEnvironmentVariable("LUNARRAY_TEST_SCREENSHOTS");
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        var image = Raylib.LoadImageFromScreen();
+                        try { Assert.IsTrue(Raylib.ExportImage(image, Path.Combine(dir, name + ".png"))); }
+                        finally { Raylib.UnloadImage(image); }
+                    }
+                }
+                lua.Global.DoString("view.Destroy()");
+                Assert.AreEqual(initial, screen.RootCount, name);
+                Assert.IsFalse(screen.CursorGate.IsActive, name);
+            }
+        }
+        finally { if (gpu) Raylib.CloseWindow(); }
     }
 
     private sealed class TestPlayerHandle
@@ -212,8 +327,10 @@ public sealed class CoreGameplaySystemsTests
     [TestMethod]
     public void ContainersInventoryLootHarvestingAndCraftingWorkAcrossPlayerAndMachines()
     {
-        var script = TestLua.CreateScript();
-        script.DoString("""
+        using var lua = CreateHostLua();
+        BindEntities(lua).Spawn("bench", Vector3.One, customId: "chest_1");
+        lua.Global.DoString("""
+            Player = { x = 0, y = 0, z = 0 }
             local Containers = require('Core.Containers')
             local Inventory = require('Core.Inventory')
             local Stats = require('Core.Stats')
@@ -497,6 +614,112 @@ public sealed class CoreGameplaySystemsTests
     }
 
     [TestMethod]
+    public void DedicatedWorldLoadsBundledGameplayAndValidatesEntityReach()
+    {
+        using var fixture = new GameplayHostFixture();
+        using var identity = PlayerIdentity.CreateEphemeral();
+        using var alice = fixture.Connect("Alice", identity);
+        using var bob = fixture.Connect("Bob");
+        var host = fixture.Host;
+        var a = host.Players[alice.PeerId];
+        var clientLua = alice.Session.Lua;
+        new PlayerDataStore().BindLua(clientLua);
+        clientLua.Global.DoString("""
+            local session = require("Core.Session")
+            session.Init()
+            require("Core.Stats").Init()
+            require("Core.Containers").Init()
+            require("Core.Inventory").Init({showHotbar = false, bindInputs = false})
+            session.RequestInitialSync(function(ok) synced = ok end)
+            """);
+        Assert.AreEqual(a.ActorId.ToUpperInvariant(), clientLua.Global.DoString("return require('Core.Session').GetLocalActorId():upper()").String);
+        void PumpClients()
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                fixture.Pump();
+                alice.Session.Pump();
+                bob.Session.Pump();
+                Thread.Sleep(2);
+            }
+        }
+        PumpClients();
+        Assert.IsTrue(clientLua.Global.GetValue("synced").Boolean);
+        clientLua.Global.DoString("""
+            local actor = require("Core.Session").GetLocalActorId()
+            assert(require("Core.Inventory").Count(actor, "field_kit") == 1, "missing owner inventory")
+            """);
+        var b = host.Players[bob.PeerId];
+        host.EntityManager.Spawn("treasure_chest", a.Node.Position + Vector3.UnitX, customId: "supply");
+        b.Node.Position = a.Node.Position + Vector3.UnitX * 40;
+        host.Lua.Global.SetValue("alice", DynValue.NewString(a.ActorId));
+        host.Lua.Global.SetValue("bob", DynValue.NewString(b.ActorId));
+        host.Lua.Global.DoString("""
+            local session = require("Core.Session")
+            assert(session.IsDedicated() and session._initialized, "server entry point did not initialize")
+            assert(require("Core.Crafting").GetRecipe("craft_plasma_wrench"), "engineering rules missing")
+            assert(require("Core.Stats").GetBase(alice, "build_speed") == 100)
+            assert(session.IsWithinReach(alice, "supply", 5))
+            assert(not session.IsWithinReach(bob, "supply", 5))
+            assert(not session.IsWithinReach("unknown", "supply", 5))
+            assert(not session.IsWithinReach(alice, "missing", 5))
+            local interaction = require("Core.Interaction")
+            local inventory = require("Core.Inventory")
+            local containers = require("Core.Containers")
+            assert(not interaction.TryInteract(bob, "supply"))
+            assert(interaction.TryInteract(alice, "supply"))
+            assert(containers.GetCapacity("chest:supply") == 18)
+            assert(inventory.Count(alice, "field_kit") == 1)
+            assert(inventory.UseItem(alice, "field_kit"))
+            assert(inventory.Count(alice, "field_kit") == 0)
+            assert(not inventory.UseItem(alice, "field_kit"))
+            assert(inventory.Equip(alice, "mainhand", "tool_plasma_wrench"))
+            local seam = Entities.FindByPrefab("copper_seam")[1]
+            local bench = Entities.FindByPrefab("field_bench")[1]
+            assert(require("Core.Crafting").ResolveStationTag(alice, bench:GetId()) == "workbench")
+            local inv = inventory.GetContainerId(alice)
+            assert(interaction.TryInteract(alice, seam:GetId()))
+            assert(not interaction.TryInteract(alice, seam:GetId()))
+            assert(inventory.Count(alice, "stone") == 1)
+            assert(inventory.Count(alice, "copper_ore") >= 1)
+            assert(containers.GetSlot(inv, 2).durability == 199)
+            assert(containers.MoveSlot(inv, 3, "chest:supply", 1, 1, alice))
+            assert(containers.Count("chest:supply", "copper_ore") == 1, "wrong deposit")
+            assert(not containers.MoveSlot("chest:supply", 1, inventory.GetContainerId(bob), 4, 1, bob))
+            assert(require("Core.Stats").GetBase(alice, "xp:engineering") == 5)
+            """);
+
+        clientLua.Global.DoString("""
+            require("Core.Containers").Watch("chest:supply", function(ok) watching = ok end)
+            """);
+        PumpClients();
+        Assert.IsTrue(clientLua.Global.GetValue("watching").Boolean);
+        var savedPosition = a.Node.Position;
+        a.Node.Position += Vector3.UnitX * 50;
+        host.Lua.Global.DoString("require('Core.Containers').Add('chest:supply', 'stone', 1)");
+        a.Node.Position = savedPosition;
+        PumpClients();
+        Assert.IsTrue(clientLua.Global.DoString("return require('Core.Containers').Get('chest:supply') == nil").Boolean);
+        fixture.Disconnect(bob);
+        fixture.Disconnect(alice);
+        fixture.Restart();
+        using var returning = fixture.Connect("Alice", identity);
+        var restored = fixture.Host;
+        Assert.AreEqual(a.ActorId, restored.Players[returning.PeerId].ActorId);
+        restored.Lua.Global.SetValue("alice", DynValue.NewString(a.ActorId));
+        restored.Lua.Global.DoString("""
+            local inventory = require("Core.Inventory")
+            local containers = require("Core.Containers")
+            assert(inventory.Count(alice, "field_kit") == 0, "kit duplicated")
+            assert(inventory.GetEquipped(alice, "mainhand") == "tool_plasma_wrench", "equipment lost")
+            assert(containers.GetSlot(inventory.GetContainerId(alice), 2).durability == 199, "tool wear lost")
+            assert(require("Core.Stats").GetBase(alice, "xp:engineering") == 5, "XP lost")
+            assert(require("Core.Interaction").TryInteract(alice, "supply"))
+            assert(containers.Count("chest:supply", "copper_ore") == 1, "chest inventory lost")
+            """);
+    }
+
+    [TestMethod]
     public void MultiplayerChannelsSyncSecurityAndTeardownWorkOverRealNetExpose()
     {
         var network = new LoopbackNetwork();
@@ -537,6 +760,9 @@ public sealed class CoreGameplaySystemsTests
             X = 50, Y = 0, Z = 50,
         };
         BindMockServer(serverLua, aliceServerHandle, bobServerHandle);
+        var entities = BindEntities(serverLua);
+        entities.Spawn("bench", Vector3.One, customId: "station_near");
+        entities.Spawn("bench", new Vector3(100, 0, 100), customId: "station_far");
 
         void PumpAll(int rounds = 12, Func<bool>? until = null)
         {
@@ -605,15 +831,9 @@ public sealed class CoreGameplaySystemsTests
                 inputs = { { id = 'copper_ore', count = 2 } },
                 outputs = { { id = 'copper_ingot', count = 1 } },
             })
-            Entities = {
-                Get = function(id)
-                    if id == 'station_near' then return { x = 1, y = 0, z = 1 } end
-                    if id == 'station_far' then return { x = 100, y = 0, z = 100 } end
-                    return nil
-                end
-            }
-            Crafting.RegisterStation('station_near', 'anvil', { range = 6.0 })
-            Crafting.RegisterStation('station_far', 'anvil', { range = 6.0 })
+            Crafting.RegisterStation('bench', 'anvil', { isPrefab = true, range = 6.0 })
+            assert(Crafting.ResolveStationTag(alice, 'station_near') == 'anvil')
+            assert(not Crafting.ResolveStationTag(alice, 'station_far'))
             """);
 
         // Initialize Alice & Bob clients and run initial handshake
@@ -772,6 +992,13 @@ public sealed class CoreGameplaySystemsTests
             local level, xp = P.Get(actor:lower(), 'engineering')
             assert(level == 0 and xp == 10)
             assert(not P.Award(actor, 'engineering', 100))
+            local progress = require('GUI.Progression')
+            progress.Init()
+            progress.Open()
+            assert(progress.IsOpen())
+            progress.Close()
+            assert(not progress.IsOpen())
+            progress.Destroy()
             local ui = require('GUI.Crafting')
             ui.Open()
             assert(ui.IsOpen())

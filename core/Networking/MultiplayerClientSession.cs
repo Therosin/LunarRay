@@ -11,6 +11,7 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json;
+using MoonSharp.Interpreter;
 using LunarRay.Lua;
 using LunarRay.Core.Entities;
 using LunarRay.Core.World;
@@ -139,6 +140,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
     }
 
     public LuaState Lua { get; }
+    private readonly Table _netBindings;
     public NetExposeRuntime NetRuntime { get; }
     public PlayerIdentity Identity => _identity;
     public WorldJoinResponse? LocalJoinInfo { get; private set; }
@@ -170,6 +172,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
         _syncScope = NetRuntime.SyncStream.OpenScope();
         _snapshots = new SnapshotTransfer(_sessionScope, _transport.ServerPeerId, ReceiveSnapshot);
         BindActionLua();
+        _netBindings = Lua.Global.GetValue("Net").Table;
 
         var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
         sessionCh.OnJson("player_joined", (msg, json) =>
@@ -536,6 +539,9 @@ public sealed partial class MultiplayerClientSession : IDisposable
         _pendingJoinCancels.Clear();
         _syncScope.Dispose();
         _sessionScope.Dispose();
+        // The graphical host reuses Lua when returning to a standalone world.
+        if (!_ownsLua && ReferenceEquals(Lua.Global.GetValue("Net").Table, _netBindings))
+            Lua.Global.SetValue("Net", DynValue.Nil);
         NetRuntime.Dispose();
         if (_ownsIdentity)
             _identity.Dispose();

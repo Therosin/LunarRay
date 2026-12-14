@@ -141,10 +141,7 @@ Panels also have convenience methods: `:Row{}`, `:Column{}`, `:Panel{}`, `:Label
 
 Roots also support viewport alignment (`alignX = "center"|"right"`, `alignY = "center"|"bottom"`)
 and receive `ViewportResize` (`{ width, height }`) whenever the OS window resizes. Bundled
-reference screens under `Scripts/GUI/` include `MainMenu.lua`, `LoadingScreen.lua`,
-`PauseMenu.lua`, `SettingsMenu.lua` (Graphics, Audio, click-to-rebind Controls, Simulation),
-`Hotbar.lua`, `BuildCatalog.lua`, `TextureModeHud.lua`, `WorldEditor.lua`,
-`DeviceEditor/CodeTerminal.lua`, and `DeviceEditor/PortPicker.lua`.
+reference screens under `Scripts/GUI/` include `MainMenu/`, `LoadingScreen/`, `PauseMenu/`, `SettingsMenu/`, `Hotbar/`, `BuildCatalog/`, `TextureModeHud/`, `WorldEditor/` and `DeviceEditor/`. Each screen has an `init.lua` entry point. Shared controls live in `GUI/Components/`.
 
 ### Layout
 

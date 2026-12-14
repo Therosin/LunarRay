@@ -1,0 +1,11 @@
+id: copper_seam
+name: Copper seam
+kind: entity
+solid: true
+bounds:
+  size: [1.0, 0.9, 1.0]
+  offset: [0.0, 0.45, 0.0]
+visual:
+  shape: box
+  color: [186, 101, 54, 255]
+  wireframe_border: true

@@ -133,37 +133,22 @@ function Session.GetServerPlayer(actorId)
     return nil
 end
 
---- Checks whether an actor is within `maxRange` world units of `entityId` when positions are available.
+--- Entity handles return a tuple. Server players return a table and the
+--- standalone player exposes coordinates on PlayerScriptContext.
 function Session.IsWithinReach(actorId, entityId, maxRange)
-    maxRange = tonumber(maxRange) or 6.0
-    if not entityId or not (Entities and Entities.Get) then return true end
+    if type(entityId) ~= "string" or not (Entities and Entities.Get) then
+        return false, "target unavailable"
+    end
     local ent = Entities.Get(entityId)
-    if not ent then return false, "target entity not found" end
-
-    local pos = nil
-    local sp = Session.GetServerPlayer(actorId)
-    if sp and sp.GetPosition then
-        pos = sp:GetPosition()
-    elseif Player and Player.GetPosition then
-        local ok, x, y, z = pcall(Player.GetPosition)
-        if ok and type(x) == "table" then
-            pos = x
-        elseif ok and type(x) == "number" then
-            pos = { x = x, y = y, z = z }
-        end
-    end
-    if not pos then return true end
-
-    local ex = ent.x or (ent.position and ent.position.x)
-    local ey = ent.y or (ent.position and ent.position.y)
-    local ez = ent.z or (ent.position and ent.position.z)
-    if not (ex and ey and ez) then return true end
-
-    local dx, dy, dz = (pos.x or 0) - ex, (pos.y or 0) - ey, (pos.z or 0) - ez
-    if (dx * dx + dy * dy + dz * dz) > (maxRange * maxRange) then
-        return false, "out of reach"
-    end
-    return true
+    if not ent or not ent:IsValid() then return false, "target entity not found" end
+    local player = Session.GetServerPlayer(actorId)
+    local pos = player and player:GetPosition() or (Session.IsStandalone() and Player)
+    if not pos then return false, "player position unavailable" end
+    local x, y, z = ent:GetPosition()
+    local dx, dy, dz = pos.x - x, pos.y - y, pos.z - z
+    local range = maxRange or 6
+    if range >= 0 and dx * dx + dy * dy + dz * dz <= range * range then return true end
+    return false, "out of reach"
 end
 
 --- Opens a thin JSON adapter over the engine's exact Net.Channel(name, owner) contract:
@@ -172,7 +157,7 @@ end
 ---   - Preserves trusted (senderPeerId, payload) argument order
 ---   - Tracks all subscription IDs and unsubscribes each cleanly in Close()
 function Session.OpenChannel(name, owner)
-    if not (Net and Net.Channel) then
+    if Session.IsStandalone() or not (Net and Net.Channel) then
         return nil
     end
     local raw = Net.Channel(name, owner or name)
@@ -278,6 +263,9 @@ end
 function Session.Init()
     if Session._initialized then return Session end
     Session._initialized = true
+    if Session.IsClient() and Net.GetLocalActorId then
+        Session.SetLocalActorId(Net.GetLocalActorId())
+    end
     Session._channel = Session.OpenChannel(SESSION_CHANNEL, "core_session")
     if Session._channel and Session.IsServer() then
         Session._channel.Handle("hello", function(peerId)
@@ -331,6 +319,7 @@ function Session.Shutdown()
         Session._channel.Close()
         Session._channel = nil
     end
+    Session._localActorId = "player:Player01"
     Session._initialized = false
 end
 

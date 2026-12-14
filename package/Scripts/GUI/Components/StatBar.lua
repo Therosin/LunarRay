@@ -56,7 +56,7 @@ function StatBar:Init(opts)
         local header = self:Add(UI.Panel({
             style = {
                 direction = "row",
-                justifyContent = "between",
+                justifyContent = "space-between",
                 alignItems = "center",
             },
         }))
@@ -72,7 +72,6 @@ function StatBar:Init(opts)
             style = {
                 fontSize = opts.fontSize or Theme.FontSize.xs,
                 color = Theme.Colors.muted,
-                align = "right",
             },
         })
     end

@@ -189,6 +189,27 @@ function Stats.AddBase(actorId, statName, delta)
     return Stats.SetBase(actorId, statName, Stats.GetBase(actorId, statName) + (tonumber(delta) or 0))
 end
 
+--- Replace an entire derived source, removing bonuses retired by content changes.
+function Stats.ReplaceModifiers(actorId, sourceId, values)
+    if not Session.IsAuthoritative() then return end
+    local mods = readSection(actorId, SECTION_MODS)
+    local old, replacement = mods[sourceId] or {}, {}
+    local changed = false
+    for key, value in pairs(values) do
+        if value ~= 0 then
+            replacement[key] = value
+            if old[key] ~= value then changed = true end
+        end
+    end
+    for key in pairs(old) do
+        if replacement[key] == nil then changed = true end
+    end
+    if not changed then return end
+    mods[sourceId] = next(replacement) and replacement or nil
+    writeSection(actorId, SECTION_MODS, mods)
+    notifyChanged(actorId, nil)
+end
+
 function Stats.SetModifier(actorId, sourceId, statName, delta)
     if not Session.IsAuthoritative() then return end
     if type(sourceId) ~= "string" or sourceId == "" or type(statName) ~= "string" or statName == "" then return end

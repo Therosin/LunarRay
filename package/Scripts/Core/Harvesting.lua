@@ -58,7 +58,7 @@ function Harvesting.RegisterTarget(targetId, spec)
         minToolTier = math.max(0, tonumber(spec.minToolTier) or 0),
         condition = spec.condition,
         lootTable = spec.lootTable and normalizeId(spec.lootTable) or nil,
-        drops = spec.drops, -- fallback static array: { { id = "stone", count = 1 } }
+        drops = spec.drops, -- additional static drops: { { id = "stone", count = 1 } }
     }
     return Harvesting._targets[key]
 end
@@ -108,24 +108,29 @@ function Harvesting.Harvest(actorId, targetId, opts)
         return false, ctx.reason or "cancelled"
     end
 
-    local drops = {}
-    if target.lootTable then
-        drops = Loot.GrantToContainer(ctx.containerId, target.lootTable, ctx, opts.rng)
-    elseif type(target.drops) == "table" then
-        for i = 1, #target.drops do
-            local d = target.drops[i]
-            if d.id and (tonumber(d.count) or 1) > 0 then
-                local added, overflow = Containers.Add(ctx.containerId, d.id, tonumber(d.count) or 1)
-                drops[#drops + 1] = { id = normalizeId(d.id), count = added, overflow = overflow }
-            end
+    local drops = target.lootTable and Loot.Roll(target.lootTable, ctx, opts.rng) or {}
+    for _, item in ipairs(target.drops or {}) do
+        drops[#drops + 1] = { id = normalizeId(item.id), count = item.count or 1 }
+    end
+    -- A full destination must neither wear the tool nor grant partial rewards.
+    if #drops > 0 then
+        local inv = Inventory.GetContainerId(actor)
+        local wear = ctx.toolItemId and (target.requiredToolTag or target.minToolTier > 0)
+        local backup = wear and Containers.SnapshotSlots(inv)
+        if wear then
+            local worn, reason = Containers.WearTool(inv, ctx.toolItemId, true)
+            if not worn then return false, reason end
         end
-        if #drops > 0 then
-            Session.Dispatch("game.loot.granted", {
-                containerId = ctx.containerId,
-                actorId = actor,
-                drops = drops,
-            }, false)
+        local added, reason = Containers.AddExact(ctx.containerId, drops, { silent = true })
+        if not added then
+            if backup then Containers.RestoreSlots(inv, backup, false) end
+            return false, reason
         end
+        Containers.Publish(ctx.containerId)
+        if wear and inv ~= ctx.containerId then Containers.Publish(inv) end
+        Session.Dispatch("game.loot.granted", {
+            containerId = ctx.containerId, tableId = target.lootTable, actorId = actor, drops = drops,
+        }, false)
     end
 
     ctx.drops = drops

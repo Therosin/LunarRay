@@ -57,7 +57,7 @@ function VitalsHud.Init(opts)
     end
 
     VitalsHud._subId = Session.On("game.vitals.changed", function(ctx)
-        if not ctx or ctx.actorId == Session.NormalizeActorId(VitalsHud._actorId) then
+        if not ctx or Session.SameActor(ctx.actorId, VitalsHud._actorId) then
             VitalsHud.Refresh(ctx)
         end
     end, "gui_vitals_hud")

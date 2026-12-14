@@ -230,6 +230,8 @@ public sealed record EngineSettings(
             ["wire_select"] = "X",
             ["wire_connect"] = "Z",
             ["toggle_inventory"] = "I",
+            ["toggle_crafting"] = "K",
+            ["toggle_progression"] = "P",
             ["toggle_build"] = "B",
             ["build_rotate"] = "Q",
             ["build_place"] = "MouseLeft",

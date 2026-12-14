@@ -68,6 +68,14 @@ function Progression.Requires(id, level)
     end
 end
 
+function Progression.Reconcile(actorId, id)
+    if not Session.IsAuthoritative() then return end
+    local level = Progression.Get(actorId, id)
+    local values = {}
+    for stat, bonus in pairs(tracks[id].bonuses) do values[stat] = bonus * level end
+    Stats.ReplaceModifiers(actorId, "progression:" .. id, values)
+end
+
 function Progression.Award(actorId, id, amount)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     if type(actorId) ~= "string" or not actorId:find("%S") then return false, "requires an actor" end
@@ -82,9 +90,7 @@ function Progression.Award(actorId, id, amount)
     local level = levelAt(track, total)
     Stats.SetBase(actor, "xp:" .. id, total)
     if level > previous then
-        for stat, bonus in pairs(track.bonuses) do
-            Stats.SetModifier(actor, "progression:" .. id, stat, bonus * level)
-        end
+        Progression.Reconcile(actor, id)
         Session.Dispatch("game.progression.level_up", {
             actorId = actor, track = id, previousLevel = previous, level = level, xp = total,
         }, false)

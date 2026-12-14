@@ -72,11 +72,6 @@ function SlotGrid:Init(opts)
                         opts.onSlotClick(i, item, slotSelf, e)
                     end
                 end,
-                onRightClick = function(slotSelf, i, item, e)
-                    if type(opts.onSlotRightClick) == "function" then
-                        opts.onSlotRightClick(i, item, slotSelf, e)
-                    end
-                end,
                 onHover = function(slotSelf, i, item, entered)
                     if type(opts.onSlotHover) == "function" then
                         opts.onSlotHover(i, item, entered, slotSelf)

@@ -142,12 +142,8 @@ local function applySpawnPosition(actor, spawn)
         sp:Teleport(x, y, z)
         return
     end
-    if Player then
-        if Player.Teleport then
-            Player.Teleport(x, y, z)
-        elseif Player.SetPosition then
-            Player.SetPosition(x, y, z)
-        end
+    if Session.IsStandalone() and Player then
+        Player.x, Player.y, Player.z = x, y, z
     end
 end
 

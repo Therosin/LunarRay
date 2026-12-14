@@ -23,6 +23,7 @@ local Interaction = require("Core.Interaction")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
+local Fieldwork = require("Core.Fieldwork")
 
 Server.ClearOwner("server_main")
 
@@ -37,6 +38,7 @@ Server.On("world.ready", function(event)
     Harvesting.RegisterDefaults()
     Crafting.Init()
     Engineering.Init()
+    Fieldwork.Init()
     print("Lua server ready: " .. tostring(event.worldId))
 end, "server_main")
 
@@ -44,6 +46,8 @@ Server.On("player.joined", function(event)
     local actorId = event.actorId
     if actorId then
         Inventory.EnsureActor(actorId)
+        Inventory.GrantStarterGear(actorId)
+        Fieldwork.GrantKit(actorId)
         Stats.EnsureDefaults(actorId, { hp = 100, max_hp = 100, armor = 0, build_speed = 100 })
     end
     print("Joined: " .. event.player:GetName() .. " (" .. tostring(actorId) .. ")")
@@ -51,6 +55,7 @@ end, "server_main")
 
 Server.On("shutdown", function(event)
     local shutdowns = {
+        Fieldwork.Shutdown,
         Engineering.Shutdown,
         Crafting.Shutdown,
         Interaction.Shutdown,

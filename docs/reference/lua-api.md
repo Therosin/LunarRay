@@ -481,7 +481,9 @@ require("lib.Inspect")              -- Inspect(value) -> string
 require("Core.Command")             -- Command { ... }
 require("Core.Command.Manager")
 require("Core.Inventory")           -- Persisted inventory & equipment
-require("Core.InventorySystem")     -- Opt-in inventory, equipment and character UI owner
+require("Core.Items")               -- Item definitions
+require("Core.Containers")          -- Slots, transfers and reservations
+require("Core.Progression")         -- XP tracks and level conditions
 require("Core.Hotbar")              -- Persisted 9-slot hotbar
 require("Core.HotbarSystem")        -- Shared hotbar arbiter for opt-in systems
 require("Core.Stats")               -- Persisted actor stats + equipment modifiers
@@ -492,13 +494,12 @@ require("Core.WorldEditor")         -- Opt-in terrain editor (lifecycle, tools, 
 require("Core.Devices")             -- Opt-in devices & StarMade wiring UX
 require("GUI.Console")
 require("GUI.Hotbar")
-require("GUI.Inventory")             -- Inventory & character window (used by Core.InventorySystem)
+require("GUI.Inventory")             -- Inventory & character window (used by Core.Inventory)
 require("GUI.BuildCatalog")
 require("GUI.TextureModeHud")
 require("GUI.WorldEditor")          -- Terrain editor panel (used by Core.WorldEditor)
 require("GUI.MainMenu") / LoadingScreen / PauseMenu / SettingsMenu
-require("GUI.DeviceEditor.PortPicker")
-require("GUI.DeviceEditor.CodeTerminal")
+require("GUI.DeviceEditor")          -- PortPicker and CodeTerminal
 ```
 
 See [LunarUI](/lua/screen#lunarui) and [Commands](/lua/commands).

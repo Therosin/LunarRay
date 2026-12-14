@@ -25,7 +25,7 @@ still available to custom tools.
 | `Core/WorldEditor/init.lua` | Lifecycle, mode toggle, per-frame input, brush/depth/tool state, UI state |
 | `Core/WorldEditor/Selection.lua` | Selection validation/formatting on top of `World.Edit.Select` |
 | `Core/WorldEditor/Tools.lua` | `selectedTool` + held modifiers → `effectiveTool`, operation dispatch (local or `Net.EditTerrainOp`) |
-| `GUI/WorldEditor.lua` | Compact bottom-center LunarUI panel |
+| `GUI/WorldEditor/init.lua` | Compact bottom-center LunarUI panel |
 
 ## Opting in and out
 

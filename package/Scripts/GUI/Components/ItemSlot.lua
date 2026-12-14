@@ -34,7 +34,6 @@ function ItemSlot:Init(opts)
     self._maxDurability = nil
     self._hotkey = opts.hotkey
     self._onClick = opts.onClick
-    self._onRightClick = opts.onRightClick
     self._onHover = opts.onHover
 
     local style = {
@@ -45,7 +44,7 @@ function ItemSlot:Init(opts)
         borderWidth = 1,
         padding = 3,
         direction = "column",
-        justifyContent = "between",
+        justifyContent = "space-between",
         alignItems = "stretch",
     }
     if opts.style then
@@ -77,8 +76,8 @@ function ItemSlot:Init(opts)
         style = {
             fontSize = Theme.FontSize.xs,
             color = Theme.Colors.text,
-            align = "center",
         },
+        align = "center",
     })
 
     -- Bottom row: stack count
@@ -88,17 +87,11 @@ function ItemSlot:Init(opts)
         style = {
             fontSize = 11,
             color = Theme.Colors.muted,
-            align = "right",
         },
+        align = "end",
     })
 
     self:On("Click", function(slotSelf, e)
-        if e and (e.button == 2 or e.button == "right") then
-            if type(slotSelf._onRightClick) == "function" then
-                slotSelf._onRightClick(slotSelf, slotSelf._index, slotSelf._item, e)
-            end
-            return
-        end
         if type(slotSelf._onClick) == "function" then
             slotSelf._onClick(slotSelf, slotSelf._index, slotSelf._item, e)
         end

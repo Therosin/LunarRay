@@ -155,12 +155,24 @@ local function migrateLegacyInventory(actor)
             end
         end
     end
+    if migratedCount > 0 then Containers.Publish(cid) end
     PlayerData.Set(actor, "inventory_migrated", {
         migrated = true,
         items = migratedCount,
         overflow = next(overflow) and overflow or nil,
     })
     return migratedCount > 0
+end
+
+function Inventory.GrantStarterGear(actorId)
+    if not Session.IsAuthoritative() then return end
+    local actor = resolveActor(actorId)
+    if PlayerData and (PlayerData.Has(actor, "starter_gear") or PlayerData.Has(actor, "inventory_migrated")) then return end
+    if Inventory.Count(actor, "suit_lunar") > 0 then return end
+    local ok = Containers.AddExact(Inventory.GetContainerId(actor), {
+        { id = "suit_lunar", count = 1 }, { id = "tool_plasma_wrench", count = 1 },
+    })
+    if ok and PlayerData then PlayerData.Set(actor, "starter_gear", { granted = true }) end
 end
 
 function Inventory.Init(opts)
@@ -211,7 +223,7 @@ function Inventory.Init(opts)
             Inventory._channel.Handle("use", function(peerId, req)
                 local senderActor = Session.GetSenderActorId(peerId)
                 if not senderActor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
-                local ok, err = Inventory.UseItem(senderActor, req.itemId, req.ctx)
+                local ok, err = Inventory.UseItem(senderActor, req.itemId)
                 return { ok = ok == true, error = not ok and tostring(err) or nil }
             end)
         end
@@ -244,15 +256,7 @@ function Inventory.Init(opts)
         Inventory.EnsureActor(actor, opts.capacity)
         Stats.EnsureDefaults(actor, opts.defaultStats or { hp = 100, max_hp = 100, armor = 0, build_speed = 100 })
         if opts.starterGear ~= false then
-            local meta = PlayerData and PlayerData.Get and PlayerData.Get(actor, "starter_gear")
-            local migrated = PlayerData and PlayerData.Has and PlayerData.Has(actor, "inventory_migrated")
-            if not (type(meta) == "table" and meta.granted) and not migrated and Inventory.Count(actor, "suit_lunar") == 0 then
-                Inventory.Add(actor, "suit_lunar", 1)
-                Inventory.Add(actor, "tool_plasma_wrench", 1)
-                if PlayerData and PlayerData.Set then
-                    PlayerData.Set(actor, "starter_gear", { granted = true })
-                end
-            end
+            Inventory.GrantStarterGear(actor)
         end
     end
 
@@ -447,7 +451,7 @@ function Inventory.Equip(actorId, slot, itemId)
     end
 
     local def = Items.Get(itemId)
-    if def and def.equipSlot and def.equipSlot ~= slotKey then
+    if not def or def.equipSlot ~= slotKey then
         return false, "item cannot be equipped in slot " .. slotKey
     end
     if not Inventory.Has(actor, itemId, 1) then
@@ -455,7 +459,7 @@ function Inventory.Equip(actorId, slot, itemId)
     end
 
     local eq = readEquip(actor)
-    local idNorm = def and def.id or itemId:lower()
+    local idNorm = def.id
     eq[slotKey] = idNorm
     writeEquip(actor, eq)
     applyEquipStats(actor, slotKey, idNorm)
@@ -489,7 +493,11 @@ function Inventory.UseItem(actorId, itemId, ctx)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
         if Inventory._channel then
-            Inventory._channel.RequestServer("use", { itemId = itemId, ctx = ctx })
+            Inventory._channel.RequestServer("use", { itemId = itemId }, function(err, result)
+                if err or not (result and result.ok) then
+                    Session.Dispatch("game.inventory.use_failed", { reason = err or (result and result.error) }, false)
+                end
+            end)
             return true
         end
         return false, "no channel"
@@ -504,7 +512,10 @@ function Inventory.UseItem(actorId, itemId, ctx)
     end
     if type(def.onUse) == "function" then
         local ok, err = def.onUse(actor, def, ctx or {})
-        if ok == false then return false, err end
+        if ok == false then
+            if Session.IsStandalone() then Session.Dispatch("game.inventory.use_failed", { reason = err }, false) end
+            return false, err
+        end
         Session.Dispatch("game.inventory.item_used", { actorId = actor, itemId = def.id }, false)
         return true
     end

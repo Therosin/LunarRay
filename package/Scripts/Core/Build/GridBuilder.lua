@@ -16,6 +16,7 @@
 local Catalog = require("Core.Build.Catalog")
 local Hotbar = require("Core.Hotbar")
 local Inventory = require("Core.Inventory")
+local Session = require("Core.Session")
 
 local GridBuilder = {
     _actorId = "player:Player01",
@@ -227,7 +228,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             end
             local ok = hit.entity:PlaceVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ, entry.brush or "stone")
             if ok then
-                consumeCost(actor, entry)
+                if not consumeCost(actor, entry) then
+                    hit.entity:RemoveVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ)
+                    return false, "Resources changed during placement."
+                end
                 if Audio and Audio.Play3D then
                     Audio.Play3D("Audio/block_place.wav", hit.hitX, hit.hitY, hit.hitZ, { volume = 0.65, pitchJitter = 0.08 })
                 end
@@ -245,7 +249,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             owner = actor,
             name = entry.name .. " Grid",
         })
-        consumeCost(actor, entry)
+        if not consumeCost(actor, entry) then
+            Entities.Destroy(grid)
+            return false, "Resources changed during placement."
+        end
         if Audio and Audio.Play3D then
             Audio.Play3D("Audio/block_place.wav", gx, gy, gz, { volume = 0.65, pitchJitter = 0.08 })
         end
@@ -305,7 +312,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             })
         end
 
-        consumeCost(actor, entry)
+        if not consumeCost(actor, entry) then
+            Entities.Destroy(spawned)
+            return false, "Resources changed during placement."
+        end
         if Audio and Audio.Play3D then
             local px, py, pz = spawned:GetPosition()
             Audio.Play3D("Audio/block_place.wav", px, py, pz, { volume = 0.65, pitch = 1.08, pitchJitter = 0.06 })
@@ -342,6 +352,10 @@ function GridBuilder.SecondaryAction(actorId, hitOverride)
         return removed, removed and "removed_voxel" or "Could not remove voxel."
     end
 
+    local ctx = { actorId = actor, entity = target }
+    if not Session.Dispatch("game.build.before_remove", ctx, true) then
+        return false, ctx.reason or "Removal cancelled"
+    end
     local ok = Entities.Destroy(target)
     if ok and Audio and Audio.Play3D then
         Audio.Play3D("Audio/block_break.wav", tx, ty, tz, { volume = 0.65, pitchJitter = 0.08 })

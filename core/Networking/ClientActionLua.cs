@@ -17,11 +17,13 @@ namespace LunarRay.Core.Networking;
 public sealed partial class MultiplayerClientSession
 {
     [LuaBindingGroup("Net")]
+    [LuaBinding("Net.GetLocalActorId", "", "string|nil", "Authenticated actor from the completed world join, or nil before join.")]
     [LuaBinding("Net.Interact", "entityId:string;callback:function", "void", "Request authoritative interaction; callback receives ok,error on main thread.")]
     [LuaBinding("Net.EditTerrain", "action:string;depth:integer;blockId:string|nil;callback:function", "void", "Request authoritative terrain place/break; callback receives ok,error.")]
     [LuaBinding("Net.EditTerrainOp", "opts:table;callback:function", "void", "Request an authoritative terrain editor operation; callback receives ok,error.")]
     private void BindActionLua()
     {
+        Lua.RegisterFunction("Net.GetLocalActorId", new Func<string?>(() => LocalJoinInfo?.ActorId));
         Lua.RegisterFunction("Net.Interact", new Action<string, DynValue>((id, callback) =>
         {
             ValidateCallback(callback);

@@ -85,7 +85,9 @@ public sealed class UiDismissTests
         {
             if (cache.TryGetValue(name, out var cached))
                 return cached;
-            string relative = name == "GUI.Console" ? "GUI/Console/init.lua" : name.Replace('.', '/') + ".lua";
+            string path = name.Replace('.', '/');
+            string relative = File.Exists(Path.Combine(TestLua.ScriptsRoot, path + ".lua"))
+                ? path + ".lua" : path + "/init.lua";
             var module = lua.Global.DoString(TestLua.ReadScript(relative), "require:" + name);
             cache[name] = module;
             return module;

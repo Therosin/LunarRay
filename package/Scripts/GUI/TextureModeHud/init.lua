@@ -9,10 +9,11 @@
  (at your option) any later version.
 --]]
 
--- GUI/TextureModeHud.lua
+-- GUI/TextureModeHud/init.lua
 -- Retained LunarUI bottom-center HUD strip for Cube 2 / Sauerbraten-style Texture Mode.
 
 local UI = require("lib.LunarUI")
+local Theme = require("GUI.Components.Theme")
 
 local TextureModeHud = {
     _root = nil,
@@ -46,30 +47,13 @@ function TextureModeHud.Init()
             gap = 10,
             padding = 8,
             background = UI.Color(14, 18, 26, 228),
-            borderColor = UI.Theme.accent,
+            borderColor = Theme.Colors.accent,
             borderWidth = 2,
             zIndex = 24,
         },
     })
 
-    local thumbFrame = root:Panel({
-        name = "texmode_thumb_frame",
-        pointerEvents = false,
-        style = {
-            width = 60,
-            height = 60,
-            padding = 2,
-            background = UI.Color(24, 30, 42, 240),
-            borderColor = UI.Theme.border,
-            borderWidth = 1,
-        },
-    })
-    TextureModeHud._thumb = thumbFrame:Image({
-        name = "texmode_thumb_img",
-        texture = "",
-        pointerEvents = false,
-        style = { width = 54, height = 54 },
-    })
+    TextureModeHud._thumb = require("GUI.TextureModeHud.components.Thumbnail")(root)
 
     local infoCol = root:Column({
         name = "texmode_info_col",
@@ -86,7 +70,7 @@ function TextureModeHud.Init()
         name = "texmode_header",
         text = "TEXTURE MODE",
         pointerEvents = false,
-        style = { flexGrow = 1, height = 18, fontSize = 13, color = UI.Theme.text },
+        style = { flexGrow = 1, height = 18, fontSize = 13, color = Theme.Colors.text },
     })
     TextureModeHud._scopeBadge = topRow:Label({
         name = "texmode_scope",
@@ -97,9 +81,9 @@ function TextureModeHud.Init()
             width = 76,
             height = 18,
             fontSize = 11,
-            color = UI.Theme.text,
-            background = UI.Theme.active,
-            borderColor = UI.Theme.accent,
+            color = Theme.Colors.text,
+            background = Theme.Colors.accentBg,
+            borderColor = Theme.Colors.accent,
             borderWidth = 1,
         },
     })
@@ -108,14 +92,14 @@ function TextureModeHud.Init()
         name = "texmode_status",
         text = "",
         pointerEvents = false,
-        style = { width = "100%", height = 16, fontSize = 12, color = UI.Theme.accent },
+        style = { width = "100%", height = 16, fontSize = 12, color = Theme.Colors.accent },
     })
 
     TextureModeHud._hintLbl = infoCol:Label({
         name = "texmode_hint",
         text = "Scroll: Paint | Shift+Scroll: Folder | Arrows: Nudge | PgUp/Dn: Scale | R: Rot | F: Scope | MMB/C: Pick | LMB: Stamp | Bksp: Reset | T: Exit",
         pointerEvents = false,
-        style = { width = "100%", height = 14, fontSize = 10, color = UI.Theme.muted },
+        style = { width = "100%", height = 14, fontSize = 10, color = Theme.Colors.muted },
     })
 
     TextureModeHud._root = root

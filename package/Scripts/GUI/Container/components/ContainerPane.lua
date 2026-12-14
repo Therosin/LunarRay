@@ -50,7 +50,6 @@ function ContainerPane.Create(opts)
         count = capacity,
         slotSize = opts.slotSize or 48,
         onSlotClick = opts.onSlotClick,
-        onSlotRightClick = opts.onSlotRightClick,
         onSlotHover = opts.onSlotHover,
     }))
 

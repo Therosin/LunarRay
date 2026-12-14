@@ -1,8 +1,19 @@
 # Progression and unlocks
 
-Smelt copper twice to unlock the plasma wrench recipe. Each successful smelt earns 10 Engineering XP. Harvesting copper earns 5 XP when at least one ore enters the destination container. The wrench costs two copper ingots and one stone.
+## Set up your first workshop
 
-The shipped rules live in `Core.Engineering`. Levels 1, 2 and 3 start at 20, 50 and 100 cumulative XP. Each level adds 5 to the `build_speed` stat. Games decide how to use that stat.
+1. On open ground, press **I**, select **KIT** and choose **Use / Equip**. The field kit places a copper seam, a workbench and a supply chest about 2.5 units away along the world’s positive Z axis. If placement fails, move to level ground and try again.
+2. Select **WRN** and choose **Use / Equip** to equip the wrench. Close inventory, look at the copper seam and press **E** to collect ore and stone. Each successful extraction spends one point of tool durability. Allow one second between uses.
+3. Press **K** and smelt two ore into an ingot. Press **P** to check your Engineering level. Extraction earns 5 XP and hand smelting earns 10 XP.
+4. Use **E** on the bench for timed recipes, or on the supply chest to move stacks between panes. Access and distance are checked by the authority.
+
+| Engineering level | Cumulative XP | Unlock |
+|---|---:|---|
+| 1 | 20 | Craft a replacement plasma wrench |
+| 2 | 50 | Press three ore into two ingots at the bench |
+| 3 | 100 | Assemble a lunar suit at the bench |
+
+The optional `Core.Fieldwork` pack grants one kit per player. `Core.Engineering` adds 5 to the `build_speed` stat per level. Recipes with `useBuildSpeed = true` scale their duration by `100 / build_speed` when queued. Bonuses are recalculated on join and standalone initialization.
 
 ## Gate a harvest target
 
