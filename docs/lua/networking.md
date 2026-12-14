@@ -19,6 +19,7 @@ LunarRay provides a server-authoritative networking API under `Net` inspired by 
 | `Net.IsServer()` | `bool` | `true` when running as authoritative server or local host |
 | `Net.IsClient()` | `bool` | `true` when connected as a remote client |
 | `Net.IsDedicated()` | `bool` | `true` inside the headless `LunarRay.Server` process |
+| `Net.GetLocalActorId()` | `string\|nil` | Client only. Authenticated actor ID after joining the world. |
 | `Net.GetLocalPeerId()` | `int` | Peer ID assigned to this process (`1` on the server) |
 | `Net.GetServerPeerId()` | `int` | Authoritative server peer ID (`1`) |
 | `Net.GetConnectedPeers()` | `int[]` | Array of currently connected peer IDs |

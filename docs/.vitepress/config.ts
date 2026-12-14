@@ -166,6 +166,7 @@ export default defineConfig({
             { text: 'Networking & RPCs', link: '/lua/networking' },
             { text: 'Sandbox', link: '/lua/sandbox' },
             { text: 'PlayerData & 3D Preview', link: '/lua/playerdata' },
+            { text: 'Progression & unlocks', link: '/lua/progression' },
             { text: 'Atmosphere & Lighting', link: '/lua/atmosphere' },
             { text: 'Audio', link: '/lua/audio' },
             { text: 'Player', link: '/lua/player' },

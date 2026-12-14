@@ -124,4 +124,4 @@ of CI while that suite is retired. They cover:
 - Real UDP (`LiteNetTransport`) handshake, oversized sequenced fragmentation safety, and initial player sync frame delivery.
 - Live `"player_joined"` broadcast, late-joiner roster backfill, and `"player_left"` pruning (`PlayerNames` + `PlayerStates`).
 - `RemotePlayerRenderer.SyncFromSession` interpolation, walk-phase advance, >8-unit snap, and disconnect pruning.
-- `MainMenu.lua` Multiplayer UI layout/bounds and `Game.ConnectServer` invocation.
+- `MainMenu/init.lua` Multiplayer UI layout/bounds and `Game.ConnectServer` invocation.

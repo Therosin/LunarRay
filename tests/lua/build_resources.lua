@@ -21,4 +21,14 @@ assert(inventory.Count(actor, 'ore') == 0)
 builder.SetCreativeMode(true)
 assert(builder.PrimaryAction(actor, hit) and spawned == 2)
 assert(inventory.Count(actor, 'ore') == 0)
+builder.SetCreativeMode(false)
+inventory.Add(actor, 'ore', 3)
+local destroyed
+Entities.SpawnBuildableGrid = function()
+    assert(inventory.Remove(actor, 'ore', 1))
+    return { id = 'race' }
+end
+Entities.Destroy = function(grid) destroyed = grid.id end
+assert(not builder.PrimaryAction(actor, hit))
+assert(destroyed == 'race' and inventory.Count(actor, 'ore') == 2)
 print('survival costs and creative placement: ok')

@@ -199,7 +199,8 @@ function WiringTool.ConnectTargetAtCrosshair(actorId, reach)
     end
 
     -- Multi-port device: open LunarUI PortPicker window
-    local ok, picker = pcall(require, "GUI.DeviceEditor.PortPicker")
+    local ok, editors = pcall(require, "GUI.DeviceEditor")
+    local picker = ok and editors.PortPicker
     if ok and picker and picker.Open then
         picker.Open(src, dst, actor)
         return true, "picker"

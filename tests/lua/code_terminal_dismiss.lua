@@ -51,7 +51,7 @@ Entities = {
 }
 IO = { GetPorts = function() return { inputs = {}, outputs = {} } end }
 
-local CodeTerminal = require('GUI.DeviceEditor.CodeTerminal')
+local CodeTerminal = require('GUI.DeviceEditor').CodeTerminal
 CodeTerminal.Open(Entities.Get('entity1'))
 assert(CodeTerminal._window and CodeTerminal._window.visible and leases == 1)
 

@@ -344,7 +344,8 @@ end
 function TextureMode.ResetTarget(hitOverride)
     local ent, slot = resolveTargetAndSlot(hitOverride)
     if not ent then return false end
-    local ok = ent:ClearSurfaceOverride(TextureMode._scope == "all" and nil or slot)
+    if TextureMode._scope == "all" then slot = nil end
+    local ok = ent:ClearSurfaceOverride(slot)
     syncHud()
     return ok
 end

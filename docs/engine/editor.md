@@ -22,7 +22,7 @@ input handling, selection rendering or editor HUD content.
 | `init.lua` | Lifecycle (`Init`/`Enable`/`Disable`/`Shutdown`), mode toggle, per-frame input, brush/depth/tool state, UI state |
 | `Selection.lua` | Selection formatting/validation on top of `World.Edit.Select` |
 | `Tools.lua` | Tool precedence (`selectedTool` + held modifiers → `effectiveTool`) and operation dispatch |
-| `GUI/WorldEditor.lua` | Compact bottom-center LunarUI panel |
+| `GUI/WorldEditor/init.lua` | Compact bottom-center LunarUI panel |
 
 Full module API, tool-state model and custom-editor examples:
 [World editor module](/lua/world-editor).

@@ -681,6 +681,10 @@ void main()
         MaterialChannelBinder.BindTexture(_shader, _locSpecularAtlas, 2, specular);
         MaterialChannelBinder.BindTexture(_shader, _locEmissiveAtlas, 3, emissive);
         SetSurfaceModes(normal.Id > 0 ? 1 : 0, specular.Id > 0 ? 1 : 0, emissive.Id > 0 ? 1 : 0);
+        // Full-strength atlas channels. Without this an atlas draw inherits the
+        // strengths of whichever standalone material drew before it (or the 0
+        // default when none has bound yet), silently killing atlas normal maps.
+        SetSurfaceStrengths(1f, 1f, 1f);
     }
 
     /// <summary>Binds optional standalone material maps and their per-material strengths.</summary>
@@ -711,7 +715,7 @@ void main()
             var src = material.Albedo.UvRect;
             var dst = channel.UvRect;
             float x = dst.Width / src.Width, y = dst.Height / src.Height;
-            var transform = new Vector4(x, y, dst.X - src.X * x, dst.Y - src.Y * y);
+            var transform = new Vector4(x, y, dst.X - (src.X * x), dst.Y - (src.Y * y));
             Raylib.SetShaderValue(_shader, location, transform, ShaderUniformDataType.Vec4);
         }
     }

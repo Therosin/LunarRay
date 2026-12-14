@@ -16,116 +16,6 @@ namespace LunarRay.Editor.Tests;
 [TestClass]
 public sealed class ServerControllerNamespaceTests
 {
-    private const float StepDt = 1f / 60f;
-
-    private sealed class Client : IDisposable
-    {
-        public required MultiplayerClientSession Session { get; init; }
-        public required LoopbackPeer Peer { get; init; }
-        public required long PeerId { get; init; }
-
-        public void Dispose()
-        {
-            Session.Dispose();
-            Peer.Dispose();
-        }
-    }
-
-    private sealed class Fixture : IDisposable
-    {
-        public readonly string Data = Path.Combine(Path.GetTempPath(), "lunarray_namespace_" + Guid.NewGuid().ToString("N"));
-        public readonly LoopbackNetwork Network = new();
-        public readonly ServerWorldHost Host;
-        public readonly EngineSettings Settings;
-
-        public Fixture(Func<EngineSettings, EngineSettings>? customize = null)
-        {
-            LuaMainThread.MarkMainThread();
-            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestLua.AssetsRoot));
-            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestLua.ScriptsRoot));
-
-            var settings = EngineSettings.Default with
-            {
-                RenderDistance = 1,
-                ChunkLoadsPerTick = 64,
-                ChunkBackgroundSchedulesPerTick = 64,
-                ChunkGpuUploadsPerTick = 64,
-                AutosaveIntervalSeconds = 0,
-                SaveOnExit = false,
-                MovementTickHz = 60,
-            };
-            Settings = customize?.Invoke(settings) ?? settings;
-
-            Host = ServerWorldHost.Create(
-                Network.Server,
-                Settings,
-                Data,
-                worldId: "controller_namespace_" + Guid.NewGuid().ToString("N"),
-                seedOverride: 4242,
-                newWorld: true,
-                isDedicated: true);
-        }
-
-        public Client Connect(string name, PlayerIdentity? identity = null)
-        {
-            identity ??= PlayerIdentity.CreateEphemeral();
-            var peer = Network.ConnectClient();
-            long peerId = peer.LocalPeerId;
-            var session = new MultiplayerClientSession(peer, identity: identity);
-
-            var joinTask = session.JoinAsync(name);
-            var watch = Stopwatch.StartNew();
-            while (!joinTask.IsCompleted && watch.ElapsedMilliseconds < 10000)
-            {
-                Pump();
-                session.Pump();
-                Thread.Sleep(1);
-            }
-            Assert.IsTrue(joinTask.IsCompleted, "Join handshake timed out.");
-            _ = joinTask.GetAwaiter().GetResult();
-
-            session.SendClientReady();
-            watch.Restart();
-            while (!Host.IsPlayerChunkLoaded(peerId) && watch.ElapsedMilliseconds < 10000)
-            {
-                Pump();
-                session.Pump();
-                Thread.Sleep(1);
-            }
-            Assert.IsTrue(Host.IsPlayerChunkLoaded(peerId), "Player collision chunks did not load.");
-
-            return new Client { Session = session, Peer = peer, PeerId = peerId };
-        }
-
-        public void Pump()
-        {
-            Network.PumpAll();
-            Host.Tick(0.016f);
-        }
-
-        public void Move(Client client, float forward)
-        {
-            client.Session.SendInput(forward, 0f, 0f, 0f, jump: false, sprint: false, crouch: false, dt: StepDt);
-            Network.PumpAll();
-            Host.Tick(StepDt);
-            client.Session.Pump();
-        }
-
-        public void Disconnect(Client client)
-        {
-            client.Peer.DisconnectPeer(LoopbackNetwork.ServerId);
-            Network.PumpAll();
-            Host.Tick(0.016f);
-        }
-
-        public void Dispose()
-        {
-            Host.Dispose();
-            Network.Dispose();
-            try { if (Directory.Exists(Data)) Directory.Delete(Data, true); } catch { }
-        }
-    }
-
     private static string WriteController(string fileName, string source)
     {
         string scriptsDir = Path.Combine(Path.GetTempPath(), "lunarray_scripts_" + Guid.NewGuid().ToString("N"));
@@ -192,7 +82,7 @@ public sealed class ServerControllerNamespaceTests
         string scriptsDir = WriteController("Counter.lua", CounterController);
         try
         {
-            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/Counter.lua" });
+            using var fixture = new GameplayHostFixture(settings => settings with { PlayerScript = "Core/Counter.lua" });
             LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
 
             using var alice = fixture.Connect(firstName);
@@ -223,7 +113,7 @@ public sealed class ServerControllerNamespaceTests
         string scriptsDir = WriteController("Counter.lua", CounterController);
         try
         {
-            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/Counter.lua" });
+            using var fixture = new GameplayHostFixture(settings => settings with { PlayerScript = "Core/Counter.lua" });
             LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
 
             int baseline = fixture.Host.Lua.NamespaceCount;
@@ -255,7 +145,7 @@ public sealed class ServerControllerNamespaceTests
         string scriptsDir = WriteController("SpawnProbe.lua", SpawnProbeController);
         try
         {
-            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/SpawnProbe.lua" });
+            using var fixture = new GameplayHostFixture(settings => settings with { PlayerScript = "Core/SpawnProbe.lua" });
             LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
 
             var identity = PlayerIdentity.CreateEphemeral();

@@ -73,7 +73,8 @@ function on_interact(ctx)
         print("[ProgrammableBlock] Permission denied (program) for " .. tostring(actor))
         return
     end
-    local ok, terminal = pcall(require, "GUI.DeviceEditor.CodeTerminal")
+    local ok, editors = pcall(require, "GUI.DeviceEditor")
+    local terminal = ok and editors.CodeTerminal
     if ok and terminal and terminal.Open then
         terminal.Open(ctx.entity)
     end

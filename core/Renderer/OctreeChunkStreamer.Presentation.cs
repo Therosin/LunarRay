@@ -583,6 +583,19 @@ public sealed partial class OctreeChunkStreamer
         return true;
     }
 
+    /// <summary>
+    /// Binds the atlas companion sheets and their channel modes on the shared lighting
+    /// shader. Call before every atlas DrawMesh: the modes are shader state, so a
+    /// standalone material drawn in between would otherwise leave its own channels bound.
+    /// </summary>
+    internal void BindAtlasChannels()
+    {
+        if (!_terrainAtlas.IsReady || !_terrainShader.IsReady)
+            return;
+        _terrainShader.SetAtlasChannels(_terrainAtlas.NormalTexture, _terrainAtlas.SpecularTexture,
+            _terrainAtlas.EmissiveTexture);
+    }
+
     public void SetMaterialVertexColorOverride(string materialId, Color color)
     {
         long revision = _materials.VertexColorRevision;

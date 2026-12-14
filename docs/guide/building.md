@@ -5,11 +5,7 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-LunarRay ships independent opt-in Lua building and inventory systems — `package/Scripts/Core/Build/` (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`), the `Core/BuildSystem.lua` entry point, and `Core/InventorySystem.lua` with `Core/Inventory.lua`, `Core/Stats.lua`, `Core/Hotbar.lua` and `Core/HotbarSystem.lua` (shared hotbar arbiter) — plus retained UI in `GUI/BuildCatalog.lua`, `GUI/Inventory.lua`, `GUI/Hotbar.lua`, and `GUI/TextureModeHud.lua`, sitting on top of two thin C# primitives: **`PlayerData.*`** (schema-free persisted actor storage) and **`World.Preview.*`** (one shared 60 FPS 3D placement/selection channel).
-
-::: tip 100% opt-in & Lua-configured
-Enable `require("Core.BuildSystem").Init()` and `require("Core.InventorySystem").Init()` independently in `Scripts/main.lua`. Both use the same persisted hotbar. Extend `Core.Build.Catalog` and register inventory items with `Core.InventorySystem.RegisterItem(...)` from your own scripts.
-:::
+Enable `require("Core.BuildSystem").Init()` and `require("Core.Inventory").Init()` independently in `Scripts/main.lua`. They share one hotbar. Use `Core.Build.Catalog` for placeables and `Core.Items` for gear. The [field workshop](/lua/progression) combines inventory, harvesting, crafting and progression.
 
 ## Default controls
 
@@ -80,8 +76,8 @@ Catalog.Register({
 Register equippable gear with the independent inventory system:
 
 ```lua
-local InventorySystem = require("Core.InventorySystem")
-InventorySystem.RegisterItem({
+local Items = require("Core.Items")
+Items.Register({
   id = "helmet_mk2",
   name = "Mk.II Visor",
   shortLabel = "HLM",
@@ -92,17 +88,20 @@ InventorySystem.RegisterItem({
 })
 ```
 
-`Catalog.Register` also forwards `kind = "item"` specs to
-`Core.InventorySystem.RegisterItem` when that module is loaded, which keeps legacy build
-packs working. That path is a compatibility bridge, not a placeables entry: items are
-skipped by `Catalog.List`/`Catalog.Categories` and never show up in the Build Library.
-`Catalog.Get(id)` still resolves them so hotbar slots saved by older versions keep
-loading. Gear is handled from the Inventory window (`toggle_inventory`): each stack offers
-**Equip** (when it declares an `equipSlot`) and **assign to the active hotbar slot**, so
-tools and `onUse` items stay reachable through `build_place`. An `onUse` callback receives
-`(actor, item, stackId)`; `stackId` is the owned stack key, which is the safe id to pass to
-`Core.Inventory` when a legacy pack registered a mixed-case spec. It claims the press unless it
-returns `false`; returning nothing (the usual Lua idiom) still counts as handled.
+The backpack, equipment, containers, crafting outputs and hotbar use the same slot widget.
+Set `icon` to an asset path or atlas tile. Optional `iconOverlays` draw over it in order,
+just like a brush with a resource or cover. Omit `icon` to show the short label and color.
+
+```lua
+Items.Register({
+  id = "copper_sample",
+  name = "Copper Sample",
+  icon = "Textures/Blocks/default_stone.png",
+  iconOverlays = { "Textures/Resources/default_mineral_copper.png" },
+})
+```
+
+Select an owned stack in Inventory and choose **Use / Equip** or **Assign Hotbar**. For a consumable, define `onUse(actor, item, context)` and check ownership on the authority. Use `item.id` for the registered item key. Return `false, reason` to reject use. Network requests carry only the item ID.
 
 ## Persisted inventory, equipment & stats
 
@@ -124,22 +123,14 @@ and optional starter gear; the builder owns placeable definitions and placement.
 hotbar keeps its saved slots when either system is disabled. For example:
 
 ```lua
-local InventorySystem = require("Core.InventorySystem")
+local Inventory = require("Core.Inventory")
 local BuildSystem = require("Core.BuildSystem")
 
-InventorySystem.Init({ starterGear = false })
+Inventory.Init({ starterGear = false })
 BuildSystem.Init({ creativeMode = false })
 ```
 
-`starterGear = false` leaves the starting inventory to your game. The builder checks
-`Core.Inventory` only for placeables with a `cost` in survival mode. Existing inventory,
-equipment, stats, and hotbar data keep their saved sections. The previous `build_pack`
-starter-gear marker is still respected.
-
-The inventory owns item definitions, equipment and stats, so an inventory-only install starts
-with an empty quickbar until you assign a stack (**-> Slot N** in the Inventory window) or seed
-slots yourself, and only `InventorySystem.Init` creates the default `stats` section. A
-builder-only install therefore has no `stats` data.
+`starterGear = false` leaves the starting equipment to your game. The optional `Core.Fieldwork` pack grants its own kit. Survival placement checks `Core.Inventory` for entries that declare a cost.
 
 The terrain editor toggles on F2 and the Build Library on B, so the two keys are distinct
 out of the box. Rebind either in Settings. A configuration carried over from an older build

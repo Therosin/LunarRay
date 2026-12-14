@@ -48,6 +48,24 @@ local COYOTE_TIME       = 0.13
 local JUMP_BUFFER_TIME  = 0.13
 local TERMINAL_VELOCITY = 42.0
 
+-- Stamina
+-- Fresh characters get max_stamina 100 / stamina_regen 14 from Core.Stats.
+-- One bunny-hop cycle costs the takeoff fee plus ~0.70 s of sprint drain,
+-- so a full bar is roughly seven jumps (~28 m): enough to cross ground in a
+-- burst, not enough to hop across the map.
+local STAMINA_JUMP_COST       = 7.0
+local STAMINA_SPRINT_DRAIN    = 10.0
+local STAMINA_REGEN_DELAY     = 0.5
+local STAMINA_RESUME_FRACTION = 0.25
+local STAMINA_MOVE_MIN_SPEED  = 0.75
+
+-- Shift: hold to run, tap (release within this window) to lunge.
+local LUNGE_TAP_MAX    = 0.22
+local LUNGE_COOLDOWN   = 0.45
+local LUNGE_FORWARD    = 3.4
+local LUNGE_HOP_HEIGHT = 0.28
+local LUNGE_STAMINA    = 4.0
+
 -- Swimming
 local SWIM_ACCEL        = 22.0
 local SWIM_DRAG         = 4.8
@@ -65,6 +83,13 @@ local state             = {
     jump_buffer = 0.0,
     was_jump_held = false,
     jump_consumed = false,
+    -- stamina & shift-tap tracking (part of replay state)
+    stamina_idle = 0.0,
+    exhausted = false,
+    sprint_was_down = false,
+    sprint_hold_time = 0.0,
+    lunge_armed = false,
+    lunge_cooldown = 0.0,
 }
 
 -- ============================================================
@@ -89,6 +114,26 @@ local function reset_jump_state()
     state.jump_buffer = 0.0
     state.was_jump_held = false
     state.jump_consumed = false
+end
+
+local function reset_lunge_state()
+    state.sprint_was_down = false
+    state.sprint_hold_time = 0.0
+    state.lunge_armed = false
+    state.lunge_cooldown = 0.0
+end
+
+--- Direction for a lunge: keep the momentum you already have, otherwise use
+--- the requested move direction, otherwise the way you are facing.
+local function lunge_direction(player, wx, wz, wish_len, fx, fz)
+    local speed = horizontal_speed(player)
+    if speed > 0.5 then
+        return player.vx / speed, player.vz / speed
+    end
+    if wish_len > 0.1 then
+        return wx, wz
+    end
+    return fx, fz
 end
 
 local function get_wish_direction(player, input)
@@ -253,6 +298,10 @@ function on_init(player)
 
     state.user_fly = false
     reset_jump_state()
+    reset_lunge_state()
+    state.exhausted = false
+    state.stamina_idle = 0.0
+    player.stamina = player.stamina_max
 
     player:log(
         "Player controller initialized (Source-inspired movement)"
@@ -360,6 +409,7 @@ local function update_fluid_movement(player, input, dt)
 
     local max_swim =
         player.walk_speed *
+        (tonumber(player.move_speed_scale) or 1.0) *
         0.72 *
         visc_factor *
         (input.sprint_down and 1.28 or 1.0)
@@ -436,16 +486,34 @@ local function update_ground_movement(player, input, dt)
     local grounded = player.is_grounded
 
     -- --------------------------------------------------------
+    -- Stamina
+    -- --------------------------------------------------------
+
+    local stamina_max = math.max(1.0, tonumber(player.stamina_max) or 100.0)
+    local stamina = clamp(tonumber(player.stamina) or stamina_max, 0.0, stamina_max)
+
+    -- Exhaustion latches until recovery passes the resume threshold, so an
+    -- empty bar cannot be stutter-sprinted frame by frame.
+    if state.exhausted and stamina >= stamina_max * STAMINA_RESUME_FRACTION then
+        state.exhausted = false
+    end
+
+    -- --------------------------------------------------------
     -- Crouching and sprinting
     -- --------------------------------------------------------
 
     local crouching =
         input.crouch_down and grounded
 
-    local sprinting =
+    local wants_sprint =
         input.sprint_down and
         not crouching and
         input.forward > 0.1
+
+    local sprinting =
+        wants_sprint and
+        not state.exhausted and
+        stamina > 0.0
 
     player.is_crouching = crouching
     player.is_sprinting = sprinting
@@ -456,9 +524,41 @@ local function update_ground_movement(player, input, dt)
     player.eye_height =
         crouching and CROUCH_EYE_HEIGHT or STAND_EYE_HEIGHT
 
-    local walk_speed = player.walk_speed
+    local walk_speed = player.walk_speed *
+        (tonumber(player.move_speed_scale) or 1.0)
 
     local run_speed = walk_speed * player.sprint_multiplier
+
+    -- --------------------------------------------------------
+    -- Shift tap: forward lunge, along the way you are moving
+    -- --------------------------------------------------------
+
+    if state.sprint_was_down and not input.sprint_down then
+        if state.lunge_armed and
+            state.lunge_cooldown <= 0.0 and
+            not state.exhausted and
+            stamina >= LUNGE_STAMINA
+        then
+            local dirx, dirz =
+                lunge_direction(player, wx, wz, wish_len, fx, fz)
+
+            player.vx = player.vx + dirx * LUNGE_FORWARD
+            player.vz = player.vz + dirz * LUNGE_FORWARD
+
+            if grounded then
+                local hop =
+                    math.sqrt(2.0 * player.gravity * LUNGE_HOP_HEIGHT)
+                if player.vy < hop then
+                    player.vy = hop
+                end
+            end
+
+            stamina = stamina - LUNGE_STAMINA
+            state.lunge_cooldown = LUNGE_COOLDOWN
+            state.stamina_idle = 0.0
+        end
+        state.lunge_armed = false
+    end
 
     local target_speed = walk_speed
 
@@ -518,6 +618,11 @@ local function update_ground_movement(player, input, dt)
     local jumped =
         state.jump_buffer > 0.0 and can_jump
 
+    -- A jump always fires; only a jump you could afford builds bunny-hop
+    -- momentum. That keeps jump usable as traversal when spent while stopping
+    -- free speed chaining at an empty bar.
+    local pays_jump = stamina >= STAMINA_JUMP_COST and not state.exhausted
+
     -- --------------------------------------------------------
     -- Jump before ground friction
     -- --------------------------------------------------------
@@ -540,7 +645,7 @@ local function update_ground_movement(player, input, dt)
         -- Forward momentum gain only on real ground takeoff.
         -- Coyote jumps cannot generate an extra speed bonus.
 
-        if grounded and not crouching then
+        if grounded and not crouching and pays_jump then
             apply_bhop_bonus(
                 player,
                 input,
@@ -550,6 +655,14 @@ local function update_ground_movement(player, input, dt)
                 player.bhop_forward_gain
             )
         end
+
+        if pays_jump then
+            stamina = stamina - STAMINA_JUMP_COST
+            state.stamina_idle = 0.0
+        end
+
+        local jump_height = math.max(0.0, player.jump_height *
+            (tonumber(player.jump_height_scale) or 1.0))
 
         player.vy = math.sqrt(
             2.0 *
@@ -662,6 +775,29 @@ local function update_ground_movement(player, input, dt)
 
     player:move_and_slide(dt, player.step_height)
 
+    -- --------------------------------------------------------
+    -- Stamina drain and recovery
+    -- --------------------------------------------------------
+
+    local moving_fast = horizontal_speed(player) > STAMINA_MOVE_MIN_SPEED
+
+    if sprinting and moving_fast then
+        stamina = stamina - STAMINA_SPRINT_DRAIN * dt
+        state.stamina_idle = 0.0
+    else
+        state.stamina_idle = state.stamina_idle + dt
+        if state.stamina_idle >= STAMINA_REGEN_DELAY then
+            stamina = stamina + math.max(0.0, tonumber(player.stamina_regen) or 0.0) * dt
+        end
+    end
+
+    stamina = clamp(stamina, 0.0, stamina_max)
+    player.stamina = stamina
+
+    if stamina <= 0.0 then
+        state.exhausted = true
+    end
+
     -- Detect landing after the collision sweep so another
     -- jump can execute on the next movement tick.
 
@@ -696,6 +832,9 @@ local function update_ground_movement(player, input, dt)
     elseif sprinting and wish_len > 0.1 then
         player.mode_label =
             "Sprinting" .. speed_label
+    elseif state.exhausted and wish_len > 0.1 then
+        player.mode_label =
+            "Exhausted" .. speed_label
     elseif wish_len > 0.1 then
         player.mode_label =
             "Walking" .. speed_label
@@ -722,6 +861,13 @@ function on_capture_state(player)
         jump_buffer = state.jump_buffer,
         was_jump_held = state.was_jump_held,
         jump_consumed = state.jump_consumed,
+        stamina = player.stamina,
+        stamina_idle = state.stamina_idle,
+        exhausted = state.exhausted,
+        sprint_was_down = state.sprint_was_down,
+        sprint_hold_time = state.sprint_hold_time,
+        lunge_armed = state.lunge_armed,
+        lunge_cooldown = state.lunge_cooldown,
     }
 end
 
@@ -738,6 +884,16 @@ function on_restore_state(player, snapshot)
     state.jump_buffer = tonumber(snapshot.jump_buffer) or 0.0
     state.was_jump_held = snapshot.was_jump_held == true
     state.jump_consumed = snapshot.jump_consumed == true
+
+    -- Stamina is controller state, so it must be replayed too. Max/regen/scales
+    -- are not restored: Core.Stamina owns those and refreshes them each tick.
+    player.stamina = tonumber(snapshot.stamina) or player.stamina
+    state.stamina_idle = tonumber(snapshot.stamina_idle) or 0.0
+    state.exhausted = snapshot.exhausted == true
+    state.sprint_was_down = snapshot.sprint_was_down == true
+    state.sprint_hold_time = tonumber(snapshot.sprint_hold_time) or 0.0
+    state.lunge_armed = snapshot.lunge_armed == true
+    state.lunge_cooldown = tonumber(snapshot.lunge_cooldown) or 0.0
 end
 
 -- ============================================================
@@ -759,13 +915,27 @@ function on_update(player, input, dt)
 
     if input.edit_mode or state.user_fly then
         update_fly_movement(player, input, dt)
-        return
-    end
-
-    if player.is_in_fluid then
+    elseif player.is_in_fluid then
         update_fluid_movement(player, input, dt)
-        return
+    else
+        update_ground_movement(player, input, dt)
     end
 
-    update_ground_movement(player, input, dt)
+    -- Shift tap tracking. A press arms a lunge; holding past the tap window
+    -- disarms it, so "hold to run" never lunges. Release inside the window
+    -- triggers the lunge on the movement pass above.
+    if input.sprint_down then
+        if not state.sprint_was_down then
+            state.lunge_armed = true
+            state.sprint_hold_time = 0.0
+        end
+        state.sprint_hold_time = state.sprint_hold_time + dt
+        if state.sprint_hold_time > LUNGE_TAP_MAX then
+            state.lunge_armed = false
+        end
+    else
+        state.lunge_armed = false
+    end
+    state.sprint_was_down = input.sprint_down
+    state.lunge_cooldown = math.max(0.0, state.lunge_cooldown - dt)
 end

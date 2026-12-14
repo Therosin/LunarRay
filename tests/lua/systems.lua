@@ -2,7 +2,7 @@
 package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
 local handlers, tasks, nextTask, bindings = {}, {}, 0, { toggle_edit = 'B' }
 local pressed, suppressed, typing, paused = {}, false, false, false
-local bindingWrites = {} -- every RegisterBinding call made from Lua
+local bindingWrites = {}
 local sections = {}
 local function copyBindings()
     local out = {}
@@ -58,7 +58,7 @@ hotbarUI.Init = function() hotbarUI.starts = hotbarUI.starts + 1 end
 hotbarUI.Destroy = function() hotbarUI.stops = hotbarUI.stops + 1 end
 hotbarUI.Refresh = function()
     hotbarUI.buildActive = package.loaded['Core.Build'] and package.loaded['Core.Build']._initialized
-    hotbarUI.inventoryActive = package.loaded['Core.InventorySystem'] and package.loaded['Core.InventorySystem']._initialized
+    hotbarUI.inventoryActive = package.loaded['Core.Inventory'] and package.loaded['Core.Inventory']._initialized
 end
 hotbarUI.SetVisible = function() end
 package.loaded['GUI.Hotbar'] = hotbarUI
@@ -74,8 +74,8 @@ local function isSuppressible(action)
     for _, item in ipairs(handlers[action] or {}) do if item.suppressible then return true end end
     return false
 end
-local inventory = require('Core.InventorySystem')
-local data = require('Core.Inventory')
+
+local inventory = require('Core.Inventory')
 local hotbar = require('Core.Hotbar')
 local build = require('Core.Build')
 local catalog = require('Core.Build.Catalog')
@@ -83,7 +83,7 @@ local actor = 'player:Player01'
 
 -- Inventory has its own UI, equipment metadata and hotbar lifecycle, without Build.Init.
 inventory.Init()
-assert(data.Count(actor, 'suit_lunar') == 1)
+assert(inventory.Count(actor, 'suit_lunar') == 1)
 assert(invoke('toggle_inventory') and inventoryUI.IsOpen())
 typing = true
 assert(not invoke('toggle_inventory') and inventoryUI.IsOpen(),
@@ -91,18 +91,18 @@ assert(not invoke('toggle_inventory') and inventoryUI.IsOpen(),
 typing = false
 assert(invoke('toggle_inventory') and not inventoryUI.IsOpen())
 hotbar.SetSlot(actor, 1, 'suit_lunar')
-assert(invoke('build_place') and data.GetEquipped(actor, 'armor') == 'suit_lunar')
+assert(invoke('build_place') and inventory.GetEquipped(actor, 'armor') == 'suit_lunar')
 assert(not catalog.Get('suit_lunar'))
 
 -- Actor ownership is validated before an Init commits state, so a rejected Init can be retried
 -- with the right actor instead of leaving a permanently half-initialized module.
 do
-    local saved = package.loaded['Core.InventorySystem']
-    package.loaded['Core.InventorySystem'] = nil
-    local probe = require('Core.InventorySystem')
+    local saved = package.loaded['Core.Inventory']
+    package.loaded['Core.Inventory'] = nil
+    local probe = require('Core.Inventory')
     assert(not pcall(probe.Init, { actorId = 'player:Other' }), 'mismatched actor must throw')
     assert(not probe._initialized, 'a rejected Init must not commit initialization')
-    package.loaded['Core.InventorySystem'] = saved
+    package.loaded['Core.Inventory'] = saved
 end
 do
     local saved = package.loaded['Core.Build']
@@ -116,12 +116,9 @@ end
 -- Builder joins the same hotbar and opens only its own window.
 local bindingsBefore = copyBindings()
 build.Init()
--- Key defaults belong to the engine (core/EngineSettings.DefaultKeyBindings). Lua must not
--- register or rewrite bindings, otherwise user rebinds are shadowed and existing configs get
--- no Settings row for actions invented at runtime.
 assert(#bindingWrites == 0, 'Build.Init must not register keybindings')
 assert(bindingsEqual(bindings, bindingsBefore), 'Build.Init must not mutate keybindings')
-assert(hotbarUI.starts == 2) -- both owners call Init; the real UI reuses the live root
+assert(hotbarUI.starts == 2)
 assert(not inventoryUI.IsOpen())
 assert(invoke('toggle_build') and buildUI.IsOpen() and not inventoryUI.IsOpen())
 typing = true
@@ -136,8 +133,6 @@ for i = 1, 100 do
     assert(invoke('toggle_build') and not buildUI.IsOpen())
 end
 suppressed = true; assert(not invoke('toggle_build') and not buildUI.IsOpen()); suppressed = false
--- Window toggles opt out of suppression (a window holds the suppress lease while open, so a
--- suppressible toggle could never close it). Gameplay actions stay suppressible.
 assert(not isSuppressible('toggle_build') and not isSuppressible('toggle_inventory'))
 assert(isSuppressible('build_place'))
 assert(invoke('toggle_build'))
@@ -152,8 +147,8 @@ assert(not hotbarUI.buildActive and hotbarUI.inventoryActive, 'release must refr
 assert(invoke('toggle_inventory')); assert(invoke('toggle_inventory'))
 inventory.Shutdown(); assert(hotbarUI.stops == 1)
 assert(not invoke('toggle_inventory'))
-assert(data.Remove(actor, 'suit_lunar', 1))
-inventory.Init(); assert(data.Count(actor, 'suit_lunar') == 0, 'starter gear replenished on reinitialization')
+assert(inventory.Remove(actor, 'suit_lunar', 1))
+inventory.Init(); assert(inventory.Count(actor, 'suit_lunar') == 0, 'starter gear must not be replenished after grant')
 inventory.Shutdown()
 build.Init(); assert(not handlers.toggle_inventory or #handlers.toggle_inventory == 0)
 assert(invoke('toggle_build') and buildUI.IsOpen())
