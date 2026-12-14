@@ -158,7 +158,8 @@ function Crafting.ResolveStationTag(actorId, stationEntityId)
     end
     if not entry then return nil, "unknown crafting station" end
 
-    local reachOk, reachErr = Session.IsWithinReach(actorId, stationEntityId, entry.range)
+    local reachOk, reachErr = Session.IsWithinReach(actorId, stationEntityId,
+        entry.range + Stats.Get(actorId, "reach_bonus"))
     if not reachOk then return nil, reachErr or "station out of reach" end
 
     if entry.accessAction then

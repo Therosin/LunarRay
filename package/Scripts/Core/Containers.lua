@@ -17,6 +17,7 @@
 
 local Session = require("Core.Session")
 local Items = require("Core.Items")
+local Stats = require("Core.Stats")
 
 local Containers = {
     _containers = {},
@@ -114,7 +115,8 @@ local function checkAccess(c, actorId)
     if not c then return false, "container not found" end
     if actorId == nil then return true end -- trusted automation
     if c.entityId then
-        local near, reason = Session.IsWithinReach(actorId, c.entityId, c.range)
+        local near, reason = Session.IsWithinReach(actorId, c.entityId,
+            c.range + Stats.Get(actorId, "reach_bonus"))
         if not near then return false, reason end
         if not (Access and Access.Can and Access.Can(actorId, c.entityId, c.accessAction)) then
             return false, "access denied"

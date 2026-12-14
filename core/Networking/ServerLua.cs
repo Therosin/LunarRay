@@ -214,5 +214,25 @@ public sealed partial class ServerWorldHost
             session.PendingJump = false;
             session.LastSyncedState = null;
         }
+
+        // Gameplay resources mirrored from Core.Stamina / Core.Stats. The
+        // controller simulates stamina; these let the authority follow it.
+        public float GetStamina() => Session.Node.Stamina;
+        public float GetMaxStamina() => Session.Node.MaxStamina;
+
+        /// <summary>Restores stamina to the current cap (respawn).</summary>
+        public void RefillStamina() => Session.Node.Stamina = Session.Node.MaxStamina;
+        public void ConfigureResources(float maxStamina, float staminaRegen, float moveSpeedScale, float jumpHeightScale)
+        {
+            if (!float.IsFinite(maxStamina) || !float.IsFinite(staminaRegen)
+                || !float.IsFinite(moveSpeedScale) || !float.IsFinite(jumpHeightScale))
+                throw new ScriptRuntimeException("Resource configuration must be finite.");
+            var node = Session.Node;
+            node.MaxStamina = Math.Clamp(maxStamina, 1f, 10000f);
+            node.StaminaRegen = Math.Clamp(staminaRegen, 0f, 1000f);
+            node.MoveSpeedScale = Math.Clamp(moveSpeedScale, 0.1f, 10f);
+            node.JumpHeightScale = Math.Clamp(jumpHeightScale, 0.1f, 10f);
+            if (node.Stamina > node.MaxStamina) node.Stamina = node.MaxStamina;
+        }
     }
 }

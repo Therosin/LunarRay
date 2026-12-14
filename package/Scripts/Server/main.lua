@@ -24,6 +24,7 @@ local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
 local Fieldwork = require("Core.Fieldwork")
+local Stamina = require("Core.Stamina")
 local GridBuilder = require("Core.Build.GridBuilder")
 
 Server.ClearOwner("server_main")
@@ -35,6 +36,7 @@ Server.On("world.ready", function(event)
     Vitals.Init()
     Containers.Init()
     Inventory.Init({ starterGear = false })
+    Stamina.Init()
     Interaction.Init()
     Harvesting.RegisterDefaults()
     Crafting.Init()
@@ -50,7 +52,7 @@ Server.On("player.joined", function(event)
         Inventory.EnsureActor(actorId)
         Inventory.GrantStarterGear(actorId)
         Fieldwork.GrantKit(actorId)
-        Stats.EnsureDefaults(actorId, { hp = 100, max_hp = 100, armor = 0, build_speed = 100 })
+        Stats.EnsureDefaults(actorId)
     end
     print("Joined: " .. event.player:GetName() .. " (" .. tostring(actorId) .. ")")
 end, "server_main")
@@ -64,6 +66,7 @@ Server.On("shutdown", function(event)
         Interaction.Shutdown,
         Inventory.Shutdown,
         Containers.Shutdown,
+        Stamina.Shutdown,
         Vitals.Shutdown,
         StatusEffects.Shutdown,
         Stats.Shutdown,

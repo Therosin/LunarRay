@@ -14,6 +14,7 @@
 -- Enforces authoritative reach & Access checks, supports Net.Interact and lr:interaction RPCs.
 
 local Session = require("Core.Session")
+local Stats = require("Core.Stats")
 
 local Interaction = {
     _byTarget = {},
@@ -116,7 +117,8 @@ function Interaction.TryInteract(actorId, targetId, ctx)
     local spec = resolveSpec(targetId)
     if not spec then return false, "not interactable" end
 
-    local reachOk, reachErr = Session.IsWithinReach(actor, targetId, spec.range)
+    local reachOk, reachErr = Session.IsWithinReach(actor, targetId,
+        spec.range + Stats.Get(actor, "reach_bonus"))
     if not reachOk then
         return false, reachErr or "out of reach"
     end

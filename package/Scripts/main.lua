@@ -22,6 +22,7 @@ local StatusEffects = require("Core.StatusEffects")
 local Vitals = require("Core.Vitals")
 local Containers = require("Core.Containers")
 local Inventory = require("Core.Inventory")
+local Stamina = require("Core.Stamina")
 local Interaction = require("Core.Interaction")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
@@ -78,6 +79,7 @@ function OnInitAllLoaded()
     Vitals.Init()
     Containers.Init()
     Inventory.Init()
+    Stamina.Init()
     Interaction.Init()
     Harvesting.RegisterDefaults()
     Crafting.Init()
@@ -137,6 +139,7 @@ function OnWorldUnloading()
         Interaction.Shutdown,
         Inventory.Shutdown,
         Containers.Shutdown,
+        Stamina.Shutdown,
         Vitals.Shutdown,
         StatusEffects.Shutdown,
         Stats.Shutdown,

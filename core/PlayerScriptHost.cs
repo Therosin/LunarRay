@@ -113,6 +113,61 @@ public sealed class PlayerScriptContext
     public bool is_sprinting { get => _player.IsSprinting; set => _player.IsSprinting = value; }
     public string mode_label { get => _player.ModeLabel; set => _player.ModeLabel = string.IsNullOrWhiteSpace(value) ? "Explore" : value; }
 
+    // Gameplay resources (controller-owned; mirrored by Core.Stamina)
+    public float stamina
+    {
+        get => _player.Stamina;
+        set => _player.Stamina = float.IsFinite(value) ? Math.Clamp(value, 0f, Math.Max(0f, _player.MaxStamina)) : _player.Stamina;
+    }
+    public float stamina_max
+    {
+        get => _player.MaxStamina;
+        set
+        {
+            if (!float.IsFinite(value)) return;
+            _player.MaxStamina = Math.Clamp(value, 1f, 10000f);
+            if (_player.Stamina > _player.MaxStamina) _player.Stamina = _player.MaxStamina;
+        }
+    }
+    public float stamina_regen
+    {
+        get => _player.StaminaRegen;
+        set { if (float.IsFinite(value)) _player.StaminaRegen = Math.Clamp(value, 0f, 1000f); }
+    }
+    public float move_speed_scale
+    {
+        get => _player.MoveSpeedScale;
+        set { if (float.IsFinite(value)) _player.MoveSpeedScale = Math.Clamp(value, 0.1f, 10f); }
+    }
+    public float jump_height_scale
+    {
+        get => _player.JumpHeightScale;
+        set { if (float.IsFinite(value)) _player.JumpHeightScale = Math.Clamp(value, 0.1f, 10f); }
+    }
+
+    /// <summary>Current stamina as simulated by this controller.</summary>
+    public float GetStamina() => _player.Stamina;
+
+    /// <summary>Restores stamina to the current cap (respawn).</summary>
+    public void RefillStamina() => _player.Stamina = _player.MaxStamina;
+
+    /// <summary>
+    /// Applies stat-driven resource configuration. Called by Core.Stamina from
+    /// Core.Stats so max/regen/speed bonuses reach the controller.
+    /// </summary>
+    public void ConfigureResources(float maxStamina, float staminaRegen, float moveSpeedScale, float jumpHeightScale)
+    {
+        if (!float.IsFinite(maxStamina) || !float.IsFinite(staminaRegen)
+            || !float.IsFinite(moveSpeedScale) || !float.IsFinite(jumpHeightScale))
+            throw new ScriptRuntimeException("Resource configuration must be finite.");
+        _player.MaxStamina = Math.Clamp(maxStamina, 1f, 10000f);
+        _player.StaminaRegen = Math.Clamp(staminaRegen, 0f, 1000f);
+        _player.MoveSpeedScale = Math.Clamp(moveSpeedScale, 0.1f, 10f);
+        _player.JumpHeightScale = Math.Clamp(jumpHeightScale, 0.1f, 10f);
+        if (_player.Stamina > _player.MaxStamina) _player.Stamina = _player.MaxStamina;
+    }
+
+
     /// <summary>
     /// Executes engine octree collision sweep with sloped-surface traversal and auto step-up.
     /// </summary>

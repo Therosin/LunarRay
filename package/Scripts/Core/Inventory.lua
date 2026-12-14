@@ -261,7 +261,7 @@ function Inventory.Init(opts)
 
     if Session.IsStandalone() then
         Inventory.EnsureActor(actor, opts.capacity)
-        Stats.EnsureDefaults(actor, opts.defaultStats or { hp = 100, max_hp = 100, armor = 0, build_speed = 100 })
+        Stats.EnsureDefaults(actor, opts.defaultStats)
         if opts.starterGear ~= false then
             Inventory.GrantStarterGear(actor)
         end
@@ -421,6 +421,23 @@ function Inventory.GetAll(actorId)
         end
     end
     return totals
+end
+
+--- Total carried weight (item `weight` x stack count). Foundation for
+--- `max_carry_weight`; nothing enforces a cap yet.
+function Inventory.GetWeight(actorId)
+    local slots = Inventory.GetSlots(actorId)
+    local total = 0
+    for _, s in pairs(slots) do
+        if s and s.id and (s.count or 0) > 0 then
+            local def = Items.Get(s.id)
+            local w = def and tonumber(def.weight) or 0
+            if w and w > 0 then
+                total = total + w * s.count
+            end
+        end
+    end
+    return total
 end
 
 --- Authority-only gift between two actors' private inventories. The caller

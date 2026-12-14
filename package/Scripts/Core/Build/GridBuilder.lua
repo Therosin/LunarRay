@@ -17,6 +17,7 @@ local Catalog = require("Core.Build.Catalog")
 local Hotbar = require("Core.Hotbar")
 local Inventory = require("Core.Inventory")
 local Session = require("Core.Session")
+local Stats = require("Core.Stats")
 
 local GridBuilder = {
     _actorId = "player:Player01",
@@ -100,7 +101,7 @@ local function reachOkForCoords(actor, x, y, z)
     local player = Session.GetServerPlayer(actor)
     local pos = player and player:GetPosition()
     if not pos then return false, "player position unavailable" end
-    local reach = GridBuilder._reach + 2 -- slack for camera-vs-feet offset
+    local reach = GridBuilder._reach + 2 + Stats.Get(actor, "reach_bonus") -- slack for camera-vs-feet offset
     local dx, dy, dz = pos.x - x, pos.y - y, pos.z - z
     if dx * dx + dy * dy + dz * dz <= reach * reach then return true end
     return false, "out of reach"

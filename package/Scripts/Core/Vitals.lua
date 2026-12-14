@@ -199,8 +199,9 @@ function Vitals.RegisterDefaults()
             name = "Stamina",
             defaultMax = 100,
             maxStat = "max_stamina",
-            regenRate = 8,
-            regenStat = "stamina_regen",
+            -- Drain and recovery are simulated by the movement controller and
+            -- mirrored in by Core.Stamina, so the pool itself must not regen.
+            regenRate = 0,
             lethal = false,
         })
     end

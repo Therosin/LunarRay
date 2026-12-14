@@ -250,6 +250,18 @@ public sealed class PlayerNode : Node
     public bool IsCrouching { get; set; }
     public bool IsSprinting { get; set; }
     public string ModeLabel { get; set; } = "Standing";
+
+    // Gameplay resources. The movement controller owns the simulation (drain,
+    // regen, gating) so prediction replays identically; Core.Stamina mirrors
+    // these into Core.Vitals for HUD, sync and persistence.
+    public float Stamina { get; set; } = 100f;
+    public float MaxStamina { get; set; } = 100f;
+    public float StaminaRegen { get; set; } = 14f;
+    /// <summary>Scales the tuned walk speed (1.0 = 100% of engine.toml tuning).</summary>
+    public float MoveSpeedScale { get; set; } = 1f;
+    /// <summary>Scales the tuned jump height (1.0 = 100% of engine.toml tuning).</summary>
+    public float JumpHeightScale { get; set; } = 1f;
+
     public bool HasLuaScript => _scriptHost is not null && _scriptHost.IsLoaded;
     public bool HasScriptedMovement => _scriptHost is { HasOperationalUpdate: true };
     public bool SupportsStateSnapshot => _scriptHost is { SupportsStateSnapshot: true };
