@@ -3,8 +3,8 @@ name: Dry Grass Cover
 feather: medium
 biomeBlend: true
 overlay:
-  top: Textures/Covers/default_dry_grass.png
-  sides: Textures/Covers/default_dry_grass_side.png
+  top: Textures/Atlas/LunarRay/meadow.png#1,0@2x2
+  sides: Textures/Atlas/LunarRay/cover-sides.png#1,0@2x3
 foliageDensity: 0.28
 foliage:
   - texture: Textures/Foliage/default_dry_grass_2.png

@@ -7,7 +7,7 @@ canHostCover: false
 canContainResource: false
 alpha: 0.72
 textures:
-  all: Textures/Fluids/default_water.png
+  all: Textures/Atlas/LunarRay/wilds.png#1,1@2x2
 fluid:
   maxLevel: 7
   spreadRange: 7

@@ -81,9 +81,9 @@ uniform float alphaCutoff;
 out vec4 finalColor;
 
 const float ATLAS_GRID = 16.0;
-const float SLOT_STEP  = 1.0 / 16.0;
-const float PAD_UV     = 16.0 / 1024.0;
-const float TILE_UV    = 32.0 / 1024.0;
+const float SLOT_STEP  = 1.0 / ATLAS_GRID;
+const float PAD_UV     = 0.25 * SLOT_STEP;
+const float TILE_UV    = 0.50 * SLOT_STEP;
 
 float sampleAtlasAlpha(float tileIndex, vec2 uv)
 {

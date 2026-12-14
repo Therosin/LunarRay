@@ -359,6 +359,7 @@ snowy_stone = "stone+snow"
 | `LUNARRAY_LOD_QUANT_LEVEL` | Fixed render quantization level |
 | `LUNARRAY_LOD_TESS` | Fixed tessellation scale |
 | `LUNARRAY_DISABLE_TERRAIN_ATLAS` | `1` disables the runtime terrain atlas |
+| `LUNARRAY_TERRAIN_TILE_SIZE` | Terrain face resolution in pixels. Accepts `32`, `64` (default) or `128` at startup. |
 | `LUNARRAY_STREAM_DIAG` | Enables streaming diagnostics |
 | `DOCS_BASE` | Documentation build base path |
 

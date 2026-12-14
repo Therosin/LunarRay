@@ -8,4 +8,4 @@ canContainResource: true
 feather: short
 biomeBlend: false
 textures:
-  all: Textures/Blocks/default_sandstone.png
+  all: Textures/Atlas/LunarRay/arid.png#0,1@2x2

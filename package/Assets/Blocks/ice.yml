@@ -8,4 +8,4 @@ canContainResource: false
 feather: short
 biomeBlend: false
 textures:
-  all: Textures/Blocks/default_ice.png
+  all: Textures/Atlas/LunarRay/alpine.png#1,1@2x2
