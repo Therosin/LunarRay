@@ -188,11 +188,11 @@ public sealed class CoreGameplaySystemsTests
                     if (name is "Inventory" or "Container")
                         CollectionAssert.Contains(backend.Textures, "Textures/Resources/default_mineral_copper.png", name);
                     if (name is "BuildCatalog" or "Hotbar")
-                        CollectionAssert.Contains(backend.Textures, "Textures/Blocks/default_stone.png", name);
+                        CollectionAssert.Contains(backend.Textures, "Textures/Atlas/LunarRay/earth.png#0,1@2x2", name);
                     if (name == "BuildCatalog")
                     {
-                        CollectionAssert.Contains(backend.Textures, "Textures/Covers/default_grass.png");
-                        CollectionAssert.Contains(backend.Textures, "Textures/Resources/default_mineral_copper.png");
+                        CollectionAssert.Contains(backend.Textures, "Textures/Atlas/LunarRay/meadow.png#0,0@2x2");
+                        CollectionAssert.Contains(backend.Textures, "Textures/Atlas/LunarRay/ore.png#1,0@2x3");
                     }
                     if (name == "Hotbar")
                     {
