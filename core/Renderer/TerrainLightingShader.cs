@@ -715,7 +715,7 @@ void main()
             var src = material.Albedo.UvRect;
             var dst = channel.UvRect;
             float x = dst.Width / src.Width, y = dst.Height / src.Height;
-            var transform = new Vector4(x, y, dst.X - src.X * x, dst.Y - src.Y * y);
+            var transform = new Vector4(x, y, dst.X - (src.X * x), dst.Y - (src.Y * y));
             Raylib.SetShaderValue(_shader, location, transform, ShaderUniformDataType.Vec4);
         }
     }

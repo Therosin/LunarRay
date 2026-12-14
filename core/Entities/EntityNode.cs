@@ -898,7 +898,7 @@ public sealed class EntityNode : Node3D
 
         // Preserve distinct endpoints through interpolation. Repeats are local to
         // the selected rectangle and must be wrapped per fragment.
-        return new Vector2(u0 + tu * (u1 - u0), v0 + tv * (v1 - v0));
+        return new Vector2(u0 + (tu * (u1 - u0)), v0 + (tv * (v1 - v0)));
     }
 
     private void DrawBoxWithSurfaceOverrides(Vector3 center, Vector3 size, Color fallbackColor)
