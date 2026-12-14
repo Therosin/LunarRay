@@ -23,8 +23,8 @@ equipment:
   offhand:
     bone: hand_l
     model: Objects/Equipment/bow_withString.obj
-    offset: [0.0, 0.04, 0.02]
-    rotation: [0.0, 90.0, 0.0]
+    offset: [0.0, 0.06, 0.03]
+    rotation: [90.0, 0.0, 0.0]
     scale: [0.55, 0.55, 0.55]
   back:
     bone: spine_03

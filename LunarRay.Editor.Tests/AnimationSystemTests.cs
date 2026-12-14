@@ -349,5 +349,17 @@ public sealed class AnimationSystemTests
         Assert.AreEqual("hand_r", replica.Equipment.Equipment["mainhand"].BoneName);
         Assert.AreEqual("Objects/Equipment/sword_1handed.obj", replica.Equipment.Equipment["mainhand"].ModelPath);
         Assert.AreEqual(90f, replica.Equipment.Equipment["mainhand"].LocalRotationDeg.Z, 1e-3f);
+
+        // Verify persisted RestoreEntity (world reload) hydrates animation controller + prefab clothing/equipment
+        var reloadedEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var restored = reloadedEntities.RestoreEntity(
+            "ent_reload_1", "ranger_npc", "Frontier Ranger", new Vector3(1f, 5f, 1f), 0f,
+            Vector3.One, new Vector3(0.8f, 1.8f, 0.8f), new Vector3(0f, 0.9f, 0f),
+            true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, ["npc"], null, null, null, null, null);
+        Assert.AreEqual("idle", restored.SkeletalAnimation?.ActiveState);
+        Assert.AreEqual("Idle_Loop", restored.SkeletalAnimation?.ActiveClip);
+        Assert.AreEqual(9, restored.Equipment?.Clothing.Count);
+        Assert.AreEqual(2, restored.Equipment?.Equipment.Count);
     }
 }
