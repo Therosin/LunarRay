@@ -182,13 +182,16 @@ layer:b=stone;r=copper;c=;e=crack;f=top
 ```
 
 - `b` block, `r` resource, `c` cover, `e` effect, `f` face.
-- `LayeredTextureCompositor` composites block + overlays into a 32×32 tile on demand.
-- `TerrainTextureAtlas` packs 32×32 tiles into wrap-padded 64×64 slots on a 1024×1024
-  RGBA8 texture (16×16 = 256 tiles), with mipmaps and anisotropic filtering.
+- `LayeredTextureCompositor` combines a block and its overlays into a 64×64 tile by default.
+  The decoded source cache has a 24 MiB budget, allowing one larger image while in use.
+- `TerrainTextureAtlas` packs 256 tiles into 128×128 padded slots on a 2048×2048
+  RGBA8 page by default. Each channel uses 16 MiB per page before mipmaps.
+- Set `LUNARRAY_TERRAIN_TILE_SIZE` to `32`, `64` or `128` before launch to change the
+  face resolution. Doubling it quadruples page memory. The source PNGs stay at full resolution.
 - `TerrainMaterialCache` owns non-atlas materials and texture lookups.
 - Padding is periodic so mip levels do not bleed between adjacent tiles.
 
-The atlas is enabled by default; `LUNARRAY_DISABLE_TERRAIN_ATLAS=1` disables it for debugging.
+The atlas is enabled by default. Set `LUNARRAY_DISABLE_TERRAIN_ATLAS=1` to test per-material draws.
 A world with more distinct layer combinations than the atlas capacity falls back to
 per-material draws.
 

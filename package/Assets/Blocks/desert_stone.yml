@@ -8,4 +8,4 @@ canContainResource: true
 feather: short
 biomeBlend: false
 textures:
-  all: Textures/Blocks/default_desert_stone.png
+  all: Textures/Atlas/LunarRay/arid.png#1,1@2x2

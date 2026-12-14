@@ -8,4 +8,4 @@ canContainResource: true
 feather: short
 biomeBlend: true
 textures:
-  all: Textures/Blocks/default_gravel.png
+  all: Textures/Atlas/LunarRay/earth.png#1,1@2x2

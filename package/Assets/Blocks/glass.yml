@@ -8,4 +8,4 @@ canContainResource: false
 feather: none
 biomeBlend: false
 textures:
-  all: Textures/Blocks/default_glass.png
+  all: Textures/Atlas/LunarRay/canopy.png#1,1@2x2

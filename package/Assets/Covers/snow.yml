@@ -3,7 +3,7 @@ name: Snow Cover
 feather: medium
 biomeBlend: true
 overlay:
-  top: Textures/Covers/default_snow.png
-  sides: Textures/Covers/default_snow_side.png
+  top: Textures/Atlas/LunarRay/wilds.png#0,0@2x2
+  sides: Textures/Atlas/LunarRay/cover-sides.png#0,2@2x3
 foliageDensity: 0
 foliage: []

@@ -8,6 +8,6 @@ canContainResource: false
 feather: none
 biomeBlend: false
 textures:
-  top: Textures/Blocks/default_cactus_top.png
-  bottom: Textures/Blocks/default_cactus_top.png
-  sides: Textures/Blocks/default_cactus_side.png
+  top: Textures/Atlas/LunarRay/rings.png#1,1@2x2
+  bottom: Textures/Atlas/LunarRay/rings.png#1,1@2x2
+  sides: Textures/Atlas/LunarRay/bark.png#1,1@2x2

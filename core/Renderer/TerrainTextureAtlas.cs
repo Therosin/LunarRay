@@ -25,23 +25,29 @@ using LunarRay.Core.Materials;
 namespace LunarRay.Core.Renderer;
 
 /// <summary>
-/// Runtime GPU texture atlas packing composited 32x32 voxel face tiles into 64x64 wrap-padded slots
-/// (16px periodic border padding on every side inside a 1024x1024 Texture2D = 256 tile slots).
+/// 256 wrapped slots. Each tile occupies the central half of its slot on both axes,
+/// so the colour and shadow shaders use the same normalized UVs at every resolution.
 /// Paired with explicit textureGrad() sampling in TerrainLightingShader, this provides
 /// GL_TEXTURE_2D_ARRAY-grade tiling with mipmaps & anisotropic filtering, zero seam bleeding,
 /// and 1 batched draw call per chunk pass.
 /// </summary>
 public sealed class TerrainTextureAtlas : IDisposable
 {
-    public const int TileSize = 32;
-    public const int PadPixels = 16;
-    public const int SlotSize = TileSize + (PadPixels * 2); // 64x64 per padded slot
-    public const int GridDim = 16;                          // 16x16 = 256 tile slots
-    public const int AtlasSize = GridDim * SlotSize;        // 1024x1024 RGBA8 (~4 MiB VRAM)
+    public static readonly int TileSize = Environment.GetEnvironmentVariable("LUNARRAY_TERRAIN_TILE_SIZE") switch
+    {
+        "32" => 32,
+        "128" => 128,
+        _ => 64,
+    };
+    public static readonly int PadPixels = TileSize / 2;
+    public static readonly int SlotSize = TileSize + 2 * PadPixels;
+    public const int GridDim = 16;
+    public static readonly int AtlasSize = GridDim * SlotSize;
     public const int MaxTiles = GridDim * GridDim;
 
     private readonly Dictionary<string, int> _tileIndexByKey = new(StringComparer.Ordinal);
-    private readonly byte[] _atlasRgba = new byte[AtlasSize * AtlasSize * 4];
+    private byte[]? _pixels;
+    private byte[] AtlasPixels => _pixels ??= new byte[AtlasSize * AtlasSize * 4];
     private readonly byte[] _slotUpload = new byte[SlotSize * SlotSize * 4];
     private Texture2D _texture;
     private int _uploadedSlots;
@@ -189,21 +195,21 @@ public sealed class TerrainTextureAtlas : IDisposable
     }
 
     /// <summary>
-    /// Allocates a slot directly from a 32x32 RGBA8 pixel buffer (also used by unit tests).
+    /// Allocates a slot directly from a tile-sized RGBA8 pixel buffer (also used by unit tests).
     /// </summary>
-    public int AllocateSlot(string materialKey, ReadOnlySpan<byte> tileRgba32x32)
+    public int AllocateSlot(string materialKey, ReadOnlySpan<byte> tileRgba)
     {
         if (_tileIndexByKey.TryGetValue(materialKey, out int existing))
             return existing;
 
         if (_nextSlot >= MaxTiles)
             throw new InvalidOperationException($"TerrainTextureAtlas capacity ({MaxTiles} tiles) exceeded.");
-        if (tileRgba32x32.Length != TileSize * TileSize * 4)
-            throw new ArgumentException($"Expected {TileSize * TileSize * 4} RGBA bytes for {TileSize}x{TileSize} tile.", nameof(tileRgba32x32));
+        if (tileRgba.Length != TileSize * TileSize * 4)
+            throw new ArgumentException($"Expected {TileSize * TileSize * 4} RGBA bytes for {TileSize}x{TileSize} tile.", nameof(tileRgba));
 
         int slot = _nextSlot++;
         _tileIndexByKey[materialKey] = slot;
-        WriteWrappedSlot(slot, tileRgba32x32);
+        WriteWrappedSlot(slot, tileRgba);
         return slot;
     }
 
@@ -222,7 +228,7 @@ public sealed class TerrainTextureAtlas : IDisposable
         if (createTexture)
         {
             Texture2D replacement;
-            fixed (byte* ptr = _atlasRgba)
+            fixed (byte* ptr = AtlasPixels)
             {
                 replacement = Raylib.LoadTextureFromImage(new Image
                 {
@@ -242,10 +248,10 @@ public sealed class TerrainTextureAtlas : IDisposable
         }
         else if (pixelsChanged)
         {
-            const int rowBytes = SlotSize * 4;
+            int rowBytes = SlotSize * 4;
             if (_nextSlot - _uploadedSlots > 32)
             {
-                fixed (byte* pixels = _atlasRgba)
+                fixed (byte* pixels = AtlasPixels)
                     Raylib.UpdateTexture(_texture, pixels);
             }
             else
@@ -255,7 +261,7 @@ public sealed class TerrainTextureAtlas : IDisposable
                     int x = (slot % GridDim) * SlotSize;
                     int y = (slot / GridDim) * SlotSize;
                     for (int row = 0; row < SlotSize; row++)
-                        _atlasRgba.AsSpan(((y + row) * AtlasSize + x) * 4, rowBytes)
+                        AtlasPixels.AsSpan(((y + row) * AtlasSize + x) * 4, rowBytes)
                             .CopyTo(_slotUpload.AsSpan(row * rowBytes, rowBytes));
                     Raylib.UpdateTextureRec<byte>(_texture, new Rectangle(x, y, SlotSize, SlotSize), _slotUpload);
                 }
@@ -283,11 +289,11 @@ public sealed class TerrainTextureAtlas : IDisposable
         int x = Math.Clamp(atlasX, 0, AtlasSize - 1);
         int y = Math.Clamp(atlasY, 0, AtlasSize - 1);
         int i = ((y * AtlasSize) + x) * 4;
-        return (_atlasRgba[i], _atlasRgba[i + 1], _atlasRgba[i + 2], _atlasRgba[i + 3]);
+        return (AtlasPixels[i], AtlasPixels[i + 1], AtlasPixels[i + 2], AtlasPixels[i + 3]);
     }
 
     private void WriteWrappedSlot(int slot, ReadOnlySpan<byte> tileRgba)
-        => WriteWrappedSlotTo(_atlasRgba, slot, tileRgba);
+        => WriteWrappedSlotTo(AtlasPixels, slot, tileRgba);
 
     private void WriteWrappedSlotTo(byte[] atlas, int slot, ReadOnlySpan<byte> tileRgba)
     {
@@ -296,8 +302,7 @@ public sealed class TerrainTextureAtlas : IDisposable
         int dstBaseX = gx * SlotSize;
         int dstBaseY = gy * SlotSize;
 
-        // Fill the entire 64x64 padded slot by periodically wrapping the 32x32 tile
-        // so inner [16..48] holds the tile and all 16px margins seamlessly tile across wrap edges & mip levels!
+        // Periodically extend the tile into the padding for mip and anisotropic sampling.
         for (int sy = 0; sy < SlotSize; sy++)
         {
             int srcY = ((sy - PadPixels) % TileSize + TileSize) % TileSize;
@@ -362,6 +367,7 @@ public sealed class TerrainTextureAtlas : IDisposable
         }
         _texture = default;
         _emissiveTexture = default; _normalTexture = default; _specularTexture = default;
+        _pixels = null;
         _emissiveRgba = null; _normalRgba = null; _specularRgba = null;
         _tileIndexByKey.Clear();
         _nextSlot = 0;

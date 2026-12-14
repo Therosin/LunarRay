@@ -398,10 +398,14 @@ public sealed class EntityNode : Node3D
     private static int _boxEmissiveUvLocation = -1;
     private static bool _emissiveShaderAttempted;
 
-    // Device box textures are drawn with Raylib's unlit shader. The emissive map is
-    // an RGB contribution (black means none), sampled at the current color tile UV.
+    // Use world lighting for authored surfaces and retain the unlit fallback for previews.
     private bool TryBeginBoxMaterialShader(CompositeMaterial material)
     {
+        if (material.HasNormal && RenderStreamer?.BoxShader is { } lighting)
+        {
+            lighting.BeginBox(material);
+            return true;
+        }
         if (!material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
             return false;
         if (!_emissiveShaderAttempted)
@@ -829,7 +833,8 @@ public sealed class EntityNode : Node3D
         out float v0,
         out float u1,
         out float v1,
-        out bool isAtlasTile)
+        out bool isAtlasTile,
+        bool cropTile = true)
     {
         texture = default;
         u0 = 0f; v0 = 0f; u1 = 1f; v1 = 1f;
@@ -841,20 +846,26 @@ public sealed class EntityNode : Node3D
         if (string.IsNullOrWhiteSpace(atlasRef.FilePath))
             return false;
 
-        if (!_assetTextureCache.TryGetValue(atlasRef.FilePath, out var cached))
+        // Mesh UVs may span many blocks. Isolate their cell so hardware repeat
+        // happens after interpolation and cannot sample the rest of the sheet.
+        bool crop = cropTile && atlasRef.IsAtlasTile;
+        if (crop)
+            texture = _assetChannelCache.LoadTexture(texSpec, true, TextureFilter.Bilinear, true);
+        else
         {
-            cached = LoadTextureFromAssets(atlasRef.FilePath);
-            _assetTextureCache[atlasRef.FilePath] = cached;
+            if (!_assetTextureCache.TryGetValue(atlasRef.FilePath, out var cached))
+                _assetTextureCache[atlasRef.FilePath] = cached = LoadTextureFromAssets(atlasRef.FilePath);
+            texture = cached ?? default;
+            isAtlasTile = atlasRef.IsAtlasTile;
+            (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
         }
-        if (cached is not { } validTex || validTex.Id == 0)
+        if (texture.Id == 0)
             return false;
 
-        texture = validTex;
-        isAtlasTile = atlasRef.IsAtlasTile;
-        (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
+        var validTex = texture;
         if (!_compositesByTextureId.ContainsKey((int)validTex.Id) && Raylib.IsWindowReady())
         {
-            var channels = _assetChannelCache.Resolve(atlasRef.FilePath, true, TextureFilter.Bilinear);
+            var channels = _assetChannelCache.Resolve(crop ? texSpec : atlasRef.FilePath, true, TextureFilter.Bilinear, crop);
             _compositesByTextureId[(int)validTex.Id] = new CompositeMaterial
             {
                 Key = atlasRef.FilePath,
@@ -867,7 +878,7 @@ public sealed class EntityNode : Node3D
         return true;
     }
 
-    private static Vector2 TransformFaceUv(float lu, float lv, in SurfaceTextureOverride ov, float u0, float v0, float u1, float v1, bool isAtlasTile)
+    internal static Vector2 TransformFaceUv(float lu, float lv, in SurfaceTextureOverride ov, float u0, float v0, float u1, float v1, bool isAtlasTile)
     {
         float x = lu - 0.5f;
         float y = lv - 0.5f;
@@ -885,9 +896,9 @@ public sealed class EntityNode : Node3D
         if (!isAtlasTile)
             return new Vector2(tu, tv);
 
-        float wu = tu - MathF.Floor(tu);
-        float wv = tv - MathF.Floor(tv);
-        return new Vector2(u0 + wu * (u1 - u0), v0 + wv * (v1 - v0));
+        // Preserve distinct endpoints through interpolation. Repeats are local to
+        // the selected rectangle and must be wrapped per fragment.
+        return new Vector2(u0 + tu * (u1 - u0), v0 + tv * (v1 - v0));
     }
 
     private void DrawBoxWithSurfaceOverrides(Vector3 center, Vector3 size, Color fallbackColor)
@@ -916,20 +927,21 @@ public sealed class EntityNode : Node3D
             float lu0, float lv0, float lu1, float lv1, float lu2, float lv2, float lu3, float lv3)
         {
             if (TryResolveSurfaceOverride(face, out var ov)
-                && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float ou0, out float ov0, out float ou1, out float ov1, out bool isAtlas))
+                && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float ou0, out float ov0, out float ou1, out float ov1, out bool isAtlas,
+                    cropTile: ov.ScaleU != 1 || ov.ScaleV != 1 || ov.OffsetU != 0 || ov.OffsetV != 0 || ov.RotationDeg != 0))
             {
                 if (!isAtlas)
                     Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
 
-                Texture2D faceTexture = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
-                    ? faceComposite.Albedo.Texture
-                    : ovTex;
+                // Companion sheets share the albedo UVs, including the selected cell.
+                bool useShader = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
+                    && TryBeginBoxMaterialShader(faceComposite);
                 var uv0 = TransformFaceUv(lu0, lv0, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv1 = TransformFaceUv(lu1, lv1, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv2 = TransformFaceUv(lu2, lv2, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv3 = TransformFaceUv(lu3, lv3, ov, ou0, ov0, ou1, ov1, isAtlas);
 
-                Rlgl.SetTexture(faceTexture.Id);
+                Rlgl.SetTexture(ovTex.Id);
                 Rlgl.Begin(DrawMode.Quads);
                 Rlgl.Color4ub(Color.White.R, Color.White.G, Color.White.B, Color.A);
                 Rlgl.Normal3f(n.X, n.Y, n.Z);
@@ -939,6 +951,8 @@ public sealed class EntityNode : Node3D
                 Rlgl.TexCoord2f(uv3.X, uv3.Y); Rlgl.Vertex3f(p3.X, p3.Y, p3.Z);
                 Rlgl.End();
                 Rlgl.SetTexture(0);
+                if (useShader)
+                    Raylib.EndShaderMode();
                 return;
             }
 

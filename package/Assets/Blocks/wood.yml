@@ -8,6 +8,6 @@ canContainResource: true
 feather: none
 biomeBlend: false
 textures:
-  top: Textures/Blocks/default_tree_top.png
-  bottom: Textures/Blocks/default_tree_top.png
-  sides: Textures/Blocks/default_wood.png
+  top: Textures/Atlas/LunarRay/rings.png#0,0@2x2
+  bottom: Textures/Atlas/LunarRay/rings.png#0,0@2x2
+  sides: Textures/Atlas/LunarRay/bark.png#0,0@2x2
