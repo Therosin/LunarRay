@@ -42,15 +42,23 @@ local function quickMove(fromId, slotIndex, toId, actorId)
     Containers.MoveSlot(fromId, slotIndex, toId, nil, nil, actorId)
 end
 
-local function onSlotHover(_, item, entered, slotSelf)
+local function onSlotHover(_, item, entered, slotSelf, e)
     if not ContainerUI._tooltip then return end
     if entered and item then
-        local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
+        -- Prefer the cursor position (a tooltip only exists on hover); fall back
+        -- to the slot origin, which is already in viewport coordinates.
+        local x, y
+        if type(e) == "table" and e.x ~= nil and e.y ~= nil then
+            x, y = e.x, e.y
+        else
+            local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
+            x, y = b.x, b.y
+        end
         ContainerUI._tooltip:Show({
             title = item.name or item.id,
             subtitle = item.category,
             body = item.description,
-        }, b.x, b.y)
+        }, x, y)
     else
         ContainerUI._tooltip:Hide()
     end
@@ -135,7 +143,7 @@ local function ensureBuilt()
         style = { direction = "row", gap = 12, alignItems = "start", justifyContent = "space-between" },
     }))
 
-    ContainerUI._tooltip = win:Add(Tooltip({ name = "container_tooltip" }))
+    ContainerUI._tooltip = Tooltip.Attach(Tooltip({ name = "container_tooltip" }))
     ContainerUI._root = win
 
     if Screen and Screen.AddRoot then
@@ -223,6 +231,10 @@ function ContainerUI.Destroy()
     if ContainerUI._subId then
         Session.Off(ContainerUI._subId)
         ContainerUI._subId = nil
+    end
+    if ContainerUI._tooltip and not ContainerUI._tooltip.destroyed then
+        Tooltip.Detach(ContainerUI._tooltip)
+        ContainerUI._tooltip:Destroy()
     end
     if ContainerUI._root and not ContainerUI._root.destroyed then
         if Screen and Screen.RemoveRoot then Screen.RemoveRoot(ContainerUI._root) end

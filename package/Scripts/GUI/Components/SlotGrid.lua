@@ -83,9 +83,9 @@ function SlotGrid:_BuildSlots()
                         opts.onSlotClick(i, item, slotSelf, e)
                     end
                 end,
-                onHover = function(slotSelf, i, item, entered)
+                onHover = function(slotSelf, i, item, entered, e)
                     if type(opts.onSlotHover) == "function" then
-                        opts.onSlotHover(i, item, entered, slotSelf)
+                        opts.onSlotHover(i, item, entered, slotSelf, e)
                     end
                 end,
             }))

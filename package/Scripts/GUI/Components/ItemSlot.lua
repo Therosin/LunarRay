@@ -104,15 +104,15 @@ function ItemSlot:Init(opts)
         end
     end)
 
-    self:On("PointerEnter", function(slotSelf)
+    self:On("PointerEnter", function(slotSelf, e)
         if type(slotSelf._onHover) == "function" then
-            slotSelf._onHover(slotSelf, slotSelf._index, slotSelf._item, true)
+            slotSelf._onHover(slotSelf, slotSelf._index, slotSelf._item, true, e)
         end
     end)
 
-    self:On("PointerLeave", function(slotSelf)
+    self:On("PointerLeave", function(slotSelf, e)
         if type(slotSelf._onHover) == "function" then
-            slotSelf._onHover(slotSelf, slotSelf._index, slotSelf._item, false)
+            slotSelf._onHover(slotSelf, slotSelf._index, slotSelf._item, false, e)
         end
     end)
 

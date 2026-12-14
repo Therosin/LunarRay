@@ -95,10 +95,39 @@ function Tooltip:Show(spec, x, y)
     end
 
     if x ~= nil and y ~= nil then
-        self:SetStyle({ left = math.floor(x + 14), top = math.floor(y + 14) })
+        -- Roots position in viewport coordinates; children position relative to
+        -- their parent. A tooltip parented inside a window would add the window
+        -- origin on top of these coordinates and clip against the window, so a
+        -- tooltip must always be a screen root (see Tooltip.Attach).
+        local sw = (Screen and Screen.GetWidth and Screen.GetWidth()) or 1280
+        local sh = (Screen and Screen.GetHeight and Screen.GetHeight()) or 720
+        local w = (self.bounds and self.bounds.width > 0) and self.bounds.width or 220
+        local h = (self.bounds and self.bounds.height > 0) and self.bounds.height or 80
+        local px, py = math.floor(x + 14), math.floor(y + 16)
+        if px + w > sw - 8 then px = math.max(8, math.floor(x - w - 10)) end
+        if py + h > sh - 8 then py = math.max(8, math.floor(y - h - 10)) end
+        self:SetStyle({ left = px, top = py })
     end
     self:SetVisible(true)
     return self
+end
+
+--- Adds the tooltip as a screen root so its viewport coordinates line up.
+--- Tooltips must never be win:Add()ed: as a window child the slot's viewport
+--- coordinates would be re-based onto the window origin and clipped by the
+--- window's overflow, which is exactly the off-window/cut-off symptom.
+function Tooltip.Attach(tip)
+    if tip and Screen and Screen.AddRoot then
+        Screen.AddRoot(tip)
+    end
+    return tip
+end
+
+function Tooltip.Detach(tip)
+    if tip and Screen and Screen.RemoveRoot then
+        Screen.RemoveRoot(tip)
+    end
+    return tip
 end
 
 function Tooltip:Hide()

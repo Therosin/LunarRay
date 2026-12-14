@@ -153,15 +153,21 @@ local function ensureBuilt()
             InventoryUI._selectedId = item and item.id or nil
             InventoryUI.Refresh()
         end,
-        onSlotHover = function(_, item, entered, slotSelf)
+        onSlotHover = function(_, item, entered, slotSelf, e)
             if not InventoryUI._tooltip then return end
             if entered and item then
-                local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
+                local x, y
+                if type(e) == "table" and e.x ~= nil and e.y ~= nil then
+                    x, y = e.x, e.y
+                else
+                    local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
+                    x, y = b.x, b.y
+                end
                 InventoryUI._tooltip:Show({
                     title = item.name or item.id,
                     subtitle = item.category,
                     body = item.description,
-                }, b.x, b.y)
+                }, x, y)
             else
                 InventoryUI._tooltip:Hide()
             end
@@ -199,7 +205,7 @@ local function ensureBuilt()
     InventoryUI._selection = rightCol:Label({
         text = "", style = { fontSize = Theme.FontSize.sm, color = Theme.Colors.muted },
     })
-    InventoryUI._tooltip = win:Add(Tooltip({ name = "inventory_tooltip" }))
+    InventoryUI._tooltip = Tooltip.Attach(Tooltip({ name = "inventory_tooltip" }))
     InventoryUI._root = win
 
     if Screen and Screen.AddRoot then
@@ -304,6 +310,10 @@ function InventoryUI.Destroy()
         Session.Off(InventoryUI._subs[i])
     end
     InventoryUI._subs = {}
+    if InventoryUI._tooltip and not InventoryUI._tooltip.destroyed then
+        Tooltip.Detach(InventoryUI._tooltip)
+        InventoryUI._tooltip:Destroy()
+    end
     if InventoryUI._root and not InventoryUI._root.destroyed then
         if Screen and Screen.RemoveRoot then Screen.RemoveRoot(InventoryUI._root) end
         InventoryUI._root:Destroy()
