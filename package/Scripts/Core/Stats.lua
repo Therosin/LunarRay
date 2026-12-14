@@ -19,6 +19,7 @@ local Stats = {
     _fallback = {},
     _clientCache = {},
     _channel = nil,
+    _syncSub = nil,
     _initialized = false,
 }
 
@@ -31,10 +32,14 @@ local function resolveActor(actorId)
     return Session.NormalizeActorId(actorId)
 end
 
+local function clientKey(actorId)
+    return resolveActor(actorId):lower()
+end
+
 local function readSection(actorId, section)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
-        local cached = Stats._clientCache[actor]
+        local cached = Stats._clientCache[clientKey(actor)]
         return cached and cached[section] or {}
     end
     if PlayerData and PlayerData.Get then
@@ -57,6 +62,17 @@ local function writeSection(actorId, section, tbl)
     end
 end
 
+local function pushToPeer(peerId, actorId)
+    if not (Stats._channel and peerId) then return end
+    local actor = resolveActor(actorId)
+    Stats._channel.Emit(peerId, "sync", {
+        actorId = actor,
+        base = readSection(actor, SECTION_BASE),
+        mods = readSection(actor, SECTION_MODS),
+        mults = readSection(actor, SECTION_MULTS),
+    })
+end
+
 local function notifyChanged(actorId, statName)
     local actor = resolveActor(actorId)
     local snapshot = Stats.GetAll(actor)
@@ -69,12 +85,7 @@ local function notifyChanged(actorId, statName)
     if Stats._channel and Session.IsServer() then
         local peerId = Session.GetPeerForActor(actor)
         if peerId then
-            Stats._channel:Emit(peerId, "sync", {
-                actorId = actor,
-                base = readSection(actor, SECTION_BASE),
-                mods = readSection(actor, SECTION_MODS),
-                mults = readSection(actor, SECTION_MULTS),
-            })
+            pushToPeer(peerId, actor)
         end
     end
 end
@@ -85,10 +96,10 @@ function Stats.Init()
     Stats._channel = Session.OpenChannel(CHANNEL_NAME, "core_stats")
     if Stats._channel then
         if Session.IsClient() then
-            Stats._channel:On("sync", function(payload)
+            Stats._channel.On("sync", function(_, payload)
                 if type(payload) ~= "table" or type(payload.actorId) ~= "string" then return end
                 local actor = resolveActor(payload.actorId)
-                Stats._clientCache[actor] = {
+                Stats._clientCache[clientKey(actor)] = {
                     [SECTION_BASE] = payload.base or {},
                     [SECTION_MODS] = payload.mods or {},
                     [SECTION_MULTS] = payload.mults or {},
@@ -99,9 +110,10 @@ function Stats.Init()
                 }, false)
             end)
         elseif Session.IsServer() then
-            Stats._channel:Handle("request_sync", function(_, peerId)
+            Stats._channel.Handle("request_sync", function(peerId)
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor then return { ok = false } end
+                actor = resolveActor(actor)
                 return {
                     ok = true,
                     actorId = actor,
@@ -112,14 +124,26 @@ function Stats.Init()
             end)
         end
     end
+
+    if Session.IsServer() and not Stats._syncSub then
+        Stats._syncSub = Session.On("game.session.client_sync", function(ctx)
+            if ctx and ctx.peerId and ctx.actorId then
+                pushToPeer(ctx.peerId, ctx.actorId)
+            end
+        end, "core_stats")
+    end
     return Stats
 end
 
 function Stats.Shutdown()
-    if Stats._channel and Stats._channel.Off then
-        Stats._channel:Off()
+    if Stats._syncSub then
+        Session.Off(Stats._syncSub)
+        Stats._syncSub = nil
     end
-    Stats._channel = nil
+    if Stats._channel then
+        Stats._channel.Close()
+        Stats._channel = nil
+    end
     Stats._clientCache = {}
     Stats._initialized = false
 end

@@ -11,13 +11,13 @@
 
 -- Core/Interaction.lua
 -- Unified interactable registry for entities, containers, devices, NPCs, and pickups.
--- Supports tap & hold durations, contextual prompts, Access checks, and MP Net.Interact routing.
+-- Enforces authoritative reach & Access checks, supports Net.Interact and lr:interaction RPCs.
 
 local Session = require("Core.Session")
 
 local Interaction = {
-    _byTarget = {},  -- [targetId] = spec
-    _byPrefab = {},  -- [prefabId] = spec
+    _byTarget = {},
+    _byPrefab = {},
     _channel = nil,
     _initialized = false,
 }
@@ -55,7 +55,6 @@ function Interaction.Register(targetId, spec)
     return Interaction._byTarget[targetId]
 end
 
---- Registers a default interactable handler for all entities spawned from a prefab ID.
 function Interaction.RegisterPrefab(prefabId, spec)
     assert(type(prefabId) == "string" and prefabId ~= "", "prefabId required")
     assert(type(spec) == "table", "spec table required")
@@ -90,30 +89,35 @@ function Interaction.Init()
     Interaction._initialized = true
     Interaction._channel = Session.OpenChannel(CHANNEL_NAME, "core_interaction")
     if Interaction._channel and Session.IsServer() then
-        Interaction._channel:Handle("use", function(req, peerId)
+        Interaction._channel.Handle("use", function(peerId, req)
             local actor = Session.GetSenderActorId(peerId)
             if not actor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
             local ok, err = Interaction.TryInteract(actor, req.targetId, req.ctx)
-            return { ok = ok, error = err }
+            return { ok = ok == true, error = ok and nil or tostring(err) }
         end)
     end
     return Interaction
 end
 
 function Interaction.Shutdown()
-    if Interaction._channel and Interaction._channel.Off then
-        Interaction._channel:Off()
+    if Interaction._channel then
+        Interaction._channel.Close()
+        Interaction._channel = nil
     end
-    Interaction._channel = nil
     Interaction._initialized = false
 end
 
---- Authoritative interaction execution with Access check and cancellable before hook.
+--- Authoritative interaction execution with reach validation, Access check, and cancellable before hook.
 function Interaction.TryInteract(actorId, targetId, ctx)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     local actor = Session.NormalizeActorId(actorId)
     local spec = resolveSpec(targetId)
     if not spec then return false, "not interactable" end
+
+    local reachOk, reachErr = Session.IsWithinReach(actor, targetId, spec.range)
+    if not reachOk then
+        return false, reachErr or "out of reach"
+    end
 
     if spec.accessAction and Access and Access.Can then
         if not Access.Can(actor, targetId, spec.accessAction) then
@@ -142,13 +146,19 @@ function Interaction.TryInteract(actorId, targetId, ctx)
     return true
 end
 
---- Client-side entry point: sends via Net.Interact / channel in MP, or executes locally in standalone.
+--- Client-side entry point: uses engine Net.Interact for world entities when no custom ctx is needed,
+--- or routes through lr:interact JSON channel in MP; executes locally in standalone.
 function Interaction.Request(targetId, ctx, callback)
     if Session.IsClient() then
+        local isWorldEntity = Entities and Entities.Get and Entities.Get(targetId) ~= nil
+        if Net and Net.Interact and isWorldEntity and ctx == nil then
+            Net.Interact(targetId, callback or function() end)
+            return true
+        end
         if Interaction._channel then
-            Interaction._channel:Request("use", { targetId = targetId, ctx = ctx }, function(res)
+            Interaction._channel.RequestServer("use", { targetId = targetId, ctx = ctx }, function(err, res)
                 if type(callback) == "function" then
-                    callback(res and res.ok == true, res and res.error or nil)
+                    callback(not err and res and res.ok == true, err or (res and res.error) or nil)
                 end
             end)
             return true
@@ -157,6 +167,7 @@ function Interaction.Request(targetId, ctx, callback)
             Net.Interact(targetId, callback or function() end)
             return true
         end
+        if type(callback) == "function" then callback(false, "no network transport") end
         return false, "no network transport"
     end
 

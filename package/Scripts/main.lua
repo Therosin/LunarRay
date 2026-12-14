@@ -14,6 +14,7 @@
 -- Opts into composable Core subsystems and componentized GUI screens/HUDs.
 
 local Console = require("GUI.Console")
+local Session = require("Core.Session")
 local Devices = require("Core.Devices")
 local Stats = require("Core.Stats")
 local StatusEffects = require("Core.StatusEffects")
@@ -40,16 +41,20 @@ local _inputUnsubs = {}
 
 local function bindWindowToggle(action, uiModule, openFn)
     if not (Input and Input.RegisterPressAction) then return end
+    -- Mirror Core/Build/init.lua: non-suppressible so the key can close the open window
+    -- while its own modal gate is active, while respecting text input & external suppression when closed.
     _inputUnsubs[#_inputUnsubs + 1] = Input.RegisterPressAction(action, function()
-        if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
-        if Game and Game.IsPaused and Game.IsPaused() then return false end
         if uiModule.IsOpen() then
+            if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
             uiModule.Close()
-        else
-            openFn()
+            return true
         end
+        if Game and Game.IsPaused and Game.IsPaused() then return false end
+        if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
+        if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
+        openFn()
         return true
-    end, 10)
+    end, 50, { suppressible = false })
 end
 
 -- Stage 2: invoked after World, ContentRegistry, Biomes, Player01, Entities, and IO are ready.
@@ -58,12 +63,12 @@ function OnInitAllLoaded()
         AppState.sessionCount = (AppState.sessionCount or 0) + 1
     end
 
-    -- Load all self-registering commands in Scripts/Commands/
     local loaded = Script.LoadScriptFolder("Commands")
     print(string.format("[main.lua] Loaded %d console command(s) from Scripts/Commands (session #%d).",
         loaded.count or 0, (AppState and AppState.sessionCount) or 1))
 
-    -- Initialize composable Core subsystems (authority-first: works in standalone & MP)
+    -- Initialize session & Core subsystems (authority-first: works in standalone & MP)
+    Session.Init()
     Stats.Init()
     StatusEffects.Init()
     Vitals.Init()
@@ -85,40 +90,49 @@ function OnInitAllLoaded()
     Notifications.Init()
     PauseMenu.Init()
 
-    bindWindowToggle("toggle_inventory", InventoryUI, function() InventoryUI.Open() end)
     bindWindowToggle("toggle_crafting", CraftingUI, function() CraftingUI.Open() end)
+
+    -- Acquire authoritative actor identity and initial snapshots in MP
+    Session.RequestInitialSync()
 end
 
 function OnPauseChanged(paused)
     PauseMenu.SetVisible(paused == true)
 end
 
--- Invoked when Game.ReturnToMenu() unloads the active world.
+-- Invoked when Game.ReturnToMenu() unloads the active world; isolated with pcall so one failure never aborts teardown.
 function OnWorldUnloading()
     for i = 1, #_inputUnsubs do
         if type(_inputUnsubs[i]) == "function" then pcall(_inputUnsubs[i]) end
     end
     _inputUnsubs = {}
 
-    PauseMenu.Destroy()
-    ContainerUI.Destroy()
-    CraftingUI.Destroy()
-    InventoryUI.Destroy()
-    Notifications.Destroy()
-    InteractionHud.Destroy()
-    RespawnModal.Destroy()
-    StatusHud.Destroy()
-    VitalsHud.Destroy()
-
-    if WorldEditor.Shutdown then WorldEditor.Shutdown() end
-    if BuildSystem.Shutdown then BuildSystem.Shutdown() end
-    if Devices.Shutdown then Devices.Shutdown() end
-    Crafting.Shutdown()
-    Interaction.Shutdown()
-    Inventory.Shutdown()
-    Containers.Shutdown()
-    Vitals.Shutdown()
-    StatusEffects.Shutdown()
-    Stats.Shutdown()
-    if Console.Destroy then Console.Destroy() end
+    local cleanups = {
+        PauseMenu.Destroy,
+        ContainerUI.Destroy,
+        CraftingUI.Destroy,
+        InventoryUI.Destroy,
+        Notifications.Destroy,
+        InteractionHud.Destroy,
+        RespawnModal.Destroy,
+        StatusHud.Destroy,
+        VitalsHud.Destroy,
+        WorldEditor.Shutdown,
+        BuildSystem.Shutdown,
+        Devices.Shutdown,
+        Crafting.Shutdown,
+        Interaction.Shutdown,
+        Inventory.Shutdown,
+        Containers.Shutdown,
+        Vitals.Shutdown,
+        StatusEffects.Shutdown,
+        Stats.Shutdown,
+        Session.Shutdown,
+        Console.Destroy,
+    }
+    for i = 1, #cleanups do
+        if type(cleanups[i]) == "function" then
+            pcall(cleanups[i])
+        end
+    end
 end

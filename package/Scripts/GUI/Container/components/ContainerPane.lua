@@ -47,6 +47,7 @@ function ContainerPane.Create(opts)
         name = (opts.name or "container") .. "_grid",
         cols = cols,
         rows = rows,
+        count = capacity,
         slotSize = opts.slotSize or 48,
         onSlotClick = opts.onSlotClick,
         onSlotRightClick = opts.onSlotRightClick,

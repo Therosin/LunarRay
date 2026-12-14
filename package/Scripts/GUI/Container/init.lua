@@ -11,6 +11,7 @@
 
 -- GUI/Container/init.lua
 -- Dual-pane container transfer window (Player Inventory <-> World Container / Chest / Machine).
+-- Dynamically sizes panes to actual container capacities and watches world containers over Net.Channel.
 
 local UI = require("lib.LunarUI")
 local Theme = require("GUI.Components.Theme")
@@ -22,10 +23,13 @@ local Inventory = require("Core.Inventory")
 
 local ContainerUI = {
     _root = nil,
+    _row = nil,
     _playerPane = nil,
     _targetPane = nil,
+    _playerCap = 0,
+    _targetCap = 0,
     _tooltip = nil,
-    _gate = Theme.CreateModalGate(),
+    _gate = Theme.CreateModalGate("gui_container", "Container window"),
     _actorId = nil,
     _targetContainerId = nil,
     _subId = nil,
@@ -43,7 +47,6 @@ end
 local function quickMove(fromId, slotIndex, toId, actorId)
     local srcSlot = Containers.GetSlot(fromId, slotIndex)
     if not srcSlot then return end
-    -- Prefer stacking onto an existing slot, else first empty slot
     local cap = Containers.GetCapacity(toId)
     local dstSlots = Containers.GetSlots(toId)
     for i = 1, cap do
@@ -59,6 +62,62 @@ local function quickMove(fromId, slotIndex, toId, actorId)
     end
 end
 
+local function onSlotHover(_, item, entered, slotSelf)
+    if not ContainerUI._tooltip then return end
+    if entered and item then
+        local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
+        ContainerUI._tooltip:Show({
+            title = item.name or item.id,
+            subtitle = item.category,
+            body = item.description,
+        }, b.x, b.y)
+    else
+        ContainerUI._tooltip:Hide()
+    end
+end
+
+local function rebuildPanes(playerCap, targetCap, targetTitle)
+    if not ContainerUI._row or ContainerUI._row.destroyed then return end
+    if ContainerUI._playerPane and ContainerUI._playerCap == playerCap
+        and ContainerUI._targetPane and ContainerUI._targetCap == targetCap then
+        ContainerUI._targetPane:SetTitle(targetTitle or "Container")
+        return
+    end
+
+    ContainerUI._row:Clear(true)
+    ContainerUI._playerCap = playerCap
+    ContainerUI._targetCap = targetCap
+
+    ContainerUI._playerPane = ContainerPane.Create({
+        name = "player_inv_pane",
+        title = "Your Inventory",
+        cols = 6,
+        capacity = playerCap,
+        onSlotClick = function(idx)
+            if ContainerUI._targetContainerId and ContainerUI._actorId then
+                quickMove(Inventory.GetContainerId(ContainerUI._actorId), idx, ContainerUI._targetContainerId, ContainerUI._actorId)
+            end
+        end,
+        onSlotHover = onSlotHover,
+    })
+
+    ContainerUI._targetPane = ContainerPane.Create({
+        name = "world_container_pane",
+        title = targetTitle or "Container",
+        cols = 6,
+        capacity = targetCap,
+        onSlotClick = function(idx)
+            if ContainerUI._targetContainerId and ContainerUI._actorId then
+                quickMove(ContainerUI._targetContainerId, idx, Inventory.GetContainerId(ContainerUI._actorId), ContainerUI._actorId)
+            end
+        end,
+        onSlotHover = onSlotHover,
+    })
+
+    ContainerUI._row:Add(ContainerUI._playerPane.root)
+    ContainerUI._row:Add(ContainerUI._targetPane.root)
+end
+
 local function ensureBuilt()
     if ContainerUI._root and not ContainerUI._root.destroyed then return end
 
@@ -72,7 +131,7 @@ local function ensureBuilt()
             alignX = "center",
             alignY = "center",
             width = 740,
-            height = 380,
+            height = 430,
             background = Theme.Colors.panel,
             borderColor = Theme.Colors.border,
             borderWidth = 1,
@@ -82,6 +141,9 @@ local function ensureBuilt()
         },
         events = {
             Closed = function()
+                if ContainerUI._targetContainerId then
+                    Containers.Unwatch(ContainerUI._targetContainerId)
+                end
                 ContainerUI._gate:Release()
                 ContainerUI._targetContainerId = nil
                 if ContainerUI._tooltip then ContainerUI._tooltip:Hide() end
@@ -89,52 +151,9 @@ local function ensureBuilt()
         },
     })
 
-    local row = win:Add(UI.Panel({
+    ContainerUI._row = win:Add(UI.Panel({
         style = { direction = "row", gap = 12, alignItems = "start", justifyContent = "between" },
     }))
-
-    local function onHover(_, _, item, entered, slotSelf)
-        if not ContainerUI._tooltip then return end
-        if entered and item then
-            local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
-            ContainerUI._tooltip:Show({
-                title = item.name or item.id,
-                subtitle = item.category,
-                body = item.description,
-            }, b.x, b.y)
-        else
-            ContainerUI._tooltip:Hide()
-        end
-    end
-
-    ContainerUI._playerPane = ContainerPane.Create({
-        name = "player_inv_pane",
-        title = "Your Inventory",
-        cols = 6,
-        capacity = 24,
-        onSlotClick = function(idx)
-            if ContainerUI._targetContainerId and ContainerUI._actorId then
-                quickMove(Inventory.GetContainerId(ContainerUI._actorId), idx, ContainerUI._targetContainerId, ContainerUI._actorId)
-            end
-        end,
-        onSlotHover = onHover,
-    })
-
-    ContainerUI._targetPane = ContainerPane.Create({
-        name = "world_container_pane",
-        title = "Container",
-        cols = 6,
-        capacity = 24,
-        onSlotClick = function(idx)
-            if ContainerUI._targetContainerId and ContainerUI._actorId then
-                quickMove(ContainerUI._targetContainerId, idx, Inventory.GetContainerId(ContainerUI._actorId), ContainerUI._actorId)
-            end
-        end,
-        onSlotHover = onHover,
-    })
-
-    row:Add(ContainerUI._playerPane.root)
-    row:Add(ContainerUI._targetPane.root)
 
     ContainerUI._tooltip = win:Add(Tooltip({ name = "container_tooltip" }))
     ContainerUI._root = win
@@ -159,8 +178,25 @@ function ContainerUI.Open(targetContainerId, opts)
     ensureBuilt()
     ContainerUI._actorId = opts.actorId or Session.GetLocalActorId()
     ContainerUI._targetContainerId = targetContainerId
-    ContainerUI._targetPane:SetTitle(opts.title or "Container")
+
+    local invId = Inventory.GetContainerId(ContainerUI._actorId)
+    local playerCap = math.max(1, Containers.GetCapacity(invId))
+    if playerCap == 0 then playerCap = Inventory.DEFAULT_CAPACITY end
+    local targetCap = Containers.GetCapacity(targetContainerId)
+    if targetCap == 0 then targetCap = tonumber(opts.capacity) or Inventory.DEFAULT_CAPACITY end
+
+    rebuildPanes(playerCap, targetCap, opts.title or "Container")
     ContainerUI._root.title = opts.title or "Container"
+    Containers.Watch(targetContainerId, function(ok)
+        if ok and ContainerUI.IsOpen() then
+            local watchedCap = Containers.GetCapacity(targetContainerId)
+            if watchedCap > 0 and watchedCap ~= ContainerUI._targetCap then
+                rebuildPanes(ContainerUI._playerCap, watchedCap, opts.title or "Container")
+            end
+            ContainerUI.Refresh()
+        end
+    end)
+
     ContainerUI.Refresh()
     ContainerUI._root:SetVisible(true)
     ContainerUI._gate:Acquire()
@@ -169,15 +205,18 @@ end
 
 function ContainerUI.Refresh()
     if not ContainerUI._root or ContainerUI._root.destroyed then return end
-    if ContainerUI._actorId then
+    if ContainerUI._actorId and ContainerUI._playerPane then
         ContainerUI._playerPane:Refresh(Inventory.GetContainerId(ContainerUI._actorId))
     end
-    if ContainerUI._targetContainerId then
+    if ContainerUI._targetContainerId and ContainerUI._targetPane then
         ContainerUI._targetPane:Refresh(ContainerUI._targetContainerId)
     end
 end
 
 function ContainerUI.Close()
+    if ContainerUI._targetContainerId then
+        Containers.Unwatch(ContainerUI._targetContainerId)
+    end
     if ContainerUI._root and not ContainerUI._root.destroyed then
         ContainerUI._root:SetVisible(false)
     end
@@ -205,8 +244,11 @@ function ContainerUI.Destroy()
         ContainerUI._root:Destroy()
     end
     ContainerUI._root = nil
+    ContainerUI._row = nil
     ContainerUI._playerPane = nil
     ContainerUI._targetPane = nil
+    ContainerUI._playerCap = 0
+    ContainerUI._targetCap = 0
     ContainerUI._tooltip = nil
 end
 

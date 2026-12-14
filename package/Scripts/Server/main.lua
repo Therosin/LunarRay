@@ -13,6 +13,7 @@
 -- Loads the exact same composable Core subsystems as standalone mode so server
 -- authority and singleplayer gameplay share one implementation.
 
+local Session = require("Core.Session")
 local Stats = require("Core.Stats")
 local StatusEffects = require("Core.StatusEffects")
 local Vitals = require("Core.Vitals")
@@ -25,6 +26,7 @@ local Crafting = require("Core.Crafting")
 Server.ClearOwner("server_main")
 
 Server.On("world.ready", function(event)
+    Session.Init()
     Stats.Init()
     StatusEffects.Init()
     Vitals.Init()
@@ -46,12 +48,20 @@ Server.On("player.joined", function(event)
 end, "server_main")
 
 Server.On("shutdown", function(event)
-    Crafting.Shutdown()
-    Interaction.Shutdown()
-    Inventory.Shutdown()
-    Containers.Shutdown()
-    Vitals.Shutdown()
-    StatusEffects.Shutdown()
-    Stats.Shutdown()
+    local shutdowns = {
+        Crafting.Shutdown,
+        Interaction.Shutdown,
+        Inventory.Shutdown,
+        Containers.Shutdown,
+        Vitals.Shutdown,
+        StatusEffects.Shutdown,
+        Stats.Shutdown,
+        Session.Shutdown,
+    }
+    for i = 1, #shutdowns do
+        if type(shutdowns[i]) == "function" then
+            pcall(shutdowns[i])
+        end
+    end
     print("Lua server stopping: " .. tostring(event.worldId))
 end, "server_main")

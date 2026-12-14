@@ -12,15 +12,17 @@
 -- Core/Containers.lua
 -- Universal slot-based container & atomic transaction engine.
 -- Powers player inventories, world chests/crates, crafting stations, and automated machines
--- with the exact same abstraction, Access control, persistence, and multi-viewer Net.Channel sync.
+-- with strict ownership/reach validation, exact slot-delta planning & rollback,
+-- durability/metadata-preserving transfers, and Net.Channel watch/sync.
 
 local Session = require("Core.Session")
 local Items = require("Core.Items")
 
 local Containers = {
-    _containers = {},   -- [containerId] = { id, capacity, slots = {}, ownerActorId?, entityId?, accessAction?, viewers = {} }
-    _clientCache = {},  -- [containerId] = { id, capacity, slots = {} }
+    _containers = {},
+    _clientCache = {},
     _channel = nil,
+    _syncSub = nil,
     _initialized = false,
 }
 
@@ -39,6 +41,16 @@ local function cloneMeta(meta)
     local copy = {}
     for k, v in pairs(meta) do copy[k] = v end
     return copy
+end
+
+local function cloneSlot(s)
+    if not s then return nil end
+    return {
+        id = s.id,
+        count = s.count,
+        durability = s.durability,
+        meta = cloneMeta(s.meta),
+    }
 end
 
 local function metaEqual(a, b)
@@ -62,12 +74,13 @@ end
 
 local function persistContainer(c)
     if not (PlayerData and PlayerData.Set) then return end
-    local storeKey = "container:" .. c.id
-    PlayerData.Set(storeKey, SECTION, {
+    PlayerData.Set("container:" .. c.id, SECTION, {
         capacity = c.capacity,
         slots = c.slots,
         ownerActorId = c.ownerActorId,
         entityId = c.entityId,
+        public = c.public,
+        range = c.range,
     })
 end
 
@@ -83,12 +96,7 @@ local function buildSnapshot(c)
     for i = 1, c.capacity do
         local s = c.slots[i]
         if s then
-            slots[i] = {
-                id = s.id,
-                count = s.count,
-                durability = s.durability,
-                meta = cloneMeta(s.meta),
-            }
+            slots[i] = cloneSlot(s)
         end
     end
     return {
@@ -108,26 +116,63 @@ local function notifyContainer(c)
             local peer = Session.GetPeerForActor(c.ownerActorId)
             if peer then
                 sent[peer] = true
-                Containers._channel:Emit(peer, "sync", snap)
+                Containers._channel.Emit(peer, "sync", snap)
             end
         end
         for peerId in pairs(c.viewers) do
             if not sent[peerId] then
-                Containers._channel:Emit(peerId, "sync", snap)
+                Containers._channel.Emit(peerId, "sync", snap)
             end
         end
     end
 end
 
 local function checkAccess(c, actorId)
-    if not c or not actorId then return true end
-    if c.ownerActorId and Session.NormalizeActorId(c.ownerActorId) == Session.NormalizeActorId(actorId) then
-        return true
+    if not c then return false, "container not found" end
+    -- Internal / programmatic authoritative call without an actorId
+    if actorId == nil then return true end
+
+    if c.entityId then
+        local reachOk, reachErr = Session.IsWithinReach(actorId, c.entityId, c.range or 6.0)
+        if not reachOk then
+            return false, reachErr or "out of reach"
+        end
     end
+
+    if c.ownerActorId then
+        if Session.SameActor(c.ownerActorId, actorId) then
+            return true
+        end
+        if c.entityId and Access and Access.Can and Access.Can(actorId, c.entityId, c.accessAction or "container") == true then
+            return true
+        end
+        if c.public == true then
+            return true
+        end
+        return false, "access denied"
+    end
+
     if c.entityId and Access and Access.Can then
-        return Access.Can(actorId, c.entityId, c.accessAction or "container") == true
+        if Access.Can(actorId, c.entityId, c.accessAction or "container") ~= true then
+            return false, "access denied"
+        end
     end
     return true
+end
+
+local function normalizeSnapshot(snap)
+    if type(snap) ~= "table" then return snap end
+    local normalized = {}
+    if type(snap.slots) == "table" then
+        for k, v in pairs(snap.slots) do
+            local idx = tonumber(k)
+            if idx and type(v) == "table" then
+                normalized[idx] = v
+            end
+        end
+    end
+    snap.slots = normalized
+    return snap
 end
 
 function Containers.Init()
@@ -136,26 +181,28 @@ function Containers.Init()
     Containers._channel = Session.OpenChannel(CHANNEL_NAME, "core_containers")
     if Containers._channel then
         if Session.IsClient() then
-            Containers._channel:On("sync", function(payload)
+            Containers._channel.On("sync", function(_, payload)
                 if type(payload) ~= "table" or type(payload.id) ~= "string" then return end
-                Containers._clientCache[payload.id] = payload
-                Session.Dispatch("game.container.changed", payload, false)
+                local snap = normalizeSnapshot(payload)
+                Containers._clientCache[snap.id] = snap
+                Session.Dispatch("game.container.changed", snap, false)
             end)
         elseif Session.IsServer() then
-            Containers._channel:Handle("move_slot", function(req, peerId)
+            Containers._channel.Handle("move_slot", function(peerId, req)
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor or type(req) ~= "table" then return { ok = false, error = "invalid request" } end
                 local ok, err = Containers.MoveSlot(req.fromId, req.fromIndex, req.toId, req.toIndex, req.amount, actor)
-                return { ok = ok, error = err }
+                return { ok = ok == true, error = ok and nil or tostring(err) }
             end)
-            Containers._channel:Handle("watch", function(req, peerId)
+            Containers._channel.Handle("watch", function(peerId, req)
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor or type(req) ~= "table" or type(req.id) ~= "string" then
                     return { ok = false, error = "invalid request" }
                 end
                 local c = Containers._containers[req.id]
                 if not c then return { ok = false, error = "container not found" } end
-                if not checkAccess(c, actor) then return { ok = false, error = "access denied" } end
+                local allowed, err = checkAccess(c, actor)
+                if not allowed then return { ok = false, error = err or "access denied" } end
                 if req.watch == false then
                     c.viewers[peerId] = nil
                     return { ok = true }
@@ -165,22 +212,34 @@ function Containers.Init()
             end)
         end
     end
+
+    if Session.IsServer() and not Containers._syncSub then
+        Containers._syncSub = Session.On("game.session.client_sync", function(ctx)
+            if ctx and ctx.peerId and ctx.actorId and Containers._channel then
+                local norm = Session.NormalizeActorId(ctx.actorId)
+                local invId = "inv:" .. norm
+                local c = Containers.Open(invId, { ownerActorId = norm })
+                Containers._channel.Emit(ctx.peerId, "sync", buildSnapshot(c))
+            end
+        end, "core_containers")
+    end
     return Containers
 end
 
 function Containers.Shutdown()
-    if Containers._channel and Containers._channel.Off then
-        Containers._channel:Off()
+    if Containers._syncSub then
+        Session.Off(Containers._syncSub)
+        Containers._syncSub = nil
     end
-    Containers._channel = nil
+    if Containers._channel then
+        Containers._channel.Close()
+        Containers._channel = nil
+    end
     Containers._containers = {}
     Containers._clientCache = {}
     Containers._initialized = false
 end
 
---- Opens or creates a container by ID.
---- @param containerId string
---- @param opts table? { capacity?, ownerActorId?, entityId?, accessAction? }
 function Containers.Open(containerId, opts)
     assert(type(containerId) == "string" and containerId ~= "", "containerId required")
     opts = opts or {}
@@ -188,6 +247,8 @@ function Containers.Open(containerId, opts)
     if existing then
         if opts.ownerActorId then existing.ownerActorId = Session.NormalizeActorId(opts.ownerActorId) end
         if opts.entityId then existing.entityId = opts.entityId end
+        if opts.public ~= nil then existing.public = opts.public == true end
+        if opts.range ~= nil then existing.range = tonumber(opts.range) end
         return existing
     end
 
@@ -215,10 +276,42 @@ function Containers.Open(containerId, opts)
         ownerActorId = opts.ownerActorId and Session.NormalizeActorId(opts.ownerActorId) or (saved and saved.ownerActorId) or nil,
         entityId = opts.entityId or (saved and saved.entityId) or nil,
         accessAction = opts.accessAction or "container",
+        public = opts.public == true or (saved and saved.public == true) or false,
+        range = tonumber(opts.range) or (saved and tonumber(saved.range)) or 6.0,
         viewers = {},
     }
     Containers._containers[containerId] = c
     return c
+end
+
+function Containers.Watch(containerId, callback)
+    if not Session.IsClient() then
+        local c = Containers.Get(containerId)
+        local snap = c and buildSnapshot(c) or nil
+        if type(callback) == "function" then callback(snap ~= nil, snap) end
+        return snap ~= nil
+    end
+    if not Containers._channel then
+        if type(callback) == "function" then callback(false, "no channel") end
+        return false
+    end
+    Containers._channel.RequestServer("watch", { id = containerId, watch = true }, function(err, res)
+        if not err and type(res) == "table" and res.ok and type(res.snapshot) == "table" then
+            local snap = normalizeSnapshot(res.snapshot)
+            Containers._clientCache[containerId] = snap
+            Session.Dispatch("game.container.changed", snap, false)
+            if type(callback) == "function" then callback(true, snap) end
+            return
+        end
+        if type(callback) == "function" then callback(false, err or (res and res.error) or "watch failed") end
+    end)
+    return true
+end
+
+function Containers.Unwatch(containerId)
+    if Session.IsClient() and Containers._channel and containerId then
+        Containers._channel.RequestServer("watch", { id = containerId, watch = false }, nil)
+    end
 end
 
 function Containers.Get(containerId)
@@ -238,7 +331,7 @@ function Containers.GetSlots(containerId)
     if not c then return {} end
     local out = {}
     for i = 1, c.capacity do
-        out[i] = c.slots[i]
+        out[i] = c.slots[i] or c.slots[tostring(i)]
     end
     return out
 end
@@ -246,7 +339,7 @@ end
 function Containers.GetSlot(containerId, index)
     local c = Containers.Get(containerId)
     if not c then return nil end
-    return c.slots[index]
+    return c.slots[index] or c.slots[tostring(index)]
 end
 
 function Containers.Count(containerId, itemId)
@@ -255,7 +348,7 @@ function Containers.Count(containerId, itemId)
     if not key or not c then return 0 end
     local total = 0
     for i = 1, c.capacity do
-        local s = c.slots[i]
+        local s = c.slots[i] or c.slots[tostring(i)]
         if s and s.id == key then
             total = total + s.count
         end
@@ -268,7 +361,7 @@ function Containers.CountByTag(containerId, tag)
     if not c or type(tag) ~= "string" then return 0 end
     local total = 0
     for i = 1, c.capacity do
-        local s = c.slots[i]
+        local s = c.slots[i] or c.slots[tostring(i)]
         if s and Items.HasTag(s.id, tag) then
             total = total + s.count
         end
@@ -278,6 +371,197 @@ end
 
 function Containers.Has(containerId, itemId, amount)
     return Containers.Count(containerId, itemId) >= (tonumber(amount) or 1)
+end
+
+--- Deep-copies all slots of a container for exact rollback.
+function Containers.SnapshotSlots(containerId)
+    local c = Containers._containers[containerId]
+    if not c then return nil end
+    local snap = {}
+    for i = 1, c.capacity do
+        if c.slots[i] then
+            snap[i] = cloneSlot(c.slots[i])
+        end
+    end
+    return snap
+end
+
+--- Restores a slot snapshot without discarding container metadata.
+function Containers.RestoreSlots(containerId, snap, notify)
+    local c = Containers._containers[containerId]
+    if not c or type(snap) ~= "table" then return false end
+    c.slots = {}
+    for i = 1, c.capacity do
+        if snap[i] then
+            c.slots[i] = cloneSlot(snap[i])
+        end
+    end
+    if notify ~= false then
+        persistContainer(c)
+        notifyContainer(c)
+    end
+    return true
+end
+
+--- Plans a multi-requirement removal against exact per-slot virtual remaining counts
+--- in a single combined pass. Prevents double-counting slots with overlapping tags.
+--- @param containerId string
+--- @param requirements table array of { id = string?, tag = string?, count = number }
+--- @return boolean ok, table|string planOrError
+function Containers.PlanRemoval(containerId, requirements)
+    local c = Containers._containers[containerId]
+    if not c then return false, "container not found" end
+
+    local virtual = {}
+    for i = 1, c.capacity do
+        if c.slots[i] and c.slots[i].count > 0 then
+            virtual[i] = c.slots[i].count
+        end
+    end
+
+    local plan = {}
+    for rIdx = 1, #(requirements or {}) do
+        local req = requirements[rIdx]
+        local need = math.max(0, math.floor(tonumber(req.count) or 0))
+        if need > 0 then
+            local reqId = req.id and normalizeItemId(req.id) or nil
+            local reqTag = req.tag and normalizeItemId(req.tag) or nil
+            if not reqId and not reqTag then
+                return false, "invalid requirement"
+            end
+
+            -- Scan highest-to-lowest slot so removals trim trailing partial stacks first
+            for i = c.capacity, 1, -1 do
+                if need <= 0 then break end
+                local avail = virtual[i] or 0
+                local s = c.slots[i]
+                if avail > 0 and s then
+                    local matches = (reqId and s.id == reqId) or (reqTag and Items.HasTag(s.id, reqTag))
+                    if matches then
+                        local take = math.min(avail, need)
+                        virtual[i] = avail - take
+                        need = need - take
+                        plan[#plan + 1] = {
+                            index = i,
+                            take = take,
+                            item = {
+                                id = s.id,
+                                count = take,
+                                durability = s.durability,
+                                meta = cloneMeta(s.meta),
+                            },
+                        }
+                    end
+                end
+            end
+
+            if need > 0 then
+                return false, reqId and ("missing " .. reqId) or ("missing tag:" .. tostring(reqTag))
+            end
+        end
+    end
+
+    return true, plan
+end
+
+--- Executes a pre-validated removal plan atomically and returns the exact removed items.
+function Containers.CommitPlan(containerId, plan, opts)
+    if not Session.IsAuthoritative() then return false, "not authoritative" end
+    local c = Containers._containers[containerId]
+    if not c then return false, "container not found" end
+    opts = opts or {}
+
+    local removed = {}
+    for i = 1, #plan do
+        local step = plan[i]
+        local s = c.slots[step.index]
+        if not s or s.count < step.take then
+            return false, "plan stale"
+        end
+        removed[#removed + 1] = {
+            id = s.id,
+            count = step.take,
+            durability = s.durability,
+            meta = cloneMeta(s.meta),
+        }
+        s.count = s.count - step.take
+        if s.count <= 0 then
+            c.slots[step.index] = nil
+        end
+    end
+
+    if opts.silent ~= true then
+        persistContainer(c)
+        notifyContainer(c)
+    end
+    return true, removed
+end
+
+local function insertIntoSlotArray(slots, capacity, itemId, qty, durability, meta)
+    local maxStack = getMaxStack(itemId)
+    local remaining = qty
+
+    for i = 1, capacity do
+        if remaining <= 0 then break end
+        local s = slots[i]
+        if s and canStackTogether(s, itemId, durability, meta) and s.count < maxStack then
+            local space = maxStack - s.count
+            local take = math.min(space, remaining)
+            s.count = s.count + take
+            remaining = remaining - take
+        end
+    end
+
+    for i = 1, capacity do
+        if remaining <= 0 then break end
+        if slots[i] == nil then
+            local take = math.min(maxStack, remaining)
+            slots[i] = {
+                id = itemId,
+                count = take,
+                durability = durability,
+                meta = cloneMeta(meta),
+            }
+            remaining = remaining - take
+        end
+    end
+
+    return qty - remaining, remaining
+end
+
+--- Atomically inserts a list of exact item slices (preserving durability & meta).
+--- Either ALL items fit and are committed, or NO slots are modified (no intermediate events).
+function Containers.AddExact(containerId, itemsList, opts)
+    if not Session.IsAuthoritative() then return false, "not authoritative" end
+    local c = Containers.Open(containerId)
+    opts = opts or {}
+
+    -- Stage onto a clone first so overflow never mutates live state or emits intermediate notifications
+    local staged = {}
+    for i = 1, c.capacity do
+        if c.slots[i] then staged[i] = cloneSlot(c.slots[i]) end
+    end
+
+    for i = 1, #(itemsList or {}) do
+        local entry = itemsList[i]
+        local key = normalizeItemId(entry.id)
+        local qty = math.floor(tonumber(entry.count) or 0)
+        if key and qty > 0 then
+            local def = Items.Get(key)
+            local dur = entry.durability ~= nil and entry.durability or (def and def.maxDurability or nil)
+            local _, overflow = insertIntoSlotArray(staged, c.capacity, key, qty, dur, entry.meta)
+            if overflow > 0 then
+                return false, "container full"
+            end
+        end
+    end
+
+    c.slots = staged
+    if opts.silent ~= true then
+        persistContainer(c)
+        notifyContainer(c)
+    end
+    return true
 end
 
 --- Adds items to a container, stacking onto compatible slots first.
@@ -290,113 +574,46 @@ function Containers.Add(containerId, itemId, amount, opts)
 
     local c = Containers.Open(containerId)
     opts = opts or {}
-    local maxStack = getMaxStack(key)
     local def = Items.Get(key)
     local durability = opts.durability ~= nil and opts.durability or (def and def.maxDurability or nil)
-    local meta = cloneMeta(opts.meta)
-    local remaining = qty
-
-    -- Pass 1: top up existing compatible stacks
-    for i = 1, c.capacity do
-        if remaining <= 0 then break end
-        local s = c.slots[i]
-        if s and canStackTogether(s, key, durability, meta) and s.count < maxStack then
-            local space = maxStack - s.count
-            local take = math.min(space, remaining)
-            s.count = s.count + take
-            remaining = remaining - take
-        end
-    end
-
-    -- Pass 2: fill empty slots
-    for i = 1, c.capacity do
-        if remaining <= 0 then break end
-        if c.slots[i] == nil then
-            local take = math.min(maxStack, remaining)
-            c.slots[i] = {
-                id = key,
-                count = take,
-                durability = durability,
-                meta = cloneMeta(meta),
-            }
-            remaining = remaining - take
-        end
-    end
-
-    local added = qty - remaining
-    if added > 0 then
+    local added, remaining = insertIntoSlotArray(c.slots, c.capacity, key, qty, durability, opts.meta)
+    if added > 0 and opts.silent ~= true then
         persistContainer(c)
         notifyContainer(c)
     end
     return added, remaining
 end
 
---- Atomically removes `amount` of `itemId`. Fails with false if insufficient quantity.
+--- Atomically removes `amount` of `itemId` using PlanRemoval + CommitPlan.
 function Containers.Remove(containerId, itemId, amount)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     local key = normalizeItemId(itemId)
     local qty = math.floor(tonumber(amount) or 0)
     if not key or qty <= 0 then return false, "invalid amount" end
 
-    local c = Containers.Open(containerId)
-    if Containers.Count(containerId, key) < qty then
-        return false, "insufficient items"
-    end
-
-    local remaining = qty
-    for i = c.capacity, 1, -1 do
-        if remaining <= 0 then break end
-        local s = c.slots[i]
-        if s and s.id == key then
-            local take = math.min(s.count, remaining)
-            s.count = s.count - take
-            remaining = remaining - take
-            if s.count <= 0 then
-                c.slots[i] = nil
-            end
-        end
-    end
-
-    persistContainer(c)
-    notifyContainer(c)
-    return true
+    Containers.Open(containerId)
+    local ok, planOrErr = Containers.PlanRemoval(containerId, { { id = key, count = qty } })
+    if not ok then return false, planOrErr end
+    return Containers.CommitPlan(containerId, planOrErr)
 end
 
---- Atomically removes `amount` of any items matching `tag`.
+--- Atomically removes `amount` of any items matching `tag` using PlanRemoval + CommitPlan.
 function Containers.RemoveByTag(containerId, tag, amount)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     local qty = math.floor(tonumber(amount) or 0)
     if type(tag) ~= "string" or qty <= 0 then return false, "invalid args" end
 
-    local c = Containers.Open(containerId)
-    if Containers.CountByTag(containerId, tag) < qty then
-        return false, "insufficient tagged items"
-    end
-
-    local remaining = qty
-    for i = c.capacity, 1, -1 do
-        if remaining <= 0 then break end
-        local s = c.slots[i]
-        if s and Items.HasTag(s.id, tag) then
-            local take = math.min(s.count, remaining)
-            s.count = s.count - take
-            remaining = remaining - take
-            if s.count <= 0 then
-                c.slots[i] = nil
-            end
-        end
-    end
-
-    persistContainer(c)
-    notifyContainer(c)
-    return true
+    Containers.Open(containerId)
+    local ok, planOrErr = Containers.PlanRemoval(containerId, { { tag = tag, count = qty } })
+    if not ok then return false, planOrErr end
+    return Containers.CommitPlan(containerId, planOrErr)
 end
 
---- Atomic slot-to-slot move, merge, split, or swap between any two containers (or within one).
+--- Atomic slot-to-slot move, merge, split, or swap between any two existing containers.
 function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     if Session.IsClient() then
         if Containers._channel then
-            Containers._channel:Request("move_slot", {
+            Containers._channel.RequestServer("move_slot", {
                 fromId = fromId,
                 fromIndex = fromIndex,
                 toId = toId,
@@ -408,11 +625,16 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
         return false, "no channel"
     end
 
-    local src = Containers.Open(fromId)
-    local dst = Containers.Open(toId)
-    if not checkAccess(src, actorId) or not checkAccess(dst, actorId) then
-        return false, "access denied"
+    local src = Containers._containers[fromId]
+    local dst = Containers._containers[toId]
+    if not src or not dst then
+        return false, "container not found"
     end
+    local okSrc, errSrc = checkAccess(src, actorId)
+    if not okSrc then return false, errSrc end
+    local okDst, errDst = checkAccess(dst, actorId)
+    if not okDst then return false, errDst end
+
     if fromIndex < 1 or fromIndex > src.capacity or toIndex < 1 or toIndex > dst.capacity then
         return false, "slot out of bounds"
     end
@@ -446,7 +668,6 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
         srcSlot.count = srcSlot.count - take
         if srcSlot.count <= 0 then src.slots[fromIndex] = nil end
     elseif moveCount == srcSlot.count then
-        -- Full slot swap
         src.slots[fromIndex] = dstSlot
         dst.slots[toIndex] = srcSlot
     else
@@ -462,21 +683,25 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     return true
 end
 
---- Atomic cross-container transfer by item ID with cancellable before_transfer hook.
+--- Atomic cross-container transfer by item ID preserving exact durability and metadata.
+--- Validates capacity before publishing any state change.
 function Containers.Transfer(fromId, toId, itemId, amount, actorId)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     local key = normalizeItemId(itemId)
     local qty = math.floor(tonumber(amount) or 0)
     if not key or qty <= 0 then return false, "invalid amount" end
 
-    local src = Containers.Open(fromId)
-    local dst = Containers.Open(toId)
-    if not checkAccess(src, actorId) or not checkAccess(dst, actorId) then
-        return false, "access denied"
-    end
-    if Containers.Count(fromId, key) < qty then
-        return false, "insufficient items"
-    end
+    local src = Containers._containers[fromId]
+    local dst = Containers._containers[toId]
+    if not src or not dst then return false, "container not found" end
+
+    local okSrc, errSrc = checkAccess(src, actorId)
+    if not okSrc then return false, errSrc end
+    local okDst, errDst = checkAccess(dst, actorId)
+    if not okDst then return false, errDst end
+
+    local planOk, planOrErr = Containers.PlanRemoval(fromId, { { id = key, count = qty } })
+    if not planOk then return false, planOrErr end
 
     local ctx = {
         fromId = fromId,
@@ -489,15 +714,20 @@ function Containers.Transfer(fromId, toId, itemId, amount, actorId)
         return false, ctx.reason or "cancelled"
     end
 
-    -- Check capacity before mutating: attempt add and rollback if overflow
-    local added, overflow = Containers.Add(toId, key, qty)
-    if overflow > 0 then
-        if added > 0 then
-            Containers.Remove(toId, key, added)
-        end
-        return false, "destination full"
+    local srcBackup = Containers.SnapshotSlots(fromId)
+    local _, removedSlices = Containers.CommitPlan(fromId, planOrErr, { silent = true })
+    local addOk, addErr = Containers.AddExact(toId, removedSlices, { silent = true })
+    if not addOk then
+        Containers.RestoreSlots(fromId, srcBackup, false)
+        return false, addErr or "destination full"
     end
-    Containers.Remove(fromId, key, qty)
+
+    persistContainer(src)
+    notifyContainer(src)
+    if dst ~= src then
+        persistContainer(dst)
+        notifyContainer(dst)
+    end
     Session.Dispatch("game.container.transferred", ctx, false)
     return true
 end

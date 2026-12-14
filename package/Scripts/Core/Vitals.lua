@@ -12,7 +12,7 @@
 -- Core/Vitals.lua
 -- Composable data-driven resource pools (health, stamina, oxygen, hunger, shield),
 -- typed damage/healing pipeline with mitigation & invulnerability windows,
--- and death/respawn lifecycle. Authority-first with Net.Channel sync.
+-- and strict dead->alive respawn lifecycle with authoritative spawn teleportation.
 
 local Session = require("Core.Session")
 local Stats = require("Core.Stats")
@@ -22,10 +22,11 @@ local Vitals = {
     _pools = {},
     _poolOrder = {},
     _damageTypes = {},
-    _state = {},       -- [actorId] = { pools = {}, dead = bool, invulnUntil = num, spawn = {x,y,z} }
-    _clientCache = {}, -- [actorId] = snapshot
+    _state = {},
+    _clientCache = {},
     _clock = 0,
     _channel = nil,
+    _syncSub = nil,
     _tickTask = nil,
     _initialized = false,
 }
@@ -105,10 +106,17 @@ local function buildSnapshot(actor)
     return {
         actorId = actor,
         dead = st.dead,
+        lastDamageSource = st.lastDamageSource,
         pools = pools,
         order = Vitals._poolOrder,
         spawn = st.spawn,
     }
+end
+
+local function pushToPeer(peerId, actorId)
+    if not (Vitals._channel and peerId) then return end
+    local actor = resolveActor(actorId)
+    Vitals._channel.Emit(peerId, "sync", buildSnapshot(actor))
 end
 
 local function syncActor(actor)
@@ -117,13 +125,32 @@ local function syncActor(actor)
     if Vitals._channel and Session.IsServer() then
         local peerId = Session.GetPeerForActor(actor)
         if peerId then
-            Vitals._channel:Emit(peerId, "sync", snap)
+            Vitals._channel.Emit(peerId, "sync", snap)
         end
     end
 end
 
---- Registers a vital resource pool.
---- @param spec table { id, name?, defaultMax?, maxStat?, regenStat?, regenRate?, drainRate?, min?, lethal?, color?, warnColor?, lowColor? }
+local function applySpawnPosition(actor, spawn)
+    if type(spawn) ~= "table" then return end
+    local x = tonumber(spawn.x)
+    local y = tonumber(spawn.y)
+    local z = tonumber(spawn.z)
+    if not (x and y and z) then return end
+
+    local sp = Session.GetServerPlayer(actor)
+    if sp and sp.Teleport then
+        sp:Teleport(x, y, z)
+        return
+    end
+    if Player then
+        if Player.Teleport then
+            Player.Teleport(x, y, z)
+        elseif Player.SetPosition then
+            Player.SetPosition(x, y, z)
+        end
+    end
+end
+
 function Vitals.RegisterPool(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Pool requires an id")
     local id = spec.id:lower()
@@ -147,7 +174,6 @@ function Vitals.RegisterPool(spec)
     return Vitals._pools[id]
 end
 
---- Registers a damage type with optional resistance stat and armor bypass.
 function Vitals.RegisterDamageType(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "DamageType requires an id")
     local id = spec.id:lower()
@@ -155,12 +181,11 @@ function Vitals.RegisterDamageType(spec)
         id = id,
         resistanceStat = spec.resistanceStat,
         ignoreArmor = spec.ignoreArmor == true,
-        armorScale = tonumber(spec.armorScale) or 100, -- mitigation = armor / (armor + armorScale)
+        armorScale = tonumber(spec.armorScale) or 100,
     }
     return Vitals._damageTypes[id]
 end
 
---- Optional starter pools for games that want health + stamina out of the box.
 function Vitals.RegisterDefaults()
     if not Vitals._pools["health"] then
         Vitals.RegisterPool({
@@ -202,20 +227,42 @@ function Vitals.Init(opts)
     Vitals._channel = Session.OpenChannel(CHANNEL_NAME, "core_vitals")
     if Vitals._channel then
         if Session.IsClient() then
-            Vitals._channel:On("sync", function(payload)
+            Vitals._channel.On("sync", function(_, payload)
                 if type(payload) ~= "table" or type(payload.actorId) ~= "string" then return end
                 local actor = resolveActor(payload.actorId)
-                Vitals._clientCache[actor] = payload
+                local key = actor:lower()
+                local prev = Vitals._clientCache[key]
+                local wasDead = prev and prev.dead == true or false
+                Vitals._clientCache[key] = payload
                 Session.Dispatch("game.vitals.changed", payload, false)
+                if not wasDead and payload.dead == true then
+                    Session.Dispatch("game.vitals.died", {
+                        actorId = actor,
+                        source = payload.lastDamageSource,
+                    }, false)
+                elseif wasDead and payload.dead ~= true then
+                    Session.Dispatch("game.vitals.respawned", {
+                        actorId = actor,
+                        spawn = payload.spawn,
+                    }, false)
+                end
             end)
         elseif Session.IsServer() then
-            Vitals._channel:Handle("respawn", function(_, peerId)
+            Vitals._channel.Handle("respawn", function(peerId)
                 local actor = Session.GetSenderActorId(peerId)
                 if not actor then return { ok = false, error = "unknown actor" } end
                 local ok, err = Vitals.Respawn(actor)
-                return { ok = ok, error = err }
+                return { ok = ok == true, error = ok and nil or tostring(err) }
             end)
         end
+    end
+
+    if Session.IsServer() and not Vitals._syncSub then
+        Vitals._syncSub = Session.On("game.session.client_sync", function(ctx)
+            if ctx and ctx.peerId and ctx.actorId then
+                pushToPeer(ctx.peerId, ctx.actorId)
+            end
+        end, "core_vitals")
     end
 
     if Session.IsAuthoritative() and Tasks and Tasks.set_interval then
@@ -227,14 +274,18 @@ function Vitals.Init(opts)
 end
 
 function Vitals.Shutdown()
+    if Vitals._syncSub then
+        Session.Off(Vitals._syncSub)
+        Vitals._syncSub = nil
+    end
     if Vitals._tickTask and Tasks and Tasks.cancel then
         Tasks.cancel(Vitals._tickTask)
     end
     Vitals._tickTask = nil
-    if Vitals._channel and Vitals._channel.Off then
-        Vitals._channel:Off()
+    if Vitals._channel then
+        Vitals._channel.Close()
+        Vitals._channel = nil
     end
-    Vitals._channel = nil
     Vitals._state = {}
     Vitals._clientCache = {}
     Vitals._initialized = false
@@ -255,7 +306,7 @@ function Vitals.Get(actorId, poolId)
     local actor = resolveActor(actorId)
     local id = type(poolId) == "string" and poolId:lower() or ""
     if Session.IsClient() then
-        local cached = Vitals._clientCache[actor]
+        local cached = Vitals._clientCache[actor:lower()]
         return cached and cached.pools and cached.pools[id] and cached.pools[id].value or 0
     end
     local def = Vitals._pools[id]
@@ -273,7 +324,7 @@ end
 function Vitals.IsDead(actorId)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
-        local cached = Vitals._clientCache[actor]
+        local cached = Vitals._clientCache[actor:lower()]
         return cached and cached.dead == true or false
     end
     return ensureState(actor).dead == true
@@ -282,7 +333,7 @@ end
 function Vitals.GetSnapshot(actorId)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
-        return Vitals._clientCache[actor] or { actorId = actor, dead = false, pools = {}, order = Vitals._poolOrder }
+        return Vitals._clientCache[actor:lower()] or { actorId = actor, dead = false, pools = {}, order = Vitals._poolOrder }
     end
     return buildSnapshot(actor)
 end
@@ -431,36 +482,55 @@ function Vitals.GetSpawnPoint(actorId)
     return st.spawn
 end
 
-function Vitals.Respawn(actorId, opts)
+function Vitals.Respawn(actorId, opts, callback)
+    if type(opts) == "function" then
+        callback = opts
+        opts = nil
+    end
     local actor = resolveActor(actorId)
     if Session.IsClient() then
         if Vitals._channel then
-            Vitals._channel:Request("respawn", {})
+            Vitals._channel.RequestServer("respawn", {}, function(err, res)
+                if type(callback) == "function" then
+                    callback(not err and res and res.ok == true, err or (res and res.error))
+                end
+            end)
             return true
         end
+        if type(callback) == "function" then callback(false, "no channel") end
         return false, "no channel"
     end
 
     opts = opts or {}
     local st = ensureState(actor)
+    if not st.dead and opts.force ~= true then
+        if type(callback) == "function" then callback(false, "actor is not dead") end
+        return false, "actor is not dead"
+    end
+
+    local spawn = opts.spawn or st.spawn
     local ctx = {
         actorId = actor,
-        spawn = opts.spawn or st.spawn,
+        spawn = spawn,
     }
     if not Session.Dispatch("game.vitals.before_respawn", ctx, true) then
+        if type(callback) == "function" then callback(false, ctx.reason or "cancelled") end
         return false, ctx.reason or "cancelled"
     end
 
     st.dead = false
+    st.lastDamageSource = nil
     st.invulnUntil = Vitals._clock + (tonumber(opts.spawnProtection) or 2.0)
     for i = 1, #Vitals._poolOrder do
         local id = Vitals._poolOrder[i]
         st.pools[id] = Vitals.GetMax(actor, id)
     end
     persistState(actor)
+    applySpawnPosition(actor, ctx.spawn or spawn)
 
     Session.Dispatch("game.vitals.respawned", ctx, false)
     syncActor(actor)
+    if type(callback) == "function" then callback(true, ctx) end
     return true, ctx
 end
 

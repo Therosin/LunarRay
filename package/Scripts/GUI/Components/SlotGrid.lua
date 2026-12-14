@@ -22,6 +22,7 @@ function SlotGrid:Init(opts)
     opts = opts or {}
     self._cols = math.max(1, tonumber(opts.cols) or 9)
     self._rows = math.max(1, tonumber(opts.rows) or 1)
+    self._count = math.max(1, tonumber(opts.count) or (self._cols * self._rows))
     self._slotSize = opts.slotSize or 52
     self._gap = opts.gap or 5
     self._slots = {}
@@ -53,6 +54,7 @@ function SlotGrid:Init(opts)
         }))
         for c = 1, self._cols do
             idx = idx + 1
+            if idx > self._count then break end
             local slotIndex = idx
             local hotkey = nil
             if opts.showHotkeys == true then

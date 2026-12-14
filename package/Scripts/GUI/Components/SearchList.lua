@@ -43,7 +43,7 @@ function SearchList:Init(opts)
     })
 
     if opts.searchable ~= false then
-        self._searchBox = self:TextBox({
+        self._searchBox = self:Input({
             name = opts.searchName or "search_input",
             placeholder = opts.placeholder or "Search...",
             style = {

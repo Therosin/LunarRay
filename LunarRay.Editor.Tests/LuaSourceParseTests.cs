@@ -67,6 +67,7 @@ public sealed class LuaSourceParseTests
     [DataRow("GUI/DeviceEditor/CodeTerminal.lua")]
     [DataRow("GUI/MainMenu.lua")]
     [DataRow("lib/LunarUI.lua")]
+    [DataRow("lib/Json.lua")]
     [DataRow("Server/main.lua")]
     [DataRow("init.lua")]
     [DataRow("main.lua")]

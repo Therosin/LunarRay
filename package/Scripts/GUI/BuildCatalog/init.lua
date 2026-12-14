@@ -26,7 +26,7 @@ local BuildCatalog = {
     _tabs = nil,
     _list = nil,
     _statusLabel = nil,
-    _gate = Theme.CreateModalGate(),
+    _gate = Theme.CreateModalGate("gui_build_catalog", "Build Catalog window"),
     _actorId = "player:Player01",
     _activeCategory = "All",
 }

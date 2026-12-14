@@ -11,23 +11,26 @@
 
 -- Core/Crafting.lua
 -- Composable, container-agnostic recipe and crafting-queue engine.
--- Operates on ANY inputContainerId / outputContainerId so the exact same system
--- powers player hand-crafting, workbenches, and automated industrial machines.
+-- Features combined-budget input planning (safe for overlapping tags), lossless exact rollback,
+-- authoritative station entity validation, and persisted/cancellable timed queues.
 
 local Session = require("Core.Session")
-local Items = require("Core.Items")
 local Containers = require("Core.Containers")
 local Inventory = require("Core.Inventory")
 
 local Crafting = {
     _recipes = {},
     _order = {},
-    _queues = {}, -- [queueId] = { { recipeId, inputId, outputId, actorId, elapsed, duration } }
+    _stationsByEntity = {},
+    _stationsByPrefab = {},
+    _queues = {},
     _channel = nil,
     _tickTask = nil,
     _initialized = false,
 }
 
+local QUEUE_STORE_KEY = "crafting:queues"
+local QUEUE_SECTION = "queues"
 local CHANNEL_NAME = "lr:crafting"
 local TICK_MS = 100
 
@@ -38,8 +41,67 @@ local function normalizeId(id)
     return trimmed:lower()
 end
 
+local function persistQueues()
+    if not (PlayerData and PlayerData.Set) then return end
+    PlayerData.Set(QUEUE_STORE_KEY, QUEUE_SECTION, Crafting._queues)
+end
+
+local function loadQueues()
+    Crafting._queues = {}
+    if not (PlayerData and PlayerData.Get) then return end
+    local saved = PlayerData.Get(QUEUE_STORE_KEY, QUEUE_SECTION)
+    if type(saved) == "table" then
+        for qid, jobs in pairs(saved) do
+            if type(jobs) == "table" and #jobs > 0 then
+                Crafting._queues[qid] = jobs
+            end
+        end
+    end
+end
+
+--- Registers a crafting station tag for a specific world entity or prefab ID.
+function Crafting.RegisterStation(entityOrPrefabId, stationTag, opts)
+    assert(type(entityOrPrefabId) == "string" and entityOrPrefabId ~= "", "station id required")
+    local tag = normalizeId(stationTag)
+    assert(tag, "stationTag required")
+    opts = opts or {}
+    local entry = {
+        tag = tag,
+        range = tonumber(opts.range) or 6.0,
+        accessAction = opts.accessAction,
+    }
+    if opts.isPrefab then
+        Crafting._stationsByPrefab[entityOrPrefabId] = entry
+    else
+        Crafting._stationsByEntity[entityOrPrefabId] = entry
+    end
+    return entry
+end
+
+--- Authoritatively resolves a station tag from a station entity ID (verifying reach & Access).
+function Crafting.ResolveStationTag(actorId, stationEntityId)
+    if not stationEntityId or stationEntityId == "" then return nil end
+    local entry = Crafting._stationsByEntity[stationEntityId]
+    if not entry and Entities and Entities.Get then
+        local ent = Entities.Get(stationEntityId)
+        if ent and ent.prefabId then
+            entry = Crafting._stationsByPrefab[ent.prefabId]
+        end
+    end
+    if not entry then return nil, "unknown crafting station" end
+
+    local reachOk, reachErr = Session.IsWithinReach(actorId, stationEntityId, entry.range)
+    if not reachOk then return nil, reachErr or "station out of reach" end
+
+    if entry.accessAction and Access and Access.Can then
+        if Access.Can(actorId, stationEntityId, entry.accessAction) ~= true then
+            return nil, "station access denied"
+        end
+    end
+    return entry.tag
+end
+
 --- Registers a crafting recipe.
---- @param spec table { id, name?, category?, stationTag?, craftTime?, inputs = { { id?|tag?, count } }, outputs = { { id, count } }, condition? }
 function Crafting.RegisterRecipe(spec)
     assert(type(spec) == "table", "Crafting.RegisterRecipe expects a spec table")
     local id = normalizeId(spec.id)
@@ -96,63 +158,21 @@ function Crafting.CanCraft(recipeId, inputContainerId, opts)
         return false, "requirements not met"
     end
 
-    for i = 1, #recipe.inputs do
-        local ing = recipe.inputs[i]
-        local need = math.max(1, math.floor(tonumber(ing.count) or 1))
-        if ing.id then
-            if Containers.Count(inputContainerId, ing.id) < need then
-                return false, "missing " .. tostring(ing.id)
-            end
-        elseif ing.tag then
-            if Containers.CountByTag(inputContainerId, ing.tag) < need then
-                return false, "missing tag:" .. tostring(ing.tag)
-            end
-        end
+    local ok, planOrErr = Containers.PlanRemoval(inputContainerId, recipe.inputs)
+    if not ok then
+        return false, planOrErr
     end
-    return true, nil, recipe
+    return true, nil, recipe, planOrErr
 end
 
-local function consumeInputs(inputContainerId, recipe)
-    local consumed = {}
-    for i = 1, #recipe.inputs do
-        local ing = recipe.inputs[i]
-        local need = math.max(1, math.floor(tonumber(ing.count) or 1))
-        local ok
-        if ing.id then
-            ok = Containers.Remove(inputContainerId, ing.id, need)
-            if ok then consumed[#consumed + 1] = { id = normalizeId(ing.id), count = need } end
-        elseif ing.tag then
-            ok = Containers.RemoveByTag(inputContainerId, ing.tag, need)
-        end
-        if not ok then
-            -- Rollback exact-id removals
-            for j = 1, #consumed do
-                Containers.Add(inputContainerId, consumed[j].id, consumed[j].count)
-            end
-            return false
-        end
-    end
-    return true, consumed
-end
-
-local function deliverOutputs(outputContainerId, recipe)
-    local addedAll = {}
+local function buildOutputItems(recipe)
+    local out = {}
     for i = 1, #recipe.outputs do
-        local out = recipe.outputs[i]
-        local qty = math.max(1, math.floor(tonumber(out.count) or 1))
-        local added, overflow = Containers.Add(outputContainerId, out.id, qty)
-        if added > 0 then
-            addedAll[#addedAll + 1] = { id = normalizeId(out.id), count = added }
-        end
-        if overflow > 0 then
-            -- Rollback outputs on overflow
-            for j = 1, #addedAll do
-                Containers.Remove(outputContainerId, addedAll[j].id, addedAll[j].count)
-            end
-            return false, "output container full"
-        end
+        local o = recipe.outputs[i]
+        local qty = math.max(1, math.floor(tonumber(o.count) or 1))
+        out[#out + 1] = { id = normalizeId(o.id), count = qty }
     end
-    return true, addedAll
+    return out
 end
 
 --- Authoritatively crafts (instant) or enqueues (timed) a recipe between any input & output containers.
@@ -160,7 +180,20 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     opts = opts or {}
     outputContainerId = outputContainerId or inputContainerId
-    local ok, err, recipe = Crafting.CanCraft(recipeId, inputContainerId, opts)
+
+    if opts.stationEntityId and not opts.stationTag then
+        local resolvedTag, stErr = Crafting.ResolveStationTag(opts.actorId, opts.stationEntityId)
+        if not resolvedTag then return false, stErr end
+        opts = {
+            actorId = opts.actorId,
+            stationTag = resolvedTag,
+            stationEntityId = opts.stationEntityId,
+            instant = opts.instant,
+            queueId = opts.queueId,
+        }
+    end
+
+    local ok, err, recipe, plan = Crafting.CanCraft(recipeId, inputContainerId, opts)
     if not ok then return false, err end
 
     local ctx = {
@@ -174,21 +207,32 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
         return false, ctx.reason or "cancelled"
     end
 
-    local consumedOk, consumed = consumeInputs(inputContainerId, recipe)
-    if not consumedOk then return false, "failed to consume inputs" end
-
     if recipe.craftTime <= 0 or opts.instant == true then
-        local outOk, outRes = deliverOutputs(outputContainerId, recipe)
+        local inBackup = Containers.SnapshotSlots(inputContainerId)
+        local cOk, removed = Containers.CommitPlan(inputContainerId, plan, { silent = true })
+        if not cOk then return false, removed end
+
+        local outItems = buildOutputItems(recipe)
+        local outOk, outErr = Containers.AddExact(outputContainerId, outItems, { silent = true })
         if not outOk then
-            for i = 1, #(consumed or {}) do
-                Containers.Add(inputContainerId, consumed[i].id, consumed[i].count)
-            end
-            return false, outRes
+            Containers.RestoreSlots(inputContainerId, inBackup, false)
+            return false, outErr or "output container full"
         end
-        ctx.outputs = outRes
+
+        -- Commit both containers cleanly after all checks succeed
+        Containers.RestoreSlots(inputContainerId, Containers.SnapshotSlots(inputContainerId), true)
+        if outputContainerId ~= inputContainerId then
+            Containers.RestoreSlots(outputContainerId, Containers.SnapshotSlots(outputContainerId), true)
+        end
+
+        ctx.outputs = outItems
         Session.Dispatch("game.craft.completed", ctx, false)
-        return true, outRes
+        return true, outItems
     end
+
+    -- Timed craft: commit plan and store exact reservedItems on persisted job
+    local cOk, reservedItems = Containers.CommitPlan(inputContainerId, plan)
+    if not cOk then return false, reservedItems end
 
     local queueId = opts.queueId or inputContainerId
     Crafting._queues[queueId] = Crafting._queues[queueId] or {}
@@ -200,10 +244,35 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
         actorId = opts.actorId,
         elapsed = 0,
         duration = recipe.craftTime,
+        reservedItems = reservedItems,
     }
     Crafting._queues[queueId][#Crafting._queues[queueId] + 1] = job
+    persistQueues()
     Session.Dispatch("game.craft.queued", { queueId = queueId, job = job }, false)
     return true, job
+end
+
+--- Cancels a queued timed craft and refunds exact reserved inputs back into its input container.
+function Crafting.CancelJob(queueId, jobIndex)
+    if not Session.IsAuthoritative() then return false, "not authoritative" end
+    local q = Crafting._queues[queueId]
+    if not q or #q == 0 then return false, "queue empty" end
+    local idx = jobIndex or 1
+    local job = q[idx]
+    if not job then return false, "job not found" end
+
+    if type(job.reservedItems) == "table" and #job.reservedItems > 0 then
+        local refundOk, refundErr = Containers.AddExact(job.inputId, job.reservedItems)
+        if not refundOk then
+            return false, refundErr or "cannot refund inputs"
+        end
+    end
+
+    table.remove(q, idx)
+    if #q == 0 then Crafting._queues[queueId] = nil end
+    persistQueues()
+    Session.Dispatch("game.craft.cancelled", { queueId = queueId, job = job }, false)
+    return true
 end
 
 function Crafting.GetQueue(queueId)
@@ -215,49 +284,68 @@ function Crafting.Tick(dt)
     dt = tonumber(dt) or 0
     if dt <= 0 then return end
 
+    local dirty = false
     for queueId, q in pairs(Crafting._queues) do
         local job = q[1]
         if job then
             job.elapsed = job.elapsed + dt
+            dirty = true
             if job.elapsed >= job.duration then
                 local recipe = Crafting.GetRecipe(job.recipeId)
-                local outOk, outputs = recipe and deliverOutputs(job.outputId, recipe) or false
+                local outItems = recipe and buildOutputItems(recipe) or {}
+                local outOk = recipe and Containers.AddExact(job.outputId, outItems) or false
                 if outOk then
                     table.remove(q, 1)
+                    if #q == 0 then Crafting._queues[queueId] = nil end
                     Session.Dispatch("game.craft.completed", {
                         recipeId = job.recipeId,
                         queueId = queueId,
                         inputContainerId = job.inputId,
                         outputContainerId = job.outputId,
                         actorId = job.actorId,
-                        outputs = outputs,
+                        outputs = outItems,
                     }, false)
                 else
-                    -- Keep at 100% until output space frees up
                     job.elapsed = job.duration
                 end
             end
         end
     end
+    if dirty then
+        persistQueues()
+    end
 end
 
---- Client-friendly craft request for the local player's inventory.
-function Crafting.RequestCraft(recipeId, stationTag, callback)
+--- Client-friendly craft request. In MP, only sends stationEntityId (server validates tag/reach).
+function Crafting.RequestCraft(recipeId, stationOpts, callback)
+    if type(stationOpts) == "string" then
+        stationOpts = { stationTag = stationOpts }
+    end
+    stationOpts = stationOpts or {}
+
     if Session.IsClient() then
         if Crafting._channel then
-            Crafting._channel:Request("craft", { recipeId = recipeId, stationTag = stationTag }, function(res)
+            Crafting._channel.RequestServer("craft", {
+                recipeId = recipeId,
+                stationEntityId = stationOpts.stationEntityId,
+            }, function(err, res)
                 if type(callback) == "function" then
-                    callback(res and res.ok == true, res and res.error or nil)
+                    callback(not err and res and res.ok == true, err or (res and res.error) or nil)
                 end
             end)
             return true
         end
+        if type(callback) == "function" then callback(false, "no channel") end
         return false, "no channel"
     end
 
     local actor = Session.GetLocalActorId()
     local invId = Inventory.GetContainerId(actor)
-    local ok, res = Crafting.Craft(recipeId, invId, invId, { actorId = actor, stationTag = stationTag })
+    local ok, res = Crafting.Craft(recipeId, invId, invId, {
+        actorId = actor,
+        stationTag = stationOpts.stationTag,
+        stationEntityId = stationOpts.stationEntityId,
+    })
     if type(callback) == "function" then
         callback(ok, ok and nil or res)
     end
@@ -294,18 +382,22 @@ function Crafting.Init(opts)
     if opts.registerDefaults ~= false then
         Crafting.RegisterDefaults()
     end
+    if Session.IsAuthoritative() then
+        loadQueues()
+    end
 
     Crafting._channel = Session.OpenChannel(CHANNEL_NAME, "core_crafting")
     if Crafting._channel and Session.IsServer() then
-        Crafting._channel:Handle("craft", function(req, peerId)
+        Crafting._channel.Handle("craft", function(peerId, req)
             local actor = Session.GetSenderActorId(peerId)
             if not actor or type(req) ~= "table" then return { ok = false, error = "invalid" } end
             local invId = Inventory.GetContainerId(actor)
+            -- Never trust a client-supplied stationTag: resolve strictly from stationEntityId
             local ok, res = Crafting.Craft(req.recipeId, invId, invId, {
                 actorId = actor,
-                stationTag = req.stationTag,
+                stationEntityId = req.stationEntityId,
             })
-            return { ok = ok, error = ok and nil or tostring(res) }
+            return { ok = ok == true, error = ok and nil or tostring(res) }
         end)
     end
 
@@ -322,10 +414,13 @@ function Crafting.Shutdown()
         Tasks.cancel(Crafting._tickTask)
     end
     Crafting._tickTask = nil
-    if Crafting._channel and Crafting._channel.Off then
-        Crafting._channel:Off()
+    if Crafting._channel then
+        Crafting._channel.Close()
+        Crafting._channel = nil
     end
-    Crafting._channel = nil
+    if Session.IsAuthoritative() then
+        persistQueues()
+    end
     Crafting._queues = {}
     Crafting._initialized = false
 end

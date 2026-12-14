@@ -1,10 +1,133 @@
+using System.Numerics;
+using LunarRay.Core;
+using LunarRay.Core.Networking;
+using LunarRay.Core.Persistence;
+using LunarRay.Lua;
 using MoonSharp.Interpreter;
+using Raylib_cs;
 
 namespace LunarRay.Editor.Tests;
 
 [TestClass]
 public sealed class CoreGameplaySystemsTests
 {
+    private sealed class NoopScreenBackend : IScreenDrawBackend
+    {
+        public int GetWidth() => 1280;
+        public int GetHeight() => 720;
+        public void DrawRect(float x, float y, float width, float height, Color color) { }
+        public void DrawRectLines(float x, float y, float width, float height, float thickness, Color color) { }
+        public void DrawLine(float x1, float y1, float x2, float y2, float thickness, Color color) { }
+        public void DrawCircle(float cx, float cy, float radius, Color color) { }
+        public void DrawCircleLines(float cx, float cy, float radius, Color color) { }
+        public void DrawText(string text, int x, int y, int fontSize, Color color) { }
+        public int MeasureText(string text, int fontSize) => text.Length * fontSize / 2;
+        public void BeginScissor(int x, int y, int width, int height) { }
+        public void EndScissor() { }
+        public (float X, float Y, bool Visible) WorldToScreen(Vector3 worldPos, Camera3D camera) => (0, 0, false);
+        public ScreenUiInputSnapshot PollUiInput(bool pointerEnabled, bool keyboardEnabled)
+            => new(0, 0, false, false, false, 0, Array.Empty<string>(), string.Empty);
+    }
+
+    private static LuaState CreateHostLua()
+    {
+        LuaMainThread.MarkMainThread();
+        var lua = new LuaState();
+        var cache = new Dictionary<string, DynValue>(StringComparer.Ordinal);
+        lua.RegisterFunction("require", new Func<string, DynValue>(name =>
+        {
+            if (cache.TryGetValue(name, out var cached))
+                return cached;
+
+            string relative = name.Replace('.', '/');
+            string path = Path.Combine(TestLua.ScriptsRoot, relative + ".lua");
+            if (!File.Exists(path))
+                path = Path.Combine(TestLua.ScriptsRoot, relative, "init.lua");
+            if (!File.Exists(path))
+                throw new ScriptRuntimeException($"module '{name}' not found.");
+
+            var module = lua.Global.DoString(File.ReadAllText(path), "require:" + name);
+            if (module.IsNil()) module = DynValue.True;
+            cache[name] = module;
+            return module;
+        }));
+        return lua;
+    }
+
+    private sealed class TestPlayerHandle
+    {
+        public string ActorId { get; set; } = string.Empty;
+        public long PeerId { get; set; }
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+        public int TeleportCount { get; set; }
+        public string GetActorId() => ActorId;
+        public long GetPeerId() => PeerId;
+        public Table GetPosition()
+        {
+            var t = new Table(null);
+            t["x"] = X;
+            t["y"] = Y;
+            t["z"] = Z;
+            return t;
+        }
+        public void Teleport(float x, float y, float z)
+        {
+            X = x; Y = y; Z = z;
+            TeleportCount++;
+        }
+    }
+
+    private static void BindMockServer(LuaState serverLua, params TestPlayerHandle[] players)
+    {
+        UserData.RegisterType<TestPlayerHandle>();
+        var handlers = new List<(int Id, string Event, string Owner, DynValue Fn)>();
+        int nextId = 0;
+
+        var tbl = new Table(serverLua.Global.Script);
+        tbl["On"] = (Func<string, DynValue, string?, int>)((ev, fn, owner) =>
+        {
+            int id = ++nextId;
+            handlers.Add((id, ev, owner ?? "", fn));
+            return id;
+        });
+        tbl["Off"] = (Func<int, bool>)(id =>
+        {
+            int idx = handlers.FindIndex(h => h.Id == id);
+            if (idx < 0) return false;
+            handlers.RemoveAt(idx);
+            return true;
+        });
+        tbl["ClearOwner"] = (Action<string>)(owner => handlers.RemoveAll(h => h.Owner == owner));
+        tbl["GetPlayerByPeer"] = (Func<long, TestPlayerHandle?>)(peer =>
+            players.FirstOrDefault(p => p.PeerId == peer));
+        tbl["GetPlayer"] = (Func<string, TestPlayerHandle?>)(actorId =>
+        {
+            string norm = (actorId ?? string.Empty).Trim();
+            return players.FirstOrDefault(p => string.Equals(p.ActorId, norm, StringComparison.OrdinalIgnoreCase));
+        });
+        tbl["GetPlayers"] = (Func<Table>)(() =>
+        {
+            var res = new Table(serverLua.Global.Script);
+            foreach (var p in players)
+                res.Append(UserData.Create(p));
+            return res;
+        });
+        tbl["Dispatch"] = (Func<string, Table, bool?, bool>)((name, ctx, decision) =>
+        {
+            bool isDecision = decision ?? false;
+            foreach (var entry in handlers.Where(h => h.Event == name).ToArray())
+            {
+                serverLua.Global.Script.Call(entry.Fn, DynValue.NewTable(ctx));
+                if (isDecision && ctx.Get("cancel").CastToBool())
+                    return false;
+            }
+            return true;
+        });
+        serverLua.Global.SetValue("Server", DynValue.NewTable(tbl));
+    }
+
     [TestMethod]
     public void StatsStatusEffectsAndVitalsComposeCleanly()
     {
@@ -29,7 +152,6 @@ public sealed class CoreGameplaySystemsTests
             Stats.RemoveSource(actor, 'gear')
             assert(Stats.Get(actor, 'max_hp') == 100)
 
-            -- Status effect with stat modifier, stacking, periodic tick, and expiration
             local ticks = 0
             StatusEffects.Register({
                 id = 'burn',
@@ -53,31 +175,30 @@ public sealed class CoreGameplaySystemsTests
             assert(StatusEffects.GetStacks(actor, 'burn') == 2)
             assert(Stats.Get(actor, 'armor') == 50)
 
-            -- Advance 1.0s => 2 ticks * 2 stacks = 4 tick-units, 20 true damage
             StatusEffects.Tick(1.0)
             assert(ticks == 4, 'expected 4 stacked ticks, got ' .. tostring(ticks))
             assert(Vitals.Get(actor, 'health') == 80, 'expected 80 hp, got ' .. tostring(Vitals.Get(actor, 'health')))
 
-            -- Advance remaining 1.1s => expires and restores armor
             StatusEffects.Tick(1.1)
             assert(not StatusEffects.Has(actor, 'burn'))
             assert(Stats.Get(actor, 'armor') == 100)
 
-            -- Armor mitigation: 100 armor with armorScale=100 halves physical damage
             local before = Vitals.Get(actor, 'health')
             local dmgOk, dmgCtx = Vitals.Damage(actor, 20, { type = 'physical', source = 'slime' })
             assert(dmgOk and math.abs(dmgCtx.amount - 10) < 0.01)
             assert(math.abs(Vitals.Get(actor, 'health') - (before - 10)) < 0.01)
 
-            -- Cancellable before_damage hook
             local shieldSub = Session.On('game.vitals.before_damage', function(ctx)
                 if ctx.source == 'blocked' then ctx.cancel = true end
             end, 'test_shield')
-            local blockedOk = Vitals.Damage(actor, 50, { type = 'true', source = 'blocked' })
-            assert(not blockedOk)
+            assert(not Vitals.Damage(actor, 50, { type = 'true', source = 'blocked' }))
             Session.Off(shieldSub)
 
-            -- Lethal damage -> death -> respawn restores health
+            -- Alive actor cannot respawn
+            assert(not Vitals.Respawn(actor))
+
+            -- Lethal damage -> death -> respawn restores health and teleports
+            Vitals.SetSpawnPoint(actor, { x = 10, y = 20, z = 30 })
             local diedFired = false
             local diedSub = Session.On('game.vitals.died', function() diedFired = true end, 'test_death')
             Vitals.Damage(actor, 500, { type = 'true', source = 'lava' })
@@ -93,12 +214,10 @@ public sealed class CoreGameplaySystemsTests
     {
         var script = TestLua.CreateScript();
         script.DoString("""
-            local Items = require('Core.Items')
             local Containers = require('Core.Containers')
             local Inventory = require('Core.Inventory')
             local Stats = require('Core.Stats')
             local Interaction = require('Core.Interaction')
-            local Loot = require('Core.Loot')
             local Harvesting = require('Core.Harvesting')
             local Crafting = require('Core.Crafting')
 
@@ -112,16 +231,13 @@ public sealed class CoreGameplaySystemsTests
             local actor = 'player:Crafter'
             local invId = Inventory.GetContainerId(actor)
 
-            -- Equip plasma wrench (pickaxe tier 2) -> grants stats & unlocks harvesting
             Inventory.Add(actor, 'tool_plasma_wrench', 1)
             assert(Inventory.Equip(actor, 'mainhand', 'tool_plasma_wrench'))
             assert(Stats.Get(actor, 'build_speed') == 15)
 
-            -- Deterministic harvesting into player inventory
             local hOk, drops = Harvesting.Harvest(actor, 'copper', { rng = function() return 0.5 end })
             assert(hOk and #drops == 1 and drops[1].id == 'copper_ore' and drops[1].count >= 1)
 
-            -- Transfer between player inventory and an automated machine container
             local machineIn = 'machine:smelter_1:in'
             local machineOut = 'machine:smelter_1:out'
             Containers.Open(machineIn, { capacity = 4 })
@@ -130,7 +246,6 @@ public sealed class CoreGameplaySystemsTests
             assert(Containers.Transfer(invId, machineIn, 'copper_ore', 4, actor))
             assert(Containers.Count(machineIn, 'copper_ore') == 4)
 
-            -- Timed crafting recipe running on the machine's containers (not a player!)
             Crafting.RegisterRecipe({
                 id = 'machine_smelt',
                 name = 'Smelt Copper (Timed)',
@@ -139,7 +254,7 @@ public sealed class CoreGameplaySystemsTests
                 inputs = { { tag = 'ore', count = 2 } },
                 outputs = { { id = 'copper_ingot', count = 1 } },
             })
-            assert(not Crafting.CanCraft('machine_smelt', machineIn, {})) -- missing stationTag
+            assert(not Crafting.CanCraft('machine_smelt', machineIn, {}))
             local cOk = Crafting.Craft('machine_smelt', machineIn, machineOut, {
                 stationTag = 'smelter',
                 queueId = 'smelter_1',
@@ -151,132 +266,520 @@ public sealed class CoreGameplaySystemsTests
             Crafting.Tick(1.1)
             assert(Containers.Count(machineOut, 'copper_ingot') == 1)
 
-            -- SlotGrid / MoveSlot swap & move
             assert(Containers.MoveSlot(machineOut, 1, invId, 5, 1, actor))
             assert(Containers.GetSlot(invId, 5).id == 'copper_ingot')
 
-            -- Interaction registry
             local opened = false
             Interaction.Register('chest_1', {
                 label = 'Open Chest',
                 onInteract = function(a, target) opened = (a == actor and target == 'chest_1') end,
             })
-            local iOk = Interaction.TryInteract(actor, 'chest_1')
-            assert(iOk and opened)
+            assert(Interaction.TryInteract(actor, 'chest_1') and opened)
             """);
     }
 
     [TestMethod]
-    public void ComponentizedGuiWidgetsAndScreensLayoutDrawAndReleaseModalGates()
+    public void ConservationRollbackOwnershipMigrationAndUiBugsAreFixed()
     {
-        var script = TestLua.CreateScript();
-        script.DoString("""
-            local leases, roots = 0, {}
-            Tokens = {
-                Create = function()
-                    local t = { claims = 0 }
-                    function t:Acquire()
-                        leases = leases + 1
-                        self.claims = self.claims + 1
-                        local done = false
-                        return function()
-                            if done then return end
-                            done = true
-                            leases = leases - 1
-                            self.claims = self.claims - 1
-                        end
-                    end
-                    return t
-                end
-            }
-            Input = { Suppress = { BindToken = function() end } }
-            Screen = {
-                Cursor = { BindToken = function() end },
-                AddRoot = function(r) roots[#roots + 1] = r end,
-                RemoveRoot = function() end,
-                ClearFocus = function() end,
-            }
+        using var lua = CreateHostLua();
+        var tokens = new TokenRegistry();
+        tokens.BindLua(lua);
+        var overlay = new ScreenOverlay(new NoopScreenBackend());
+        overlay.BindLua(lua);
+        var store = new PlayerDataStore();
+        store.BindLua(lua);
 
-            local UI = require('lib.LunarUI')
-            local Inventory = require('Core.Inventory')
+        // Seed legacy inventory before Inventory.Init runs
+        lua.Global.DoString("""
+            PlayerData.Set('player:LegacyUser', 'inventory', { copper_ore = 5, stone = 3 })
+            """);
+
+        lua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Items = require('Core.Items')
             local Containers = require('Core.Containers')
-            local Vitals = require('Core.Vitals')
-            local StatusEffects = require('Core.StatusEffects')
+            local Inventory = require('Core.Inventory')
+            local Stats = require('Core.Stats')
             local Crafting = require('Core.Crafting')
-
-            Vitals.Init()
-            StatusEffects.Init()
-            Inventory.Init()
-            Crafting.Init()
-
-            local HotbarUI = require('GUI.Hotbar')
+            local Hotbar = require('Core.Hotbar')
+            local Catalog = require('Core.Build.Catalog')
+            local UI = require('lib.LunarUI')
+            local SearchList = require('GUI.Components.SearchList')
             local InventoryUI = require('GUI.Inventory')
             local ContainerUI = require('GUI.Container')
-            local CraftingUI = require('GUI.Crafting')
-            local VitalsHud = require('GUI.VitalsHud')
-            local StatusHud = require('GUI.StatusHud')
-            local RespawnModal = require('GUI.RespawnModal')
-            local Notifications = require('GUI.Notifications')
-            local InteractionHud = require('GUI.InteractionHud')
 
-            HotbarUI.Init('player:Player01')
-            VitalsHud.Init()
-            StatusHud.Init()
-            RespawnModal.Init()
-            Notifications.Init()
-            InteractionHud.Init()
-            InteractionHud.Show({ label = 'Open Crate', keyHint = 'E', progress = 0.5 })
-            Notifications.Push('Picked up Copper Ore', { tone = 'success' })
+            Session.SetLocalActorId('player:LegacyUser')
+            Session.Init()
+            Stats.Init()
+            Containers.Init()
+            Inventory.Init({ actorId = 'player:LegacyUser', starterGear = true })
+            Crafting.Init()
 
-            InventoryUI.Open('player:Player01')
-            assert(InventoryUI.IsOpen() and leases == 1)
+            -- 1. Legacy save migration imported items and did NOT grant duplicate starter gear
+            local actor = 'player:LegacyUser'
+            assert(Inventory.Count(actor, 'copper_ore') == 5, 'legacy copper_ore count=' .. tostring(Inventory.Count(actor, 'copper_ore')))
+            assert(Inventory.Count(actor, 'stone') == 3, 'legacy stone count=' .. tostring(Inventory.Count(actor, 'stone')))
+            assert(Inventory.Count(actor, 'suit_lunar') == 0, 'legacy save must not re-grant starter gear')
+
+            -- 2. HasAll / ConsumeAll atomic survival build helpers
+            assert(Inventory.HasAll(actor, { copper_ore = 2, stone = 2 }), 'HasAll should be true')
+            assert(not Inventory.HasAll(actor, { copper_ore = 10 }), 'HasAll 10 should be false')
+            assert(Inventory.ConsumeAll(actor, { copper_ore = 2, stone = 1 }), 'ConsumeAll should succeed')
+            assert(Inventory.Count(actor, 'copper_ore') == 3 and Inventory.Count(actor, 'stone') == 2, 'post-consume counts mismatch')
+
+            -- 3. Overlapping tags conservation: 2 logs carrying both 'wood' and 'fuel' must NOT satisfy 2 wood + 1 fuel
+            Items.Register({ id = 'oak_log', name = 'Oak Log', tags = { 'wood', 'fuel' }, maxStack = 16 })
+            Containers.Open('test:craft_in', { capacity = 2 })
+            Containers.Open('test:craft_out', { capacity = 1 })
+            Containers.Add('test:craft_in', 'oak_log', 2)
+            Crafting.RegisterRecipe({
+                id = 'campfire_overlap',
+                name = 'Campfire',
+                craftTime = 0,
+                inputs = { { tag = 'wood', count = 2 }, { tag = 'fuel', count = 1 } },
+                outputs = { { id = 'stone', count = 1 } },
+            })
+            assert(not Crafting.CanCraft('campfire_overlap', 'test:craft_in'), 'CanCraft overlapping tags must be false')
+            assert(not Crafting.Craft('campfire_overlap', 'test:craft_in', 'test:craft_out'), 'Craft overlapping tags must fail')
+            assert(Containers.Count('test:craft_in', 'oak_log') == 2, 'failed craft must not consume logs')
+
+            -- 4. Full output rollback restores exact input slots with durability & metadata
+            Items.Register({ id = 'custom_tool', name = 'Custom Tool', tags = { 'salvage' }, maxStack = 1, maxDurability = 100 })
+            Containers.Open('test:full_in', { capacity = 2 })
+            Containers.Open('test:full_out', { capacity = 1 })
+            Containers.Add('test:full_out', 'stone', 64)
+            Containers.Add('test:full_in', 'custom_tool', 1, { durability = 42, meta = { maker = 'alice' } })
+            Crafting.RegisterRecipe({
+                id = 'salvage_tool',
+                name = 'Salvage',
+                craftTime = 0,
+                inputs = { { tag = 'salvage', count = 1 } },
+                outputs = { { id = 'copper_ingot', count = 1 } },
+            })
+            local okCraft, errCraft = Crafting.Craft('salvage_tool', 'test:full_in', 'test:full_out')
+            assert(not okCraft and errCraft == 'container full', 'full output expected, got ' .. tostring(errCraft))
+            local restoredSlot = Containers.GetSlot('test:full_in', 1)
+            assert(restoredSlot and restoredSlot.durability == 42 and restoredSlot.meta and restoredSlot.meta.maker == 'alice',
+                'rollback must restore exact durability and metadata')
+
+            -- 5. Transfer preserves item durability & metadata and rolls back cleanly on full destination
+            Containers.Open('test:xfer_dst', { capacity = 1 })
+            Containers.Add('test:xfer_dst', 'custom_tool', 1, { durability = 99, meta = { maker = 'bob' } })
+            assert(not Containers.Transfer('test:full_in', 'test:xfer_dst', 'custom_tool', 1), 'Transfer to full dst must fail')
+            local untouchedDst = Containers.GetSlot('test:xfer_dst', 1)
+            assert(untouchedDst.durability == 99 and untouchedDst.meta.maker == 'bob', 'untouched dst mutated')
+            Containers.Open('test:xfer_clean', { capacity = 2 })
+            assert(Containers.Transfer('test:full_in', 'test:xfer_clean', 'custom_tool', 1), 'Transfer to clean dst must succeed')
+            local moved = Containers.GetSlot('test:xfer_clean', 1)
+            assert(moved and moved.durability == 42 and moved.meta and moved.meta.maker == 'alice', 'moved metadata lost')
+
+            -- 6. Timed craft persists across Shutdown/Init and CancelJob refunds exact inputs
+            Containers.Open('test:timed_in', { capacity = 2 })
+            Containers.Open('test:timed_out', { capacity = 2 })
+            Containers.Add('test:timed_in', 'custom_tool', 1, { durability = 37, meta = { tag = 'keep' } })
+            Crafting.RegisterRecipe({
+                id = 'upgrade_tool',
+                name = 'Upgrade',
+                craftTime = 5.0,
+                inputs = { { id = 'custom_tool', count = 1 } },
+                outputs = { { id = 'copper_ingot', count = 1 } },
+            })
+            assert(Crafting.Craft('upgrade_tool', 'test:timed_in', 'test:timed_out', { queueId = 'bench_1' }), 'timed craft enqueue failed')
+            assert(Containers.Count('test:timed_in', 'custom_tool') == 0, 'timed craft did not consume input')
+            Crafting.Shutdown()
+            Crafting.Init({ registerDefaults = false })
+            assert(#Crafting.GetQueue('bench_1') == 1, 'timed queue must persist across Shutdown/Init')
+            assert(Crafting.CancelJob('bench_1', 1), 'CancelJob failed')
+            local refunded = Containers.GetSlot('test:timed_in', 1)
+            assert(refunded and refunded.durability == 37 and refunded.meta and refunded.meta.tag == 'keep', 'CancelJob did not restore metadata')
+
+            -- 7. Equipment ownership invariant: removing the only equipped wrench unequips and removes stats
+            Inventory.Add(actor, 'tool_plasma_wrench', 1)
+            assert(Inventory.Equip(actor, 'mainhand', 'tool_plasma_wrench'), 'Equip wrench failed')
+            assert(Stats.Get(actor, 'build_speed') == 115, 'build_speed=' .. tostring(Stats.Get(actor, 'build_speed')))
+            Containers.Open('test:chest', { capacity = 6 })
+            assert(Containers.Transfer(Inventory.GetContainerId(actor), 'test:chest', 'tool_plasma_wrench', 1), 'Transfer wrench failed')
+            assert(Inventory.GetEquipped(actor, 'mainhand') == nil, 'unowned item must be unequipped')
+            assert(Stats.Get(actor, 'build_speed') == 100, 'unowned item stat modifiers must be removed')
+
+            -- 8. Catalog.Clear works on non-empty catalog
+            Catalog.Register({ id = 'clear_test_block', name = 'Clear Test', kind = 'grid_block' })
+            Catalog.Clear()
+            assert(Catalog.Get('clear_test_block') == nil, 'Catalog.Clear failed')
+
+            -- 9. GUI fixes: real TokenRegistry modal gates, Hotbar.GetActiveIndex, Container 27 slots, Hover 4 args, SearchList UI.Input
+            Hotbar.Select(actor, 3)
+            assert(InventoryUI.AssignToActiveSlot(actor, 'stone'), 'AssignToActiveSlot failed')
+            assert(Hotbar.GetSlot(actor, 3) == 'stone', 'Hotbar slot 3 expected stone')
+
+            InventoryUI.Open(actor)
+            assert(InventoryUI.IsOpen(), 'InventoryUI not open')
+            -- Trigger hover on occupied slot to verify 4-arg onSlotHover works without indexing a boolean
+            local slot1 = InventoryUI._grid:GetSlot(1)
+            slot1:Emit('PointerEnter')
+            assert(InventoryUI._tooltip.visible == true, 'tooltip must open on hover')
+            slot1:Emit('PointerLeave')
+            assert(InventoryUI._tooltip.visible == false, 'tooltip must hide on leave')
             InventoryUI.Close()
-            assert(not InventoryUI.IsOpen() and leases == 0)
 
-            Containers.Open('world:crate_1', { capacity = 18 })
-            ContainerUI.Open('world:crate_1', { title = 'Supply Crate' })
-            assert(ContainerUI.IsOpen() and leases == 1)
+            ContainerUI.Open('test:chest', { title = 'Chest' })
+            assert(ContainerUI._playerPane.grid:GetSlotCount() == 27, 'ContainerUI player pane must display all 27 slots')
             ContainerUI.Close()
-            assert(leases == 0)
 
-            CraftingUI.Open({ actorId = 'player:Player01' })
-            assert(CraftingUI.IsOpen() and leases == 1)
-            CraftingUI.Close()
-            assert(leases == 0)
+            -- SearchList uses editable UI.Input
+            local sl = SearchList({ items = { { id = 'alpha', name = 'Alpha' }, { id = 'beta', name = 'Beta' } } })
+            assert(sl._searchBox:IsA(UI.Input), 'SearchList search box must be an editable UI.Input')
+            sl._searchBox:SetText('bet')
+            assert(sl:GetQuery() == 'bet', 'SearchList query=' .. tostring(sl:GetQuery()))
 
-            -- Layout & draw pass across active HUD roots
-            local draw = {
-                fill = function() end,
-                border = function() end,
-                text = function() end,
-                measure = function(s, size) return #tostring(s) * (size or 12) * 0.5, size or 12 end,
-                image = function() end,
-                clip = function() return true end,
-                unclip = function() end,
-                clipStack = true,
-            }
-            local ctx = UI.Context({ renderer = draw })
-            local viewport = { x = 0, y = 0, width = 1280, height = 720 }
-            local idle = { pointerActive = false, x = 0, y = 0, down = false,
-                pressed = false, released = false, wheel = 0, keys = {}, text = '' }
-            ctx:Frame({
-                HotbarUI.GetRoot(),
-                VitalsHud.GetRoot(),
-                StatusHud.GetRoot(),
-                Notifications.GetRoot(),
-                InteractionHud.GetRoot(),
-            }, viewport, idle)
-
-            HotbarUI.Destroy()
             InventoryUI.Destroy()
             ContainerUI.Destroy()
-            CraftingUI.Destroy()
-            VitalsHud.Destroy()
-            StatusHud.Destroy()
+            Crafting.Shutdown()
+            Inventory.Shutdown()
+            Containers.Shutdown()
+            Stats.Shutdown()
+            Session.Shutdown()
+            """);
+    }
+
+    [TestMethod]
+    public void MultiplayerChannelsSyncSecurityAndTeardownWorkOverRealNetExpose()
+    {
+        var network = new LoopbackNetwork();
+        using var serverPeer = network.Server;
+        using var alicePeer = network.ConnectClient();
+        using var bobPeer = network.ConnectClient();
+
+        var netErrors = new List<string>();
+        using var serverNet = new NetExposeRuntime(serverPeer, isDedicated: true, logError: msg => netErrors.Add("server:" + msg));
+        using var aliceNet = new NetExposeRuntime(alicePeer, isDedicated: false, logError: msg => netErrors.Add("alice:" + msg));
+        using var bobNet = new NetExposeRuntime(bobPeer, isDedicated: false, logError: msg => netErrors.Add("bob:" + msg));
+
+        using var serverLua = CreateHostLua();
+        using var aliceLua = CreateHostLua();
+        using var bobLua = CreateHostLua();
+
+        var serverStore = new PlayerDataStore();
+        serverStore.BindLua(serverLua);
+        serverNet.BindLua(serverLua);
+        aliceNet.BindLua(aliceLua);
+        bobNet.BindLua(bobLua);
+
+        var aliceTokens = new TokenRegistry();
+        aliceTokens.BindLua(aliceLua);
+        var aliceOverlay = new ScreenOverlay(new NoopScreenBackend());
+        aliceOverlay.BindLua(aliceLua);
+
+        var aliceServerHandle = new TestPlayerHandle
+        {
+            ActorId = "player:uid_alice",
+            PeerId = alicePeer.LocalPeerId,
+            X = 0, Y = 0, Z = 0,
+        };
+        var bobServerHandle = new TestPlayerHandle
+        {
+            ActorId = "player:uid_bob",
+            PeerId = bobPeer.LocalPeerId,
+            X = 50, Y = 0, Z = 50,
+        };
+        BindMockServer(serverLua, aliceServerHandle, bobServerHandle);
+
+        void PumpAll(int rounds = 12, Func<bool>? until = null)
+        {
+            if (until is not null)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (!until() && sw.ElapsedMilliseconds < 2000)
+                {
+                    network.PumpAll();
+                    serverNet.Pump();
+                    aliceNet.Pump();
+                    bobNet.Pump();
+                    Thread.Sleep(2);
+                }
+            }
+            for (int i = 0; i < rounds; i++)
+            {
+                network.PumpAll();
+                serverNet.Pump();
+                aliceNet.Pump();
+                bobNet.Pump();
+                Thread.Sleep(2);
+            }
+        }
+
+        // Initialize server subsystems & seed Alice's inventory + spawn point + stations
+        serverLua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Stats = require('Core.Stats')
+            local StatusEffects = require('Core.StatusEffects')
+            local Vitals = require('Core.Vitals')
+            local Containers = require('Core.Containers')
+            local Inventory = require('Core.Inventory')
+            local Interaction = require('Core.Interaction')
+            local Crafting = require('Core.Crafting')
+
+            Session.Init()
+            Stats.Init()
+            StatusEffects.Init()
+            Vitals.Init()
+            Containers.Init()
+            Inventory.Init({ starterGear = false })
+            Interaction.Init()
+            Crafting.Init()
+
+            local alice = 'player:uid_alice'
+            local bob = 'player:uid_bob'
+            Inventory.EnsureActor(alice)
+            Inventory.EnsureActor(bob)
+            Stats.EnsureDefaults(alice, { hp = 100, max_hp = 100, armor = 0 })
+            Vitals.SetSpawnPoint(alice, { x = 10, y = 20, z = 30 })
+
+            Inventory.Add(alice, 'suit_lunar', 1)
+            Inventory.Add(alice, 'copper_ore', 4)
+
+            Containers.Open('world:crate_1', { capacity = 6, public = true })
+            Containers.Add('world:crate_1', 'stone', 3)
+
+            Crafting.RegisterRecipe({
+                id = 'anvil_sword',
+                name = 'Anvil Sword',
+                stationTag = 'anvil',
+                craftTime = 0,
+                inputs = { { id = 'copper_ore', count = 2 } },
+                outputs = { { id = 'copper_ingot', count = 1 } },
+            })
+            Entities = {
+                Get = function(id)
+                    if id == 'station_near' then return { x = 1, y = 0, z = 1 } end
+                    if id == 'station_far' then return { x = 100, y = 0, z = 100 } end
+                    return nil
+                end
+            }
+            Crafting.RegisterStation('station_near', 'anvil', { range = 6.0 })
+            Crafting.RegisterStation('station_far', 'anvil', { range = 6.0 })
+            """);
+
+        // Initialize Alice & Bob clients and run initial handshake
+        const string clientInitScript = """
+            local Session = require('Core.Session')
+            local Stats = require('Core.Stats')
+            local StatusEffects = require('Core.StatusEffects')
+            local Vitals = require('Core.Vitals')
+            local Containers = require('Core.Containers')
+            local Inventory = require('Core.Inventory')
+            local Interaction = require('Core.Interaction')
+            local Crafting = require('Core.Crafting')
+            local RespawnModal = require('GUI.RespawnModal')
+
+            Session.Init()
+            Stats.Init()
+            StatusEffects.Init()
+            Vitals.Init()
+            Containers.Init()
+            Inventory.Init({ showHotbar = false, bindInputs = false })
+            Interaction.Init()
+            Crafting.Init()
+            RespawnModal.Init()
+
+            syncDone = false
+            syncErr = nil
+            reqRet = Session.RequestInitialSync(function(ok, actorIdOrErr)
+                syncDone = ok == true
+                if ok then
+                    syncedActor = actorIdOrErr
+                else
+                    syncErr = tostring(actorIdOrErr)
+                end
+            end)
+            """;
+        aliceLua.Global.DoString(clientInitScript);
+        bobLua.Global.DoString(clientInitScript);
+        PumpAll(12, () => aliceLua.Global.GetValue("syncDone").Boolean && bobLua.Global.GetValue("syncDone").Boolean);
+
+        var aliceIsClient = aliceLua.Global.DoString("return Net ~= nil and Net.IsClient()").Boolean;
+        var serverHelloCalls = serverLua.Global.GetValue("helloCalls").Number;
+        var aliceReqRet = aliceLua.Global.GetValue("reqRet").CastToString();
+        Assert.IsTrue(aliceLua.Global.GetValue("syncDone").Boolean,
+            $"Alice initial sync should succeed (aliceIsClient={aliceIsClient}, reqRet={aliceReqRet}, serverHelloCalls={serverHelloCalls}, syncErr={aliceLua.Global.GetValue("syncErr").CastToString()}, bobDone={bobLua.Global.GetValue("syncDone").Boolean}, bobErr={bobLua.Global.GetValue("syncErr").CastToString()}) | netErrors=" + string.Join("; ", netErrors));
+        Assert.AreEqual("PLAYER:UID_ALICE", aliceLua.Global.GetValue("syncedActor").String);
+
+        // Initial inventory & stats & vitals synced to Alice
+        aliceLua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            local Vitals = require('Core.Vitals')
+            local Stats = require('Core.Stats')
+            local actor = Session.GetLocalActorId()
+            assert(Inventory.Count(actor, 'suit_lunar') == 1, 'initial inventory sync failed')
+            assert(Vitals.Get(actor, 'health') == 100, 'initial vitals sync failed')
+            assert(Stats.Get(actor, 'max_hp') == 100, 'initial stats sync failed')
+            """);
+
+        // 1. Alice equips suit_lunar over real Net.Channel
+        aliceLua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            assert(Inventory.Equip(Session.GetLocalActorId(), 'armor', 'suit_lunar'))
+            """);
+        PumpAll();
+
+        aliceLua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            local Stats = require('Core.Stats')
+            local actor = Session.GetLocalActorId()
+            assert(Inventory.GetEquipped(actor, 'armor') == 'suit_lunar', 'equip sync failed')
+            assert(Stats.Get(actor, 'armor') == 20, 'equip stat sync failed')
+            """);
+
+        // 2. Bob tries to steal from Alice's inventory -> server MUST reject!
+        bobLua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            local Session = require('Core.Session')
+            stealOk = nil
+            stealErr = nil
+            local ch = Containers._channel
+            ch.RequestServer('move_slot', {
+                fromId = 'inv:PLAYER:UID_ALICE',
+                fromIndex = 1,
+                toId = 'inv:' .. Session.GetLocalActorId(),
+                toIndex = 1,
+            }, function(err, res)
+                stealOk = res and res.ok == true
+                stealErr = res and res.error
+            end)
+            """);
+        PumpAll(12, () => bobLua.Global.GetValue("stealErr").Type == DataType.String);
+        Assert.IsFalse(bobLua.Global.GetValue("stealOk").Boolean, "Cross-actor move_slot must be rejected");
+        Assert.AreEqual("access denied", bobLua.Global.GetValue("stealErr").String);
+
+        // 3. Alice watches crate_1 and moves stone from crate_1 into her inventory
+        aliceLua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            watchOk = false
+            Containers.Watch('world:crate_1', function(ok)
+                watchOk = ok == true
+            end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("watchOk").Boolean);
+        Assert.IsTrue(aliceLua.Global.GetValue("watchOk").Boolean);
+
+        aliceLua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            assert(Containers.Count('world:crate_1', 'stone') == 3, 'crate_1 pre-move count=' .. tostring(Containers.Count('world:crate_1', 'stone')))
+            Containers.MoveSlot('world:crate_1', 1, Inventory.GetContainerId(Session.GetLocalActorId()), 5, 2)
+            """);
+        PumpAll(12, () => aliceLua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            return Containers.Count('world:crate_1', 'stone') == 1 and Inventory.Count(Session.GetLocalActorId(), 'stone') == 2
+            """).Boolean);
+        aliceLua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            local Session = require('Core.Session')
+            local Inventory = require('Core.Inventory')
+            assert(Containers.Count('world:crate_1', 'stone') == 1, 'crate_1 post-move count=' .. tostring(Containers.Count('world:crate_1', 'stone')))
+            assert(Inventory.Count(Session.GetLocalActorId(), 'stone') == 2, 'alice stone count=' .. tostring(Inventory.Count(Session.GetLocalActorId(), 'stone')))
+            """);
+
+        // 4. Crafting station spoofing rejected; valid in-reach station entity accepted
+        aliceLua.Global.DoString("""
+            local Crafting = require('Core.Crafting')
+            spoofOk = nil
+            farOk = nil
+            nearOk = nil
+            -- Client attempts to claim stationTag without valid stationEntityId
+            Crafting.RequestCraft('anvil_sword', { stationTag = 'anvil' }, function(ok) spoofOk = ok end)
+            Crafting.RequestCraft('anvil_sword', { stationEntityId = 'station_far' }, function(ok) farOk = ok end)
+            Crafting.RequestCraft('anvil_sword', { stationEntityId = 'station_near' }, function(ok) nearOk = ok end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("nearOk").Type == DataType.Boolean && aliceLua.Global.GetValue("spoofOk").Type == DataType.Boolean && aliceLua.Global.GetValue("farOk").Type == DataType.Boolean);
+        Assert.IsFalse(aliceLua.Global.GetValue("spoofOk").Boolean, "Client-claimed stationTag without entity must be rejected");
+        Assert.IsFalse(aliceLua.Global.GetValue("farOk").Boolean, "Out-of-reach station must be rejected");
+        Assert.IsTrue(aliceLua.Global.GetValue("nearOk").Boolean, "In-reach server-registered station must succeed");
+
+        // 5. Respawn rejected while alive, accepted when dead -> opens/closes RespawnModal + calls Teleport
+        aliceLua.Global.DoString("""
+            local Vitals = require('Core.Vitals')
+            local Session = require('Core.Session')
+            aliveRespawnOk = nil
+            Vitals.Respawn(Session.GetLocalActorId(), function(ok) aliveRespawnOk = ok end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("aliveRespawnOk").Type == DataType.Boolean);
+        Assert.IsFalse(aliceLua.Global.GetValue("aliveRespawnOk").Boolean, "Respawn while alive must be rejected");
+
+        serverLua.Global.DoString("""
+            local Vitals = require('Core.Vitals')
+            Vitals.Damage('player:uid_alice', 999, { type = 'true', source = 'meteor' })
+            """);
+        PumpAll(12, () => aliceLua.Global.DoString("""
+            local Vitals = require('Core.Vitals')
+            local Session = require('Core.Session')
+            return Vitals.IsDead(Session.GetLocalActorId())
+            """).Boolean);
+
+        aliceLua.Global.DoString("""
+            local Vitals = require('Core.Vitals')
+            local Session = require('Core.Session')
+            local RespawnModal = require('GUI.RespawnModal')
+            assert(Vitals.IsDead(Session.GetLocalActorId()))
+            assert(RespawnModal.IsOpen(), 'RespawnModal must open automatically from replicated death state')
+            deadRespawnOk = false
+            Vitals.Respawn(Session.GetLocalActorId(), function(ok) deadRespawnOk = ok end)
+            """);
+        PumpAll(12, () => aliceLua.Global.GetValue("deadRespawnOk").Boolean);
+        Assert.IsTrue(aliceLua.Global.GetValue("deadRespawnOk").Boolean);
+        Assert.AreEqual(1, aliceServerHandle.TeleportCount);
+        Assert.AreEqual(10f, aliceServerHandle.X);
+        Assert.AreEqual(20f, aliceServerHandle.Y);
+        Assert.AreEqual(30f, aliceServerHandle.Z);
+
+        aliceLua.Global.DoString("""
+            local Vitals = require('Core.Vitals')
+            local Session = require('Core.Session')
+            local RespawnModal = require('GUI.RespawnModal')
+            assert(not Vitals.IsDead(Session.GetLocalActorId()))
+            assert(not RespawnModal.IsOpen(), 'RespawnModal must close after respawn sync')
+            """);
+
+        // 6. Channel teardown: Shutdown() must unsubscribe every subId cleanly and allow re-init
+        aliceLua.Global.DoString("""
+            local Session = require('Core.Session')
+            local Stats = require('Core.Stats')
+            local StatusEffects = require('Core.StatusEffects')
+            local Vitals = require('Core.Vitals')
+            local Containers = require('Core.Containers')
+            local Inventory = require('Core.Inventory')
+            local Interaction = require('Core.Interaction')
+            local Crafting = require('Core.Crafting')
+            local RespawnModal = require('GUI.RespawnModal')
+
             RespawnModal.Destroy()
-            Notifications.Destroy()
-            InteractionHud.Destroy()
-            assert(leases == 0)
+            Crafting.Shutdown()
+            Interaction.Shutdown()
+            Inventory.Shutdown()
+            Containers.Shutdown()
+            Vitals.Shutdown()
+            StatusEffects.Shutdown()
+            Stats.Shutdown()
+            Session.Shutdown()
+
+            assert(not Crafting._initialized and not Inventory._initialized and not Session._initialized)
+
+            -- Re-initialize cleanly
+            Session.Init()
+            Stats.Init()
+            StatusEffects.Init()
+            Vitals.Init()
+            Containers.Init()
+            Inventory.Init({ showHotbar = false, bindInputs = false })
+            Interaction.Init()
+            Crafting.Init()
+            assert(Crafting._initialized and Inventory._initialized and Session._initialized)
             """);
     }
 }

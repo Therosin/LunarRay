@@ -16,7 +16,7 @@ local UI = require("lib.LunarUI")
 local Theme = require("GUI.Components.Theme")
 local SlotGrid = require("GUI.Components.SlotGrid")
 local HotbarData = require("Core.Hotbar")
-local Inventory = require("Core.Inventory")
+local Containers = require("Core.Containers")
 local Items = require("Core.Items")
 local Session = require("Core.Session")
 
@@ -124,7 +124,7 @@ function HotbarUI.Refresh()
         local itemId = HotbarData.GetSlot(actor, i)
         if itemId and itemId ~= "" then
             local def = resolveEntry(itemId)
-            local owned = Inventory.Count(actor, itemId)
+            local owned = Containers.Count("inv:" .. Session.NormalizeActorId(actor), itemId)
             entries[i] = {
                 id = itemId,
                 item = def or { id = itemId, name = itemId, shortLabel = itemId:sub(1, 5):upper() },

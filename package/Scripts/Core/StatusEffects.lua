@@ -22,6 +22,7 @@ local StatusEffects = {
     _active = {},      -- [actorId] = { [effectId] = instance }
     _clientCache = {}, -- [actorId] = { [effectId] = summary }
     _channel = nil,
+    _syncSub = nil,
     _tickTask = nil,
     _initialized = false,
 }
@@ -52,7 +53,7 @@ local function loadActorEffects(actorId)
                     loaded[id] = {
                         id = id,
                         stacks = math.max(1, tonumber(inst.stacks) or 1),
-                        remaining = inst.remaining, -- nil = permanent until removed
+                        remaining = inst.remaining,
                         duration = inst.duration,
                         tickAccum = 0,
                         source = inst.source,
@@ -122,6 +123,15 @@ local function buildSummary(actor)
     return out
 end
 
+local function pushToPeer(peerId, actorId)
+    if not (StatusEffects._channel and peerId) then return end
+    local actor = resolveActor(actorId)
+    StatusEffects._channel.Emit(peerId, "sync", {
+        actorId = actor,
+        effects = buildSummary(actor),
+    })
+end
+
 local function syncActor(actor)
     local summary = buildSummary(actor)
     Session.Dispatch("game.status.changed", {
@@ -131,7 +141,7 @@ local function syncActor(actor)
     if StatusEffects._channel and Session.IsServer() then
         local peerId = Session.GetPeerForActor(actor)
         if peerId then
-            StatusEffects._channel:Emit(peerId, "sync", {
+            StatusEffects._channel.Emit(peerId, "sync", {
                 actorId = actor,
                 effects = summary,
             })
@@ -149,9 +159,9 @@ function StatusEffects.Register(spec)
         name = spec.name or spec.id,
         description = spec.description or "",
         tone = spec.tone or "neutral",
-        duration = spec.duration, -- nil = permanent until removed
+        duration = spec.duration,
         maxStacks = math.max(1, tonumber(spec.maxStacks) or 1),
-        stackPolicy = spec.stackPolicy or "refresh", -- "refresh" | "stack" | "ignore" | "replace"
+        stackPolicy = spec.stackPolicy or "refresh",
         tickInterval = tonumber(spec.tickInterval) or 0,
         persistOnDeath = spec.persistOnDeath == true,
         tags = spec.tags or {},
@@ -175,15 +185,22 @@ function StatusEffects.Init()
     StatusEffects._initialized = true
     StatusEffects._channel = Session.OpenChannel(CHANNEL_NAME, "core_status")
     if StatusEffects._channel and Session.IsClient() then
-        StatusEffects._channel:On("sync", function(payload)
+        StatusEffects._channel.On("sync", function(_, payload)
             if type(payload) ~= "table" or type(payload.actorId) ~= "string" then return end
             local actor = resolveActor(payload.actorId)
-            StatusEffects._clientCache[actor] = payload.effects or {}
+            StatusEffects._clientCache[actor:lower()] = payload.effects or {}
             Session.Dispatch("game.status.changed", {
                 actorId = actor,
-                effects = StatusEffects._clientCache[actor],
+                effects = StatusEffects._clientCache[actor:lower()],
             }, false)
         end)
+    end
+    if Session.IsServer() and not StatusEffects._syncSub then
+        StatusEffects._syncSub = Session.On("game.session.client_sync", function(ctx)
+            if ctx and ctx.peerId and ctx.actorId then
+                pushToPeer(ctx.peerId, ctx.actorId)
+            end
+        end, "core_status")
     end
     if Session.IsAuthoritative() and Tasks and Tasks.set_interval then
         StatusEffects._tickTask = Tasks.set_interval(function()
@@ -194,14 +211,18 @@ function StatusEffects.Init()
 end
 
 function StatusEffects.Shutdown()
+    if StatusEffects._syncSub then
+        Session.Off(StatusEffects._syncSub)
+        StatusEffects._syncSub = nil
+    end
     if StatusEffects._tickTask and Tasks and Tasks.cancel then
         Tasks.cancel(StatusEffects._tickTask)
     end
     StatusEffects._tickTask = nil
-    if StatusEffects._channel and StatusEffects._channel.Off then
-        StatusEffects._channel:Off()
+    if StatusEffects._channel then
+        StatusEffects._channel.Close()
+        StatusEffects._channel = nil
     end
-    StatusEffects._channel = nil
     StatusEffects._active = {}
     StatusEffects._clientCache = {}
     StatusEffects._initialized = false
@@ -244,7 +265,7 @@ function StatusEffects.Apply(actorId, effectId, opts)
             existing.remaining = ctx.duration
             existing.duration = ctx.duration
             existing.tickAccum = 0
-        else -- "refresh"
+        else
             existing.stacks = math.max(existing.stacks, math.min(def.maxStacks, ctx.stacks))
             if ctx.duration ~= nil then
                 existing.remaining = math.max(existing.remaining or 0, ctx.duration)
@@ -369,7 +390,7 @@ end
 function StatusEffects.GetActive(actorId)
     local actor = resolveActor(actorId)
     if Session.IsClient() then
-        return StatusEffects._clientCache[actor] or {}
+        return StatusEffects._clientCache[actor:lower()] or {}
     end
     return buildSummary(actor)
 end

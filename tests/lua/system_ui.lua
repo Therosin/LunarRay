@@ -4,8 +4,9 @@ package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.pa
 -- returned lease lowers them, so closing a window must leave Screen.Cursor and Input.Suppress empty.
 local leases, roots, suppressedBindings = 0, {}, 0
 local cursorTokens, suppressTokens = {}, {}
-Tokens = { Create = function()
-    local token = { claims = 0 }
+Tokens = { Create = function(name)
+    assert(type(name) == 'string' and name ~= '', 'Tokens.Create requires a non-empty name')
+    local token = { name = name, claims = 0 }
     function token:Acquire()
         leases = leases + 1
         self.claims = self.claims + 1
@@ -31,6 +32,8 @@ local function claims(tokens)
     for _, token in ipairs(tokens) do total = total + (token.claims or 0) end
     return total
 end
+
+local items = require('Core.Items')
 local inventory = require('Core.Inventory')
 local stats = require('Core.Stats')
 local hotbar = require('Core.Hotbar')
@@ -39,14 +42,15 @@ local catalogUI = require('GUI.BuildCatalog')
 local hotbarUI = require('GUI.Hotbar')
 local catalog = require('Core.Build.Catalog')
 local actor = 'player:Player01'
-local item = { id = 'helm', name = 'Helmet', equipSlot = 'head', stats = { armor = 2 } }
--- A legacy pack may keep the spec's casing while the stack is stored under its normalized id.
-local mixed = { id = 'Helm_Case', name = 'Mixed Helmet', equipSlot = 'head' }
+
+local item = items.Register({ id = 'helm', name = 'Helmet', equipSlot = 'head', stats = { armor = 2 } })
+local mixed = items.Register({ id = 'Helm_Case', name = 'Mixed Helmet', equipSlot = 'head' })
 local function resolveItem(id)
     if id == 'helm' then return item end
     if id == 'helm_case' then return mixed end
     return nil
 end
+
 inventory.Add(actor, 'helm', 1)
 inventory.Add(actor, 'helm_case', 1)
 inventory.Add(actor, 'unknown_resource', 2)
@@ -56,32 +60,39 @@ hotbarUI.Init(actor, resolveItem)
 hotbarUI.Refresh()
 assert(hotbarUI._titleLabel.text:find('unknown_resource'))
 hotbar.SetSlot(actor, 1, 'helm')
-hotbarUI.Refresh() -- registered items may omit optional color and category
+hotbarUI.Refresh()
+
 inventoryUI.Open(actor, resolveItem)
 assert(inventoryUI.IsOpen() and leases == 1)
 assert(suppressedBindings == 1, 'opening the inventory must bind its token to Input.Suppress')
 assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open inventory must claim both gates')
--- Gear rows keep both actions: Equip and assign-to-hotbar (the pre-split library offered assignment).
+
 hotbar.Select(actor, 2)
 assert(inventoryUI.AssignToActiveSlot(actor, 'helm'))
 assert(hotbar.GetSlot(actor, 2) == 'helm', 'gear must be assignable to the active hotbar slot')
 assert(inventoryUI.EquipItem(actor, 'helm'))
 assert(inventory.GetEquipped(actor, 'head') == 'helm', 'the equip action must still work')
--- Equip the owned stack id, not the spec's registration casing.
 assert(inventoryUI.EquipItem(actor, 'helm_case'))
 assert(inventory.GetEquipped(actor, 'head') == 'helm_case',
     'the equip action must key equipment by the owned stack id')
 assert(not inventoryUI.EquipItem(actor, 'unknown_resource'), 'non-equippable items must not equip')
+
 inventoryUI.Refresh()
 inventoryUI.Close()
 assert(not inventoryUI.IsOpen() and leases == 0)
 assert(claims(suppressTokens) == 0 and claims(cursorTokens) == 0, 'closing the inventory must release both gates')
+
 catalog.Register({ id = 'test_block', name = 'Test Block', kind = 'grid_block' })
 catalogUI.Open(actor); assert(catalogUI.IsOpen() and leases == 1)
 assert(suppressedBindings == 2, 'opening the build catalog must bind its token to Input.Suppress')
 assert(claims(suppressTokens) == 1 and claims(cursorTokens) == 1, 'open build catalog must claim both gates')
 catalogUI.Refresh(); catalogUI.Close()
 assert(leases == 0 and claims(suppressTokens) == 0 and claims(cursorTokens) == 0)
+
+-- Catalog.Clear must cleanly reset a non-empty catalog without calling deleted hooks
+catalog.Clear()
+assert(catalog.Get('test_block') == nil)
+
 inventoryUI.Destroy()
 assert(not inventoryUI.IsOpen() and leases == 0)
 assert(claims(suppressTokens) == 0 and claims(cursorTokens) == 0, 'Destroy must release the lease and both gates')

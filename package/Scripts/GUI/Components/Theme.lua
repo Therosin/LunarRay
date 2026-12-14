@@ -93,8 +93,13 @@ end
 
 --- Creates a reusable cursor-unlock + input-suppression gate backed by engine Tokens.
 --- Ensures every modal/window claims and releases both gates cleanly with zero leaks.
-function Theme.CreateModalGate()
+--- @param name string Stable non-empty token name required by core/Token.cs
+--- @param description string?
+function Theme.CreateModalGate(name, description)
+    assert(type(name) == "string" and name:match("%S") ~= nil, "Theme.CreateModalGate requires a non-empty token name")
     local gate = {
+        _name = name,
+        _description = description or name,
         _token = nil,
         _release = nil,
         _bound = false,
@@ -103,7 +108,7 @@ function Theme.CreateModalGate()
     local function ensureBound()
         if gate._bound then return end
         if not (Tokens and Tokens.Create) then return end
-        gate._token = Tokens.Create()
+        gate._token = Tokens.Create(gate._name, { description = gate._description })
         if Screen and Screen.Cursor and Screen.Cursor.BindToken then
             Screen.Cursor.BindToken(gate._token)
         end

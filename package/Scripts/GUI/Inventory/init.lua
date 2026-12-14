@@ -34,7 +34,7 @@ local InventoryUI = {
     _selectedIndex = nil,
     _actorId = nil,
     _resolver = nil,
-    _gate = Theme.CreateModalGate(),
+    _gate = Theme.CreateModalGate("gui_inventory", "Inventory window"),
     _subs = {},
 }
 
@@ -129,7 +129,7 @@ local function ensureBuilt()
                 InventoryUI.Refresh()
             end
         end,
-        onSlotHover = function(_, _, item, entered, slotSelf)
+        onSlotHover = function(_, item, entered, slotSelf)
             if not InventoryUI._tooltip then return end
             if entered and item then
                 local b = slotSelf and slotSelf.bounds or { x = 0, y = 0 }
@@ -202,7 +202,7 @@ end
 
 function InventoryUI.AssignToActiveSlot(actorId, itemId)
     if type(itemId) ~= "string" or itemId == "" then return false end
-    local active = Hotbar.GetSelected(actorId) or 1
+    local active = (Hotbar.GetActiveIndex and Hotbar.GetActiveIndex(actorId)) or 1
     Hotbar.SetSlot(actorId, active, itemId)
     return true
 end

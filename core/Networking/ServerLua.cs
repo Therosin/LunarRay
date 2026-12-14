@@ -89,7 +89,9 @@ public sealed partial class ServerWorldHost
         }));
         Lua.RegisterFunction("Server.GetPlayer", new Func<string, ServerPlayerHandle?>(actorId =>
         {
-            var session = _players.Values.FirstOrDefault(p => p.ActorId == actorId);
+            string normalized = (actorId ?? string.Empty).Trim();
+            var session = _players.Values.FirstOrDefault(p =>
+                string.Equals(p.ActorId, normalized, StringComparison.OrdinalIgnoreCase));
             return session is null ? null : new ServerPlayerHandle(this, session);
         }));
         Lua.RegisterFunction("Server.GetPlayers", new Func<Table>(() =>

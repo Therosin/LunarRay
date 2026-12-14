@@ -120,9 +120,6 @@ function Catalog.Categories()
 end
 
 function Catalog.Clear()
-    for _, entry in pairs(Catalog._entries) do
-        retractItem(entry)
-    end
     Catalog._entries = {}
     Catalog._order = {}
     Catalog._defaultsLoaded = false

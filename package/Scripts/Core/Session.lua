@@ -11,14 +11,21 @@
 
 -- Core/Session.lua
 -- Thin runtime adapter bridging standalone vs dedicated-server execution.
--- Delegates directly to engine Net, Server, and PlayerData APIs without
--- introducing a competing transport or replication layer.
+-- Wraps the engine's exact Net.Channel JSON string contract (dot-call delegates,
+-- (senderPeerId, jsonString) handlers, subscription-ID Off teardown) and
+-- establishes the authoritative client join identity handshake.
+
+local Json = require("lib.Json")
 
 local Session = {
     _localActorId = "player:Player01",
     _handlers = {},
     _nextId = 0,
+    _channel = nil,
+    _initialized = false,
 }
+
+local SESSION_CHANNEL = "lr:session"
 
 function Session.IsStandalone()
     return Net == nil
@@ -62,6 +69,11 @@ function Session.NormalizeActorId(actorId)
     return trimmed ~= "" and trimmed or Session._localActorId
 end
 
+function Session.SameActor(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" then return false end
+    return Session.NormalizeActorId(a):lower() == Session.NormalizeActorId(b):lower()
+end
+
 --- Resolves an authenticated network peer ID to its actor ID on the server,
 --- or returns the local actor ID in standalone mode.
 function Session.GetSenderActorId(peerId)
@@ -85,20 +97,244 @@ function Session.GetPeerForActor(actorId)
         if handle and handle.GetPeerId then
             return handle:GetPeerId()
         end
+        if Server.GetPlayers then
+            local target = Session.NormalizeActorId(actorId):lower()
+            local players = Server.GetPlayers()
+            if type(players) == "table" then
+                for i = 1, #players do
+                    local p = players[i]
+                    if p and p.GetActorId and Session.NormalizeActorId(p:GetActorId()):lower() == target then
+                        return p:GetPeerId()
+                    end
+                end
+            end
+        end
     end
     return nil
 end
 
---- Opens a scoped engine Net.Channel when running networked; returns nil in standalone.
-function Session.OpenChannel(name, owner)
-    if Net and Net.Channel then
-        return Net.Channel(name, owner or name)
+--- Returns the server-side player handle for an actor if connected.
+function Session.GetServerPlayer(actorId)
+    if not (Server and Server.GetPlayer and type(actorId) == "string") then return nil end
+    local handle = Server.GetPlayer(actorId)
+    if handle then return handle end
+    if Server.GetPlayers then
+        local target = Session.NormalizeActorId(actorId):lower()
+        local players = Server.GetPlayers()
+        if type(players) == "table" then
+            for i = 1, #players do
+                local p = players[i]
+                if p and p.GetActorId and Session.NormalizeActorId(p:GetActorId()):lower() == target then
+                    return p
+                end
+            end
+        end
     end
     return nil
+end
+
+--- Checks whether an actor is within `maxRange` world units of `entityId` when positions are available.
+function Session.IsWithinReach(actorId, entityId, maxRange)
+    maxRange = tonumber(maxRange) or 6.0
+    if not entityId or not (Entities and Entities.Get) then return true end
+    local ent = Entities.Get(entityId)
+    if not ent then return false, "target entity not found" end
+
+    local pos = nil
+    local sp = Session.GetServerPlayer(actorId)
+    if sp and sp.GetPosition then
+        pos = sp:GetPosition()
+    elseif Player and Player.GetPosition then
+        local ok, x, y, z = pcall(Player.GetPosition)
+        if ok and type(x) == "table" then
+            pos = x
+        elseif ok and type(x) == "number" then
+            pos = { x = x, y = y, z = z }
+        end
+    end
+    if not pos then return true end
+
+    local ex = ent.x or (ent.position and ent.position.x)
+    local ey = ent.y or (ent.position and ent.position.y)
+    local ez = ent.z or (ent.position and ent.position.z)
+    if not (ex and ey and ez) then return true end
+
+    local dx, dy, dz = (pos.x or 0) - ex, (pos.y or 0) - ey, (pos.z or 0) - ez
+    if (dx * dx + dy * dy + dz * dz) > (maxRange * maxRange) then
+        return false, "out of reach"
+    end
+    return true
+end
+
+--- Opens a thin JSON adapter over the engine's exact Net.Channel(name, owner) contract:
+---   - Dot-calls raw.On / raw.Handle / raw.Emit / raw.Request / raw.Off(subId)
+---   - Encodes outgoing tables to JSON strings and decodes incoming JSON strings
+---   - Preserves trusted (senderPeerId, payload) argument order
+---   - Tracks all subscription IDs and unsubscribes each cleanly in Close()
+function Session.OpenChannel(name, owner)
+    if not (Net and Net.Channel) then
+        return nil
+    end
+    local raw = Net.Channel(name, owner or name)
+    if not raw then return nil end
+
+    local subIds = {}
+    local closed = false
+    local ch = {}
+
+    function ch.On(eventName, handler)
+        assert(not closed, "channel closed")
+        local subId = raw.On(eventName, function(senderPeerId, jsonStr)
+            local payload = nil
+            if type(jsonStr) == "string" and jsonStr ~= "" then
+                payload = Json.Decode(jsonStr)
+            elseif type(jsonStr) == "table" then
+                payload = jsonStr
+            end
+            handler(senderPeerId, payload)
+        end)
+        subIds[#subIds + 1] = subId
+        return subId
+    end
+
+    function ch.Handle(eventName, handler)
+        assert(not closed, "channel closed")
+        local subId = raw.Handle(eventName, function(senderPeerId, jsonStr)
+            local payload = nil
+            if type(jsonStr) == "string" and jsonStr ~= "" then
+                payload = Json.Decode(jsonStr)
+            elseif type(jsonStr) == "table" then
+                payload = jsonStr
+            end
+            local ok, res = pcall(handler, senderPeerId, payload)
+            if not ok then
+                return Json.Encode({ ok = false, error = tostring(res) })
+            end
+            if type(res) == "string" then
+                return res
+            end
+            return Json.Encode(res ~= nil and res or { ok = true })
+        end)
+        subIds[#subIds + 1] = subId
+        return subId
+    end
+
+    function ch.Emit(peerId, eventName, payload)
+        if closed then return end
+        local encoded = type(payload) == "string" and payload or Json.Encode(payload or {})
+        raw.Emit(peerId, eventName, encoded)
+    end
+
+    function ch.Request(peerId, eventName, payload, callback, timeoutMs)
+        if closed then return end
+        local encoded = type(payload) == "string" and payload or Json.Encode(payload or {})
+        local cb = function(err, respJson)
+            if type(callback) ~= "function" then return end
+            if err and err ~= "" then
+                callback(err, nil)
+                return
+            end
+            local decoded = nil
+            if type(respJson) == "string" and respJson ~= "" then
+                decoded = Json.Decode(respJson)
+            elseif type(respJson) == "table" then
+                decoded = respJson
+            end
+            callback(nil, decoded)
+        end
+        raw.Request(peerId, eventName, encoded, cb, timeoutMs or 10000)
+    end
+
+    function ch.RequestServer(eventName, payload, callback, timeoutMs)
+        if not (Net and Net.GetServerPeerId) then
+            if type(callback) == "function" then callback("no server peer", nil) end
+            return
+        end
+        ch.Request(Net.GetServerPeerId(), eventName, payload, callback, timeoutMs)
+    end
+
+    function ch.Off(subId)
+        if subId ~= nil then
+            pcall(raw.Off, subId)
+            for i = #subIds, 1, -1 do
+                if subIds[i] == subId then table.remove(subIds, i); break end
+            end
+        end
+    end
+
+    function ch.Close()
+        if closed then return end
+        closed = true
+        for i = #subIds, 1, -1 do
+            pcall(raw.Off, subIds[i])
+        end
+        subIds = {}
+    end
+
+    return ch
+end
+
+--- Initializes the session identity & initial-sync handshake channel.
+function Session.Init()
+    if Session._initialized then return Session end
+    Session._initialized = true
+    Session._channel = Session.OpenChannel(SESSION_CHANNEL, "core_session")
+    if Session._channel and Session.IsServer() then
+        Session._channel.Handle("hello", function(peerId)
+            local rawActor = Session.GetSenderActorId(peerId)
+            if not rawActor then return { ok = false, error = "unknown peer" } end
+            local actorId = Session.NormalizeActorId(rawActor)
+            Session.Dispatch("game.session.client_sync", {
+                peerId = peerId,
+                actorId = actorId,
+            }, false)
+            return { ok = true, actorId = actorId }
+        end)
+    end
+    return Session
+end
+
+--- Called on a remote client after all subsystem channel listeners are initialized.
+--- Acquires the authoritative actor ID from the server and triggers initial snapshot pushes.
+function Session.RequestInitialSync(callback)
+    if not Session.IsClient() then
+        local actor = Session.GetLocalActorId()
+        Session.Dispatch("game.session.ready", { actorId = actor }, false)
+        if type(callback) == "function" then callback(true, actor) end
+        return true
+    end
+    if not Session._channel then
+        Session.Init()
+    end
+    if not Session._channel then
+        if type(callback) == "function" then callback(false, "no session channel") end
+        return false
+    end
+    Session._channel.RequestServer("hello", {}, function(err, res)
+        if err or not (type(res) == "table" and res.ok and type(res.actorId) == "string") then
+            if type(callback) == "function" then
+                callback(false, err or (res and res.error) or "handshake failed")
+            end
+            return
+        end
+        Session.SetLocalActorId(res.actorId)
+        Session.Dispatch("game.session.ready", { actorId = Session.GetLocalActorId() }, false)
+        if type(callback) == "function" then
+            callback(true, Session.GetLocalActorId())
+        end
+    end)
+    return true
+end
+
+function Session.Shutdown()
+    if Session._channel then
+        Session._channel.Close()
+        Session._channel = nil
+    end
+    Session._initialized = false
 end
 
 --- Subscribes to a gameplay event (both Server.On when present and local listeners).
---- Decision handlers can set ctx.cancel = true (and optional ctx.reason).
 function Session.On(eventName, handler, owner)
     assert(type(eventName) == "string" and eventName ~= "", "eventName must be a non-empty string")
     assert(type(handler) == "function", "handler must be a function")
@@ -142,7 +378,6 @@ end
 
 --- Dispatches a gameplay event. Uses Server.Dispatch when running on a server host,
 --- otherwise invokes registered local handlers in registration order.
---- When decision == true, returns false if any handler sets ctx.cancel = true.
 function Session.Dispatch(eventName, ctx, decision)
     ctx = type(ctx) == "table" and ctx or {}
     if Server and Server.Dispatch and eventName:sub(1, 5) == "game." then

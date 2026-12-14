@@ -27,8 +27,9 @@ local CraftingUI = {
     _detail = nil,
     _selectedId = nil,
     _stationTag = nil,
+    _stationEntityId = nil,
     _actorId = nil,
-    _gate = Theme.CreateModalGate(),
+    _gate = Theme.CreateModalGate("gui_crafting", "Crafting window"),
     _subId = nil,
 }
 
@@ -90,7 +91,10 @@ local function ensureBuilt()
 
     CraftingUI._detail = RecipeDetail.Create({
         onCraft = function(recipeId)
-            Crafting.RequestCraft(recipeId, CraftingUI._stationTag, function()
+            Crafting.RequestCraft(recipeId, {
+                stationTag = CraftingUI._stationTag,
+                stationEntityId = CraftingUI._stationEntityId,
+            }, function()
                 CraftingUI.Refresh()
             end)
         end,
@@ -114,6 +118,7 @@ function CraftingUI.Open(opts)
     ensureBuilt()
     CraftingUI._actorId = opts.actorId or Session.GetLocalActorId()
     CraftingUI._stationTag = opts.stationTag
+    CraftingUI._stationEntityId = opts.stationEntityId
     CraftingUI._root.title = opts.title or (opts.stationTag and ("Crafting - " .. opts.stationTag) or "Crafting")
     CraftingUI.Refresh()
     CraftingUI._root:SetVisible(true)
