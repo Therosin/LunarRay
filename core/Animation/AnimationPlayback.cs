@@ -510,8 +510,8 @@ public sealed class AnimationPlayback
                 }
 
                 _body.Reset();
-                // Prevent infinite tight loop on 0-duration loop bodies.
-                if (remaining <= 0f || MathF.Abs(before - remaining) <= 1e-7f)
+                // Prevent infinite tight loop on 0-duration infinite loop bodies; finite loops run all iterations.
+                if (_count <= 0 && (remaining <= 0f || MathF.Abs(before - remaining) <= 1e-7f))
                     return 0f;
             }
 

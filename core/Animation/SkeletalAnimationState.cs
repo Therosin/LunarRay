@@ -110,8 +110,10 @@ public sealed class SkeletalAnimationState
 
         string clipName = string.IsNullOrWhiteSpace(stateSpec.Clip) ? key : stateSpec.Clip.Trim();
         bool loop = loopOverride ?? stateSpec.Loop;
-        float speed = speedOverride ?? (stateSpec.Speed > 0f ? stateSpec.Speed : 1f);
-        float blend = blendOverride ?? MathF.Max(0f, stateSpec.Blend);
+        float rawSpeed = speedOverride ?? (float.IsFinite(stateSpec.Speed) && stateSpec.Speed > 0f ? stateSpec.Speed : 1f);
+        float speed = float.IsFinite(rawSpeed) && rawSpeed >= 0f ? rawSpeed : 1f;
+        float rawBlend = blendOverride ?? stateSpec.Blend;
+        float blend = float.IsFinite(rawBlend) && rawBlend > 0f ? rawBlend : 0f;
 
         // Avoid restarting the same looping state if already active; non-looping one-shots always restart.
         if (IsPlaying
@@ -133,17 +135,20 @@ public sealed class SkeletalAnimationState
         if (string.IsNullOrWhiteSpace(clipName))
             return;
 
+        float safeSpeed = float.IsFinite(speed) && speed >= 0f ? speed : 1f;
+        float safeBlend = float.IsFinite(blend) && blend > 0f ? blend : 0f;
+
         string trimmed = clipName.Trim();
         if (IsPlaying
             && loop
             && Loop
             && string.Equals(ActiveClip, trimmed, StringComparison.OrdinalIgnoreCase))
         {
-            Speed = MathF.Max(0f, speed);
+            Speed = safeSpeed;
             return;
         }
 
-        TransitionTo(stateName: null, trimmed, loop, speed, blend);
+        TransitionTo(stateName: null, trimmed, loop, safeSpeed, safeBlend);
     }
 
     public void SetSpeed(float speed)
@@ -274,7 +279,7 @@ public sealed class SkeletalAnimationState
     /// <summary>
     /// Applies a replicated animation snapshot from the server onto a client replica entity.
     /// </summary>
-    public void ApplyReplicated(string? state, string? clip, bool loop, float speed, float blend, int revision, bool playing)
+    public void ApplyReplicated(string? state, string? clip, bool loop, float speed, float blend, int revision, bool playing, float replicatedTime = 0f)
     {
         if (!playing || string.IsNullOrWhiteSpace(clip))
         {
@@ -284,29 +289,39 @@ public sealed class SkeletalAnimationState
             return;
         }
 
+        float safeSpeed = float.IsFinite(speed) && speed >= 0f ? speed : 1f;
+        float safeBlend = float.IsFinite(blend) && blend > 0f ? blend : 0f;
+        float safeTime = float.IsFinite(replicatedTime) && replicatedTime >= 0f ? replicatedTime : 0f;
+
         if (revision == Revision
             && IsPlaying
             && string.Equals(ActiveClip, clip, StringComparison.OrdinalIgnoreCase)
             && string.Equals(ActiveState, state, StringComparison.OrdinalIgnoreCase))
         {
             Loop = loop;
-            Speed = MathF.Max(0f, speed);
+            Speed = safeSpeed;
             return;
         }
 
-        TransitionTo(state, clip, loop, speed, blend);
+        bool isInitialSync = !IsPlaying && Revision == 0;
+        TransitionTo(state, clip, loop, safeSpeed, isInitialSync ? 0f : safeBlend);
+        if (isInitialSync && safeTime > 0f)
+            Time = safeTime;
         Revision = revision;
     }
 
     private void TransitionTo(string? stateName, string clipName, bool loop, float speed, float blend)
     {
-        if (IsPlaying && !string.IsNullOrWhiteSpace(ActiveClip) && blend > 0.001f)
+        float safeSpeed = float.IsFinite(speed) && speed >= 0f ? speed : 1f;
+        float safeBlend = float.IsFinite(blend) && blend > 0f ? blend : 0f;
+
+        if (IsPlaying && !string.IsNullOrWhiteSpace(ActiveClip) && safeBlend > 0.001f)
         {
             PreviousClip = ActiveClip;
             PreviousTime = Time;
             PreviousSpeed = Speed;
             PreviousLoop = Loop;
-            BlendDuration = blend;
+            BlendDuration = safeBlend;
             BlendElapsed = 0f;
         }
         else
@@ -319,7 +334,7 @@ public sealed class SkeletalAnimationState
         ActiveState = stateName;
         ActiveClip = clipName;
         Loop = loop;
-        Speed = MathF.Max(0f, speed);
+        Speed = safeSpeed;
         Time = 0f;
         IsPlaying = true;
         Revision++;
