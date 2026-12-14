@@ -72,14 +72,21 @@ public sealed class GameBootConfig
 
     /// <summary>
     /// Content hash for the authoritative player controller in the trusted 'scripts' VFS.
-    /// Both peers hash the exact bytes they would compile, so matching paths cannot hide different
-    /// controller content. Returns empty when the script is unavailable.
+    /// Line endings are normalized to LF (and any leading UTF-8 BOM is stripped) so cross-platform
+    /// checkouts produce identical hashes while still rejecting actual source differences.
+    /// Returns empty when the script is unavailable.
     /// </summary>
     public static string ComputeScriptHash(string scriptPath)
         => HashScriptSource(ReadScriptSource(scriptPath));
 
     public static string HashScriptSource(string? source)
-        => source is null ? string.Empty : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+    {
+        if (source is null)
+            return string.Empty;
+
+        string normalized = source.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
+    }
 
     public static string? ReadScriptSource(string scriptPath)
     {

@@ -201,6 +201,23 @@ public sealed class PlayerControllerResolutionTests
     }
 
     [TestMethod]
+    public void HashScriptSource_IgnoresLineEndingAndBomDifferences()
+    {
+        const string lf = "function on_update(player, input, dt)\n    return true\nend\n";
+        const string crlf = "function on_update(player, input, dt)\r\n    return true\r\nend\r\n";
+        const string cr = "function on_update(player, input, dt)\r    return true\rend\r";
+        const string withBom = "\uFEFF" + crlf;
+        const string different = "function on_update(player, input, dt)\n    return false\nend\n";
+
+        string expected = GameBootConfig.HashScriptSource(lf);
+        Assert.IsNotEmpty(expected);
+        Assert.AreEqual(expected, GameBootConfig.HashScriptSource(crlf), "CRLF and LF should produce the same hash.");
+        Assert.AreEqual(expected, GameBootConfig.HashScriptSource(cr), "CR and LF should produce the same hash.");
+        Assert.AreEqual(expected, GameBootConfig.HashScriptSource(withBom), "Leading UTF-8 BOM should not change the hash.");
+        Assert.AreNotEqual(expected, GameBootConfig.HashScriptSource(different), "Actual source changes must still change the hash.");
+    }
+
+    [TestMethod]
     public void MatchingControllerHash_IsAdvertisedAndAccepted()
     {
         using var fixture = new Fixture(TestLua.ScriptsRoot);
