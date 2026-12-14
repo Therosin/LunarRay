@@ -107,6 +107,8 @@ public sealed class EntityNode : Node3D
     public NpcAgentComponent? Ai { get; internal set; }
     public SkeletalAnimationState? SkeletalAnimation { get; internal set; }
     public SkeletalAnimationState EnsureSkeletalAnimation() => SkeletalAnimation ??= new SkeletalAnimationState();
+    public EntityEquipmentComponent? Equipment { get; internal set; }
+    public EntityEquipmentComponent EnsureEquipment() => Equipment ??= new EntityEquipmentComponent();
     public EntityAffordances? CustomAffordances { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
@@ -303,14 +305,19 @@ public sealed class EntityNode : Node3D
 
             if (modelAsset is not null)
             {
-                float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
+                const float deg2Rad = MathF.PI / 180f;
+                var rotMat = (MathF.Abs(RotationEulerDeg.X) > 1e-4f || MathF.Abs(RotationEulerDeg.Z) > 1e-4f)
+                    ? Matrix4x4.CreateRotationX(RotationEulerDeg.X * deg2Rad)
+                      * Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad)
+                      * Matrix4x4.CreateRotationZ(RotationEulerDeg.Z * deg2Rad)
+                    : Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad);
                 var combinedScale = new Vector3(
                     MathF.Max(0.01f, VisualScale.X * Scale.X),
                     MathF.Max(0.01f, VisualScale.Y * Scale.Y),
                     MathF.Max(0.01f, VisualScale.Z * Scale.Z));
                 var worldTransform = Matrix4x4.CreateTranslation(modelAsset.OriginOffset)
                                    * Matrix4x4.CreateScale(combinedScale)
-                                   * Matrix4x4.CreateRotationY(rad)
+                                   * rotMat
                                    * Matrix4x4.CreateTranslation(Position + VisualOffset);
 
                 if (SurfaceOverrides is { Count: > 0 } && modelAsset.IsObjFormat && modelAsset.CpuObj is not null)
@@ -321,6 +328,9 @@ public sealed class EntityNode : Node3D
                 {
                     DrawModelWithOptionalOverride(modelAsset, worldTransform, litMat);
                 }
+
+                if (Equipment is { HasAny: true })
+                    Equipment.DrawAttachments(modelAsset, worldTransform, SkeletalAnimation, litMat, Color);
 
                 if (DrawWireframeBorder)
                 {

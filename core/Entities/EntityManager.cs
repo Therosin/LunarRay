@@ -1479,6 +1479,9 @@ public sealed class EntityManager
         if (prefab.Animation is not null)
             entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
 
+        if (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 })
+            entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
+
         if (prefab.Bounds is not null)
         {
             var size = prefab.Bounds.Size is { Length: >= 3 } s

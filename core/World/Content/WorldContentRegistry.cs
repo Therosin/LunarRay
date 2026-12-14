@@ -593,6 +593,8 @@ public sealed class PrefabDefinition
     public EntityAffordances? Affordances { get; init; }
     public PrefabAiSpec? Ai { get; init; }
     public PrefabAnimationSpec? Animation { get; init; }
+    public Dictionary<string, string>? Clothing { get; init; }
+    public Dictionary<string, PrefabEquipmentSlotSpec>? Equipment { get; init; }
 
     public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase)
                                || IsGridPrefab;

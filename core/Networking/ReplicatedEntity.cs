@@ -51,6 +51,8 @@ public sealed record ReplicatedEntity
     public float[]? AttachedOffset { get; init; }
     public float AttachedYaw { get; init; }
     public ReplicatedAnimationState? Animation { get; init; }
+    public Dictionary<string, ReplicatedClothingPart>? Clothing { get; init; }
+    public Dictionary<string, ReplicatedSocketEquipment>? Equipment { get; init; }
 
     internal static float[] Array(Vector3 v) => [v.X, v.Y, v.Z];
     internal static Vector3 Vector(float[] v) => v is {Length: 3} && v.All(float.IsFinite)
@@ -78,6 +80,12 @@ public sealed record ReplicatedEntity
         AttachedOffset = entity.ParentGrid is null ? null : Array(entity.AttachedLocalOffset),
         AttachedYaw = entity.AttachedLocalYawDeg,
         Animation = entity.SkeletalAnimation is { } anim ? ReplicatedAnimationState.Capture(anim) : null,
+        Clothing = entity.Equipment is { Clothing.Count: > 0 } eqC
+            ? eqC.Clothing.ToDictionary(kv => kv.Key, kv => ReplicatedClothingPart.Capture(kv.Value), StringComparer.OrdinalIgnoreCase)
+            : null,
+        Equipment = entity.Equipment is { Equipment.Count: > 0 } eqS
+            ? eqS.Equipment.ToDictionary(kv => kv.Key, kv => ReplicatedSocketEquipment.Capture(kv.Value), StringComparer.OrdinalIgnoreCase)
+            : null,
     };
 
     internal VoxelGridComponent? Validate(ReplicatedEntity? previous = null)
@@ -109,7 +117,23 @@ public sealed record ReplicatedEntity
         && (Surfaces?.Count ?? 0) == (other.Surfaces?.Count ?? 0)
         && (Surfaces is null || Surfaces.All(p => other.Surfaces?.GetValueOrDefault(p.Key) == p.Value))
         && (Grid is null ? other.Grid is null : other.Grid is not null && Grid.SameState(other.Grid))
-        && Equals(Animation, other.Animation);
+        && Equals(Animation, other.Animation)
+        && SameDict(Clothing, other.Clothing)
+        && SameDict(Equipment, other.Equipment);
+
+    private static bool SameDict<T>(Dictionary<string, T>? a, Dictionary<string, T>? b)
+    {
+        int ca = a?.Count ?? 0;
+        int cb = b?.Count ?? 0;
+        if (ca != cb) return false;
+        if (ca == 0) return true;
+        foreach (var kv in a!)
+        {
+            if (!b!.TryGetValue(kv.Key, out var otherVal) || !Equals(kv.Value, otherVal))
+                return false;
+        }
+        return true;
+    }
 
     public EntityNode Apply(EntityManager manager, ReplicatedEntity? previous = null, VoxelGridComponent? prevalidatedGrid = null)
     {
@@ -177,6 +201,34 @@ public sealed record ReplicatedEntity
                 Animation.Blend, Animation.Revision, Animation.Playing);
         }
 
+        if (Clothing is { Count: > 0 } || Equipment is { Count: > 0 })
+        {
+            var eq = entity.EnsureEquipment();
+            eq.ClearAll();
+            if (Clothing is not null)
+            {
+                foreach (var kv in Clothing)
+                {
+                    var p = kv.Value;
+                    Color? tint = p.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Wear(kv.Key, p.Model, tint, p.Visible);
+                }
+            }
+            if (Equipment is not null)
+            {
+                foreach (var kv in Equipment)
+                {
+                    var s = kv.Value;
+                    Color? tint = s.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Equip(kv.Key, s.Bone, s.Model, Vector(s.Offset), Vector(s.Rotation), Vector(s.Scale), tint, s.Visible);
+                }
+            }
+        }
+        else
+        {
+            entity.Equipment?.ClearAll();
+        }
+
         entity.ClearSurfaceOverride();
         if (Surfaces is not null)
             foreach (var pair in Surfaces) entity.SetSurfaceOverride(pair.Key, pair.Value);
@@ -201,6 +253,54 @@ public sealed record ReplicatedAnimationState(
         anim.BlendDuration,
         anim.Revision,
         anim.IsPlaying);
+}
+
+public sealed record ReplicatedClothingPart(
+    string Model,
+    byte[]? Tint,
+    bool Visible)
+{
+    public static ReplicatedClothingPart Capture(LunarRay.Core.Animation.SkinnedClothingPart part) => new(
+        part.ModelPath,
+        part.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+        part.Visible);
+
+    public bool Equals(ReplicatedClothingPart? other) => other is not null
+        && Model == other.Model
+        && Visible == other.Visible
+        && (Tint is null ? other.Tint is null : other.Tint is not null && Tint.SequenceEqual(other.Tint));
+
+    public override int GetHashCode() => HashCode.Combine(Model, Visible, Tint?.Length ?? 0);
+}
+
+public sealed record ReplicatedSocketEquipment(
+    string Bone,
+    string Model,
+    float[] Offset,
+    float[] Rotation,
+    float[] Scale,
+    byte[]? Tint,
+    bool Visible)
+{
+    public static ReplicatedSocketEquipment Capture(LunarRay.Core.Animation.SocketEquipmentItem item) => new(
+        item.BoneName,
+        item.ModelPath,
+        ReplicatedEntity.Array(item.LocalOffset),
+        ReplicatedEntity.Array(item.LocalRotationDeg),
+        ReplicatedEntity.Array(item.LocalScale),
+        item.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+        item.Visible);
+
+    public bool Equals(ReplicatedSocketEquipment? other) => other is not null
+        && Bone == other.Bone
+        && Model == other.Model
+        && Visible == other.Visible
+        && Offset.SequenceEqual(other.Offset)
+        && Rotation.SequenceEqual(other.Rotation)
+        && Scale.SequenceEqual(other.Scale)
+        && (Tint is null ? other.Tint is null : other.Tint is not null && Tint.SequenceEqual(other.Tint));
+
+    public override int GetHashCode() => HashCode.Combine(Bone, Model, Visible);
 }
 
 public sealed record ReplicatedGrid(byte[] Octree, int RootSize, int BaseDepth, float VoxelScale,

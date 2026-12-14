@@ -298,4 +298,56 @@ public sealed class AnimationSystemTests
         Assert.AreEqual("Walk_Loop", replica.SkeletalAnimation?.ActiveClip);
         Assert.AreEqual(2, replica.SkeletalAnimation?.Controller?.Sources.Count);
     }
+
+    [TestMethod]
+    public void ModularClothingAndSocketEquipment_LoadsFromYaml_MutatesFromLua_AndReplicates()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+
+        var serverEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        serverEntities.BindLua(lua);
+
+        var ranger = serverEntities.Spawn("ranger_npc", new Vector3(0f, 10f, 0f));
+        Assert.IsNotNull(ranger.Equipment);
+        Assert.AreEqual(9, ranger.Equipment!.Clothing.Count);
+        Assert.AreEqual("Clothing/Modular Parts/Male_Ranger_Body.gltf", ranger.Equipment.Clothing["body"].ModelPath);
+        Assert.AreEqual(2, ranger.Equipment.Equipment.Count);
+        Assert.AreEqual("hand_l", ranger.Equipment.Equipment["offhand"].BoneName);
+        Assert.AreEqual("Objects/Equipment/bow_withString.obj", ranger.Equipment.Equipment["offhand"].ModelPath);
+
+        // Mutate clothing & equipment from Lua
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(serverEntities.GetHandle(ranger)));
+        lua.Global.DoString("""
+            ranger.Equipment:removeClothing("hood")
+            ranger.Equipment:wear("hair", "Characters/Models/SuperheroBase/Hair_Long.gltf", { tint = { 210, 180, 140, 255 } })
+            ranger.Equipment:equip("mainhand", "hand_r", "Objects/Equipment/sword_1handed.obj", {
+                offset = { 0, 0.05, 0 },
+                rotation = { 0, 0, 90 },
+                scale = 0.6
+            })
+            """);
+
+        Assert.IsFalse(ranger.Equipment.Clothing.ContainsKey("hood"));
+        Assert.AreEqual("Characters/Models/SuperheroBase/Hair_Long.gltf", ranger.Equipment.Clothing["hair"].ModelPath);
+        Assert.AreEqual("Objects/Equipment/sword_1handed.obj", ranger.Equipment.Equipment["mainhand"].ModelPath);
+        Assert.AreEqual(0.6f, ranger.Equipment.Equipment["mainhand"].LocalScale.X, 1e-4f);
+
+        // Replicate to client EntityManager and verify clothing + socket equipment round-trip
+        var snapshot = ReplicatedEntity.Capture(ranger);
+        Assert.IsTrue(snapshot.SamePublicState(ReplicatedEntity.Capture(ranger)));
+
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = snapshot.Apply(clientEntities);
+
+        Assert.IsNotNull(replica.Equipment);
+        Assert.IsFalse(replica.Equipment!.Clothing.ContainsKey("hood"));
+        Assert.AreEqual("Characters/Models/SuperheroBase/Hair_Long.gltf", replica.Equipment.Clothing["hair"].ModelPath);
+        Assert.AreEqual(210, replica.Equipment.Clothing["hair"].Tint!.Value.R);
+        Assert.AreEqual("hand_r", replica.Equipment.Equipment["mainhand"].BoneName);
+        Assert.AreEqual("Objects/Equipment/sword_1handed.obj", replica.Equipment.Equipment["mainhand"].ModelPath);
+        Assert.AreEqual(90f, replica.Equipment.Equipment["mainhand"].LocalRotationDeg.Z, 1e-3f);
+    }
 }

@@ -114,7 +114,9 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     internal int RawAnimationCount { get; set; }
     private readonly List<ModelAnimationInfo> _animations = [];
     private Transform[]? _blendPoseScratch;
+    private bool _hasLastAppliedPose;
     private readonly Dictionary<nint, int[]> _boneRemapCache = [];
+    private Dictionary<string, int>? _boneNameIndex;
     public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
     public int AnimationCount => _animations.Count;
 
@@ -372,6 +374,44 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             _blendPoseScratch = new Transform[boneCount];
     }
 
+    /// <summary>
+    /// Returns the model-space transform matrix for a named bone using the most recently applied
+    /// animation pose (or the model's bind pose when no animation has been applied yet).
+    /// </summary>
+    public bool TryGetBoneTransform(string boneName, out Matrix4x4 boneModelMatrix)
+    {
+        boneModelMatrix = Matrix4x4.Identity;
+        if (!HasRaylibModel || RaylibModel.BoneCount <= 0 || RaylibModel.Bones is null || string.IsNullOrWhiteSpace(boneName))
+            return false;
+
+        if (_boneNameIndex is null)
+        {
+            _boneNameIndex = new Dictionary<string, int>(RaylibModel.BoneCount, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < RaylibModel.BoneCount; i++)
+            {
+                string name = ExtractBoneName(RaylibModel.Bones[i]);
+                if (!string.IsNullOrEmpty(name))
+                    _boneNameIndex.TryAdd(name, i);
+            }
+        }
+
+        if (!_boneNameIndex.TryGetValue(boneName.Trim(), out int idx) || idx < 0 || idx >= RaylibModel.BoneCount)
+            return false;
+
+        Transform t;
+        if (_hasLastAppliedPose && _blendPoseScratch is not null && idx < _blendPoseScratch.Length)
+            t = _blendPoseScratch[idx];
+        else if (RaylibModel.BindPose is not null)
+            t = RaylibModel.BindPose[idx];
+        else
+            return false;
+
+        boneModelMatrix = Matrix4x4.CreateScale(t.Scale)
+                        * Matrix4x4.CreateFromQuaternion(t.Rotation)
+                        * Matrix4x4.CreateTranslation(t.Translation);
+        return true;
+    }
+
     private bool ApplyScratchPose(in ModelAnimation template)
     {
         fixed (Transform* posePtr = _blendPoseScratch)
@@ -383,6 +423,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             *(BoneInfo**)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.Bones))) = RaylibModel.Bones;
             *(Transform***)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
             Raylib.UpdateModelAnimation(RaylibModel, blended, 0);
+            _hasLastAppliedPose = true;
             return true;
         }
     }
@@ -472,6 +513,8 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         }
         _animations.Clear();
         _boneRemapCache.Clear();
+        _boneNameIndex = null;
+        _hasLastAppliedPose = false;
 
         if (HasRaylibModel)
         {
