@@ -629,6 +629,68 @@ public sealed unsafe class ModelAssetCache : IDisposable
     }
 
     /// <summary>
+    /// Marks this frame's model upload budget as spent when a base model uploads synchronously,
+    /// so modular clothing/equipment attachments defer to the next frame instead of stacking on frame 1.
+    /// </summary>
+    internal void MarkBaseModelUploadedThisFrame()
+    {
+        double now = Raylib.IsWindowReady() ? Raylib.GetTime() : 0.0;
+        if (Math.Abs(now - _lastBudgetFrameTime) > 1e-6)
+        {
+            _lastBudgetFrameTime = now;
+            _frameAttachmentUploads = 0;
+        }
+        _frameAttachmentUploads = MaxAttachmentUploadsPerFrame;
+    }
+
+    /// <summary>
+    /// Incrementally warms up uncached models/clothing/equipment referenced by live entities
+    /// (ideal to call once per frame during the Loading screen). Returns true if more remain.
+    /// </summary>
+    public bool WarmupEntityModelsStep(LunarRay.Core.Entities.EntityManager? entities, Shader? litShader, int maxUploads = 2)
+    {
+        if (entities is null || !Raylib.IsWindowReady() || maxUploads <= 0)
+            return false;
+
+        int uploaded = 0;
+        foreach (var ent in entities.GetAll())
+        {
+            if (!ent.IsAlive) continue;
+
+            if (!string.IsNullOrWhiteSpace(ent.VisualModel) && !IsGpuCached(ent.VisualModel))
+            {
+                GetOrLoad(ent.VisualModel, ensureGpu: true, ent.VisualMtlOverride, ent.VisualMaterialColors, litShader);
+                if (++uploaded >= maxUploads)
+                    return true;
+            }
+
+            if (ent.Equipment is { HasAny: true } eq)
+            {
+                foreach (var part in eq.Clothing.Values)
+                {
+                    if (part.Visible && !string.IsNullOrWhiteSpace(part.ModelPath) && !IsGpuCached(part.ModelPath))
+                    {
+                        GetOrLoad(part.ModelPath, ensureGpu: true, litShader: litShader);
+                        if (++uploaded >= maxUploads)
+                            return true;
+                    }
+                }
+                foreach (var item in eq.Equipment.Values)
+                {
+                    if (item.Visible && !string.IsNullOrWhiteSpace(item.ModelPath) && !IsGpuCached(item.ModelPath))
+                    {
+                        GetOrLoad(item.ModelPath, ensureGpu: true, litShader: litShader);
+                        if (++uploaded >= maxUploads)
+                            return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Starts background CPU parsing of all external animation banks referenced by registered prefabs.
     /// Safe to call during world startup/loading so skeletal clips are ready without stalling the render thread.
     /// </summary>
@@ -988,6 +1050,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
         }
 
         asset.GpuReady = true;
+        MarkBaseModelUploadedThisFrame();
     }
 
     public int DrawModelAsset(

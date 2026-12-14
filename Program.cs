@@ -881,7 +881,16 @@ internal static class Program
                 Raylib.EndDrawing();
 
                 if (gameState == GameLifecycleState.Loading)
+                {
+                    if (session is not null)
+                    {
+                        Shader? loadLitShader = null;
+                        if (session.Streamer is not null && session.Streamer.TryGetVertexColorLitMaterial(out var loadLitMat))
+                            loadLitShader = loadLitMat.Shader;
+                        ModelAssetCache.Shared.WarmupEntityModelsStep(session.EntityManager, loadLitShader, maxUploads: 2);
+                    }
                     loadingFramesRendered++;
+                }
                 continue;
             }
 
