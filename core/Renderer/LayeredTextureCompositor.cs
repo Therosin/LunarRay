@@ -306,6 +306,31 @@ public sealed class LayeredTextureCompositor : IDisposable
         return false;
     }
 
+    internal unsafe CompositeTexture ComposeChannelTexture(string key, WorldContentRegistry registry,
+        MaterialTextureChannel channel, bool generateMipmaps, TextureFilter filterMode)
+    {
+        int size = TerrainTextureAtlas.TileSize;
+        string cacheKey = $"{channel}:{key}";
+        if (!_compositedTextureCache.TryGetValue(cacheKey, out var texture))
+        {
+            if (!TryComposeTileChannelRgba32(key, registry, channel, size, out var pixels))
+                return default;
+            fixed (byte* data = pixels)
+            {
+                texture = Raylib.LoadTextureFromImage(new Image
+                {
+                    Data = data, Width = size, Height = size, Mipmaps = 1,
+                    Format = PixelFormat.UncompressedR8G8B8A8,
+                });
+            }
+            if (texture.Id == 0)
+                return default;
+            ConfigureTile(ref texture, generateMipmaps, filterMode);
+            _compositedTextureCache.Add(cacheKey, texture);
+        }
+        return CompositeTexture.Standalone(texture);
+    }
+
     public bool TryGetOrComposeTexture(
         string layeredKey,
         WorldContentRegistry registry,
@@ -329,6 +354,13 @@ public sealed class LayeredTextureCompositor : IDisposable
         if (texture.Id == 0)
             return false;
 
+        ConfigureTile(ref texture, generateMipmaps, filterMode);
+        _compositedTextureCache[layeredKey] = texture;
+        return true;
+    }
+
+    private static void ConfigureTile(ref Texture2D texture, bool generateMipmaps, TextureFilter filterMode)
+    {
         if (generateMipmaps)
             Raylib.GenTextureMipmaps(ref texture);
 
@@ -337,9 +369,6 @@ public sealed class LayeredTextureCompositor : IDisposable
             : filterMode;
         Raylib.SetTextureFilter(texture, filter);
         Raylib.SetTextureWrap(texture, TextureWrap.Repeat);
-
-        _compositedTextureCache[layeredKey] = texture;
-        return true;
     }
 
     public bool TryGetFoliageTexture(string assetPath, bool generateMipmaps, TextureFilter filterMode, out Texture2D texture)

@@ -89,19 +89,23 @@ public sealed class MaterialChannelCache : IDisposable
 
     private Texture2D LoadCompanion(string basePath, MaterialTextureChannel channel, bool generateMipmaps, TextureFilter filter, bool cropAtlasTile)
     {
-        string? companion = MaterialChannelPaths.CompanionPath(basePath, channel);
+        return LoadTexture(MaterialChannelPaths.CompanionPath(basePath, channel), generateMipmaps, filter, cropAtlasTile);
+    }
+
+    internal Texture2D LoadTexture(string? companion, bool generateMipmaps, TextureFilter filter, bool cropAtlasTile)
+    {
         if (string.IsNullOrWhiteSpace(companion))
             return default;
+
+        string cacheKey = $"{companion}|crop={cropAtlasTile}";
+        if (_companions.TryGetValue(cacheKey, out var cached))
+            return cached;
 
         var atlasRef = TextureAtlasRef.Parse(companion);
         if (!cropAtlasTile)
             atlasRef = atlasRef with { IsAtlasTile = false };
         if (string.IsNullOrWhiteSpace(atlasRef.FilePath) || !LunarRay.Assets.AssetLoader.Exists(atlasRef.FilePath))
             return default;
-
-        string cacheKey = $"{companion}|crop={cropAtlasTile}";
-        if (_companions.TryGetValue(cacheKey, out var cached))
-            return cached;
 
         var bytes = LunarRay.Assets.AssetLoader.ReadAllBytes(atlasRef.FilePath);
         if (bytes.Length == 0)

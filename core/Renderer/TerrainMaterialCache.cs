@@ -142,7 +142,18 @@ public sealed class TerrainMaterialCache
             && ContentRegistry is not null
             && _textureCompositor.TryGetOrComposeTexture(key, ContentRegistry, GenerateMipmaps, TextureFilterMode, out var layeredTex))
         {
-            Raylib.SetMaterialTexture(ref material, MaterialMapIndex.Albedo, layeredTex);
+            // Translucent and unpacked batches need the same layered maps as atlas slots.
+            CompositeTexture Channel(MaterialTextureChannel channel) =>
+                _textureCompositor.ComposeChannelTexture(key, ContentRegistry, channel, GenerateMipmaps, TextureFilterMode);
+            var composite = new CompositeMaterial
+            {
+                Key = key,
+                Albedo = CompositeTexture.Standalone(layeredTex),
+                Normal = Channel(MaterialTextureChannel.Normal),
+                Specular = Channel(MaterialTextureChannel.Specular),
+                Emissive = Channel(MaterialTextureChannel.Emissive),
+            };
+            composite.ApplyTo(ref material);
             _texturedMaterials.Add(key);
         }
         else if (TryGetOrCreateLegacyTexture(key, out var legacyTex))

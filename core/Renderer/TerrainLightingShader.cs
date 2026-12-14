@@ -18,6 +18,7 @@
  */
 
 using LunarRay.Core.World;
+using LunarRay.Core.World.Content;
 using System.Numerics;
 using Raylib_cs;
 using LunarRay.Core.Materials;
@@ -69,7 +70,13 @@ void main()
     fragColor = vertexColor;
     fragTiles = vertexTangent.xy;
     fragBlendMeta = vertexTangent.zw;
-    #ifdef INSTANCED
+    #ifdef BOX
+    // rlgl has already applied the entity transform to immediate-mode vertices.
+    vec4 worldPos = vec4(vertexPosition, 1.0);
+    fragTiles = vec2(0.0);
+    fragBlendMeta = vec2(0.0);
+    gl_Position = mvp * worldPos;
+    #elif defined(INSTANCED)
     vec4 worldPos = instanceTransform * vec4(vertexPosition, 1.0);
     fragNormal = normalize(mat3(instanceTransform) * vertexNormal);
     gl_Position = (matProjection * (matView * instanceTransform)) * vec4(vertexPosition, 1.0);
@@ -79,6 +86,9 @@ void main()
     gl_Position = mvp * vec4(vertexPosition, 1.0);
     #endif
     fragPosition = worldPos.xyz;
+    #ifdef BOX
+    fragNormal = vertexNormal;
+    #endif
 }
 ";
 
@@ -93,6 +103,14 @@ flat in vec2 fragTiles;
 in vec2 fragBlendMeta;
 
 uniform sampler2D texture0;
+#ifdef BOX
+uniform vec4 normalUv;
+uniform vec4 specularUv;
+uniform vec4 emissiveUv;
+#define CHANNEL_UV(uv, transform) ((uv) * transform.xy + transform.zw)
+#else
+#define CHANNEL_UV(uv, transform) (uv)
+#endif
 uniform vec4 colDiffuse;
 
 uniform vec3 viewPos;
@@ -147,9 +165,9 @@ uniform vec4 uLightColorIntensity[16];
 out vec4 finalColor;
 
 const float ATLAS_GRID = 16.0;
-const float SLOT_STEP  = 1.0 / 16.0;     // 64 / 1024
-const float PAD_UV     = 16.0 / 1024.0;  // 16px wrap padding
-const float TILE_UV    = 32.0 / 1024.0;  // 32px active tile
+const float SLOT_STEP  = 1.0 / ATLAS_GRID;
+const float PAD_UV     = 0.25 * SLOT_STEP;
+const float TILE_UV    = 0.50 * SLOT_STEP;
 
 float hash21(vec2 p)
 {
@@ -192,14 +210,23 @@ vec4 sampleAtlas(float tileIndex, vec2 uv)
     return sampleAtlasChannel(texture0, tileIndex, uv);
 }
 
-vec3 applyNormalMap(vec3 N, vec2 uv)
+// All material channels follow the same perturbed biome blend as albedo.
+vec4 sampleBlendedChannel(sampler2D atlas, vec2 uv, float blend)
+{
+    vec4 a = sampleAtlasChannel(atlas, fragTiles.x, uv);
+    if (blend <= 0.0)
+        return a;
+    return mix(a, sampleAtlasChannel(atlas, fragTiles.y, uv), blend);
+}
+
+vec3 applyNormalMap(vec3 N, vec2 uv, float blend)
 {
     if (uNormalMode == 0)
         return N;
 
     vec4 raw = (uNormalMode == 1)
-        ? sampleAtlasChannel(normalAtlas, fragTiles.x, uv)
-        : texture(normalMap, uv);
+        ? sampleBlendedChannel(normalAtlas, uv, blend)
+        : texture(normalMap, CHANNEL_UV(uv, normalUv));
     vec3 n = raw.xyz * 2.0 - 1.0;
     n.xy *= uNormalStrength;
 
@@ -207,30 +234,33 @@ vec3 applyNormalMap(vec3 N, vec2 uv)
     vec3 dp2 = dFdy(fragPosition);
     vec2 duv1 = dFdx(uv);
     vec2 duv2 = dFdy(uv);
-    vec3 T = dp1 * duv2.y - dp2 * duv1.y;
-    if (dot(T, T) < 1e-10)
-        return normalize(N);
-    T = normalize(T - N * dot(N, T));
-    vec3 B = normalize(cross(N, T));
+    // Recover increasing U and decreasing V (OpenGL green) even on mirrored faces.
+    float det = duv1.x * duv2.y - duv1.y * duv2.x;
+    vec3 T = (dp1 * duv2.y - dp2 * duv1.y) * sign(det);
+    T -= N * dot(N, T);
+    if (dot(T, T) < 1e-20)
+        return N;
+    T = normalize(T);
+    vec3 B = cross(N, T) * -sign(det);
     return normalize(T * n.x + B * n.y + N * n.z);
 }
 
-float sampleSpecular(vec2 uv)
+float sampleSpecular(vec2 uv, float blend)
 {
     if (uSpecularMode == 0)
         return 1.0;
     return (uSpecularMode == 1)
-        ? sampleAtlasChannel(specularAtlas, fragTiles.x, uv).r
-        : texture(specularMap, uv).r;
+        ? sampleBlendedChannel(specularAtlas, uv, blend).r
+        : texture(specularMap, CHANNEL_UV(uv, specularUv)).r;
 }
 
-vec3 sampleEmissive(vec2 uv)
+vec3 sampleEmissive(vec2 uv, float blend)
 {
     if (uEmissiveMode == 0)
         return vec3(0.0);
     vec3 c = (uEmissiveMode == 1)
-        ? sampleAtlasChannel(emissiveAtlas, fragTiles.x, uv).rgb
-        : texture(emissiveMap, uv).rgb;
+        ? sampleBlendedChannel(emissiveAtlas, uv, blend).rgb
+        : texture(emissiveMap, CHANNEL_UV(uv, emissiveUv)).rgb;
     return c * uEmissiveStrength;
 }
 
@@ -310,6 +340,7 @@ void main()
                   + vec2(sin(fragPosition.z * 1.4 + uFluidTime * 2.1), cos(fragPosition.x * 1.4 + uFluidTime * 1.8)) * 0.025;
     }
 
+    float blendT = 0.0;
     vec4 texelColor;
     if (fragBlendMeta.y > 1.5)
     {
@@ -329,7 +360,7 @@ void main()
                     + valueNoise2D(fragPosition.xz * 1.85) * 0.25;
             float nSign = (tileA < tileB) ? 1.0 : -1.0;
             float perturb = (n - 0.5) * 0.46 * nSign * smoothstep(0.0, 0.22, bw);
-            float blendT = smoothstep(0.08, 0.92, clamp(bw + perturb, 0.0, 1.0));
+            blendT = smoothstep(0.08, 0.92, clamp(bw + perturb, 0.0, 1.0));
             texelColor = mix(colA, colB, blendT);
         }
         else
@@ -347,17 +378,13 @@ void main()
     if (baseColor.a < cutoff)
         discard;
 
-    vec3 N = normalize(fragNormal);
+    vec3 N = applyNormalMap(normalize(fragNormal), sampleUv, blendT);
     if (uFluidPass != 0)
     {
         N = normalize(N + vec3(
             sin(fragPosition.x * 1.7 + uFluidTime * 2.4) * 0.07,
             0.0,
             cos(fragPosition.z * 1.7 + uFluidTime * 2.0) * 0.07));
-    }
-    else
-    {
-        N = applyNormalMap(N, sampleUv);
     }
     vec3 L = normalize(sunDir);
 
@@ -382,7 +409,7 @@ void main()
     // Subtle grazing specular highlight suppressed inside shadows
     vec3 V = normalize(viewPos - fragPosition);
     vec3 H = normalize(L + V);
-    float specMask = sampleSpecular(sampleUv) * uSpecularStrength;
+    float specMask = sampleSpecular(sampleUv, blendT) * uSpecularStrength;
     float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.07 * shadowVis * step(0.0, ndotl) * specMask;
     vec3 specColor = sunColor * (spec * sunIntensity);
 
@@ -407,7 +434,7 @@ void main()
         }
     }
 
-    vec3 lit = albedo * (ambient + sunLight + localLights) + specColor + sampleEmissive(sampleUv);
+    vec3 lit = albedo * (ambient + sunLight + localLights) + specColor + sampleEmissive(sampleUv, blendT);
 
     // Environmental height/exponential fog (atmospheric scattering), independent of the
     // render-distance boundary fade.
@@ -439,6 +466,8 @@ void main()
     private Shader _shader;
     private bool _loaded;
     private readonly bool _instanced;
+    internal bool ImmediateBox { get; init; }
+    private int _normalUv, _specularUv, _emissiveUv;
     private bool _instancingAttempted;
     private int _shadowTaps = 4;
     private bool _macroVariation = true;
@@ -527,7 +556,13 @@ void main()
             string vertexSource = _instanced
                 ? VertexShaderGlsl330.Replace("#version 330", "#version 330\n#define INSTANCED")
                 : VertexShaderGlsl330;
-            _shader = Raylib.LoadShaderFromMemory(vertexSource, FragmentShaderGlsl330);
+            string fragmentSource = FragmentShaderGlsl330;
+            if (ImmediateBox)
+            {
+                vertexSource = vertexSource.Replace("#version 330", "#version 330\n#define BOX");
+                fragmentSource = fragmentSource.Replace("#version 330", "#version 330\n#define BOX");
+            }
+            _shader = Raylib.LoadShaderFromMemory(vertexSource, fragmentSource);
             if (_shader.Id == 0 || _shader.Id == Rlgl.GetShaderIdDefault())
                 return false;
             if (_instanced)
@@ -590,6 +625,13 @@ void main()
             _locSpecularStrength = Raylib.GetShaderLocation(_shader, "uSpecularStrength");
             _locEmissiveStrength = Raylib.GetShaderLocation(_shader, "uEmissiveStrength");
 
+            if (ImmediateBox)
+            {
+                _normalUv = Raylib.GetShaderLocation(_shader, "normalUv");
+                _specularUv = Raylib.GetShaderLocation(_shader, "specularUv");
+                _emissiveUv = Raylib.GetShaderLocation(_shader, "emissiveUv");
+                _macroVariation = false;
+            }
             _loaded = true;
             SetSurfaceModes(0, 0, 0);
             SetSurfaceStrengths(1f, 1f, 1f);
@@ -649,6 +691,26 @@ void main()
         MaterialChannelBinder.BindTexture(_shader, _locEmissiveMap, 3, emissive);
         SetSurfaceModes(normal.Id > 0 ? 2 : 0, specular.Id > 0 ? 2 : 0, emissive.Id > 0 ? 2 : 0);
         SetSurfaceStrengths(normalStrength, specularStrength, emissiveStrength);
+    }
+
+    internal void BeginBox(CompositeMaterial material)
+    {
+        Raylib.BeginShaderMode(_shader);
+        SetAlphaCutoff(material.Opacity == VoxelOpacity.Cutout ? 0.5f : 0f);
+        BindSurfaceMaps(material.Normal.Texture, material.Specular.Texture, material.Emissive.Texture);
+        SetUv(_normalUv, material.Normal);
+        SetUv(_specularUv, material.Specular);
+        SetUv(_emissiveUv, material.Emissive);
+
+        void SetUv(int location, CompositeTexture channel)
+        {
+            if (!channel.HasTexture) return;
+            var src = material.Albedo.UvRect;
+            var dst = channel.UvRect;
+            float x = dst.Width / src.Width, y = dst.Height / src.Height;
+            var transform = new Vector4(x, y, dst.X - src.X * x, dst.Y - src.Y * y);
+            Raylib.SetShaderValue(_shader, location, transform, ShaderUniformDataType.Vec4);
+        }
     }
 
     public void ClearSurfaceMaps()

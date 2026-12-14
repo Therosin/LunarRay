@@ -462,6 +462,9 @@ public sealed partial class OctreeChunkStreamer
         return hash * 0x100000001B3L ^ LoadRadius;
     }
 
+    private readonly TerrainLightingShader _boxShader = new() { ImmediateBox = true };
+    internal TerrainLightingShader? BoxShader => EnableLightingShader && _boxShader.IsReady ? _boxShader : null;
+
     public void UpdateAtmosphere(Vector3 position, in AtmosphereSnapshot atmo, ShadowMapRenderer? shadows, PointLightManager? lights)
     {
         FogEnabled = atmo.FogEnabled;
@@ -476,6 +479,8 @@ public sealed partial class OctreeChunkStreamer
         if (fogEnd <= fogStart) fogEnd = fogStart + 1f;
         int count = lights?.CollectNearest(position, atmo.MaxPointLights, atmo.PointLightDistance, _lightPositions, _lightColors) ?? 0;
         _terrainShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
+        if (_boxShader.TryInitialize())
+            _boxShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
         if (_instancedTerrainShader.IsReady)
             _instancedTerrainShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
         if (FoliageEnabled)
@@ -673,6 +678,7 @@ public sealed partial class OctreeChunkStreamer
         _terrainAtlas.Dispose();
         _textureCompositor.Dispose();
         _foliageShader.Dispose();
+        _boxShader.Dispose();
         _terrainShader.Dispose();
         _instancedTerrainShader.Dispose();
     }

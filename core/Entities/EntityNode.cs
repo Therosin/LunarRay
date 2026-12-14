@@ -392,18 +392,21 @@ public sealed class EntityNode : Node3D
     private static readonly ConditionalWeakTable<LuaCompositeMaterial, CompositeMaterial> _scriptComposites = new();
     private static readonly Dictionary<string, Texture2D> _labelTextureCache = new(StringComparer.Ordinal);
     private static Shader _emissiveShader;
-    private static int _boxRepeatLocation = -1;
     private static int _emissiveMapLocation = -1;
     private static int _boxAlphaCutoffLocation = -1;
     private static int _boxEmissiveEnabledLocation = -1;
     private static int _boxEmissiveUvLocation = -1;
     private static bool _emissiveShaderAttempted;
 
-    // Device box textures are drawn with Raylib's unlit shader. The emissive map is
-    // an RGB contribution (black means none), sampled at the current color tile UV.
-    private bool TryBeginBoxMaterialShader(CompositeMaterial material, Vector4 repeat = default)
+    // Use world lighting for authored surfaces and retain the unlit fallback for previews.
+    private bool TryBeginBoxMaterialShader(CompositeMaterial material)
     {
-        if (repeat == default && !material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
+        if (material.HasNormal && RenderStreamer?.BoxShader is { } lighting)
+        {
+            lighting.BeginBox(material);
+            return true;
+        }
+        if (!material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
             return false;
         if (!_emissiveShaderAttempted)
         {
@@ -416,25 +419,20 @@ public sealed class EntityNode : Node3D
                 uniform sampler2D emissiveMap;
                 uniform vec4 colDiffuse;
                 uniform vec4 emissiveUv;
-                uniform vec4 repeatRect;
                 uniform float emissiveEnabled;
                 uniform float alphaCutoff;
                 out vec4 finalColor;
                 void main() {
-                    vec2 uv = fragTexCoord;
-                    if (repeatRect.z > 0.0)
-                        uv = repeatRect.xy + fract((uv - repeatRect.xy) / repeatRect.zw) * repeatRect.zw;
-                    vec4 base = texture(texture0, uv) * colDiffuse * fragColor;
+                    vec4 base = texture(texture0, fragTexCoord) * colDiffuse * fragColor;
                     if (base.a < alphaCutoff) discard;
                     vec3 emission = vec3(0.0);
                     if (emissiveEnabled > 0.5)
-                        emission = texture(emissiveMap, uv * emissiveUv.xy + emissiveUv.zw).rgb;
+                        emission = texture(emissiveMap, fragTexCoord * emissiveUv.xy + emissiveUv.zw).rgb;
                     finalColor = vec4(max(base.rgb, emission * base.a), base.a);
                 }
                 """);
             if (_emissiveShader.Id != 0 && _emissiveShader.Id != Rlgl.GetShaderIdDefault())
             {
-                _boxRepeatLocation = Raylib.GetShaderLocation(_emissiveShader, "repeatRect");
                 _emissiveMapLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveMap");
                 _boxAlphaCutoffLocation = Raylib.GetShaderLocation(_emissiveShader, "alphaCutoff");
                 _boxEmissiveEnabledLocation = Raylib.GetShaderLocation(_emissiveShader, "emissiveEnabled");
@@ -444,7 +442,6 @@ public sealed class EntityNode : Node3D
         if (_boxAlphaCutoffLocation < 0)
             return false;
         Raylib.BeginShaderMode(_emissiveShader);
-        Raylib.SetShaderValue(_emissiveShader, _boxRepeatLocation, repeat, ShaderUniformDataType.Vec4);
         Raylib.SetShaderValue(_emissiveShader, _boxAlphaCutoffLocation,
             material.Opacity == VoxelOpacity.Cutout ? 0.5f : 0f, ShaderUniformDataType.Float);
         Raylib.SetShaderValue(_emissiveShader, _boxEmissiveEnabledLocation, material.HasEmissive ? 1f : 0f, ShaderUniformDataType.Float);
@@ -836,7 +833,8 @@ public sealed class EntityNode : Node3D
         out float v0,
         out float u1,
         out float v1,
-        out bool isAtlasTile)
+        out bool isAtlasTile,
+        bool cropTile = true)
     {
         texture = default;
         u0 = 0f; v0 = 0f; u1 = 1f; v1 = 1f;
@@ -848,20 +846,26 @@ public sealed class EntityNode : Node3D
         if (string.IsNullOrWhiteSpace(atlasRef.FilePath))
             return false;
 
-        if (!_assetTextureCache.TryGetValue(atlasRef.FilePath, out var cached))
+        // Mesh UVs may span many blocks. Isolate their cell so hardware repeat
+        // happens after interpolation and cannot sample the rest of the sheet.
+        bool crop = cropTile && atlasRef.IsAtlasTile;
+        if (crop)
+            texture = _assetChannelCache.LoadTexture(texSpec, true, TextureFilter.Bilinear, true);
+        else
         {
-            cached = LoadTextureFromAssets(atlasRef.FilePath);
-            _assetTextureCache[atlasRef.FilePath] = cached;
+            if (!_assetTextureCache.TryGetValue(atlasRef.FilePath, out var cached))
+                _assetTextureCache[atlasRef.FilePath] = cached = LoadTextureFromAssets(atlasRef.FilePath);
+            texture = cached ?? default;
+            isAtlasTile = atlasRef.IsAtlasTile;
+            (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
         }
-        if (cached is not { } validTex || validTex.Id == 0)
+        if (texture.Id == 0)
             return false;
 
-        texture = validTex;
-        isAtlasTile = atlasRef.IsAtlasTile;
-        (u0, v0, u1, v1) = atlasRef.ComputeUvRect(texture.Width, texture.Height);
+        var validTex = texture;
         if (!_compositesByTextureId.ContainsKey((int)validTex.Id) && Raylib.IsWindowReady())
         {
-            var channels = _assetChannelCache.Resolve(atlasRef.FilePath, true, TextureFilter.Bilinear);
+            var channels = _assetChannelCache.Resolve(crop ? texSpec : atlasRef.FilePath, true, TextureFilter.Bilinear, crop);
             _compositesByTextureId[(int)validTex.Id] = new CompositeMaterial
             {
                 Key = atlasRef.FilePath,
@@ -923,17 +927,15 @@ public sealed class EntityNode : Node3D
             float lu0, float lv0, float lu1, float lv1, float lu2, float lv2, float lu3, float lv3)
         {
             if (TryResolveSurfaceOverride(face, out var ov)
-                && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float ou0, out float ov0, out float ou1, out float ov1, out bool isAtlas))
+                && TryResolveAssetTextureSpec(ov.Texture, out var ovTex, out float ou0, out float ov0, out float ou1, out float ov1, out bool isAtlas,
+                    cropTile: ov.ScaleU != 1 || ov.ScaleV != 1 || ov.OffsetU != 0 || ov.OffsetV != 0 || ov.RotationDeg != 0))
             {
                 if (!isAtlas)
                     Raylib.SetTextureWrap(ovTex, TextureWrap.Repeat);
 
                 // Companion sheets share the albedo UVs, including the selected cell.
-                var repeat = isAtlas && (ov.ScaleU != 1 || ov.ScaleV != 1 || ov.OffsetU != 0 ||
-                    ov.OffsetV != 0 || ov.RotationDeg != 0)
-                    ? new Vector4(ou0, ov0, ou1 - ou0, ov1 - ov0) : default;
                 bool useShader = _compositesByTextureId.TryGetValue((int)ovTex.Id, out var faceComposite)
-                    && TryBeginBoxMaterialShader(faceComposite, repeat);
+                    && TryBeginBoxMaterialShader(faceComposite);
                 var uv0 = TransformFaceUv(lu0, lv0, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv1 = TransformFaceUv(lu1, lv1, ov, ou0, ov0, ou1, ov1, isAtlas);
                 var uv2 = TransformFaceUv(lu2, lv2, ov, ou0, ov0, ou1, ov1, isAtlas);
