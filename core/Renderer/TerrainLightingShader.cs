@@ -86,9 +86,6 @@ void main()
     gl_Position = mvp * vec4(vertexPosition, 1.0);
     #endif
     fragPosition = worldPos.xyz;
-    #ifdef BOX
-    fragNormal = vertexNormal;
-    #endif
 }
 ";
 
@@ -378,7 +375,13 @@ void main()
     if (baseColor.a < cutoff)
         discard;
 
-    vec3 N = applyNormalMap(normalize(fragNormal), sampleUv, blendT);
+    #ifdef BOX
+    // Derive the outward face normal from the transformed quad, including yaw.
+    vec3 geometricNormal = normalize(cross(dFdx(fragPosition), dFdy(fragPosition)));
+    #else
+    vec3 geometricNormal = normalize(fragNormal);
+    #endif
+    vec3 N = applyNormalMap(geometricNormal, sampleUv, blendT);
     if (uFluidPass != 0)
     {
         N = normalize(N + vec3(
