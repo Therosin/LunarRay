@@ -598,9 +598,11 @@ public sealed class AnimationSystemTests
         {
             var qBind = Quaternion.Normalize(bind.Rotation);
             var qPose = Quaternion.Normalize(pose.Rotation);
-            var deltaRot = Quaternion.Normalize(Quaternion.Multiply(qPose, Quaternion.Conjugate(qBind)));
-            var deltaScale = new Vector3(pose.Scale.X / bind.Scale.X, pose.Scale.Y / bind.Scale.Y, pose.Scale.Z / bind.Scale.Z);
-            return pose.Translation + Vector3.Transform((vertex - bind.Translation) * deltaScale, deltaRot);
+            var boneRot = Quaternion.Normalize(Quaternion.Multiply(qPose, Quaternion.Conjugate(qBind)));
+            var boneScale = new Vector3(pose.Scale.X / bind.Scale.X, pose.Scale.Y / bind.Scale.Y, pose.Scale.Z / bind.Scale.Z);
+            var boneTrans = pose.Translation
+                + Vector3.Transform(pose.Scale * Vector3.Transform(-bind.Translation, Quaternion.Conjugate(qBind)), qPose);
+            return boneTrans + Vector3.Transform(vertex * boneScale, boneRot);
         }
 
         Vector3[] sampleVertices =
@@ -1653,6 +1655,50 @@ public sealed class AnimationSystemTests
         finally
         {
             ModelAssetCache.Shared.Clear();
+        }
+    }
+
+    [TestMethod]
+    public void ModelCache_PendingClipCheck_AndArchiveRefreshExtraction()
+    {
+        LuaMainThread.MarkMainThread();
+        string tempRoot = Path.Combine(Path.GetTempPath(), "lunarray_extract_refresh_" + Guid.NewGuid().ToString("N"));
+        string vfsRoot = Path.Combine(Path.GetTempPath(), "lunarray_vfs_refresh_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            ModelAssetCache.Shared.Clear();
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+
+            Assert.IsTrue(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL1_Standard.glb", "Idle_Loop"));
+            Assert.IsFalse(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL1_Standard.glb", "Yes"));
+            Assert.IsTrue(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL2_Standard.glb", "Yes"));
+
+            Directory.CreateDirectory(Path.Combine(vfsRoot, "Mod"));
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Mod", "shared.bin"), [1, 2, 3, 4]);
+            File.WriteAllText(Path.Combine(vfsRoot, "Mod", "a.gltf"), """{"asset":{"version":"2.0"},"buffers":[{"uri":"shared.bin","byteLength":4}]}""");
+            File.WriteAllText(Path.Combine(vfsRoot, "Mod", "b.gltf"), """{"asset":{"version":"2.0"},"buffers":[{"uri":"shared.bin","byteLength":5}]}""");
+
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", vfsRoot));
+            string? extractedA = ModelAssetCache.ExtractModelFromVfs("Mod/a.gltf", tempRoot);
+            Assert.IsNotNull(extractedA);
+            string extractDir = Path.GetDirectoryName(extractedA)!;
+            string sharedBinPath = Path.Combine(extractDir, "shared.bin");
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 3, 4 }, File.ReadAllBytes(sharedBinPath));
+
+            // Updating shared.bin in a newer VFS revision must refresh the extracted dependency in the same directory.
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Mod", "shared.bin"), [9, 8, 7, 6, 5]);
+            string? extractedB = ModelAssetCache.ExtractModelFromVfs("Mod/b.gltf", tempRoot);
+            Assert.IsNotNull(extractedB);
+            Assert.AreEqual(extractDir, Path.GetDirectoryName(extractedB)!);
+            CollectionAssert.AreEqual(new byte[] { 9, 8, 7, 6, 5 }, File.ReadAllBytes(sharedBinPath));
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+            ModelAssetCache.Shared.Clear();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            try { if (Directory.Exists(vfsRoot)) Directory.Delete(vfsRoot, true); } catch { }
         }
     }
 }

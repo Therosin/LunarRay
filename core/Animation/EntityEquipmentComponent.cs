@@ -251,6 +251,9 @@ public sealed class EntityEquipmentComponent
                 if (equipAsset is null)
                     continue;
 
+                if (equipAsset.HasRaylibModel && !ReferenceEquals(equipAsset, baseModelAsset) && equipAsset.HasAppliedNonBindPose)
+                    equipAsset.TryApplyBindPose();
+
                 var localMatrix = BuildLocalSocketMatrix(item.LocalOffset, item.LocalRotationDeg, item.LocalScale);
                 var equipWorldTransform = localMatrix * boneModelMatrix * baseWorldTransform;
                 ModelAssetCache.Shared.DrawModelAsset(equipAsset, equipWorldTransform, litMat, item.Tint ?? baseTint);

@@ -447,8 +447,13 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             SafeScaleRatio(basePose.Scale.Z, baseBind.Scale.Z));
 
         Vector3 partPoseScale = partBind.Scale * deltaScale;
-        Vector3 offsetFromBase = (partBind.Translation - baseBind.Translation) * deltaScale;
-        Vector3 partPoseTrans = basePose.Translation + Vector3.Transform(offsetFromBase, deltaRot);
+        // Matches Raylib 5.5 UpdateModelAnimation bone matrix translation:
+        //   boneTranslation = pose.T + Rotate(pose.S * Rotate(-bind.T, bind.R^-1), pose.R)
+        // Solve partPose.T so the part's bone matrix produces the exact same translation term as base.
+        Vector3 baseTargetTrans = basePose.Translation
+            + Vector3.Transform(basePose.Scale * Vector3.Transform(-baseBind.Translation, Quaternion.Conjugate(qBaseBind)), qBasePose);
+        Vector3 partPoseTrans = baseTargetTrans
+            + Vector3.Transform(partPoseScale * Vector3.Transform(partBind.Translation, Quaternion.Conjugate(qPartBind)), partPoseRot);
 
         return new Transform
         {
@@ -971,7 +976,11 @@ public sealed unsafe class ModelAssetCache : IDisposable
     /// background CPU parsing via <see cref="PreloadAnimationBankAsync"/> and returns null until ready.
     /// </summary>
     public LoadedAnimationBank? TryGetOrBeginLoadAnimationBank(string animationPath)
+        => TryGetOrBeginLoadAnimationBank(animationPath, out _);
+
+    internal LoadedAnimationBank? TryGetOrBeginLoadAnimationBank(string animationPath, out bool isPending)
     {
+        isPending = false;
         if (!TryValidateAssetPath(animationPath, out string normPath) || !SupportsAnimations(normPath) || !Raylib.IsWindowReady())
             return null;
 
@@ -981,10 +990,52 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 return existing;
             if (_failedBanks.Contains(normPath))
                 return null;
+            if (_loadingBanks.ContainsKey(normPath))
+            {
+                isPending = true;
+                return null;
+            }
         }
 
         PreloadAnimationBankAsync(normPath);
-        return null;
+
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var loaded))
+                return loaded;
+            isPending = _loadingBanks.ContainsKey(normPath);
+            return null;
+        }
+    }
+
+    internal bool MayPendingSourceContainClip(string? assetPath, string clipName)
+    {
+        if (string.IsNullOrWhiteSpace(clipName) || !TryValidateAssetPath(assetPath, out string normPath))
+            return false;
+
+        string ext = Path.GetExtension(normPath);
+        if (!ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        ClipTimingTable? table;
+        lock (_lock)
+        {
+            if (!_clipTimingCache.TryGetValue(normPath, out table))
+            {
+                table = LoadGltfClipTimingTable(normPath);
+                _clipTimingCache[normPath] = table;
+            }
+        }
+
+        if (table is null)
+            return true;
+
+        string trimmed = clipName.Trim();
+        if (table.ByName.ContainsKey(trimmed))
+            return true;
+
+        return int.TryParse(trimmed, out int idx) && idx >= 0 && idx < table.ByIndex.Count;
     }
 
     /// <summary>
@@ -1294,6 +1345,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     UsesVertexColor: sm.MaterialKey == ObjModelLoader.CollapsedVertexColorKey));
             }
             asset.GpuReady = true;
+            MarkBaseModelUploadedThisFrame();
             return;
         }
 
@@ -1573,12 +1625,35 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private static CompositeTexture TextureOrEmpty(Texture2D texture)
         => texture.Id > 0 ? CompositeTexture.Standalone(texture) : default;
 
+    private void EnsureObjCompositeMaterial(string normPath, Texture2D tex)
+    {
+        if (tex.Id == 0 || _compositesByTextureId.ContainsKey((int)tex.Id))
+            return;
+
+        var channels = _channelCache.Resolve(normPath, generateMipmaps: true, TextureFilter.Bilinear);
+        _compositesByTextureId[(int)tex.Id] = new CompositeMaterial
+        {
+            Key = normPath,
+            Albedo = CompositeTexture.Standalone(tex),
+            Normal = TextureOrEmpty(channels.Normal),
+            Specular = TextureOrEmpty(channels.Specular),
+            Emissive = TextureOrEmpty(channels.Emissive),
+        };
+    }
+
     private Texture2D? GetOrLoadTexture(string vfsPath)
     {
         if (!TryValidateAssetPath(vfsPath, out string norm))
             return null;
         if (_textureCache.TryGetValue(norm, out var existing))
-            return existing.Id > 0 ? existing : null;
+        {
+            if (existing.Id > 0)
+            {
+                EnsureObjCompositeMaterial(norm, existing);
+                return existing;
+            }
+            return null;
+        }
 
         Texture2D tex = default;
         if (AssetLoader.Exists(norm))
@@ -1595,15 +1670,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     if (tex.Id > 0)
                     {
                         Raylib.SetTextureFilter(tex, TextureFilter.Bilinear);
-                        var channels = _channelCache.Resolve(norm, generateMipmaps: true, TextureFilter.Bilinear);
-                        _compositesByTextureId[(int)tex.Id] = new CompositeMaterial
-                        {
-                            Key = norm,
-                            Albedo = CompositeTexture.Standalone(tex),
-                            Normal = TextureOrEmpty(channels.Normal),
-                            Specular = TextureOrEmpty(channels.Specular),
-                            Emissive = TextureOrEmpty(channels.Emissive),
-                        };
+                        EnsureObjCompositeMaterial(norm, tex);
                     }
                 }
             }
@@ -1777,11 +1844,47 @@ public sealed unsafe class ModelAssetCache : IDisposable
         string dest = Path.GetFullPath(Path.Combine(extractDir, fileName));
         if (!IsPathUnderRoot(dest, extractDir))
             return null;
-        if (!File.Exists(dest))
-            File.WriteAllBytes(dest, bytes);
+        WriteFileIfDifferent(dest, bytes);
         if (Path.GetExtension(forward).Equals(".gltf", StringComparison.OrdinalIgnoreCase))
             ExtractGltfExternalDependencies(forward, bytes, extractDir);
         return dest;
+    }
+
+    private static void WriteFileIfDifferent(string destPath, byte[] bytes)
+    {
+        if (File.Exists(destPath))
+        {
+            try
+            {
+                using var fs = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (fs.Length == bytes.Length)
+                {
+                    byte[] existing = new byte[bytes.Length];
+                    if (TryReadExact(fs, existing) && existing.AsSpan().SequenceEqual(bytes))
+                        return;
+                }
+            }
+            catch
+            {
+                // Fall through and refresh the file if comparison fails.
+            }
+        }
+
+        string? destDir = Path.GetDirectoryName(destPath);
+        if (destDir is not null)
+            Directory.CreateDirectory(destDir);
+
+        string tempPath = Path.Combine(destDir ?? Path.GetTempPath(), $"{Path.GetFileName(destPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllBytes(tempPath, bytes);
+            File.Move(tempPath, destPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            File.WriteAllBytes(destPath, bytes);
+        }
     }
 
     /// <summary>
@@ -1850,13 +1953,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 if (!IsPathUnderRoot(dest, extractDir))
                     continue;
 
-                if (File.Exists(dest))
-                    continue;
-
-                string? destDir = Path.GetDirectoryName(dest);
-                if (destDir is not null)
-                    Directory.CreateDirectory(destDir);
-                File.WriteAllBytes(dest, AssetLoader.ReadAllBytes(vfsPath));
+                WriteFileIfDifferent(dest, AssetLoader.ReadAllBytes(vfsPath));
             }
         }
         catch

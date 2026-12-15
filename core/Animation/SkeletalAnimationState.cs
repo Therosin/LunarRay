@@ -311,13 +311,15 @@ public sealed class SkeletalAnimationState
         {
             for (int i = 0; i < sources.Count; i++)
             {
-                var bank = ModelAssetCache.Shared.TryGetOrBeginLoadAnimationBank(sources[i]);
+                var bank = ModelAssetCache.Shared.TryGetOrBeginLoadAnimationBank(sources[i], out bool isPending);
                 if (bank is not null && bank.RawAnimations is not null && bank.TryFindAnimationInfo(clipName, out var ext) && ext.IsValid)
                 {
                     rawAnim = &bank.RawAnimations[ext.Index];
                     frameCount = ext.FrameCount;
                     return true;
                 }
+                if (isPending && ModelAssetCache.Shared.MayPendingSourceContainClip(sources[i], clipName))
+                    return false;
             }
         }
 
