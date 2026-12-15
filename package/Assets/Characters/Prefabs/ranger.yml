@@ -1,0 +1,77 @@
+id: ranger_npc
+name: Frontier Ranger
+kind: entity
+solid: true
+tags: [npc, character, ranger]
+bounds:
+  size: [0.8, 1.8, 0.8]
+  offset: [0.0, 0.9, 0.0]
+visual:
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+  wireframe_border: false
+animation:
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+  sources:
+    - Animations/Characters/UAL1_Standard.glb
+    - Animations/Characters/UAL2_Standard.glb
+  default: idle
+  fps: 60
+  states:
+    idle:
+      clip: Idle_Loop
+      loop: true
+      blend: 0.2
+    walking:
+      clip: Walk_Loop
+      loop: true
+      blend: 0.2
+    running:
+      clip: Sprint_Loop
+      loop: true
+      blend: 0.15
+    interact:
+      clip: Yes
+      loop: false
+      blend: 0.1
+    dying:
+      clip: Death01
+      loop: false
+      blend: 0.15
+ai:
+  enabled: true
+  role: scout
+  dialogueRole: any
+  sightRadius: 20
+  hearingRadius: 30
+  moveSpeed: 3.6
+  decisionCooldown: 1.5
+  traitBiases:
+    curiosity: 18
+    courage: 12
+script:
+  events:
+    on_spawn: on_spawn
+    on_ai_decision: on_ai_decision
+    on_interact: on_interact
+  source: |
+    function on_spawn(ctx)
+      ctx.entity.Animation:play("idle")
+    end
+
+    function on_ai_decision(ctx)
+      local task = tostring(ctx.action.task or ""):lower()
+      ctx.state.last_task = task
+      if task == "fleedanger" or task == "flee" or task == "chase" or task == "pursue" then
+        ctx.entity.Animation:play("running")
+      elseif task == "wander" or task == "approachentity" or task == "investigatestimulus" or task == "patrol" or task == "move" then
+        ctx.entity.Animation:play("walking")
+      elseif task == "interactentity" or task == "socialize" then
+        ctx.entity.Animation:play("interact")
+      else
+        ctx.entity.Animation:play("idle")
+      end
+    end
+
+    function on_interact(ctx)
+      ctx.entity.Animation:play("interact")
+    end

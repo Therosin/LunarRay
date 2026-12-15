@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
 using LunarRay.Core.IO;
 using LunarRay.Core.Materials;
 using MoonSharp.Interpreter;
@@ -35,9 +36,12 @@ public sealed class EntityLuaHandle
 {
     private readonly EntityNode _entity;
     private readonly EntityManager _manager;
+    private EntityAnimationHandle? _animationHandle;
 
     [MoonSharpHidden]
     internal EntityNode Node => _entity;
+
+    public EntityAnimationHandle Animation => _animationHandle ??= new EntityAnimationHandle(_entity, _manager);
 
     public EntityLuaHandle(EntityNode entity, EntityManager manager)
     {
@@ -85,6 +89,19 @@ public sealed class EntityLuaHandle
         _entity.SetYaw((float)yawDeg);
     }
 
+    [LuaMember("Get the entity Euler rotation in degrees (pitch, yaw, roll).", Returns = "number, number, number")]
+    public DynValue GetRotation()
+    {
+        var r = _entity.RotationEulerDeg;
+        return DynValue.NewTuple(DynValue.NewNumber(r.X), DynValue.NewNumber(r.Y), DynValue.NewNumber(r.Z));
+    }
+
+    public void SetRotation(double x, double y, double z)
+    {
+        EnsureValid();
+        _entity.SetRotationEuler(new Vector3((float)x, (float)y, (float)z));
+    }
+
     public bool IsSolid() => _entity.IsSolid;
 
     public void SetSolid(bool solid)
@@ -118,6 +135,17 @@ public sealed class EntityLuaHandle
     {
         EnsureValid();
         _entity.IsEmissive = emissive;
+        _entity.EmissionIntensity = emissive ? MathF.Max(1f, _entity.EmissionIntensity) : 0f;
+    }
+
+    public float GetEmissionIntensity() => _entity.EmissionIntensity;
+
+    public void SetEmissionIntensity(double intensity)
+    {
+        EnsureValid();
+        float v = MathF.Max(0f, (float)intensity);
+        _entity.EmissionIntensity = v;
+        _entity.IsEmissive = v > 0.001f;
     }
 
     public void SetVisualLabel(string? label)
