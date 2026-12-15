@@ -171,6 +171,27 @@ public sealed class EntityNode : Node3D
         NotifyBoundsChanged();
     }
 
+    /// <summary>
+    /// Full pitch/yaw/roll rotation used by model, box, voxel, and bounds transforms
+    /// (row-vector convention: world = T * S * (Rx * Ry * Rz) * local).
+    /// Reduces exactly to the legacy yaw-only transform when pitch and roll are zero.
+    /// </summary>
+    internal static Matrix4x4 CreateEulerRotationMatrix(Vector3 eulerDeg)
+    {
+        const float deg2Rad = MathF.PI / 180f;
+        return Matrix4x4.CreateRotationX(eulerDeg.X * deg2Rad)
+             * Matrix4x4.CreateRotationY(eulerDeg.Y * deg2Rad)
+             * Matrix4x4.CreateRotationZ(eulerDeg.Z * deg2Rad);
+    }
+
+    /// <summary>
+    /// Entity tint used by box and model draw paths. Folds the numeric
+    /// <see cref="EmissionIntensity"/> into the color boost so emission tweens fade
+    /// instead of switching on a fixed brightness (0 intensity behaves as off).
+    /// </summary>
+    internal Color GetDrawTint() =>
+        IsEmissive ? BoostEmissive(Color, EmissionIntensity > 0f ? EmissionIntensity : 1f) : Color;
+
     public float GetYaw() => RotationEulerDeg.Y;
 
     public void SetLocalBounds(Vector3 size, Vector3 offset)
@@ -202,22 +223,16 @@ public sealed class EntityNode : Node3D
 
     public Vector3 TransformLocalPoint(Vector3 localPoint)
     {
-        float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
-        float c = MathF.Cos(rad);
-        float s = MathF.Sin(rad);
-        float rx = (localPoint.X * c) + (localPoint.Z * s);
-        float rz = (-localPoint.X * s) + (localPoint.Z * c);
+        var rotated = Vector3.Transform(localPoint, CreateEulerRotationMatrix(RotationEulerDeg));
         return new Vector3(
-            Position.X + (rx * Scale.X),
-            Position.Y + (localPoint.Y * Scale.Y),
-            Position.Z + (rz * Scale.Z));
+            Position.X + (rotated.X * Scale.X),
+            Position.Y + (rotated.Y * Scale.Y),
+            Position.Z + (rotated.Z * Scale.Z));
     }
 
     public void RecalculateWorldBounds()
     {
-        float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
-        float c = MathF.Cos(rad);
-        float s = MathF.Sin(rad);
+        var rot = CreateEulerRotationMatrix(RotationEulerDeg);
 
         var sx = MathF.Abs(Scale.X);
         var sy = MathF.Abs(Scale.Y);
@@ -227,13 +242,15 @@ public sealed class EntityNode : Node3D
         float hy = (_localSize.Y * 0.5f) * sy;
         float hz = (_localSize.Z * 0.5f) * sz;
 
-        // World-space rotated AABB half-extents for arbitrary yaw rotation
-        float worldHx = (MathF.Abs(c) * hx) + (MathF.Abs(s) * hz);
-        float worldHz = (MathF.Abs(s) * hx) + (MathF.Abs(c) * hz);
+        // World-space rotated AABB half-extents for arbitrary pitch/yaw/roll rotation.
+        // For row-vector convention (v' = v * R), output axis j spans sum_i |R[i,j]| * h[i].
+        float worldHx = (MathF.Abs(rot.M11) * hx) + (MathF.Abs(rot.M21) * hy) + (MathF.Abs(rot.M31) * hz);
+        float worldHy = (MathF.Abs(rot.M12) * hx) + (MathF.Abs(rot.M22) * hy) + (MathF.Abs(rot.M32) * hz);
+        float worldHz = (MathF.Abs(rot.M13) * hx) + (MathF.Abs(rot.M23) * hy) + (MathF.Abs(rot.M33) * hz);
 
         var center = TransformLocalPoint(_localOffset);
-        _worldBoundsMin = new Vector3(center.X - worldHx, center.Y - hy, center.Z - worldHz);
-        _worldBoundsMax = new Vector3(center.X + worldHx, center.Y + hy, center.Z + worldHz);
+        _worldBoundsMin = new Vector3(center.X - worldHx, center.Y - worldHy, center.Z - worldHz);
+        _worldBoundsMax = new Vector3(center.X + worldHx, center.Y + worldHy, center.Z + worldHz);
     }
 
     public void SyncBoundsFromVoxelGrid()
@@ -281,13 +298,13 @@ public sealed class EntityNode : Node3D
         {
             if (RenderStreamer.EntityRenderFrustum is { } frustum)
             {
-                var (min, max) = VoxelGrid.GetRenderBounds(Position, RotationEulerDeg.Y, Scale);
+                var (min, max) = VoxelGrid.GetRenderBounds(Position, RotationEulerDeg, Scale);
                 if (!frustum.IntersectsAabb(min, max)) return;
             }
             if (SurfaceOverrides is { Count: > 0 })
                 RenderStreamer.VoxelEntityDrawCalls += DrawVoxelGridWithSurfaceOverrides(RenderStreamer, RenderContentRegistry);
             else
-                RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg.Y, Scale);
+                RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg, Scale);
             return;
         }
 
@@ -312,12 +329,7 @@ public sealed class EntityNode : Node3D
 
             if (modelAsset is not null)
             {
-                const float deg2Rad = MathF.PI / 180f;
-                var rotMat = (MathF.Abs(RotationEulerDeg.X) > 1e-4f || MathF.Abs(RotationEulerDeg.Z) > 1e-4f)
-                    ? Matrix4x4.CreateRotationX(RotationEulerDeg.X * deg2Rad)
-                      * Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad)
-                      * Matrix4x4.CreateRotationZ(RotationEulerDeg.Z * deg2Rad)
-                    : Matrix4x4.CreateRotationY(RotationEulerDeg.Y * deg2Rad);
+                var rotMat = CreateEulerRotationMatrix(RotationEulerDeg);
                 var combinedScale = new Vector3(
                     MathF.Max(0.01f, VisualScale.X * Scale.X),
                     MathF.Max(0.01f, VisualScale.Y * Scale.Y),
@@ -344,8 +356,12 @@ public sealed class EntityNode : Node3D
                         MathF.Max(0.02f, _localSize.Z * combinedScale.Z));
                     Rlgl.PushMatrix();
                     Rlgl.Translatef(Position.X, Position.Y, Position.Z);
+                    if (MathF.Abs(RotationEulerDeg.Z) > 0.001f)
+                        Rlgl.Rotatef(RotationEulerDeg.Z, 0f, 0f, 1f);
                     if (MathF.Abs(RotationEulerDeg.Y) > 0.001f)
                         Rlgl.Rotatef(RotationEulerDeg.Y, 0f, 1f, 0f);
+                    if (MathF.Abs(RotationEulerDeg.X) > 0.001f)
+                        Rlgl.Rotatef(RotationEulerDeg.X, 1f, 0f, 0f);
                     Raylib.DrawCubeWires(_localOffset + VisualOffset, borderSize.X, borderSize.Y, borderSize.Z, new Color(24, 28, 36, 210));
                     Rlgl.PopMatrix();
                 }
@@ -359,7 +375,7 @@ public sealed class EntityNode : Node3D
             MathF.Max(0.02f, _localSize.Z * VisualScale.Z * Scale.Z));
 
         var localCenter = _localOffset + VisualOffset;
-        var fillColor = IsEmissive ? BoostEmissive(Color, EmissionIntensity > 0f ? EmissionIntensity : 1f) : Color;
+        var fillColor = GetDrawTint();
         var borderColor = IsEmissive
             ? new Color(255, 250, 210, 240)
             : new Color(24, 28, 36, 210);
@@ -822,13 +838,8 @@ public sealed class EntityNode : Node3D
 
     public string ResolveLocalFaceFromWorldNormal(Vector3 worldNormal)
     {
-        float rad = -RotationEulerDeg.Y * (MathF.PI / 180f);
-        float c = MathF.Cos(rad);
-        float s = MathF.Sin(rad);
-        var local = new Vector3(
-            (worldNormal.X * c) + (worldNormal.Z * s),
-            worldNormal.Y,
-            (-worldNormal.X * s) + (worldNormal.Z * c));
+        var inv = Matrix4x4.Transpose(CreateEulerRotationMatrix(RotationEulerDeg));
+        var local = Vector3.TransformNormal(worldNormal, inv);
         return ResolveLocalFaceFromVector(local);
     }
 
@@ -1022,15 +1033,18 @@ public sealed class EntityNode : Node3D
     {
         if (modelAsset.HasRaylibModel)
         {
-            if (SkeletalAnimation is { IsPlaying: true } skeletal)
-                skeletal.ApplyPoseForDraw(modelAsset);
-            else if (modelAsset.HasAppliedNonBindPose)
+            // A failed pose application (e.g. unresolved clip) must still restore the bind
+            // pose; otherwise this entity keeps showing the last pose another entity wrote
+            // into the shared cached model.
+            bool posed = SkeletalAnimation is { IsPlaying: true } skeletal && skeletal.ApplyPoseForDraw(modelAsset);
+            if (!posed && modelAsset.HasAppliedNonBindPose)
                 modelAsset.TryApplyBindPose();
         }
 
+        var tint = GetDrawTint();
         if (SurfaceOverrides is not { Count: > 0 } || !modelAsset.HasRaylibModel || !Raylib.IsWindowReady())
         {
-            ModelAssetCache.Shared.DrawModelAsset(modelAsset, worldTransform, litMat, Color);
+            ModelAssetCache.Shared.DrawModelAsset(modelAsset, worldTransform, litMat, tint);
             return;
         }
 
@@ -1044,7 +1058,7 @@ public sealed class EntityNode : Node3D
 
         if (ov is null || !TryResolveAssetTextureSpec(ov.Texture, out var tex, out _, out _, out _, out _, out _))
         {
-            ModelAssetCache.Shared.DrawModelAsset(modelAsset, worldTransform, litMat, Color);
+            ModelAssetCache.Shared.DrawModelAsset(modelAsset, worldTransform, litMat, tint);
             return;
         }
 
@@ -1195,10 +1209,9 @@ public sealed class EntityNode : Node3D
             || _builtVoxelMaterialRevision != streamer.MaterialVertexColorRevision)
             RebuildVoxelGridOverrideMeshes(streamer, contentRegistry);
 
-        float rad = RotationEulerDeg.Y * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(VoxelGrid.ModelOriginOffset)
                 * Matrix4x4.CreateScale(Scale * VoxelGrid.VoxelScale)
-                * Matrix4x4.CreateRotationY(rad)
+                * CreateEulerRotationMatrix(RotationEulerDeg)
                 * Matrix4x4.CreateTranslation(Position);
         var transform = Matrix4x4.Transpose(srt);
 

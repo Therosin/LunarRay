@@ -315,11 +315,28 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     private int[] GetOrBuildBoneRemap(in ModelAnimation anim, IReadOnlyDictionary<string, string>? boneMap = null)
     {
         bool hasCustomMap = boneMap is { Count: > 0 };
+        if (hasCustomMap)
+        {
+            // Runtime maps are caller-owned dictionaries that are replaced/cleared over
+            // time; caching them here would retain every obsolete dictionary (strong key)
+            // until the shared model unloads. Compute fresh so only active maps are used.
+            return BuildBoneRemap(anim, boneMap);
+        }
         nint key = (nint)anim.Bones;
-        var cacheKey = (key, hasCustomMap ? boneMap : null);
+        var cacheKey = (key, (IReadOnlyDictionary<string, string>?)null);
         if (key != 0 && _boneRemapCache.TryGetValue(cacheKey, out var cached) && cached.Length == RaylibModel.BoneCount)
             return cached;
 
+        int[] remap = BuildBoneRemap(anim, boneMap: null);
+
+        if (key != 0)
+            _boneRemapCache[cacheKey] = remap;
+        return remap;
+    }
+
+    private int[] BuildBoneRemap(in ModelAnimation anim, IReadOnlyDictionary<string, string>? boneMap = null)
+    {
+        bool hasCustomMap = boneMap is { Count: > 0 };
         int modelBones = RaylibModel.BoneCount;
         var remap = new int[modelBones];
         if (RaylibModel.Bones is null || anim.Bones is null || anim.BoneCount <= 0)
@@ -350,8 +367,6 @@ public sealed unsafe class LoadedModelAsset : IDisposable
                 remap[i] = -1;
         }
 
-        if (key != 0)
-            _boneRemapCache[cacheKey] = remap;
         return remap;
     }
 
@@ -947,11 +962,81 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 string dest = Path.Combine(tempDir, $"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(forward)))[..12]}_{fileName}");
                 if (!File.Exists(dest))
                     File.WriteAllBytes(dest, bytes);
+                if (Path.GetExtension(forward).Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+                    ExtractGltfBufferSiblings(forward, bytes, tempDir);
                 return dest;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Co-extracts external buffer files referenced by a VFS-resident .gltf (e.g. the sibling
+    /// <c>.bin</c> geometry blob) next to the extracted temp file, so Raylib can resolve the
+    /// glTF's relative URIs when loose files are unavailable (Assets.zip packaging).
+    /// Best-effort: failures never block loading the .gltf itself.
+    /// </summary>
+    private static void ExtractGltfBufferSiblings(string gltfVfsPath, byte[] gltfBytes, string tempDir)
+    {
+        try
+        {
+            string? vfsDir = null;
+            int slash = gltfVfsPath.LastIndexOf('/');
+            if (slash >= 0)
+                vfsDir = gltfVfsPath[..slash];
+
+            var uris = new HashSet<string>(StringComparer.Ordinal)
+            {
+                Path.GetFileNameWithoutExtension(gltfVfsPath) + ".bin",
+            };
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(gltfBytes);
+                if (doc.RootElement.TryGetProperty("buffers", out var buffers)
+                    && buffers.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var buffer in buffers.EnumerateArray())
+                    {
+                        if (buffer.TryGetProperty("uri", out var uriProp)
+                            && uriProp.ValueKind == System.Text.Json.JsonValueKind.String
+                            && !string.IsNullOrWhiteSpace(uriProp.GetString()))
+                        {
+                            string uri = uriProp.GetString()!.Trim();
+                            if (!uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                                uris.Add(uri);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Tolerate malformed JSON: the same-basename .bin fallback above still applies.
+            }
+
+            string tempRoot = Path.GetFullPath(tempDir);
+            foreach (string uri in uris)
+            {
+                if (uri.Contains("..", StringComparison.Ordinal))
+                    continue;
+                string vfsPath = vfsDir is null ? uri : vfsDir + "/" + uri.TrimStart('/');
+                if (!AssetLoader.Exists(vfsPath))
+                    continue;
+                string dest = Path.GetFullPath(Path.Combine(tempDir, uri.Replace('/', Path.DirectorySeparatorChar)));
+                if (!dest.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (File.Exists(dest))
+                    continue;
+                string? destDir = Path.GetDirectoryName(dest);
+                if (destDir is not null)
+                    Directory.CreateDirectory(destDir);
+                File.WriteAllBytes(dest, AssetLoader.ReadAllBytes(vfsPath));
+            }
+        }
+        catch
+        {
+            // Best-effort sibling extraction; the caller still returns the .gltf path.
+        }
     }
 
     private static string ExtractAnimationName(in ModelAnimation anim, int index)

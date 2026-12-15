@@ -143,7 +143,7 @@ void main()
     public long ReuseCount { get; private set; }
     public string LastInvalidationReason { get; private set; } = "Initialize";
 
-    private readonly record struct EntityCaster(VoxelGridComponent Grid, Vector3 Position, float Yaw, Vector3 Scale, long MeshRevision);
+    private readonly record struct EntityCaster(VoxelGridComponent Grid, Vector3 Position, Vector3 Rotation, Vector3 Scale, long MeshRevision);
 
     public bool IsReady => _ready && _shadowTarget.Id > 0 && _shadowTarget.Depth.Id > 0;
     public bool HasActiveShadowMap { get; private set; }
@@ -407,9 +407,9 @@ void main()
             {
                 if (!entity.IsAlive || !entity.Visible || entity.VoxelGrid is not { } grid) continue;
                 if (Vector3.DistanceSquared(entity.Position, ShadowCenter) > maxDistSq) continue;
-                var (min, max) = grid.GetRenderBounds(entity.Position, entity.RotationEulerDeg.Y, entity.Scale);
+                var (min, max) = grid.GetRenderBounds(entity.Position, entity.RotationEulerDeg, entity.Scale);
                 if (!IntersectsLightVolume(min, max)) continue;
-                _entityCasters.Add(new EntityCaster(grid, entity.Position, entity.RotationEulerDeg.Y, entity.Scale, grid.MeshRevision));
+                _entityCasters.Add(new EntityCaster(grid, entity.Position, entity.RotationEulerDeg, entity.Scale, grid.MeshRevision));
             }
         }
 
@@ -491,7 +491,7 @@ void main()
         foreach (var caster in _entityCasters)
         {
             drawCalls += caster.Grid.DrawShadowDepth(streamer, streamer?.ContentRegistry, this,
-                caster.Position, caster.Yaw, caster.Scale);
+                caster.Position, caster.Rotation, caster.Scale);
         }
 
         SetAlphaCutoff(0.0f);

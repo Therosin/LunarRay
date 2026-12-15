@@ -31,9 +31,11 @@ public interface IAnimationTarget
 
     /// <summary>
     /// Plays a skeletal clip or named animation controller state on this target.
-    /// Returns true if handled; clipDuration is > 0 when a finite clip length is known.
+    /// Returns true if handled; clipDuration is > 0 when a finite clip length is known,
+    /// and loopEffective reports the resolved looping behavior (explicit override wins,
+    /// otherwise the named state's configured flag, defaulting to looping for raw clips).
     /// </summary>
-    bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration);
+    bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective);
 }
 
 /// <summary>
@@ -244,20 +246,23 @@ public sealed class EntityAnimationTarget : IAnimationTarget
         }
     }
 
-    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration)
+    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
     {
         clipDuration = 0f;
+        loopEffective = loop ?? true;
         if (!_entity.IsAlive || string.IsNullOrWhiteSpace(clipOrState))
             return false;
 
         var anim = _entity.EnsureSkeletalAnimation();
         if (anim.TryPlayState(clipOrState, loop, speed, blend, out _))
         {
+            loopEffective = anim.Loop;
             clipDuration = anim.GetActiveClipDurationSeconds(_entity.VisualModel);
             return true;
         }
 
         anim.PlayClip(clipOrState, loop ?? true, speed ?? 1f, blend ?? 0f);
+        loopEffective = anim.Loop;
         clipDuration = anim.GetActiveClipDurationSeconds(_entity.VisualModel);
         return true;
     }
@@ -404,9 +409,10 @@ public sealed class PointLightAnimationTarget : IAnimationTarget
         }
     }
 
-    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration)
+    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
     {
         clipDuration = 0f;
+        loopEffective = false;
         return false;
     }
 }
@@ -505,9 +511,10 @@ public sealed class LuaTableAnimationTarget : IAnimationTarget
         }
     }
 
-    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration)
+    public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
     {
         clipDuration = 0f;
+        loopEffective = false;
         return false;
     }
 }
