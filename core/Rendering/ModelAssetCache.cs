@@ -75,6 +75,13 @@ public sealed unsafe class LoadedAnimationBank : IDisposable
                 return true;
             }
         }
+
+        if (int.TryParse(trimmed, out int parsedIdx) && parsedIdx >= 0 && parsedIdx < _animations.Count)
+        {
+            info = _animations[parsedIdx];
+            return true;
+        }
+
         return false;
     }
 

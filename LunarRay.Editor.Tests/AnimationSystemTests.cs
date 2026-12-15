@@ -1315,4 +1315,190 @@ public sealed class AnimationSystemTests
         loopPb.Seek(1.5);
         Assert.AreEqual(15f, loopEnt.Position.X, 1e-2f);
     }
+
+    private sealed class UnresolvingDurationClipTarget : IAnimationTarget
+    {
+        private bool _dropResolutionAfterStart;
+        public float TimeSeconds { get; private set; }
+        public int CurrentClipRevision => 1;
+        public bool IsAlive => true;
+        public string TargetKey => "test:unresolving_clip";
+
+        public bool TryGetProperty(string property, out AnimationValue value)
+        {
+            value = default;
+            return false;
+        }
+
+        public bool TrySetProperty(string property, AnimationValue value) => false;
+
+        public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
+        {
+            clipDuration = 1.0f;
+            loopEffective = false;
+            TimeSeconds = 0f;
+            _dropResolutionAfterStart = false;
+            return true;
+        }
+
+        public bool TryGetActiveClipStatus(int expectedRevision, out ActiveClipStatus status)
+        {
+            bool resolved = !_dropResolutionAfterStart;
+            status = new ActiveClipStatus(
+                IsPlaying: true,
+                MatchesRevision: expectedRevision == 1,
+                TimeSeconds: TimeSeconds,
+                BaseDurationSeconds: resolved ? 1.0f : 0f,
+                Speed: 1.0f,
+                DurationResolved: resolved);
+            _dropResolutionAfterStart = true;
+            return true;
+        }
+
+        public void AdvanceActiveClipForCurrentFrame(int expectedRevision, float wallDt)
+        {
+            if (expectedRevision == 1 && wallDt > 0f)
+                TimeSeconds += wallDt;
+        }
+    }
+
+    [TestMethod]
+    public void NonFiniteTick_DoesNotPoisonSkeletalTimeOrHangWaitedClip()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        entities.BindLua(lua);
+
+        var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+        ranger.Ai = null; // Isolate clip progress from AI state transitions.
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+
+        var pb = lua.Global.DoString("""
+            interactDone = false
+            return Animation()
+              :clip("interact", { wait = true })
+              :call(function() interactDone = true end)
+              :run(ranger)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(0.5f, ranger.SkeletalAnimation!.Time, 1e-4f);
+
+        entities.Tick(float.NaN);
+        entities.Tick(float.PositiveInfinity);
+        ranger.SkeletalAnimation.Tick(float.NaN);
+        ranger.SkeletalAnimation.Tick(float.PositiveInfinity);
+
+        Assert.IsTrue(float.IsFinite(ranger.SkeletalAnimation.Time));
+        Assert.AreEqual(0.5f, ranger.SkeletalAnimation.Time, 1e-4f);
+        Assert.IsFalse(lua.Global.Globals.Get("interactDone").Boolean);
+
+        entities.Tick(2.05f);
+        Assert.IsTrue(lua.Global.Globals.Get("interactDone").Boolean);
+        Assert.IsTrue(pb.IsFinished);
+    }
+
+    [TestMethod]
+    public void ReviewRegressions_ReentrantSeek_UnresolvedMidWait_NumericBank_RestoreWireframe_DrawCenter()
+    {
+        var (lua, entities, _, registry) = CreateTestWorld();
+        using var luaCleanup = lua;
+
+        // 1. Re-entrant seek inside :call(fn) must not let the unwinding dispatch commit stale progress.
+        var reentrantPb = lua.Global.DoString("""
+            reentrant = { v = 0 }
+            reentrantPb = Animation()
+              :wait(0.1)
+              :call(function() reentrantPb:seek(0.35) end)
+              :property("v", 10, { duration = 1, easing = "linear" })
+              :run(reentrant)
+            return reentrantPb
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(0.35f, reentrantPb.Elapsed, 1e-3f);
+        Assert.AreEqual(2.5, lua.Global.DoString("return reentrant.v").Number, 1e-2);
+
+        entities.Tick(0.25f);
+        Assert.AreEqual(0.60f, reentrantPb.Elapsed, 1e-3f);
+        Assert.AreEqual(5.0, lua.Global.DoString("return reentrant.v").Number, 1e-2);
+
+        // 2. ClipRuntime retains its resolved duration if BaseDurationSeconds drops to unresolved mid-wait.
+        var scheduler = new AnimationScheduler();
+        var target = new UnresolvingDurationClipTarget();
+        var clipPb = scheduler.Run(new AnimationDefinition(new ClipNode("test", loop: false, waitForCompletion: true)), target);
+        Assert.IsFalse(clipPb.IsFinished);
+
+        target.AdvanceActiveClipForCurrentFrame(1, 0.5f);
+        scheduler.Tick(0.5f);
+        Assert.IsFalse(clipPb.IsFinished);
+
+        target.AdvanceActiveClipForCurrentFrame(1, 0.5f);
+        scheduler.Tick(0.5f);
+        Assert.IsTrue(clipPb.IsFinished, "Waited clip must still finish using its previously resolved duration.");
+
+        // 3. External LoadedAnimationBank resolves numeric clip indices identically to LoadedModelAsset.
+        using var bank = new LoadedAnimationBank { AssetPath = "Animations/test.glb" };
+        bank.SetAnimationInfos([new ModelAnimationInfo(0, "Idle_Loop", 30, 10, true)]);
+        Assert.IsTrue(bank.TryFindAnimationInfo("0", out var byIndex));
+        Assert.AreEqual(0, byIndex.Index);
+        Assert.AreEqual("Idle_Loop", byIndex.Name);
+        Assert.IsTrue(bank.TryFindAnimationInfo("idle_loop", out var byName));
+        Assert.AreEqual(0, byName.Index);
+        Assert.IsFalse(bank.TryFindAnimationInfo("5", out _));
+
+        // 4. RestoreEntity disables default wireframe when animation.model supplies the visual model.
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "anim_model_default_wire",
+            Name = "Anim Default Wire",
+            Kind = "entity",
+            Animation = new PrefabAnimationSpec
+            {
+                Model = "Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf",
+            },
+        });
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "anim_model_explicit_wire",
+            Name = "Anim Explicit Wire",
+            Kind = "entity",
+            Visual = new PrefabVisualSpec
+            {
+                WireframeBorder = true,
+            },
+            Animation = new PrefabAnimationSpec
+            {
+                Model = "Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf",
+            },
+        });
+
+        var defaultRestored = entities.RestoreEntity(
+            "rest_default", "anim_model_default_wire", "Default", Vector3.Zero, 0f, Vector3.One,
+            Vector3.One, Vector3.Zero, true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+        Assert.IsFalse(defaultRestored.DrawWireframeBorder);
+        Assert.AreEqual("Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf", defaultRestored.VisualModel);
+
+        var explicitRestored = entities.RestoreEntity(
+            "rest_explicit", "anim_model_explicit_wire", "Explicit", Vector3.Zero, 0f, Vector3.One,
+            Vector3.One, Vector3.Zero, true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+        Assert.IsTrue(explicitRestored.DrawWireframeBorder);
+
+        // 5. ComputeDrawLocalCenter scales local bounds offset without scaling VisualOffset.
+        var scaledEnt = SpawnTestEntity(entities, "draw_center_ent");
+        scaledEnt.SetLocalBounds(new Vector3(2f, 4f, 2f), new Vector3(0f, 2f, 0f));
+        scaledEnt.VisualOffset = new Vector3(0f, 0.5f, 0f);
+        Assert.AreEqual(new Vector3(0f, 2.5f, 0f), scaledEnt.ComputeDrawLocalCenter());
+
+        scaledEnt.SetScale(new Vector3(1f, 2f, 1f));
+        var scaledCenter = scaledEnt.ComputeDrawLocalCenter();
+        Assert.AreEqual(0f, scaledCenter.X, 1e-5f);
+        Assert.AreEqual(4.5f, scaledCenter.Y, 1e-5f);
+        Assert.AreEqual(0f, scaledCenter.Z, 1e-5f);
+    }
 }

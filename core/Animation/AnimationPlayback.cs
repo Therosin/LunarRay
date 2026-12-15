@@ -78,6 +78,7 @@ public sealed class AnimationPlayback
     private bool _paused;
     private bool _finished;
     private bool _cancelled;
+    private int _seekGeneration;
 
     public long Id { get; }
     public string TargetKey => _target.TargetKey;
@@ -203,6 +204,7 @@ public sealed class AnimationPlayback
         if (!float.IsFinite(targetTime))
             return;
 
+        _seekGeneration++;
         RestoreInitialBaseline();
         _finished = false;
         _elapsed = 0f;
@@ -292,8 +294,13 @@ public sealed class AnimationPlayback
             return;
 
         float speedScale = _speed > 1e-6f ? _speed : 1f;
+        int dispatchGen = _seekGeneration;
+        Func<bool> isAborted = () => _cancelled || !_target.IsAlive || _seekGeneration != dispatchGen;
         var ctx = new AdvanceContext(Reversed: false, FireCallbacks: true, IsSeeking: false, SpeedScale: speedScale, Budget: budget);
-        float leftover = _rootRuntime.Advance(totalDt, _target, _context, ctx, _isCancelledCheck);
+        float leftover = _rootRuntime.Advance(totalDt, _target, _context, ctx, isAborted);
+        if (_seekGeneration != dispatchGen)
+            return;
+
         float consumed = MathF.Max(0f, totalDt - leftover);
         _elapsed += consumed;
 
@@ -312,8 +319,12 @@ public sealed class AnimationPlayback
             return;
 
         var budget = new PlaybackWorkBudget(MaxInstantWorkPerAdvance);
+        int dispatchGen = _seekGeneration;
+        Func<bool> isAborted = () => _cancelled || !_target.IsAlive || _seekGeneration != dispatchGen;
         var ctx = new AdvanceContext(Reversed: false, FireCallbacks: true, IsSeeking: false, SpeedScale: _speed > 1e-6f ? _speed : 1f, Budget: budget);
-        _rootRuntime.Advance(0f, _target, _context, ctx, _isCancelledCheck);
+        _rootRuntime.Advance(0f, _target, _context, ctx, isAborted);
+        if (_seekGeneration != dispatchGen)
+            return;
         if (_rootRuntime.IsDone && !_cancelled)
             _finished = true;
     }
@@ -855,6 +866,7 @@ public sealed class AnimationPlayback
         private readonly ClipNode _node;
         private bool _started;
         private int _startedRevision;
+        private float _baseDurationSeconds;
         private float _waitDuration;
         private float _clipSpeed = 1f;
         private float _elapsed;
@@ -867,6 +879,7 @@ public sealed class AnimationPlayback
             IsDone = false;
             _started = false;
             _startedRevision = 0;
+            _baseDurationSeconds = 0f;
             _waitDuration = 0f;
             _clipSpeed = 1f;
             _elapsed = 0f;
@@ -895,8 +908,9 @@ public sealed class AnimationPlayback
                 {
                     _trackLiveClip = true;
                     _clipSpeed = initialStatus.Speed > 0.001f ? initialStatus.Speed : 1f;
-                    _waitDuration = initialStatus.BaseDurationSeconds > 0f
-                        ? initialStatus.BaseDurationSeconds / MathF.Max(0.01f, _clipSpeed)
+                    _baseDurationSeconds = initialStatus.BaseDurationSeconds > 0f ? initialStatus.BaseDurationSeconds : 0f;
+                    _waitDuration = _baseDurationSeconds > 0f
+                        ? _baseDurationSeconds / MathF.Max(0.01f, _clipSpeed)
                         : 0f;
 
                     if (!initialStatus.DurationResolved)
@@ -954,10 +968,20 @@ public sealed class AnimationPlayback
                     return 0f;
                 }
 
-                if (status.BaseDurationSeconds > 0f && status.TimeSeconds >= status.BaseDurationSeconds)
+                if (status.BaseDurationSeconds > 0f)
+                    _baseDurationSeconds = status.BaseDurationSeconds;
+
+                float effectiveBaseDuration = _baseDurationSeconds;
+                if (effectiveBaseDuration <= 0f)
+                {
+                    IsDone = true;
+                    return 0f;
+                }
+
+                if (status.TimeSeconds >= effectiveBaseDuration)
                 {
                     float overshootWall = status.Speed > 1e-4f
-                        ? (status.TimeSeconds - status.BaseDurationSeconds) / status.Speed
+                        ? (status.TimeSeconds - effectiveBaseDuration) / status.Speed
                         : 0f;
                     float leftover = Math.Clamp(overshootWall * ctx.SpeedScale, 0f, dt);
                     IsDone = true;

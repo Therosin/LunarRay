@@ -181,7 +181,7 @@ public sealed class SkeletalAnimationState
 
     public void Tick(float dt)
     {
-        if (!IsPlaying || dt <= 0f || string.IsNullOrWhiteSpace(ActiveClip))
+        if (!IsPlaying || !float.IsFinite(dt) || dt <= 0f || string.IsNullOrWhiteSpace(ActiveClip))
             return;
 
         Time += dt * Speed;

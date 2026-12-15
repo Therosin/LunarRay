@@ -232,6 +232,11 @@ public sealed class EntityNode : Node3D
         return Position + Vector3.Transform(scaled, CreateEulerRotationMatrix(RotationEulerDeg));
     }
 
+    internal Vector3 ComputeDrawLocalCenter() => new Vector3(
+        _localOffset.X * Scale.X,
+        _localOffset.Y * Scale.Y,
+        _localOffset.Z * Scale.Z) + VisualOffset;
+
     public void RecalculateWorldBounds()
     {
         var rot = CreateEulerRotationMatrix(RotationEulerDeg);
@@ -367,7 +372,7 @@ public sealed class EntityNode : Node3D
                         Rlgl.Rotatef(RotationEulerDeg.Y, 0f, 1f, 0f);
                     if (MathF.Abs(RotationEulerDeg.X) > 0.001f)
                         Rlgl.Rotatef(RotationEulerDeg.X, 1f, 0f, 0f);
-                    Raylib.DrawCubeWires(_localOffset + VisualOffset, borderSize.X, borderSize.Y, borderSize.Z, new Color(24, 28, 36, 210));
+                    Raylib.DrawCubeWires(ComputeDrawLocalCenter(), borderSize.X, borderSize.Y, borderSize.Z, new Color(24, 28, 36, 210));
                     Rlgl.PopMatrix();
                 }
                 return;
@@ -379,7 +384,7 @@ public sealed class EntityNode : Node3D
             MathF.Max(0.02f, _localSize.Y * VisualScale.Y * Scale.Y),
             MathF.Max(0.02f, _localSize.Z * VisualScale.Z * Scale.Z));
 
-        var localCenter = _localOffset + VisualOffset;
+        var localCenter = ComputeDrawLocalCenter();
         var fillColor = GetDrawTint();
         var borderColor = IsEmissive
             ? new Color(255, 250, 210, 240)
