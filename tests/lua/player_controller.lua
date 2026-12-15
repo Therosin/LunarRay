@@ -288,4 +288,30 @@ do
 end
 print('jump height scaling: ok')
 
+-- 11. A sprinting takeoff launches flatter and more forward than a standing
+-- jump: less vertical velocity, extra forward drive along the wish direction.
+do
+    local function standingVy()
+        local p = fresh()
+        env.on_update(p, newInput({ jump_down = true }), DT)
+        return p.vy
+    end
+
+    local p = fresh()
+    step(p, newInput({ forward = 1, sprint_down = true }), 120)
+    local vxBefore = p.vx
+    assert(vxBefore > 5.0, 'pre-jump sprint must be moving, got vx=' .. tostring(vxBefore))
+    env.on_update(p, newInput({ forward = 1, sprint_down = true, jump_down = true }), DT)
+
+    local standing = standingVy()
+    assert(p.vy > 3, 'sprinting jump must still leave the ground, got vy=' .. tostring(p.vy))
+    assert(p.vy < standing * 0.95,
+        'sprinting takeoff must shed vertical velocity vs a standing jump, got ' ..
+        string.format('%.2f vs %.2f', p.vy, standing))
+    assert(p.vx > vxBefore + 0.5,
+        'sprinting takeoff must add forward drive, got vx ' ..
+        string.format('%.2f -> %.2f', vxBefore, p.vx))
+end
+print('sprinting jump tilt: ok')
+
 print('player controller: ok')

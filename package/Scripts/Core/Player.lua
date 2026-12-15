@@ -38,6 +38,13 @@ local AUTO_BHOP         = true
 local BHOP_MIN_SPEED    = 0.85
 local BHOP_ALIGNMENT    = 0.75
 
+-- Sprinting takeoff: a running jump launches a little flatter and drives a
+-- little more forward than a standing one, instead of going straight up.
+-- The shed vertical velocity is partly converted into forward speed along
+-- the wish direction.
+local SPRINT_JUMP_VY_SCALE          = 0.90
+local SPRINT_JUMP_FORWARD_CONVERT   = 0.50
+
 -- Tuning for acceleration, friction, air-strafe and bunny-hop momentum comes
 -- from engine.toml [controls]: player.ground_accel, player.ground_friction,
 -- player.air_accel, player.air_wish_ratio, player.bhop_max_speed and
@@ -670,6 +677,21 @@ local function update_ground_movement(player, input, dt)
             player.gravity *
             jump_height
         )
+
+        -- Running jump: holding sprint at takeoff tilts the launch forward.
+        -- Trade a slice of vertical velocity for forward drive along the
+        -- wish direction so the arc reads as running-and-jumping, not
+        -- jumping-straight-up. Standing/walking jumps are unchanged.
+        if sprinting and pays_jump and wish_len > 0.1 and grounded then
+            local along = player.vx * wx + player.vz * wz
+            if along > 0.0 then
+                local shed = player.vy * (1.0 - SPRINT_JUMP_VY_SCALE)
+                player.vy = player.vy - shed
+                local forward_gain = shed * SPRINT_JUMP_FORWARD_CONVERT
+                player.vx = player.vx + wx * forward_gain
+                player.vz = player.vz + wz * forward_gain
+            end
+        end
 
         state.jump_buffer = 0.0
         state.coyote_timer = 0.0
