@@ -80,6 +80,9 @@ public sealed class EntityEquipmentComponent
 
     public void ClearClothing() => _clothing.Clear();
 
+    private static bool IsFinite(Vector3 v)
+        => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
     public void Equip(
         string slot,
         string boneName,
@@ -93,19 +96,29 @@ public sealed class EntityEquipmentComponent
         if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(boneName) || string.IsNullOrWhiteSpace(modelPath))
             return;
 
+        var offset = localOffset ?? Vector3.Zero;
+        var rot = localRotationDeg ?? Vector3.Zero;
+        var rawScale = localScale ?? Vector3.One;
+
+        if (!IsFinite(offset))
+            throw new ArgumentOutOfRangeException(nameof(localOffset), "Equipment offset components must be finite.");
+        if (!IsFinite(rot))
+            throw new ArgumentOutOfRangeException(nameof(localRotationDeg), "Equipment rotation components must be finite.");
+        if (!IsFinite(rawScale))
+            throw new ArgumentOutOfRangeException(nameof(localScale), "Equipment scale components must be finite.");
+
         string key = slot.Trim();
-        var scale = localScale ?? Vector3.One;
-        scale = new Vector3(
-            MathF.Max(0.001f, scale.X),
-            MathF.Max(0.001f, scale.Y),
-            MathF.Max(0.001f, scale.Z));
+        var scale = new Vector3(
+            MathF.Max(0.001f, rawScale.X),
+            MathF.Max(0.001f, rawScale.Y),
+            MathF.Max(0.001f, rawScale.Z));
 
         _equipment[key] = new SocketEquipmentItem(
             key,
             boneName.Trim(),
             modelPath.Trim(),
-            localOffset ?? Vector3.Zero,
-            localRotationDeg ?? Vector3.Zero,
+            offset,
+            rot,
             scale,
             tint,
             visible);
@@ -189,8 +202,22 @@ public sealed class EntityEquipmentComponent
                 if (partAsset is null)
                     continue;
 
-                if (skeletal is { IsPlaying: true } && partAsset.HasRaylibModel)
-                    skeletal.ApplyPoseForDraw(partAsset);
+                if (partAsset.HasRaylibModel)
+                {
+                    bool posed = false;
+                    if (baseModelAsset.HasSkeleton)
+                    {
+                        if (baseModelAsset.HasLastAppliedPose)
+                            posed = partAsset.TryApplyPoseFromBase(baseModelAsset);
+                    }
+                    else if (skeletal is { IsPlaying: true })
+                    {
+                        posed = skeletal.ApplyPoseForDraw(partAsset, clipSourceAsset: baseModelAsset);
+                    }
+
+                    if (!posed && partAsset.HasAppliedNonBindPose)
+                        partAsset.TryApplyBindPose();
+                }
 
                 ModelAssetCache.Shared.DrawModelAsset(partAsset, baseWorldTransform, litMat, part.Tint ?? baseTint);
             }
@@ -290,7 +317,14 @@ public sealed class EntityEquipmentLuaHandle
             if (!vis.IsNil()) visible = vis.CastToBool();
         }
 
-        _entity.EnsureEquipment().Equip(slot, boneName, modelPath, offset, rotation, scale, tint, visible);
+        try
+        {
+            _entity.EnsureEquipment().Equip(slot, boneName, modelPath, offset, rotation, scale, tint, visible);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ScriptRuntimeException(ex.Message);
+        }
     }
     public void equip(string slot, string boneName, string modelPath, DynValue? opts = null) => Equip(slot, boneName, modelPath, opts);
 
@@ -331,10 +365,17 @@ public sealed class EntityEquipmentLuaHandle
         if (val.Type != DataType.Table || val.Table is null)
             return null;
         var tbl = val.Table;
-        int r = (int)MathF.Round(ReadNum(tbl, "r", 1, 255f));
-        int g = (int)MathF.Round(ReadNum(tbl, "g", 2, 255f));
-        int b = (int)MathF.Round(ReadNum(tbl, "b", 3, 255f));
-        int a = (int)MathF.Round(ReadNum(tbl, "a", 4, 255f));
+        float rf = ReadNum(tbl, "r", 1, 255f);
+        float gf = ReadNum(tbl, "g", 2, 255f);
+        float bf = ReadNum(tbl, "b", 3, 255f);
+        float af = ReadNum(tbl, "a", 4, 255f);
+        if (!float.IsFinite(rf) || !float.IsFinite(gf) || !float.IsFinite(bf) || !float.IsFinite(af))
+            throw new ScriptRuntimeException("Equipment tint components must be finite.");
+
+        int r = (int)MathF.Round(rf);
+        int g = (int)MathF.Round(gf);
+        int b = (int)MathF.Round(bf);
+        int a = (int)MathF.Round(af);
         return new Color(Math.Clamp(r, 0, 255), Math.Clamp(g, 0, 255), Math.Clamp(b, 0, 255), Math.Clamp(a, 0, 255));
     }
 

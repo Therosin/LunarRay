@@ -1157,6 +1157,37 @@ public sealed class WorldPersistenceService
                 }
             }
 
+            Dictionary<string, SavedClothingPart>? savedClothing = null;
+            Dictionary<string, SavedSocketEquipment>? savedEquipment = null;
+            if (ent.Equipment is { } eq)
+            {
+                savedClothing = new Dictionary<string, SavedClothingPart>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in eq.Clothing)
+                {
+                    savedClothing[kv.Key] = new SavedClothingPart
+                    {
+                        Model = kv.Value.ModelPath,
+                        Tint = kv.Value.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+                        Visible = kv.Value.Visible,
+                    };
+                }
+
+                savedEquipment = new Dictionary<string, SavedSocketEquipment>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in eq.Equipment)
+                {
+                    savedEquipment[kv.Key] = new SavedSocketEquipment
+                    {
+                        Bone = kv.Value.BoneName,
+                        Model = kv.Value.ModelPath,
+                        Offset = ToArr(kv.Value.LocalOffset),
+                        Rotation = ToArr(kv.Value.LocalRotationDeg),
+                        Scale = ToArr(kv.Value.LocalScale),
+                        Tint = kv.Value.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+                        Visible = kv.Value.Visible,
+                    };
+                }
+            }
+
             file.Entities.Add(new SavedEntityEntry
             {
                 Id = ent.EntityId,
@@ -1175,6 +1206,8 @@ public sealed class WorldPersistenceService
                 VisualModel = ent.VisualModel,
                 VisualMtlOverride = ent.VisualMtlOverride,
                 SurfaceOverrides = savedSurfaces,
+                Clothing = savedClothing,
+                Equipment = savedEquipment,
                 VisualScale = ToArr(ent.VisualScale),
                 VisualOffset = ToArr(ent.VisualOffset),
                 Tags = ent.Tags.Count > 0 ? ent.Tags.OrderBy(static t => t, StringComparer.OrdinalIgnoreCase).ToList() : null,
@@ -1326,6 +1359,38 @@ public sealed class WorldPersistenceService
                             kv.Value.ScaleV,
                             kv.Value.RotationDeg));
                     }
+                }
+            }
+
+            if (e.Clothing is not null)
+            {
+                var eq = restored.EnsureEquipment();
+                eq.ClearClothing();
+                foreach (var kv in e.Clothing)
+                {
+                    var part = kv.Value;
+                    if (string.IsNullOrWhiteSpace(kv.Key) || part is null || string.IsNullOrWhiteSpace(part.Model))
+                        continue;
+                    Color? tint = part.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Wear(kv.Key, part.Model, tint, part.Visible);
+                }
+            }
+
+            if (e.Equipment is not null)
+            {
+                var eq = restored.EnsureEquipment();
+                eq.ClearEquipment();
+                foreach (var kv in e.Equipment)
+                {
+                    var item = kv.Value;
+                    if (string.IsNullOrWhiteSpace(kv.Key) || item is null
+                        || string.IsNullOrWhiteSpace(item.Bone) || string.IsNullOrWhiteSpace(item.Model))
+                        continue;
+                    var offset = FromArrFinite(item.Offset, Vector3.Zero);
+                    var rot = FromArrFinite(item.Rotation, Vector3.Zero);
+                    var scale = FromArrFinite(item.Scale, Vector3.One);
+                    Color? tint = item.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Equip(kv.Key, item.Bone, item.Model, offset, rot, scale, tint, item.Visible);
                 }
             }
 
@@ -1711,6 +1776,10 @@ public sealed class WorldPersistenceService
     private static float[] ToArr(Vector3 v) => [v.X, v.Y, v.Z];
     private static Vector3 FromArr(float[]? arr, Vector3 fallback)
         => arr is { Length: 3 } ? new Vector3(arr[0], arr[1], arr[2]) : fallback;
+    private static Vector3 FromArrFinite(float[]? arr, Vector3 fallback)
+        => arr is { Length: 3 } && float.IsFinite(arr[0]) && float.IsFinite(arr[1]) && float.IsFinite(arr[2])
+            ? new Vector3(arr[0], arr[1], arr[2])
+            : fallback;
 
     // ==================== JSON DTOs ====================
 
@@ -1760,6 +1829,8 @@ public sealed class WorldPersistenceService
         public string? VisualModel { get; set; }
         public string? VisualMtlOverride { get; set; }
         public Dictionary<string, SavedSurfaceOverride>? SurfaceOverrides { get; set; }
+        public Dictionary<string, SavedClothingPart>? Clothing { get; set; }
+        public Dictionary<string, SavedSocketEquipment>? Equipment { get; set; }
         public float[]? VisualScale { get; set; }
         public float[]? VisualOffset { get; set; }
         public List<string>? Tags { get; set; }
@@ -1787,6 +1858,24 @@ public sealed class WorldPersistenceService
         public float ScaleU { get; set; } = 1f;
         public float ScaleV { get; set; } = 1f;
         public float RotationDeg { get; set; }
+    }
+
+    private sealed class SavedClothingPart
+    {
+        public string Model { get; set; } = string.Empty;
+        public byte[]? Tint { get; set; }
+        public bool Visible { get; set; } = true;
+    }
+
+    private sealed class SavedSocketEquipment
+    {
+        public string Bone { get; set; } = string.Empty;
+        public string Model { get; set; } = string.Empty;
+        public float[]? Offset { get; set; }
+        public float[]? Rotation { get; set; }
+        public float[]? Scale { get; set; }
+        public byte[]? Tint { get; set; }
+        public bool Visible { get; set; } = true;
     }
 
     private sealed class SavedNpcAiMeta

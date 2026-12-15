@@ -220,15 +220,17 @@ public sealed class SkeletalAnimationState
 
     /// <summary>
     /// Applies this entity's current (possibly crossfading) pose to the shared LoadedModelAsset
-    /// immediately before drawing. Resolves clips from embedded model animations first, then
-    /// external Controller.Sources banks. No-op when headless or when no matching clip exists.
+    /// immediately before drawing. Resolves clips from <paramref name="clipSourceAsset"/> (defaulting
+    /// to <paramref name="asset"/>) embedded animations first, then external Controller.Sources banks.
+    /// No-op when headless or when no matching clip exists.
     /// </summary>
-    public unsafe bool ApplyPoseForDraw(LoadedModelAsset asset)
+    public unsafe bool ApplyPoseForDraw(LoadedModelAsset asset, LoadedModelAsset? clipSourceAsset = null)
     {
         if (asset is null || !IsPlaying || string.IsNullOrWhiteSpace(ActiveClip))
             return false;
 
-        if (!TryResolveRawClip(asset, ActiveClip, out Raylib_cs.ModelAnimation* activeAnim, out int activeFrames))
+        var sourceAsset = clipSourceAsset ?? asset;
+        if (!TryResolveRawClip(sourceAsset, ActiveClip, out Raylib_cs.ModelAnimation* activeAnim, out int activeFrames))
             return false;
 
         float fps = MathF.Max(1f, ClipFps);
@@ -236,7 +238,7 @@ public sealed class SkeletalAnimationState
 
         if (BlendDuration > 0f
             && !string.IsNullOrWhiteSpace(PreviousClip)
-            && TryResolveRawClip(asset, PreviousClip, out Raylib_cs.ModelAnimation* prevAnim, out int prevFrames))
+            && TryResolveRawClip(sourceAsset, PreviousClip, out Raylib_cs.ModelAnimation* prevAnim, out int prevFrames))
         {
             float prevFrame = ComputeFramePosition(PreviousTime * fps, prevFrames, PreviousLoop);
             float blendWeight = Math.Clamp(BlendElapsed / BlendDuration, 0f, 1f);
