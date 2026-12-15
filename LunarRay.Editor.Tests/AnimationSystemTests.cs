@@ -914,4 +914,44 @@ public sealed class AnimationSystemTests
         var secondTint = ModelAssetCache.ModulateColor(baseColor, new Color(255, 0, 255, 255));
         Assert.AreEqual(new Color(200, 0, 50, 200), secondTint);
     }
+
+    [TestMethod]
+    public void ReplicatedEntity_MovementOnlyUpdateSkipsRebuildingUnchangedOutfit()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+
+        var serverEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var ranger = serverEntities.Spawn("ranger_npc", Vector3.Zero);
+        var snap1 = ReplicatedEntity.Capture(ranger);
+
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = snap1.Apply(clientEntities);
+        var bodyPartBefore = replica.Equipment!.Clothing["body"];
+        var offhandBefore = replica.Equipment.Equipment["offhand"];
+
+        // 1. Movement-only update keeps the exact same clothing & equipment record instances in place
+        ranger.SetPosition(new Vector3(12f, 5f, -3f));
+        var snap2 = ReplicatedEntity.Capture(ranger);
+        snap2.Apply(clientEntities, previous: snap1);
+
+        Assert.AreEqual(new Vector3(12f, 5f, -3f), replica.Position);
+        Assert.AreSame(bodyPartBefore, replica.Equipment.Clothing["body"]);
+        Assert.AreSame(offhandBefore, replica.Equipment.Equipment["offhand"]);
+
+        // 2. Transitioning to empty sets still clears the replica's clothing and equipment
+        ranger.Equipment!.ClearAll();
+        var snap3 = ReplicatedEntity.Capture(ranger);
+        snap3.Apply(clientEntities, previous: snap2);
+
+        Assert.AreEqual(0, replica.Equipment.Clothing.Count);
+        Assert.AreEqual(0, replica.Equipment.Equipment.Count);
+
+        // 3. Replacement (null previous or prefab mismatch) still applies the full outfit
+        var replaced = snap1.Apply(clientEntities, previous: null);
+        Assert.AreEqual(9, replaced.Equipment!.Clothing.Count);
+        Assert.AreEqual(2, replaced.Equipment.Equipment.Count);
+    }
 }

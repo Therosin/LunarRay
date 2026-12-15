@@ -101,7 +101,7 @@ public sealed record ReplicatedEntity
         if (Rotation is not null) _ = Vector(Rotation);
         if (!float.IsFinite(EmissionIntensity)) throw new InvalidDataException("Invalid replicated emission intensity.");
         if (SupportCell is not null && SupportCell.Length != 3) throw new InvalidDataException("Invalid support cell.");
-        _ = DecodeValidatedAttachments();
+        ValidateAttachments();
         if (Grid is null) return null;
         if (Grid.HasSameGridBytes(previous?.Grid)) return null;
         return Grid.Restore();
@@ -138,12 +138,25 @@ public sealed record ReplicatedEntity
         return true;
     }
 
+    private void ValidateAttachments()
+        => ProcessAttachments(materialize: false, out _, out _);
+
     private (List<SkinnedClothingPart>? Clothing, List<SocketEquipmentItem>? Equipment) DecodeValidatedAttachments()
     {
-        List<SkinnedClothingPart>? stagedClothing = null;
+        ProcessAttachments(materialize: true, out var clothing, out var equipment);
+        return (clothing, equipment);
+    }
+
+    private void ProcessAttachments(
+        bool materialize,
+        out List<SkinnedClothingPart>? stagedClothing,
+        out List<SocketEquipmentItem>? stagedEquipment)
+    {
+        stagedClothing = null;
         if (Clothing is not null)
         {
-            stagedClothing = new List<SkinnedClothingPart>(Clothing.Count);
+            if (materialize)
+                stagedClothing = new List<SkinnedClothingPart>(Clothing.Count);
             foreach (var kv in Clothing)
             {
                 var p = kv.Value;
@@ -154,15 +167,19 @@ public sealed record ReplicatedEntity
                 if (p.Tint is not null && p.Tint.Length != 4)
                     throw new InvalidDataException("Invalid replicated clothing tint.");
 
-                Color? tint = p.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
-                stagedClothing.Add(new SkinnedClothingPart(kv.Key.Trim(), normModel, tint, p.Visible));
+                if (stagedClothing is not null)
+                {
+                    Color? tint = p.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    stagedClothing.Add(new SkinnedClothingPart(kv.Key.Trim(), normModel, tint, p.Visible));
+                }
             }
         }
 
-        List<SocketEquipmentItem>? stagedEquipment = null;
+        stagedEquipment = null;
         if (Equipment is not null)
         {
-            stagedEquipment = new List<SocketEquipmentItem>(Equipment.Count);
+            if (materialize)
+                stagedEquipment = new List<SocketEquipmentItem>(Equipment.Count);
             foreach (var kv in Equipment)
             {
                 var s = kv.Value;
@@ -176,16 +193,17 @@ public sealed record ReplicatedEntity
                 var offset = Vector(s.Offset);
                 var rotation = Vector(s.Rotation);
                 var rawScale = Vector(s.Scale);
-                var scale = new Vector3(
-                    MathF.Max(0.001f, rawScale.X),
-                    MathF.Max(0.001f, rawScale.Y),
-                    MathF.Max(0.001f, rawScale.Z));
-                Color? tint = s.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
-                stagedEquipment.Add(new SocketEquipmentItem(kv.Key.Trim(), s.Bone.Trim(), normModel, offset, rotation, scale, tint, s.Visible));
+                if (stagedEquipment is not null)
+                {
+                    var scale = new Vector3(
+                        MathF.Max(0.001f, rawScale.X),
+                        MathF.Max(0.001f, rawScale.Y),
+                        MathF.Max(0.001f, rawScale.Z));
+                    Color? tint = s.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    stagedEquipment.Add(new SocketEquipmentItem(kv.Key.Trim(), s.Bone.Trim(), normModel, offset, rotation, scale, tint, s.Visible));
+                }
             }
         }
-
-        return (stagedClothing, stagedEquipment);
     }
 
     public EntityNode Apply(EntityManager manager, ReplicatedEntity? previous = null, VoxelGridComponent? prevalidatedGrid = null)
@@ -195,10 +213,25 @@ public sealed record ReplicatedEntity
         var position = Vector(Position); var scale = Vector(Scale); var size = Vector(Size);
         var offset = Vector(Offset); var visualScale = Vector(VisualScale); var visualOffset = Vector(VisualOffset);
         Vector3? rotation = Rotation is not null ? Vector(Rotation) : null;
-        var (stagedClothing, stagedEquipment) = DecodeValidatedAttachments();
         var entity = manager.Get(Id);
-        bool sameGrid = Grid is not null && Grid.HasSameGridBytes(previous?.Grid);
         bool inPlace = entity is not null && entity.PrefabId == Prefab && entity.IsReplica;
+        List<SkinnedClothingPart>? stagedClothing = null;
+        List<SocketEquipmentItem>? stagedEquipment = null;
+        bool applyAttachments;
+        if (inPlace && previous is not null)
+        {
+            ValidateAttachments();
+            bool unchanged = SameDict(Clothing, previous.Clothing) && SameDict(Equipment, previous.Equipment);
+            applyAttachments = !unchanged;
+            if (applyAttachments)
+                (stagedClothing, stagedEquipment) = DecodeValidatedAttachments();
+        }
+        else
+        {
+            applyAttachments = true;
+            (stagedClothing, stagedEquipment) = DecodeValidatedAttachments();
+        }
+        bool sameGrid = Grid is not null && Grid.HasSameGridBytes(previous?.Grid);
         VoxelGridComponent? grid;
         if (sameGrid && inPlace)
         {
@@ -256,30 +289,33 @@ public sealed record ReplicatedEntity
                 Animation.Blend, Animation.Revision, Animation.Playing, Animation.Time);
         }
 
-        if (stagedClothing is { Count: > 0 } || stagedEquipment is { Count: > 0 })
+        if (applyAttachments)
         {
-            var eq = entity.EnsureEquipment();
-            eq.ClearAll();
-            if (stagedClothing is not null)
+            if (stagedClothing is { Count: > 0 } || stagedEquipment is { Count: > 0 })
             {
-                for (int i = 0; i < stagedClothing.Count; i++)
+                var eq = entity.EnsureEquipment();
+                eq.ClearAll();
+                if (stagedClothing is not null)
                 {
-                    var p = stagedClothing[i];
-                    eq.Wear(p.Slot, p.ModelPath, p.Tint, p.Visible);
+                    for (int i = 0; i < stagedClothing.Count; i++)
+                    {
+                        var p = stagedClothing[i];
+                        eq.Wear(p.Slot, p.ModelPath, p.Tint, p.Visible);
+                    }
+                }
+                if (stagedEquipment is not null)
+                {
+                    for (int i = 0; i < stagedEquipment.Count; i++)
+                    {
+                        var s = stagedEquipment[i];
+                        eq.Equip(s.Slot, s.BoneName, s.ModelPath, s.LocalOffset, s.LocalRotationDeg, s.LocalScale, s.Tint, s.Visible);
+                    }
                 }
             }
-            if (stagedEquipment is not null)
+            else
             {
-                for (int i = 0; i < stagedEquipment.Count; i++)
-                {
-                    var s = stagedEquipment[i];
-                    eq.Equip(s.Slot, s.BoneName, s.ModelPath, s.LocalOffset, s.LocalRotationDeg, s.LocalScale, s.Tint, s.Visible);
-                }
+                entity.Equipment?.ClearAll();
             }
-        }
-        else
-        {
-            entity.Equipment?.ClearAll();
         }
 
         entity.ClearSurfaceOverride();
