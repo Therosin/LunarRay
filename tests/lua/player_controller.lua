@@ -29,7 +29,7 @@ local function newPlayer(overrides)
         walk_speed = 4.7, sprint_multiplier = 1.2,
         ground_accel = 10.0, ground_friction = 5.2,
         air_accel = 12.0, air_wish_ratio = 0.35,
-        bhop_max_speed = 1.6, bhop_forward_gain = 0.035,
+        bhop_max_speed = 1.6, bhop_forward_gain = 0.10,
         fly_speed = 14.0, jump_height = 1.45, gravity = 24.0, step_height = 1.05,
         stamina = 100, stamina_max = 100, stamina_regen = 14,
         move_speed_scale = 1.0, jump_height_scale = 1.0,
@@ -133,6 +133,31 @@ do
     assert(p.stamina <= 0.001, 'chaining must eventually empty the bar')
 end
 print('bunny-hop stamina budget: ok')
+
+-- 3b. Hopping from full sprint must build real forward momentum: each paid
+-- ground hop adds bhop_forward_gain * run_speed, so within one bar the peak
+-- horizontal speed should clear 1.3x run speed (4.7 * 1.2 = 5.64), ending the
+-- old behaviour where hops only hovered just above run speed.
+do
+    local p = fresh()
+    step(p, newInput({ forward = 1, sprint_down = true }), 120)
+    local runSpeed = math.sqrt(p.vx * p.vx + p.vz * p.vz)
+    assert(math.abs(runSpeed - 5.64) < 0.35,
+        'pre-hop sprint must reach run speed, got ' .. string.format('%.2f', runSpeed))
+
+    local input = newInput({ forward = 1, sprint_down = true, jump_down = true })
+    local maxSpeed = runSpeed
+    for _ = 1, 60 * 6 do
+        env.on_update(p, input, DT)
+        local speed = math.sqrt(p.vx * p.vx + p.vz * p.vz)
+        if speed > maxSpeed then maxSpeed = speed end
+        if p.stamina <= 0 then break end
+    end
+    assert(maxSpeed > runSpeed * 1.3,
+        'bunny hopping from sprint must build forward momentum past 1.3x run speed, got ' ..
+        string.format('%.2f (run %.2f)', maxSpeed, runSpeed))
+end
+print('bunny-hop momentum build: ok')
 
 -- 4. Exhaustion latches until recovery passes the resume threshold.
 do

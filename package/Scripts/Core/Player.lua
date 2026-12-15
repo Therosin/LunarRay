@@ -51,7 +51,7 @@ local TERMINAL_VELOCITY = 42.0
 -- Stamina
 -- Fresh characters get max_stamina 100 / stamina_regen 14 from Core.Stats.
 -- One bunny-hop cycle costs the takeoff fee plus ~0.70 s of sprint drain,
--- so a full bar is roughly seven jumps (~28 m): enough to cross ground in a
+-- so a full bar is roughly seven jumps (~35 m at the shipped gain): enough to cross ground in a
 -- burst, not enough to hop across the map.
 local STAMINA_JUMP_COST       = 7.0
 local STAMINA_SPRINT_DRAIN    = 10.0

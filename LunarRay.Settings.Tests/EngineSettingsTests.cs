@@ -581,7 +581,7 @@ public sealed class EngineSettingsTests
         Assert.AreEqual(12.0f, defaults.AirAccel, 1e-6f);
         Assert.AreEqual(0.35f, defaults.AirWishRatio, 1e-6f);
         Assert.AreEqual(1.60f, defaults.BhopMaxSpeed, 1e-6f);
-        Assert.AreEqual(0.035f, defaults.BhopForwardGain, 1e-6f);
+        Assert.AreEqual(0.10f, defaults.BhopForwardGain, 1e-6f);
     }
 
     [TestMethod]

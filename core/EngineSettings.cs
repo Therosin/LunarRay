@@ -616,7 +616,7 @@ public sealed record EngineSettings(
         AirAccel: 12.0f,
         AirWishRatio: 0.35f,
         BhopMaxSpeed: 1.60f,
-        BhopForwardGain: 0.035f,
+        BhopForwardGain: 0.10f,
         EditReach: 64f,
         DefaultEditGridDepth: 4,
         PlayerScript: "Core/Player.lua",

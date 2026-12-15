@@ -321,7 +321,7 @@ and Lua-scripted block/cover/resource/effect updates.
 | `air_accel` | `12.0` | 0–40 | Air acceleration rate |
 | `air_wish_ratio` | `0.35` | 0.05–1 | Air-strafe wish-speed ratio |
 | `bhop_max_speed` | `1.60` | 1–4 | Hop-momentum ceiling as a multiple of run speed |
-| `bhop_forward_gain` | `0.035` | 0–0.2 | Forward momentum added per ground hop |
+| `bhop_forward_gain` | `0.10` | 0–0.2 | Forward momentum added per ground hop, as a fraction of run speed |
 | `edit_reach` | `64.0` | 8–256 | Editor raycast distance |
 | `default_edit_grid_depth` | `4` | 2–7 | Starting editor detail |
 | `player_script` | `"Core/Player.lua"` | scripts path | Default controller (also executed by the server) |

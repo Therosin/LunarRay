@@ -173,7 +173,7 @@ ground_friction = 5.2               # ground friction rate (0..30)
 air_accel = 12.0                    # air acceleration rate (0..40)
 air_wish_ratio = 0.35               # air wish-direction speed ratio for air-strafe (0.05..1)
 bhop_max_speed = 1.60               # ceiling on accumulated hop momentum, as a multiple of run speed (1..4)
-bhop_forward_gain = 0.035           # per-hop forward momentum gain (0..0.2)
+bhop_forward_gain = 0.10            # per-hop forward momentum gain, as a fraction of run speed (0..0.2)
 edit_reach = 64.0                   # max raycast distance in Edit Mode (8..256)
 default_edit_grid_depth = 4         # initial Sauerbraten grid depth (2=4.0 .. 7=0.125)
 player_script = "Core/Player.lua"   # Lua controller script inside Scripts VFS

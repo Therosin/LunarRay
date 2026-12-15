@@ -228,7 +228,7 @@ public sealed class PlayerNode : Node
     public float AirAccel { get; set; } = 12.0f;
     public float AirWishRatio { get; set; } = 0.35f;
     public float BhopMaxSpeed { get; set; } = 1.60f;
-    public float BhopForwardGain { get; set; } = 0.035f;
+    public float BhopForwardGain { get; set; } = 0.10f;
     public float FlySpeed { get; set; } = 14f;
     public float JumpHeight { get; set; } = 1.45f;
     public float Gravity { get; set; } = 24f;
