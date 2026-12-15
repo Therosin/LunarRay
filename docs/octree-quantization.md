@@ -187,14 +187,14 @@ The harness generates real terrain chunks with the engine generator (16 m chunks
 and meshes both source and result with the existing mesher. A representative run (machine
 dependent):
 
-| level | leaves% | tris% | quant ms | alloc MB | mesh ms | combined ms | mean emitted err | devMean* | topoChange* | withinTol* |
+| level | leaves% | tris% | quant ms | alloc MB | mesh ms | combined ms | errMax (avg) | devMean* | topoChange* | withinTol* |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 74.8% | 101.0% | 8.5 | 3.75 | 43.7 | 52.2 | 0.0289 | 0.000 | 0.1% | 99.6% |
-| 2 | 46.5% | 97.9% | 7.0 | 3.72 | 36.9 | 43.8 | 0.0998 | 0.003 | 0.7% | 99.2% |
-| 3 | 41.9% | 92.9% | 6.2 | 3.71 | 32.9 | 39.1 | 0.1687 | 0.009 | 2.3% | 97.7% |
-| 4 | 39.2% | 85.5% | 6.6 | 3.70 | 29.7 | 36.3 | 0.2880 | 0.017 | 4.4% | 95.6% |
+| 1 | 73.6% | 101.8% | 8.7 | 3.71 | 39.5 | 48.2 | 0.0317 | 0.001 | 0.1% | 99.3% |
+| 2 | 43.8% | 97.8% | 6.9 | 3.67 | 35.2 | 42.0 | 0.0872 | 0.005 | 0.7% | 99.3% |
+| 3 | 39.7% | 91.2% | 6.8 | 3.66 | 33.8 | 40.6 | 0.1743 | 0.011 | 1.9% | 98.1% |
+| 4 | 37.3% | 86.0% | 6.1 | 3.65 | 25.8 | 31.8 | 0.2754 | 0.019 | 4.3% | 95.6% |
 
-`mean emitted err` is the quantizer's conservative fit error against the original envelope
+`errMax (avg)` is the quantizer's conservative fit error against the original envelope
 (tolerance 0.0625 / 0.125 / 0.25 / 0.5). The starred columns come from an independent
 column sampler:
 
@@ -211,14 +211,14 @@ A per-vertex soundness fix (checking the fit at every solid cell corner against 
 source extent, not only the cell minimum/maximum) removed the previous single-column
 Wetlands outlier: the largest `devMax` in this run is 0.625, and the `topoChange` rate is
 roughly halved at levels 3–4. The cost is modestly less aggressive coarsening (level 4 is
-39.2% leaves instead of 34.7%), which is the correct trade. The sampler is exact for
+37.3% leaves in this run), which is the correct trade. The sampler is exact for
 cell-aligned heightfields and conservative (AABB) for general warps; the synthetic
 fully-refined slope is excluded because its source geometry crosses cell boundaries, which
 cell-descent sampling cannot resolve.
 
-Per-biome level-4 snapshot (leaves% / tris% / withinTol): Plains 20.9 / 67.2 / 93.5;
-Wetlands 35.4 / 74.4 / 98.5; Highlands 35.2 / 73.9 / 91.2; Mountains 56.3 / 85.7 / 99.0;
-Canyonlands 66.5 / 95.9 / 96.0; Volcanic 65.0 / 96.5 / 97.0; Foothills 69.6 / 99.4 / 100.0.
+Per-biome level-4 snapshot (leaves% / tris% / withinTol): Plains 11.4 / 58.4 / 91.0;
+Wetlands 29.6 / 72.4 / 98.5; Highlands 34.4 / 73.8 / 92.8; Mountains 55.5 / 89.7 / 99.0;
+Canyonlands 67.5 / 98.0 / 94.0; Volcanic 60.6 / 91.8 / 99.5; Foothills 68.3 / 99.2 / 97.0.
 Flat biomes coarsen most; cave/cliff-heavy biomes retain more detail (and report more
 topology changes).
 

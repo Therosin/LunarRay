@@ -245,4 +245,22 @@ do
 end
 print('controller replay state: ok')
 
+-- 10. Jump height scaling comes from jump_height (percent of tuning), like
+-- move_speed: takeoff velocity must use the scaled height, not the raw tune.
+do
+    local function takeoffVy(scale)
+        local p = fresh({ jump_height_scale = scale })
+        env.on_update(p, newInput({ jump_down = true }), DT)
+        return p.vy
+    end
+    local plain = takeoffVy(1.0)
+    local boosted = takeoffVy(2.0)
+    assert(plain > 3, 'a grounded jump must leave the ground, got vy=' .. tostring(plain))
+    -- vy = sqrt(2 * g * h * scale): doubling the scale multiplies vy by sqrt(2).
+    assert(math.abs(boosted / plain - math.sqrt(2.0)) < 0.05,
+        'jump_height 200% must scale takeoff velocity by sqrt(2), got ' ..
+        string.format('%.2f -> %.2f', plain, boosted))
+end
+print('jump height scaling: ok')
+
 print('player controller: ok')

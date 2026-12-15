@@ -432,7 +432,8 @@ local function update_fluid_movement(player, input, dt)
             player.vy = math.sqrt(
                 2.0 *
                 player.gravity *
-                (player.jump_height * 0.72)
+                (player.jump_height *
+                    (tonumber(player.jump_height_scale) or 1.0) * 0.72)
             )
         else
             local target_up = SWIM_UP_SPEED * visc_factor
@@ -667,7 +668,7 @@ local function update_ground_movement(player, input, dt)
         player.vy = math.sqrt(
             2.0 *
             player.gravity *
-            player.jump_height
+            jump_height
         )
 
         state.jump_buffer = 0.0

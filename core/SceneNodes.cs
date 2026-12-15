@@ -577,11 +577,11 @@ public sealed class PlayerNode : Node
         var wish = (flatFwd * input.forward) + (flatRight * input.strafe);
         if (wish.LengthSquared() > 1f) wish = Vector3.Normalize(wish);
 
-        float spd = WalkSpeed * (input.sprint_down ? SprintMultiplier : 1f);
+        float spd = WalkSpeed * MoveSpeedScale * (input.sprint_down ? SprintMultiplier : 1f);
         if (input.crouch_down) spd *= 0.52f;
         float vy = Velocity.Y - (Gravity * dt);
         if (IsGrounded && (input.jump_down || input.jump_pressed))
-            vy = MathF.Sqrt(2f * Gravity * JumpHeight);
+            vy = MathF.Sqrt(2f * Gravity * JumpHeight * JumpHeightScale);
 
         Velocity = new Vector3(wish.X * spd, vy, wish.Z * spd);
         IsFlying = false;
