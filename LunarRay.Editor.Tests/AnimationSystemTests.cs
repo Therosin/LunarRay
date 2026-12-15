@@ -499,4 +499,365 @@ public sealed class AnimationSystemTests
         Assert.IsTrue(snap1.SamePublicState(snap2), "Ticking Time alone should not trigger snapshot diffs.");
         Assert.AreEqual(3.0f, snap2.Animation!.Time, 1e-3f);
     }
+
+    [TestMethod]
+    public void TransformLocalPoint_ScalesBeforeApplyingEulerRotation()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        var ent = SpawnTestEntity(entities, "scaled_pitch");
+        ent.SetLocalBounds(new Vector3(2f, 4f, 2f), new Vector3(0f, 2f, 0f));
+        ent.SetScale(new Vector3(1f, 2f, 1f));
+        ent.SetRotationEuler(new Vector3(90f, 0f, 0f));
+
+        Assert.AreEqual(0f, ent.WorldCenter.X, 1e-3f);
+        Assert.AreEqual(0f, ent.WorldCenter.Y, 1e-3f);
+        Assert.AreEqual(4f, ent.WorldCenter.Z, 1e-3f);
+        Assert.AreEqual(0f, ent.WorldBoundsMin.Z, 1e-3f);
+        Assert.AreEqual(8f, ent.WorldBoundsMax.Z, 1e-3f);
+
+        var mapped = ent.TransformLocalPoint(new Vector3(0f, 2f, 0f));
+        Assert.AreEqual(0f, mapped.X, 1e-3f);
+        Assert.AreEqual(0f, mapped.Y, 1e-3f);
+        Assert.AreEqual(4f, mapped.Z, 1e-3f);
+
+        // Non-uniform X scale under 90deg yaw also scales before rotating onto -Z.
+        var yawEnt = SpawnTestEntity(entities, "scaled_yaw");
+        yawEnt.SetScale(new Vector3(2f, 1f, 1f));
+        yawEnt.SetRotationEuler(new Vector3(0f, 90f, 0f));
+        var yawMapped = yawEnt.TransformLocalPoint(new Vector3(1f, 0f, 0f));
+        Assert.AreEqual(0f, yawMapped.X, 1e-3f);
+        Assert.AreEqual(-2f, yawMapped.Z, 1e-3f);
+    }
+
+    [TestMethod]
+    public void SeekAndAdvance_PreserveTimeWhenWorkBudgetExhausted()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        // 1. Seek hitting budget exhaustion preserves seek time for subsequent ticks without inflating Elapsed.
+        var pb = lua.Global.DoString("""
+            widget = { v = 0 }
+            local p = Animation()
+              :call(function() end)
+              :loop(256)
+              :loop(32)
+              :property("v", 10, { duration = 1, easing = "linear" })
+              :run(widget)
+            p:pause()
+            p:seek(0.5)
+            return p
+            """).ToObject<AnimationPlayback>();
+
+        Assert.AreEqual(0f, pb.Elapsed, 1e-5f, "Budget-exhausted seek must not mark unconsumed time as elapsed.");
+        Assert.AreEqual(0.0, lua.Global.DoString("return widget.v").Number, 1e-5);
+
+        pb.Resume();
+        entities.Tick(0.1f);
+        entities.Tick(0.1f);
+
+        Assert.AreEqual(0.7f, pb.Elapsed, 1e-3f);
+        Assert.AreEqual(7.0, lua.Global.DoString("return widget.v").Number, 1e-2);
+
+        // 2. Normal Advance preserves tick dt when instant loop work exhausts the dispatch budget.
+        var pb2 = lua.Global.DoString("""
+            widget2 = { v = 0 }
+            return Animation()
+              :call(function() end)
+              :loop(256)
+              :loop(32)
+              :property("v", 10, { duration = 1, easing = "linear" })
+              :run(widget2)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(0.1f);
+        Assert.AreEqual(0f, pb2.Elapsed, 1e-5f, "Elapsed must stay 0 while the loop budget is exhausted.");
+
+        entities.Tick(0.1f);
+        entities.Tick(0.1f);
+        entities.Tick(0.1f);
+        Assert.AreEqual(0.4f, pb2.Elapsed, 1e-3f);
+        Assert.AreEqual(4.0, lua.Global.DoString("return widget2.v").Number, 1e-2);
+
+        // 3. Single finite loop over 256 iterations runs all iterations within one dispatch.
+        lua.Global.DoString("""
+            count300 = 0
+            Animation():call(function() count300 = count300 + 1 end):loop(300):run({ x = 0 })
+            """);
+        Assert.AreEqual(300.0, lua.Global.Globals.Get("count300").Number, 1e-6);
+    }
+
+    [TestMethod]
+    public void ClearAll_CancelsTimelinesSpawnedInOnDestroy()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        bool fired = false;
+        lua.Global.Globals.Set("onDestroyTimerFired", MoonSharp.Interpreter.DynValue.FromObject(
+            lua.Global.Script, (Action)(() => fired = true)));
+
+        var spec = new ScriptSpec
+        {
+            Source = """
+                function on_destroy(ctx)
+                  Animation():wait(0.1):call(function() onDestroyTimerFired() end):run({ v = 0 })
+                end
+                """,
+            Events = { ["on_destroy"] = "on_destroy" },
+        };
+        var compiled = CompiledScriptBinding.TryCompile(lua, "test_destroy_leak", spec);
+        Assert.IsNotNull(compiled);
+
+        var ent = SpawnTestEntity(entities, "destroy_spawner");
+        ent.PrefabScript = compiled;
+
+        entities.ClearAll();
+        Assert.AreEqual(0, entities.Animations.ActiveCount, "ClearAll must cancel timelines spawned inside on_destroy.");
+
+        entities.Tick(0.25f);
+        Assert.IsFalse(fired, "Non-entity timelines spawned during ClearAll must never fire later.");
+    }
+
+    [TestMethod]
+    public void ExtractModelFromVfs_IsolatesPerAssetBuffersAndRejectsDirectoryEscape()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "lunarray_gltf_extract_" + Guid.NewGuid().ToString("N"));
+        string siblingDir = tempRoot + "Sibling";
+        string vfsRoot = Path.Combine(Path.GetTempPath(), "lunarray_gltf_vfs_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            LuaMainThread.MarkMainThread();
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+
+            string? bonfireA = ModelAssetCache.ExtractModelFromVfs("Objects/MedievalCampKit/Bonfire_01.gltf", tempRoot);
+            string? bonfireB = ModelAssetCache.ExtractModelFromVfs("Objects/SurvivalKit/Bonfire_01.gltf", tempRoot);
+
+            Assert.IsNotNull(bonfireA);
+            Assert.IsNotNull(bonfireB);
+
+            string dirA = Path.GetDirectoryName(bonfireA)!;
+            string dirB = Path.GetDirectoryName(bonfireB)!;
+            Assert.AreNotEqual(dirA, dirB, "Each extracted glTF must have its own subdirectory.");
+
+            string binA = Path.Combine(dirA, "Bonfire_01.bin");
+            string binB = Path.Combine(dirB, "Bonfire_01.bin");
+            Assert.IsTrue(File.Exists(binA));
+            Assert.IsTrue(File.Exists(binB));
+            Assert.AreEqual(116024L, new FileInfo(binA).Length);
+            Assert.AreEqual(137076L, new FileInfo(binB).Length);
+
+            // Synthetic VFS with traversal, leading-slash, and sibling-prefix rooted buffer URIs.
+            Directory.CreateDirectory(Path.Combine(vfsRoot, "Bad"));
+            Directory.CreateDirectory(Path.Combine(vfsRoot, "Bad", "tmp"));
+            File.WriteAllBytes(Path.Combine(vfsRoot, "outside.bin"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Bad", "good.bin"), [4, 5, 6, 7]);
+            string rootedSiblingProbe = Path.Combine(siblingDir, "probe.bin");
+            string leadingSlashProbe = "/tmp/probe_escape.bin";
+            Directory.CreateDirectory(Path.Combine(vfsRoot, "Bad", "tmp"));
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Bad", "tmp", "probe_escape.bin"), [8, 9]);
+
+            string gltfJson = $$"""
+                {
+                  "asset": { "version": "2.0" },
+                  "buffers": [
+                    { "uri": "../outside.bin", "byteLength": 3 },
+                    { "uri": "{{rootedSiblingProbe.Replace("\\", "\\\\")}}", "byteLength": 2 },
+                    { "uri": "{{leadingSlashProbe}}", "byteLength": 2 },
+                    { "uri": "good.bin", "byteLength": 4 }
+                  ]
+                }
+                """;
+            File.WriteAllText(Path.Combine(vfsRoot, "Bad", "escape.gltf"), gltfJson);
+
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", vfsRoot));
+            string? badExtracted = ModelAssetCache.ExtractModelFromVfs("Bad/escape.gltf", tempRoot);
+            Assert.IsNotNull(badExtracted);
+
+            string badDir = Path.GetDirectoryName(badExtracted)!;
+            Assert.IsTrue(File.Exists(Path.Combine(badDir, "good.bin")));
+            Assert.IsFalse(File.Exists(rootedSiblingProbe));
+            Assert.IsFalse(Directory.Exists(siblingDir));
+            Assert.IsFalse(File.Exists(Path.Combine(badDir, "probe_escape.bin")));
+            Assert.IsFalse(File.Exists(Path.Combine(tempRoot, "outside.bin")));
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            try { if (Directory.Exists(siblingDir)) Directory.Delete(siblingDir, true); } catch { }
+            try { if (Directory.Exists(vfsRoot)) Directory.Delete(vfsRoot, true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public void HeadlessClipWait_ResolvesDurationAndFollowsActiveClipProgress()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        entities.BindLua(lua);
+
+        Assert.IsTrue(ModelAssetCache.Shared.TryGetClipDurationSeconds("Animations/Characters/UAL2_Standard.glb", "Yes", out float yesDur));
+        Assert.AreEqual(2.5f, yesDur, 1e-3f);
+        Assert.IsFalse(ModelAssetCache.Shared.TryGetClipDurationSeconds("Animations/Characters/UAL2_Standard.glb", "Missing_Clip_XYZ", out _));
+
+        var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+        ranger.Ai = null; // Isolate clip progress from AI decision transitions.
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+
+        var pb = lua.Global.DoString("""
+            clipDone = false
+            local p = Animation()
+              :clip("interact", { wait = true })
+              :call(function() clipDone = true end)
+              :run(ranger)
+            p:setSpeed(2)
+            return p
+            """).ToObject<AnimationPlayback>();
+
+        // 1.25s wall time = 2.5s timeline time (at 2x), but skeletal Yes clip (1x speed) is only halfway.
+        entities.Tick(1.25f);
+        Assert.IsFalse(lua.Global.Globals.Get("clipDone").Boolean, "wait=true must follow actual clip progress, not scaled timeline time.");
+        Assert.IsFalse(pb.IsFinished);
+
+        // At 2.5s wall time, the 2.5s Yes clip finishes and releases the callback.
+        entities.Tick(1.25f);
+        Assert.IsTrue(lua.Global.Globals.Get("clipDone").Boolean);
+        Assert.IsTrue(pb.IsFinished);
+
+        // Mid-tick clip start after :wait(0.2) advances the new clip by the leftover 0.05s of the tick.
+        lua.Global.DoString("""
+            hitDone = false
+            Animation()
+              :wait(0.2)
+              :clip("Hit_Chest", { loop = false, wait = true })
+              :call(function() hitDone = true end)
+              :run(ranger)
+            """);
+        entities.Tick(0.25f);
+        Assert.IsFalse(lua.Global.Globals.Get("hitDone").Boolean);
+        Assert.AreEqual("Hit_Chest", ranger.SkeletalAnimation?.ActiveClip);
+        Assert.AreEqual(0.05f, ranger.SkeletalAnimation!.Time, 1e-3f);
+
+        entities.Tick(0.25f);
+        Assert.IsFalse(lua.Global.Globals.Get("hitDone").Boolean);
+
+        entities.Tick(0.05f);
+        Assert.IsTrue(lua.Global.Globals.Get("hitDone").Boolean);
+    }
+
+    [TestMethod]
+    public void ReverseSequenceAndLoop_EvaluateForwardEndpointsWithoutJumping()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        // 1. Chained absolute sequence: 0 -> 10 -> 20 played backward = 20 -> 10 -> 0.
+        lua.Global.DoString("""
+            seq = { v = 0 }
+            Animation()
+              :property("v", 10, { duration = 1, easing = "linear" })
+              :property("v", 20, { duration = 1, easing = "linear" })
+              :reverse()
+              :run(seq)
+            """);
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(15.0, lua.Global.DoString("return seq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(10.0, lua.Global.DoString("return seq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(5.0, lua.Global.DoString("return seq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(0.0, lua.Global.DoString("return seq.v").Number, 1e-2);
+
+        // 2. Chained relative sequence: 5 -> +10 (15) -> +4 (19) played backward = 19 -> 15 -> 5.
+        lua.Global.DoString("""
+            relSeq = { v = 5 }
+            Animation()
+              :property("v", 10, { duration = 1, easing = "linear", relative = true })
+              :property("v", 4, { duration = 1, easing = "linear", relative = true })
+              :reverse()
+              :run(relSeq)
+            """);
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(17.0, lua.Global.DoString("return relSeq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(15.0, lua.Global.DoString("return relSeq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(10.0, lua.Global.DoString("return relSeq.v").Number, 1e-2);
+        entities.Tick(0.5f);
+        Assert.AreEqual(5.0, lua.Global.DoString("return relSeq.v").Number, 1e-2);
+
+        // 3. Reversed finite relative loop: 3 x translateX(+10) backward = 30 -> 20 -> 10 -> 0.
+        var ent = SpawnTestEntity(entities, "rev_loop");
+        lua.Global.Globals.Set("ent", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ent)));
+        lua.Global.DoString("""
+            Animation()
+              :tween({ duration = 1, easing = "linear" }):translateX(10)
+              :loop(3)
+              :reverse()
+              :run(ent)
+            """);
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(25f, ent.Position.X, 1e-2f);
+        entities.Tick(1.0f);
+        Assert.AreEqual(15f, ent.Position.X, 1e-2f);
+        entities.Tick(1.0f);
+        Assert.AreEqual(5f, ent.Position.X, 1e-2f);
+        entities.Tick(0.5f);
+        Assert.AreEqual(0f, ent.Position.X, 1e-2f);
+    }
+
+    [TestMethod]
+    public void BackwardSeek_RestoresPropertiesTouchedByLaterNodesAndRelativeLoops()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        // 1. Rewinding into position tween restores opacity changed by later opacity tween.
+        var ent = SpawnTestEntity(entities, "seek_restore");
+        lua.Global.Globals.Set("ent", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ent)));
+        var pb = lua.Global.DoString("""
+            return Animation()
+              :moveTo(10, 0, 0, { duration = 1, easing = "linear" })
+              :opacityTo(0, { duration = 1, easing = "linear" })
+              :run(ent)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(1.5f);
+        Assert.AreEqual(10f, ent.Position.X, 1e-2f);
+        Assert.AreEqual(128, ent.Color.A, 2);
+
+        pb.Seek(0.5);
+        Assert.AreEqual(5f, ent.Position.X, 1e-2f);
+        Assert.AreEqual(255, ent.Color.A, "Backward seek must restore properties modified by later nodes.");
+
+        // 2. Seeking forward and backward through relative tweens inside a loop stays deterministic.
+        var loopEnt = SpawnTestEntity(entities, "seek_rel_loop");
+        lua.Global.Globals.Set("loopEnt", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(loopEnt)));
+        var loopPb = lua.Global.DoString("""
+            return Animation()
+              :tween({ duration = 1, easing = "linear" }):translateX(10)
+              :loop(3)
+              :run(loopEnt)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(2.5f);
+        Assert.AreEqual(25f, loopEnt.Position.X, 1e-2f);
+
+        loopPb.Seek(0.5);
+        Assert.AreEqual(5f, loopEnt.Position.X, 1e-2f);
+
+        loopPb.Seek(1.5);
+        Assert.AreEqual(15f, loopEnt.Position.X, 1e-2f);
+    }
 }

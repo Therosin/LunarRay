@@ -148,7 +148,7 @@ public sealed partial class ServerWorldHost
                     }
                 }
                 if (sent.GetValueOrDefault(entity.EntityId) == jsonToSend) continue;
-                if (TrySendSnapshot(player.PeerId, "entity", jsonToSend, "entity:" + entity.EntityId)) sent[entity.EntityId] = jsonToSend;
+                if (TrySendSnapshot(player.PeerId, "entity", jsonToSend, "entity:" + entity.EntityId)) sent[entity.EntityId] = json;
             }
             foreach (string id in sent.Keys.Where(id => !visible.Contains(id)).ToArray())
             {

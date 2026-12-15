@@ -544,9 +544,16 @@ public sealed unsafe class ModelAssetCache : IDisposable
 {
     public static ModelAssetCache Shared { get; } = new();
 
+    private sealed class ClipTimingTable
+    {
+        public Dictionary<string, float> ByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<float> ByIndex { get; } = [];
+    }
+
     private readonly object _lock = new();
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LoadedAnimationBank> _animationBanks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ClipTimingTable?> _clipTimingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failedBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
@@ -575,6 +582,50 @@ public sealed unsafe class ModelAssetCache : IDisposable
             || ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".iqm", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".m3d", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Resolves unscaled animation clip duration in seconds directly from glTF/GLB JSON
+    /// timing metadata (no OpenGL context required, safe on dedicated headless servers).
+    /// Returns false when the clip or file cannot be resolved, distinguishing unresolved
+    /// assets from genuinely 0-duration instantaneous clips.
+    /// </summary>
+    public bool TryGetClipDurationSeconds(string? assetPath, string clipName, out float durationSeconds)
+    {
+        durationSeconds = 0f;
+        if (string.IsNullOrWhiteSpace(assetPath) || string.IsNullOrWhiteSpace(clipName))
+            return false;
+
+        string normPath = ObjModelLoader.NormalizePath(assetPath);
+        string ext = Path.GetExtension(normPath);
+        if (!ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        ClipTimingTable? table;
+        lock (_lock)
+        {
+            if (!_clipTimingCache.TryGetValue(normPath, out table))
+            {
+                table = LoadGltfClipTimingTable(normPath);
+                _clipTimingCache[normPath] = table;
+            }
+        }
+
+        if (table is null)
+            return false;
+
+        string trimmed = clipName.Trim();
+        if (table.ByName.TryGetValue(trimmed, out durationSeconds))
+            return true;
+
+        if (int.TryParse(trimmed, out int idx) && idx >= 0 && idx < table.ByIndex.Count)
+        {
+            durationSeconds = table.ByIndex[idx];
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -932,6 +983,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
     }
 
     internal static string? ResolveModelFileOnDisk(string vfsPath)
+        => TryFindLooseModelFileOnDisk(vfsPath) ?? ExtractModelFromVfs(vfsPath);
+
+    private static string? TryFindLooseModelFileOnDisk(string vfsPath)
     {
         string norm = ObjModelLoader.NormalizePath(vfsPath).Replace('/', Path.DirectorySeparatorChar);
         string[] candidates =
@@ -949,35 +1003,42 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 return Path.GetFullPath(candidates[i]);
         }
 
-        // Fallback: extract VFS-resident .glb/.gltf (e.g., packaged inside Assets.zip) to a deterministic temp file
-        string forward = ObjModelLoader.NormalizePath(vfsPath);
-        if (AssetLoader.Exists(forward))
-        {
-            byte[] bytes = AssetLoader.ReadAllBytes(forward);
-            if (bytes.Length > 0)
-            {
-                string tempDir = Path.Combine(Path.GetTempPath(), "LunarRay_ModelCache");
-                Directory.CreateDirectory(tempDir);
-                string fileName = Path.GetFileName(forward);
-                string dest = Path.Combine(tempDir, $"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(forward)))[..12]}_{fileName}");
-                if (!File.Exists(dest))
-                    File.WriteAllBytes(dest, bytes);
-                if (Path.GetExtension(forward).Equals(".gltf", StringComparison.OrdinalIgnoreCase))
-                    ExtractGltfBufferSiblings(forward, bytes, tempDir);
-                return dest;
-            }
-        }
-
         return null;
+    }
+
+    internal static string? ExtractModelFromVfs(string vfsPath, string? cacheRootOverride = null)
+    {
+        // Fallback: extract VFS-resident .glb/.gltf (e.g., packaged inside Assets.zip) to a per-asset temp directory
+        string forward = ObjModelLoader.NormalizePath(vfsPath);
+        if (!AssetLoader.Exists(forward))
+            return null;
+
+        byte[] bytes = AssetLoader.ReadAllBytes(forward);
+        if (bytes.Length == 0)
+            return null;
+
+        string baseCacheDir = string.IsNullOrWhiteSpace(cacheRootOverride)
+            ? Path.Combine(Path.GetTempPath(), "LunarRay_ModelCache")
+            : cacheRootOverride;
+        string assetHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(forward)))[..16];
+        string assetDir = Path.Combine(baseCacheDir, assetHash);
+        Directory.CreateDirectory(assetDir);
+        string fileName = Path.GetFileName(forward);
+        string dest = Path.Combine(assetDir, fileName);
+        if (!File.Exists(dest))
+            File.WriteAllBytes(dest, bytes);
+        if (Path.GetExtension(forward).Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+            ExtractGltfBufferSiblings(forward, bytes, assetDir);
+        return dest;
     }
 
     /// <summary>
     /// Co-extracts external buffer files referenced by a VFS-resident .gltf (e.g. the sibling
-    /// <c>.bin</c> geometry blob) next to the extracted temp file, so Raylib can resolve the
-    /// glTF's relative URIs when loose files are unavailable (Assets.zip packaging).
+    /// <c>.bin</c> geometry blob) next to the extracted temp file inside <paramref name="assetDir"/>,
+    /// so Raylib can resolve relative URIs without colliding across similarly named assets.
     /// Best-effort: failures never block loading the .gltf itself.
     /// </summary>
-    private static void ExtractGltfBufferSiblings(string gltfVfsPath, byte[] gltfBytes, string tempDir)
+    private static void ExtractGltfBufferSiblings(string gltfVfsPath, byte[] gltfBytes, string assetDir)
     {
         try
         {
@@ -1014,16 +1075,33 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 // Tolerate malformed JSON: the same-basename .bin fallback above still applies.
             }
 
-            string tempRoot = Path.GetFullPath(tempDir);
+            string assetRoot = Path.GetFullPath(assetDir);
+            if (!Path.EndsInDirectorySeparator(assetRoot))
+                assetRoot += Path.DirectorySeparatorChar;
+            var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
             foreach (string uri in uris)
             {
-                if (uri.Contains("..", StringComparison.Ordinal))
+                string normalizedUri = uri.Replace('\\', '/');
+                if (string.IsNullOrWhiteSpace(normalizedUri)
+                    || normalizedUri.StartsWith('/')
+                    || uri.Contains("..", StringComparison.Ordinal)
+                    || uri.Contains(':', StringComparison.Ordinal)
+                    || Path.IsPathRooted(uri))
                     continue;
-                string vfsPath = vfsDir is null ? uri : vfsDir + "/" + uri.TrimStart('/');
+
+                string nativeRel = normalizedUri.Replace('/', Path.DirectorySeparatorChar);
+                if (Path.IsPathRooted(nativeRel))
+                    continue;
+
+                string dest = Path.GetFullPath(Path.Combine(assetRoot, nativeRel));
+                if (!dest.StartsWith(assetRoot, pathComparison) || dest.Length == assetRoot.Length)
+                    continue;
+
+                string vfsPath = string.IsNullOrEmpty(vfsDir) ? normalizedUri : $"{vfsDir}/{normalizedUri}";
                 if (!AssetLoader.Exists(vfsPath))
-                    continue;
-                string dest = Path.GetFullPath(Path.Combine(tempDir, uri.Replace('/', Path.DirectorySeparatorChar)));
-                if (!dest.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (File.Exists(dest))
                     continue;
@@ -1037,6 +1115,185 @@ public sealed unsafe class ModelAssetCache : IDisposable
         {
             // Best-effort sibling extraction; the caller still returns the .gltf path.
         }
+    }
+
+    private static ClipTimingTable? LoadGltfClipTimingTable(string normPath)
+    {
+        if (!TryReadGltfJsonBytes(normPath, out byte[] jsonBytes))
+            return null;
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(jsonBytes);
+            var root = doc.RootElement;
+
+            float[] accessorMaxTimes = [];
+            if (root.TryGetProperty("accessors", out var accessorsEl)
+                && accessorsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                int accCount = accessorsEl.GetArrayLength();
+                accessorMaxTimes = new float[accCount];
+                int ai = 0;
+                foreach (var acc in accessorsEl.EnumerateArray())
+                {
+                    if (acc.TryGetProperty("max", out var maxEl)
+                        && maxEl.ValueKind == System.Text.Json.JsonValueKind.Array
+                        && maxEl.GetArrayLength() >= 1)
+                    {
+                        var first = maxEl[0];
+                        if (first.ValueKind == System.Text.Json.JsonValueKind.Number
+                            && first.TryGetDouble(out double d)
+                            && double.IsFinite(d)
+                            && d >= 0.0)
+                        {
+                            accessorMaxTimes[ai] = (float)d;
+                        }
+                    }
+                    ai++;
+                }
+            }
+
+            var table = new ClipTimingTable();
+            if (root.TryGetProperty("animations", out var animsEl)
+                && animsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                int animIdx = 0;
+                foreach (var anim in animsEl.EnumerateArray())
+                {
+                    string name = $"clip_{animIdx}";
+                    if (anim.TryGetProperty("name", out var nameEl)
+                        && nameEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        string? rawName = nameEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(rawName))
+                            name = rawName.Trim();
+                    }
+
+                    float maxDur = 0f;
+                    if (anim.TryGetProperty("samplers", out var samplersEl)
+                        && samplersEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var sampler in samplersEl.EnumerateArray())
+                        {
+                            if (sampler.TryGetProperty("input", out var inputEl)
+                                && inputEl.ValueKind == System.Text.Json.JsonValueKind.Number
+                                && inputEl.TryGetInt32(out int accIdx)
+                                && accIdx >= 0
+                                && accIdx < accessorMaxTimes.Length)
+                            {
+                                float t = accessorMaxTimes[accIdx];
+                                if (t > maxDur)
+                                    maxDur = t;
+                            }
+                        }
+                    }
+
+                    table.ByIndex.Add(maxDur);
+                    table.ByName.TryAdd(name, maxDur);
+                    animIdx++;
+                }
+            }
+
+            return table;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryReadGltfJsonBytes(string normPath, out byte[] jsonBytes)
+    {
+        jsonBytes = [];
+        string ext = Path.GetExtension(normPath);
+        bool isGlb = ext.Equals(".glb", StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            string? loosePath = TryFindLooseModelFileOnDisk(normPath);
+            if (!string.IsNullOrEmpty(loosePath))
+            {
+                if (!isGlb)
+                {
+                    jsonBytes = File.ReadAllBytes(loosePath);
+                    return jsonBytes.Length > 0;
+                }
+
+                using var fs = new FileStream(loosePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Span<byte> header = stackalloc byte[20];
+                if (!TryReadExact(fs, header))
+                    return false;
+                if (!TryParseGlbJsonChunkLength(header, fs.Length, out int chunkLen))
+                    return false;
+                jsonBytes = new byte[chunkLen];
+                return TryReadExact(fs, jsonBytes);
+            }
+
+            if (!AssetLoader.Exists(normPath))
+                return false;
+
+            byte[] raw = AssetLoader.ReadAllBytes(normPath);
+            if (raw.Length == 0)
+                return false;
+
+            if (!isGlb)
+            {
+                jsonBytes = raw;
+                return true;
+            }
+
+            if (raw.Length < 20 || !TryParseGlbJsonChunkLength(raw.AsSpan(0, 20), raw.Length, out int vfsChunkLen))
+                return false;
+            jsonBytes = raw.AsSpan(20, vfsChunkLen).ToArray();
+            return true;
+        }
+        catch
+        {
+            jsonBytes = [];
+            return false;
+        }
+    }
+
+    private static bool TryParseGlbJsonChunkLength(ReadOnlySpan<byte> header20, long availableBytes, out int chunkLength)
+    {
+        chunkLength = 0;
+        const uint glbMagic = 0x46546C67;
+        const uint glbJsonChunkType = 0x4E4F534A;
+        if (header20.Length < 20)
+            return false;
+
+        uint magic = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header20[0..4]);
+        uint version = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header20[4..8]);
+        uint totalLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header20[8..12]);
+        uint chunk0Length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header20[12..16]);
+        uint chunk0Type = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header20[16..20]);
+
+        if (magic != glbMagic
+            || version != 2
+            || chunk0Type != glbJsonChunkType
+            || chunk0Length == 0
+            || chunk0Length > 64 * 1024 * 1024)
+            return false;
+
+        long required = 20L + chunk0Length;
+        if (totalLength < required || availableBytes < required)
+            return false;
+
+        chunkLength = (int)chunk0Length;
+        return true;
+    }
+
+    private static bool TryReadExact(Stream stream, Span<byte> destination)
+    {
+        int readTotal = 0;
+        while (readTotal < destination.Length)
+        {
+            int n = stream.Read(destination[readTotal..]);
+            if (n <= 0)
+                return false;
+            readTotal += n;
+        }
+        return true;
     }
 
     private static string ExtractAnimationName(in ModelAnimation anim, int index)
@@ -1076,6 +1333,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
             foreach (var bank in _animationBanks.Values)
                 bank.Dispose();
             _animationBanks.Clear();
+            _clipTimingCache.Clear();
             _failed.Clear();
             _failedBanks.Clear();
 

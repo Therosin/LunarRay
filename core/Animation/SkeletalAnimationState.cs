@@ -173,6 +173,12 @@ public sealed class SkeletalAnimationState
         _receivedAuthoritativeSnapshot = false;
     }
 
+    internal void SetTime(float timeSeconds)
+    {
+        if (float.IsFinite(timeSeconds) && timeSeconds >= 0f)
+            Time = timeSeconds;
+    }
+
     public void Tick(float dt)
     {
         if (!IsPlaying || dt <= 0f || string.IsNullOrWhiteSpace(ActiveClip))
@@ -193,29 +199,65 @@ public sealed class SkeletalAnimationState
         }
     }
 
-    public float GetActiveClipDurationSeconds(string? modelAssetPath)
+    public bool TryGetActiveClipBaseDurationSeconds(string? modelAssetPath, out float baseDurationSeconds)
     {
+        baseDurationSeconds = 0f;
         if (string.IsNullOrWhiteSpace(ActiveClip))
-            return 0f;
+            return false;
 
-        if (!string.IsNullOrWhiteSpace(modelAssetPath))
+        string clip = ActiveClip;
+
+        bool TryResolveFromModelAsset(string? path, out float dur)
         {
-            var asset = ModelAssetCache.Shared.GetOrLoad(modelAssetPath);
-            if (asset is not null && asset.TryFindAnimationInfo(ActiveClip, out var info) && info.FrameCount > 1)
-                return (info.FrameCount - 1) / MathF.Max(1f, ClipFps * MathF.Max(0.01f, Speed));
+            dur = 0f;
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            if (Raylib_cs.Raylib.IsWindowReady())
+            {
+                var asset = ModelAssetCache.Shared.GetOrLoad(path);
+                if (asset is not null && asset.AnimationCount > 0 && asset.TryFindAnimationInfo(clip, out var info))
+                {
+                    dur = info.FrameCount > 1 ? (info.FrameCount - 1) / MathF.Max(1f, ClipFps) : 0f;
+                    return true;
+                }
+            }
+
+            return ModelAssetCache.Shared.TryGetClipDurationSeconds(path, clip, out dur);
         }
+
+        if (TryResolveFromModelAsset(modelAssetPath, out baseDurationSeconds))
+            return true;
 
         if (Controller?.Sources is { Count: > 0 } sources)
         {
             for (int i = 0; i < sources.Count; i++)
             {
-                var bank = ModelAssetCache.Shared.GetOrLoadAnimationBank(sources[i]);
-                if (bank is not null && bank.TryFindAnimationInfo(ActiveClip, out var info) && info.FrameCount > 1)
-                    return (info.FrameCount - 1) / MathF.Max(1f, ClipFps * MathF.Max(0.01f, Speed));
+                string source = sources[i];
+                if (Raylib_cs.Raylib.IsWindowReady())
+                {
+                    var bank = ModelAssetCache.Shared.GetOrLoadAnimationBank(source);
+                    if (bank is not null && bank.TryFindAnimationInfo(clip, out var info))
+                    {
+                        baseDurationSeconds = info.FrameCount > 1 ? (info.FrameCount - 1) / MathF.Max(1f, ClipFps) : 0f;
+                        return true;
+                    }
+                }
+
+                if (ModelAssetCache.Shared.TryGetClipDurationSeconds(source, clip, out baseDurationSeconds))
+                    return true;
             }
         }
 
-        return 0f;
+        return false;
+    }
+
+    public float GetActiveClipDurationSeconds(string? modelAssetPath)
+    {
+        if (!TryGetActiveClipBaseDurationSeconds(modelAssetPath, out float baseDur) || baseDur <= 0f)
+            return 0f;
+
+        return baseDur / MathF.Max(0.01f, Speed);
     }
 
     /// <summary>
