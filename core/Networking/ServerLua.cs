@@ -89,7 +89,9 @@ public sealed partial class ServerWorldHost
         }));
         Lua.RegisterFunction("Server.GetPlayer", new Func<string, ServerPlayerHandle?>(actorId =>
         {
-            var session = _players.Values.FirstOrDefault(p => p.ActorId == actorId);
+            string normalized = (actorId ?? string.Empty).Trim();
+            var session = _players.Values.FirstOrDefault(p =>
+                string.Equals(p.ActorId, normalized, StringComparison.OrdinalIgnoreCase));
             return session is null ? null : new ServerPlayerHandle(this, session);
         }));
         Lua.RegisterFunction("Server.GetPlayers", new Func<Table>(() =>
@@ -167,8 +169,8 @@ public sealed partial class ServerWorldHost
         public Table GetInput()
         {
             var session = Session;
-            var input = session.LatestInput;
-            bool fresh = input is not null && session.TimeSinceLastInputSec <= StaleInputTimeoutSec;
+            var input = session.IsStepping ? session.StepInput : session.ReceivedLatestInput;
+            bool fresh = input is not null && (session.IsStepping || session.TimeSinceLastInputSec <= StaleInputTimeoutSec);
             var table = new Table(_host.Lua.Global.Script);
             table.Set("forward", DynValue.NewNumber(fresh ? Math.Clamp(input!.MoveForward, -1f, 1f) : 0));
             table.Set("right", DynValue.NewNumber(fresh ? Math.Clamp(input!.MoveRight, -1f, 1f) : 0));
@@ -211,6 +213,26 @@ public sealed partial class ServerWorldHost
             session.Node.Velocity = Vector3.Zero;
             session.PendingJump = false;
             session.LastSyncedState = null;
+        }
+
+        // Gameplay resources mirrored from Core.Stamina / Core.Stats. The
+        // controller simulates stamina; these let the authority follow it.
+        public float GetStamina() => Session.Node.Stamina;
+        public float GetMaxStamina() => Session.Node.MaxStamina;
+
+        /// <summary>Restores stamina to the current cap (respawn).</summary>
+        public void RefillStamina() => Session.Node.Stamina = Session.Node.MaxStamina;
+        public void ConfigureResources(float maxStamina, float staminaRegen, float moveSpeedScale, float jumpHeightScale)
+        {
+            if (!float.IsFinite(maxStamina) || !float.IsFinite(staminaRegen)
+                || !float.IsFinite(moveSpeedScale) || !float.IsFinite(jumpHeightScale))
+                throw new ScriptRuntimeException("Resource configuration must be finite.");
+            var node = Session.Node;
+            node.MaxStamina = Math.Clamp(maxStamina, 1f, 10000f);
+            node.StaminaRegen = Math.Clamp(staminaRegen, 0f, 1000f);
+            node.MoveSpeedScale = Math.Clamp(moveSpeedScale, 0.1f, 10f);
+            node.JumpHeightScale = Math.Clamp(jumpHeightScale, 0.1f, 10f);
+            if (node.Stamina > node.MaxStamina) node.Stamina = node.MaxStamina;
         }
     }
 }

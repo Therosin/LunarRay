@@ -93,16 +93,60 @@ Wires carry typed port values (`boolean`, `number`, `string`, or cycle-free tabl
 devices need richer broadcast events — telemetry, alarms, or station-wide commands — they
 can publish and subscribe to named **channels**:
 
+There are **two different Lua surfaces** for this, and they do not mix. Use the one
+that matches where your code runs:
+
+### A. Prefab scripts (host Lua, `IO.*` + `on_message(ctx)`)
+
+Entity prefab scripts run in the host VM. They subscribe/publish with the capitalised
+`IO.Subscribe` / `IO.Publish` functions (first argument is the sending/receiving
+entity), and delivery arrives as a single `ctx` argument carrying `ctx.Channel`,
+`ctx.Payload`, and `ctx.SenderId`:
+
 ```lua
--- Receiver
+-- Scripts/Devices/Prefabs/Airlock.lua (illustrative location)
+function on_spawn(ctx)
+  IO.Subscribe(ctx.entity, "airlock.status")
+end
+
+function on_message(ctx)
+  print(ctx.Channel, ctx.Payload.state, "from", ctx.SenderId)
+end
+
+-- Somewhere an entity seals the airlock (e.g. in on_input_changed / on_interact):
+-- IO.Publish(ctx.entity, "airlock.status", { state = "sealed", pressure = 101.3 }, { scope = "network" })
+```
+
+Mapping an `on_message` handler under `script.events` in the prefab YAML is what
+opts the prefab into delivery.
+
+### B. Programmable-block programs (isolated sandbox, lowercase `io.*`)
+
+Code typed into a **programmable block** runs in the hard-sandboxed VM described
+below, where only lowercase `io.*` exists and `on_message` takes three separate
+arguments `(channel, payload, sender)`:
+
+```lua
+-- Inside a programmable_block program (Code Terminal)
 io.subscribe("airlock.status")
+
 function on_message(channel, payload, sender)
   print(channel, payload.state, "from", sender)
 end
 
--- Sender
 io.publish("airlock.status", { state = "sealed", pressure = 101.3 }, { scope = "network" })
 ```
+
+::: warning Do not mix the two
+`io.subscribe` does not exist in prefab scripts, and `IO.Subscribe` does not exist
+inside a programmable block. Likewise, writing `function on_message(channel, payload,
+sender)` in a prefab script leaves the extra parameters `nil` — prefab delivery
+passes one `ctx` table. Pick the surface that matches your runtime.
+:::
+
+How to verify: wire a `switch` to a programmable block, subscribe the block to a
+channel, publish from the other side, and watch the block's log line appear on the
+next logic tick.
 
 Supported scopes:
 

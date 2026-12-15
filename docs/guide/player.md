@@ -20,7 +20,7 @@ player_script = "Core/Player.lua"   # path inside Scripts/
 return { game = { player_script = "MyGame/player.lua" } }
 ```
 
-## The two hooks
+## Lifecycle hooks
 
 ```lua
 function on_init(player)
@@ -28,12 +28,61 @@ function on_init(player)
 end
 
 function on_update(player, input, dt)
-  -- runs every frame on the main thread
+  -- runs once per fixed movement step on the main thread
 end
 ```
 
-`dt` is seconds since the last frame. Do not poll Raylib directly from Lua — use the
-`input` snapshot, or the `Input` action API for extra bindings.
+`dt` is one fixed simulation step (see `[runtime] movement_tick_hz`), not the
+render frame time. The same controller runs on the authoritative server in
+multiplayer, so movement must be deterministic with respect to its inputs and
+`dt`. Use the `input` snapshot for shared movement decisions. The graphical
+client's [`Input` action API](/lua/input) is not bound on the dedicated server,
+and extra actions are not included in movement commands or replay snapshots.
+It is suitable for client-only UI or effects, not authoritative movement.
+Adding a new authoritative movement action requires engine and networking support.
+
+## Controller state hooks
+
+Reconciliation replays unacknowledged inputs against authoritative state. Any
+state your controller keeps between steps (jump buffers, coyote timers, toggles)
+must be exposed so replay starts from the correct point:
+
+```lua
+function on_capture_state(player)
+  return { coyote = coyote_timer, buffered = jump_buffer }
+end
+
+function on_restore_state(player, snapshot)
+  coyote_timer = snapshot.coyote or 0.0
+  jump_buffer = snapshot.buffered or 0.0
+end
+```
+
+Return a fresh table of plain values. If your controller does not implement
+both hooks, multiplayer reconciliation still snaps to authority but cannot
+replay pending inputs; the engine logs that limitation once.
+
+Authoritative collider height and eye height are replicated and applied before
+replay, so custom controllers never have to match the bundled standing/crouching
+dimensions. The restore hook also runs once when no inputs are left to replay,
+so toggles such as flight intent resynchronise to the authoritative flags.
+
+Reconciliation restores authoritative engine state and your controller snapshot,
+then replays inputs the server has not acknowledged. Server steps that ran while
+no input was available are already baked into the authoritative state; the client
+adopts that state rather than re-simulating those gaps, so controller timers may
+differ briefly across a packet gap until the next acknowledged input.
+
+On the server, each fresh movement command supplies pre-step look angles,
+`input.captured`, mouse deltas, sensitivity, and inversion to the controller.
+When no new command arrives, the server retains the last captured/held state
+but uses zero mouse deltas, so a look delta is never repeated. These input values
+are client-provided; the server rejects non-finite values, mouse deltas outside
+±32768, and sensitivity outside 0–0.02. `input.edit_mode` is always false on
+the server. `input.fly_toggle_pressed` is accepted only when the server grants
+flight permission. `[controls] allow_client_flight` controls whether remote
+clients may request scripted flight; it is enforced server-side and advertised
+in the join response.
 
 ## The player object
 
@@ -47,6 +96,12 @@ end
 | `eye_height` | read/write | Camera height above feet |
 | `walk_speed` | read/write | Base speed |
 | `sprint_multiplier` | read/write | Sprint factor |
+| `ground_accel` | read/write | Ground acceleration rate |
+| `ground_friction` | read/write | Ground friction rate |
+| `air_accel` | read/write | Air acceleration rate |
+| `air_wish_ratio` | read/write | Air-strafe wish-speed ratio |
+| `bhop_max_speed` | read/write | Hop-momentum ceiling (multiple of run speed) |
+| `bhop_forward_gain` | read/write | Forward momentum added per ground hop |
 | `fly_speed` | read/write | Flight speed |
 | `jump_height` | read/write | Jump apex |
 | `gravity` | read/write | Downward acceleration |
@@ -60,7 +115,9 @@ end
 | `fluid_damage` | read | Damage/sec of current fluid |
 | `hit_wall`, `hit_ceiling` | read | Last collision sweep results |
 | `is_flying`, `is_crouching`, `is_sprinting` | read/write | State flags |
-| `mode_label` | read/write | HUD text |
+| `mode_label` | read/write | HUD text (assigning empty/whitespace falls back to `"Explore"` in the C# host; the bundled controller sets `"Walking"` in `on_init`, so that is what the HUD normally shows) |
+| `stamina`, `stamina_max`, `stamina_regen` | read/write | Current stamina, its cap, and regen per second — the controller owns drain/regen; `Core.Stamina` only configures and mirrors it (see below) |
+| `move_speed_scale`, `jump_height_scale` | read/write | Multiplicative speed/jump-height bonuses pushed from stats (see below) |
 
 Methods:
 
@@ -71,6 +128,45 @@ Methods:
 | `player:sample_ground_y(x, z)` | Terrain surface height at a point |
 | `player:snap_to_ground()` | Teleport onto the surface |
 | `player:log(message)` | Write to the engine log / console |
+| `player:GetStamina()` | Current stamina as simulated by this controller |
+| `player:RefillStamina()` | Restore stamina to the current cap (e.g. on respawn) |
+| `player:ConfigureResources(maxStamina, staminaRegen, moveSpeedScale, jumpHeightScale)` | Apply stat-driven resource configuration (called by `Core.Stamina`; throws on non-finite args) |
+
+## Stamina & stat bonuses (`Core.Stamina` bridge)
+
+The controller simulates stamina (drain, regen, exhaustion gating) because it must
+replay identically during multiplayer reconciliation. The values it runs with come
+from stats, bridged by `Scripts/Core/Stamina.lua`:
+
+```text
+Core.Stats  max_stamina, stamina_regen, move_speed, jump_height
+    ──►  player:ConfigureResources(max, regen, moveScale, jumpScale)
+    ──►  controller node (stamina / stamina_max / …_scale)
+    ──►  authoritative mirror into Core.Vitals pool (HUD, sync, persistence)
+```
+
+- `max_stamina` ≤ 0 (or unregistered) falls back to **100**; `move_speed` and
+  `jump_height` are percentages, divided by 100 (`150` → `1.5`×).
+- `Core.Stamina.Sync()` re-pushes configuration to every local controller on a
+  200 ms tick, and `Stamina.Refill(actor)` calls `RefillStamina()` on respawn.
+- The mirror into `Core.Vitals` is **authority-only**: clients run the same
+  controller locally for prediction and receive the synced pool for display.
+
+::: warning Custom controllers must apply the scales themselves
+The engine only *publishes* `move_speed_scale` / `jump_height_scale` on the player
+object — it does not scale your movement math for you. If your controller never
+reads them, speed/jump bonuses from equipment and progression silently have no
+effect. The bundled controller multiplies its walk/swim speed by
+`move_speed_scale`; for jumps, apply the scale in your takeoff speed, e.g.
+`vy = sqrt(2 * gravity * jump_height * (player.jump_height_scale or 1.0))`.
+Likewise, implement drain/regen against `player.stamina`, `player.stamina_max`,
+and `player.stamina_regen` if you want the `Core.Stamina` bridge (and its Vitals
+mirror) to work with your controller.
+:::
+
+How to verify: equip an item that raises `move_speed` in `Core.Stats`, wait a tick
+for `Sync()`, and confirm `player.move_speed_scale` changed — then check your
+controller actually multiplies its speed by it.
 
 ## The input snapshot
 
@@ -79,7 +175,7 @@ Methods:
 | `forward` | -1..1 | W/S |
 | `strafe` | -1..1 | D/A |
 | `jump_down` | bool | Space held |
-| `jump_pressed` | bool | Space pressed this frame |
+| `jump_pressed` | bool | Space pressed this simulation step |
 | `crouch_down` | bool | Crouch/dive held |
 | `sprint_down` | bool | Sprint held |
 | `fly_toggle_pressed` | bool | Fly key pressed |
@@ -87,12 +183,18 @@ Methods:
 | `mouse_sensitivity` | number | From `engine.toml` |
 | `invert_y` | bool | From `engine.toml` |
 | `captured` | bool | Cursor is locked and gameplay input is live |
-| `edit_mode` | bool | The editor is active |
+| `edit_mode` | bool | Local editor flight is active (host/singleplayer only) |
 
 ::: tip Respect `captured` and `edit_mode`
 When `captured` is false (a UI window is open), ignore look input. When `edit_mode`
 is true, the default controller switches to free flight. Your controller should do the
 same or the editor becomes unusable.
+
+`input.edit_mode` is deliberately false on remote multiplayer clients even while the
+editor UI is active — remote clients never receive local noclip. Scripted flight is a
+separate, server-authoritative permission (`[controls] allow_client_flight`). Use
+`World.IsEditMode()` in graphical client UI code when you need the editor's UI mode;
+it is not a shared controller API. Use `input.edit_mode` for local flight.
 :::
 
 ## A minimal controller
@@ -122,7 +224,7 @@ function on_update(player, input, dt)
       player.pitch + input.mouse_dy * input.mouse_sensitivity * sign))
   end
 
-  -- Edit mode and explicit fly both use noclip flight
+  -- Local edit mode and explicit fly both use noclip flight
   if input.edit_mode or player.is_flying then
     local speed = player.fly_speed
     if input.sprint_down then speed = speed * player.sprint_multiplier end
@@ -170,6 +272,17 @@ function on_update(player, input, dt)
   player.mode_label = player.is_grounded and "Walking" or "Falling"
 end
 ```
+
+::: warning The minimal controller above omits the state-replay hooks
+It keeps no timers between steps, so there is nothing to snapshot — but in
+multiplayer, reconciliation then snaps to the authoritative state **without
+replaying unacknowledged inputs** (the engine logs this limitation once; see
+[Controller state hooks](#controller-state-hooks)). As soon as your controller
+keeps state between steps — coyote/jump-buffer timers, a fly toggle, stamina
+bookkeeping — add `on_capture_state` / `on_restore_state` returning a fresh table
+of plain values, exactly as shown in that section, or prediction will visibly
+stutter after every correction.
+:::
 
 ## Fluids
 

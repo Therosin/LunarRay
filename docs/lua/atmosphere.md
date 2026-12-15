@@ -62,7 +62,7 @@ lamp:SetLight({ color = { 255, 220, 130 }, intensity = 2.0, radius = 12.0, offse
 lamp:ClearLight()
 ```
 
-The bundled Indicator Lamp prefab (`package/Scripts/Devices/Prefabs/Lamp.lua`) automatically
+The bundled Indicator Lamp prefab (`package/Scripts/Core/Devices/Prefabs/Lamp.lua`) automatically
 casts a warm local point light when powered via IO and clears it when turned off.
 
 ## Blank-base cutout materials & multi-pass voxel entities

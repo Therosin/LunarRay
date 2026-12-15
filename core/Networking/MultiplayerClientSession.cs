@@ -11,11 +11,13 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json;
+using MoonSharp.Interpreter;
 using LunarRay.Lua;
 using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
 using LunarRay.Core.Persistence;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Networking;
 
@@ -40,6 +42,9 @@ public sealed partial class MultiplayerClientSession : IDisposable
     private readonly ConcurrentDictionary<uint, SyncEntityState> _playerStates = new();
     private readonly ConcurrentDictionary<uint, string> _playerNames = new();
     private readonly ConcurrentDictionary<CancellationTokenSource, byte> _pendingJoinCancels = new();
+    private readonly object _edgeAckGate = new();
+    private readonly HashSet<uint> _acknowledgedJumpEdges = new();
+    private readonly HashSet<uint> _acknowledgedFlyEdges = new();
     private uint _inputSeq;
     private int _joinInFlight;
     private bool _disposed;
@@ -135,9 +140,11 @@ public sealed partial class MultiplayerClientSession : IDisposable
     }
 
     public LuaState Lua { get; }
+    private readonly Table _netBindings;
     public NetExposeRuntime NetRuntime { get; }
     public PlayerIdentity Identity => _identity;
     public WorldJoinResponse? LocalJoinInfo { get; private set; }
+    public string? VerifiedControllerSource { get; private set; }
     public IReadOnlyDictionary<uint, SyncEntityState> PlayerStates => _playerStates;
     public IReadOnlyDictionary<uint, string> PlayerNames => _playerNames;
 
@@ -165,6 +172,7 @@ public sealed partial class MultiplayerClientSession : IDisposable
         _syncScope = NetRuntime.SyncStream.OpenScope();
         _snapshots = new SnapshotTransfer(_sessionScope, _transport.ServerPeerId, ReceiveSnapshot);
         BindActionLua();
+        _netBindings = Lua.Global.GetValue("Net").Table;
 
         var sessionCh = _sessionScope.Channel(ServerWorldHost.SessionChannelName, "client_session");
         sessionCh.OnJson("player_joined", (msg, json) =>
@@ -178,6 +186,30 @@ public sealed partial class MultiplayerClientSession : IDisposable
             catch
             {
                 // Ignore malformed join notification.
+            }
+        });
+
+        sessionCh.OnJson("edge_ack", (msg, json) =>
+        {
+            try
+            {
+                var ack = JsonSerializer.Deserialize<MovementEdgeAck>(json, JsonOpts);
+                if (ack is null)
+                    return;
+
+                lock (_edgeAckGate)
+                {
+                    if (ack.JumpEdgeIds is { } jumpIds)
+                        foreach (uint id in jumpIds)
+                            _acknowledgedJumpEdges.Add(id);
+                    if (ack.FlyToggleEdgeIds is { } flyIds)
+                        foreach (uint id in flyIds)
+                            _acknowledgedFlyEdges.Add(id);
+                }
+            }
+            catch
+            {
+                // Ignore malformed edge acknowledgements.
             }
         });
 
@@ -203,21 +235,63 @@ public sealed partial class MultiplayerClientSession : IDisposable
         {
             foreach (var delta in states)
             {
-                _playerStates.AddOrUpdate(
-                    delta.NetId,
-                    _ => delta,
-                    (_, prev) => new SyncEntityState
-                    {
-                        NetId = delta.NetId,
-                        X = delta.X ?? prev.X,
-                        Y = delta.Y ?? prev.Y,
-                        Z = delta.Z ?? prev.Z,
-                        Yaw = delta.Yaw ?? prev.Yaw,
-                        Pitch = delta.Pitch ?? prev.Pitch,
-                        Flags = delta.Flags ?? prev.Flags,
-                    });
+                // Own movement arrives complete on the owner stream. A delayed or dropped remote
+                // delta must not be merged into the owner's authoritative state.
+                if (LocalJoinInfo is { } local && delta.NetId == local.NetId)
+                    continue;
+
+                ApplySyncState(delta);
             }
         });
+
+        _syncScope.On("client_owner_sync", ServerWorldHost.OwnerPlayerSyncStreamName, (_, states) =>
+        {
+            foreach (var state in states)
+            {
+                if (LocalJoinInfo is { } local && state.NetId != local.NetId)
+                    continue;
+
+                ApplySyncState(state);
+            }
+        });
+    }
+
+    private void ApplySyncState(SyncEntityState incoming)
+    {
+        _playerStates.AddOrUpdate(
+            incoming.NetId,
+            _ => incoming,
+            (_, previous) => MergeSyncState(previous, incoming));
+    }
+
+    private static SyncEntityState MergeSyncState(SyncEntityState previous, SyncEntityState incoming)
+    {
+        // Sequenced transport can still deliver a delayed older snapshot. Never let it rewind
+        // authoritative movement once a newer server step has been applied.
+        if (incoming.ServerStep is uint incomingStep
+            && previous.ServerStep is uint previousStep
+            && unchecked((int)(incomingStep - previousStep)) < 0)
+        {
+            return previous;
+        }
+
+        return new SyncEntityState
+        {
+            NetId = incoming.NetId,
+            X = incoming.X ?? previous.X,
+            Y = incoming.Y ?? previous.Y,
+            Z = incoming.Z ?? previous.Z,
+            Yaw = incoming.Yaw ?? previous.Yaw,
+            Pitch = incoming.Pitch ?? previous.Pitch,
+            Flags = incoming.Flags ?? previous.Flags,
+            Vx = incoming.Vx ?? previous.Vx,
+            Vy = incoming.Vy ?? previous.Vy,
+            Vz = incoming.Vz ?? previous.Vz,
+            Height = incoming.Height ?? previous.Height,
+            EyeHeight = incoming.EyeHeight ?? previous.EyeHeight,
+            AckSequence = incoming.AckSequence ?? previous.AckSequence,
+            ServerStep = incoming.ServerStep ?? previous.ServerStep,
+        };
     }
 
     public Task<ServerWorldHost.ActionResponse> InteractAsync(string entityId, int timeoutMs = 5000, CancellationToken ct = default)
@@ -229,8 +303,13 @@ public sealed partial class MultiplayerClientSession : IDisposable
 
     public Task<ServerWorldHost.ActionResponse> EditTerrainAsync(string action, int depth, string? blockId = null,
         int timeoutMs = 5000, CancellationToken ct = default, string? resourceId = null, string? coverId = null)
+        => EditTerrainRequestAsync(new(action, depth, blockId, resourceId, coverId), timeoutMs, ct);
+
+    /// <summary>Sends a full authoritative terrain edit request (place/break/paint/sculpt/cover/effect).</summary>
+    public Task<ServerWorldHost.ActionResponse> EditTerrainRequestAsync(ServerWorldHost.TerrainEditRequest request,
+        int timeoutMs = 5000, CancellationToken ct = default)
         => RequestSessionJsonAsync<ServerWorldHost.TerrainEditRequest, ServerWorldHost.ActionResponse>(
-            "terrain_edit", new(action, depth, blockId, resourceId, coverId), timeoutMs, "terrain_edit", ct);
+            "terrain_edit", request, timeoutMs, "terrain_edit", ct);
 
     public async Task<WorldJoinResponse> JoinAsync(
         string? playerName = null,
@@ -267,13 +346,56 @@ public sealed partial class MultiplayerClientSession : IDisposable
 
             var parsed = await RequestSessionJsonAsync<WorldJoinRequest, WorldJoinResponse>(
                 "join",
-                new WorldJoinRequest(playerName, activeIdentity.PublicKeyBase64, signature),
+                new WorldJoinRequest(
+                    playerName,
+                    activeIdentity.PublicKeyBase64,
+                    signature,
+                    BinarySyncStream.ProtocolVersion),
                 timeoutMs,
                 "World join",
                 linkCts.Token).ConfigureAwait(false);
 
             if (_disposed || linkCts.IsCancellationRequested)
                 throw new OperationCanceledException(linkCts.Token);
+
+            if (parsed.ProtocolVersion != BinarySyncStream.ProtocolVersion)
+            {
+                RejectJoin(
+                    $"Incompatible server protocol v{parsed.ProtocolVersion}; " +
+                    $"client requires v{BinarySyncStream.ProtocolVersion}.");
+            }
+
+            if (parsed.MovementTuning is not { IsValid: true })
+                RejectJoin("Server did not provide valid authoritative movement tuning; refusing to enable prediction.");
+
+            string controllerPath = parsed.ControllerPath?.Trim() ?? string.Empty;
+            string controllerHash = parsed.ControllerHash?.Trim() ?? string.Empty;
+            if (parsed.NativeFallback)
+            {
+                VerifiedControllerSource = null;
+            }
+            else
+            {
+                if (controllerPath.Length == 0 || controllerHash.Length == 0)
+                    RejectJoin("Server did not provide authoritative player-controller verification; refusing to enable prediction.");
+
+                string? source = GameBootConfig.ReadScriptSource(controllerPath);
+                string localHash = GameBootConfig.HashScriptSource(source);
+                if (localHash.Length == 0)
+                {
+                    RejectJoin(
+                        $"Authoritative player controller '{controllerPath}' is unavailable in the local scripts VFS; " +
+                        "refusing to enable prediction.");
+                }
+
+                if (!string.Equals(localHash, controllerHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    RejectJoin(
+                        $"Player controller content mismatch for '{controllerPath}'; " +
+                        "local and server hashes differ. Refusing to enable prediction.");
+                }
+                VerifiedControllerSource = source;
+            }
 
             LocalJoinInfo = parsed;
             return parsed;
@@ -283,6 +405,16 @@ public sealed partial class MultiplayerClientSession : IDisposable
             _pendingJoinCancels.TryRemove(linkCts, out _);
             Volatile.Write(ref _joinInFlight, 0);
         }
+    }
+
+    private void RejectJoin(string message)
+    {
+        // The server may already have created a session; disconnect so it cannot keep a client
+        // that is not allowed to enable prediction.
+        try { _transport.DisconnectPeer(_transport.ServerPeerId); }
+        catch { /* Preserve the join error. */ }
+
+        throw new InvalidOperationException(message);
     }
 
     private async Task<TResp> RequestSessionJsonAsync<TReq, TResp>(
@@ -338,10 +470,38 @@ public sealed partial class MultiplayerClientSession : IDisposable
         finally { _pendingJoinCancels.TryRemove(operation, out _); }
     }
 
-    public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f)
+    public void SendInput(float moveForward, float moveRight, float yaw, float pitch, bool jump = false, bool sprint = false, bool crouch = false, float dt = 0.016f, bool jumpPressed = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var cmd = new PlayerInputCommand(++_inputSeq, moveForward, moveRight, yaw, pitch, jump, sprint, crouch, dt);
+        var cmd = new PlayerInputCommand(++_inputSeq, moveForward, moveRight, yaw, pitch, jump, sprint, crouch, dt, jumpPressed);
+        SendCommand(cmd);
+    }
+
+    /// <summary>Sends a pre-built input command (used by fixed-step prediction and replay).</summary>
+    public void SendCommand(PlayerInputCommand cmd)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Hand the server's edge acknowledgements back to the predictor through the command it is
+        // about to send. These fields are JsonIgnore, so they never reach the wire.
+        uint[]? jumpAcks = null;
+        uint[]? flyAcks = null;
+        lock (_edgeAckGate)
+        {
+            if (_acknowledgedJumpEdges.Count > 0)
+            {
+                jumpAcks = _acknowledgedJumpEdges.ToArray();
+                _acknowledgedJumpEdges.Clear();
+            }
+            if (_acknowledgedFlyEdges.Count > 0)
+            {
+                flyAcks = _acknowledgedFlyEdges.ToArray();
+                _acknowledgedFlyEdges.Clear();
+            }
+        }
+        cmd.AcknowledgedJumpEdgeIds = jumpAcks;
+        cmd.AcknowledgedFlyEdgeIds = flyAcks;
+
         string json = JsonSerializer.Serialize(cmd, JsonOpts);
         _sessionScope.Emit(_transport.ServerPeerId, ServerWorldHost.SessionChannelName, "input", json, NetDelivery.Sequenced);
     }
@@ -379,6 +539,9 @@ public sealed partial class MultiplayerClientSession : IDisposable
         _pendingJoinCancels.Clear();
         _syncScope.Dispose();
         _sessionScope.Dispose();
+        // The graphical host reuses Lua when returning to a standalone world.
+        if (!_ownsLua && ReferenceEquals(Lua.Global.GetValue("Net").Table, _netBindings))
+            Lua.Global.SetValue("Net", DynValue.Nil);
         NetRuntime.Dispose();
         if (_ownsIdentity)
             _identity.Dispose();

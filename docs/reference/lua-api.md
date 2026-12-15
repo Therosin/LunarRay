@@ -1,473 +1,88 @@
 ---
 title: Lua API index
-description: Every bound namespace and call on one page, with links to the detailed reference.
+description: Curated index of Lua namespaces with a link to each owning detail page. For complete signatures see the detail page (and the generated binding catalog).
 ---
 
 # Lua API index
 
-`ServerOnly(fn)` and `ClientOnly(fn)` return side-aware local function wrappers. Both run
-in standalone singleplayer; see [side-specific functions](/lua/#side-specific-functions).
+This page is a **curated index**, not the full reference: each namespace links
+to its owning detail page, which carries the complete signatures and runnable
+examples. (An earlier version of this page claimed to list every call; that
+was not true — treat the detail pages and the generated catalog as source of
+truth.)
 
-Dedicated server control: `Server.On(name, handler, owner?)`, `Server.Off(id)`,
-`Server.ClearOwner(owner)`, `Server.GetPlayers()`, and `Server.GetPlayer(actorId)`.
-`Server.Dispatch(name, context, decision?)` dispatches game-defined `game.*` events.
-`Server.GetPlayerByPeer(peerId)` resolves authenticated senders and
-`Server.RegisterCommand(name, handler, owner?)` extends the trusted server console.
-Remote clients also have `Net.Interact(entityId, callback)` and
-`Net.EditTerrain(action, depth, blockId, callback)` for authoritative action requests.
-`PlayerData.Transfer(fromActor, toActor, section, resource, amount)` transfers resource
-balances atomically before notifying observers.
-See [server events and player handles](/lua/networking#server-event-subscriptions)
-for callback contexts, rejection rules, player controls, and lifecycle timing.
+Generate the engine binding catalog yourself (headless; see
+`Bindings.cs:336-346` for the exact CLI):
 
-A lookup sheet maintained against the engine's CLI binding catalog (`LunarRay --lua-bindings json --binding-scope all`, or `luals` for EmmyLua stubs). The catalog describes the combined engine binding surface; runtime availability depends on client/server context.
-Detailed pages: [Lua](/lua/), [World](/lua/world), [Entities, Brushes & Access](/lua/entities),
-[IO Network & Messaging](/lua/io), [Networking & RPCs](/lua/networking), [Sandbox](/lua/sandbox), [Player](/lua/player),
-[Input](/lua/input), [Screen](/lua/screen), [State](/lua/state), [Timers](/lua/tasks),
-[Files](/lua/files), [Events](/lua/block-events), [Commands](/lua/commands).
-
-## Globals
-
-```lua
-print(...)                  -- log info (also the console)
-LogWarning(message)
-LogError(message)
-LogDebug(message)
-require(module)             -- scripts VFS
+```powershell
+package\LunarRay.exe --lua-bindings json --out $env:TEMP\lunar-audit-bindings.json --binding-scope all
 ```
 
-## Log
+> **Manual supplement — runtime-installed types.** The catalog is built from
+> `[LuaBinding]` attributes. A few types are installed at runtime without
+> attributes and may be absent or partial in the catalog: the `Animation()`
+> builder/playback and `EntityAnimationHandle`, the `EntityEquipmentLuaHandle`
+> (`ent.Equipment`), and `LuaCompositeMaterial` (`Materials.*`) — installed by
+> `AnimationLuaBindings.Install` / `CompositeMaterialLuaBindings.Install`
+> (`EntityManager.cs:1074-1075`). Their detail pages below are authoritative.
 
-```lua
-Log.OnMessage(fn(level, source, message)) -> unsubscribe
-```
+`ServerOnly(fn)` / `ClientOnly(fn)` return side-aware wrappers (both run in
+standalone). Dedicated-server control: `Server.On/Off/ClearOwner`,
+`Server.GetPlayers()`, `Server.GetPlayer(actorId)`, `Server.GetPlayerByPeer`,
+`Server.Dispatch(name, ctx, decision?)`, `Server.RegisterCommand(name, handler, owner?)`
+— see [Networking](/lua/networking).
 
-## Script
+## Namespaces → detail pages
 
-```lua
-Script.LoadScript(path) -> value
-Script.ReloadScript(path) -> value
-Script.LoadScriptFolder(path, recursive?) -> { count, loaded, errors }
-```
+| Namespace | Detail page | Headline calls |
+|---|---|---|
+| _(globals)_ | [Lua](/lua/) | `print`, `LogWarning/Error/Debug`, `require` |
+| `Log` | [Files](/lua/files#logging) | `Log.OnMessage(fn) -> unsubscribe` |
+| `Script` | [Files](/lua/files#loading-lua) | `LoadScript`, `ReloadScript`, `LoadScriptFolder(path, recursive?) -> { count, loaded, errors }` |
+| `Game`, `Settings`, `Save` | [Lifecycle](/lua/lifecycle) | `Game.GetState/LoadWorld/ConnectServer/SaveWorld/ReturnToMenu`, `Settings.Get/Set/Save/Reset`, `Save.SaveWorld/LoadWorld/NewGame/OnWorldLoaded` |
+| `FS`, VFS handles | [Files](/lua/files) | `FS.Exists/ReadAllText/WriteAllText/List/GetFileInfo/MountVFS/UseVFS`; VFS: `Exists/ReadAllText/ReadAllBytes/OpenRead/GetFileInfo/EnumerateFiles/List` + `Name`/`IsReadOnly`/`LoadMode` |
+| `Assets` | [Files](/lua/files#packaged-assets-assets) | `List/ReadAllText/LoadYaml/LoadJson/LoadToml/*Into/ToLua/SetVFS` |
+| `World`, `World.Edit`, `World.Props`, `World.Preview`, `World.Anchors` | [World](/lua/world) | terrain queries, `World.Edit.*` (note `Inspect(hit)` takes a hit table), props, preview, anchors |
+| `Atmosphere`, `Lighting` | [Atmosphere](/lua/atmosphere) | time/sun/sky/fog/shadows; `Lighting.CreatePointLight/Get/GetAll/Count/Clear` |
+| `Audio` | [Audio](/lua/audio) | `Play/Play3D/PlayMusic/PlayAmbient`, buses, `Audio.GetState() -> { enabled, deviceReady, … }` |
+| `PlayerData` | [PlayerData](/lua/playerdata) | `Get/Set/Patch/Delete/Has/ListActors/ListSections/OnChanged`, plus `Transfer(fromActor, toActor, section, resource, amount)` and `NormalizeActorId(actorId)` |
+| `Entities`, entity handle | [Entities](/lua/entities), [Animation](/lua/animation), [Equipment](/lua/equipment), [Materials](/lua/materials) | `Spawn/Destroy/Get/QueryRadius/…`; handle: visual overrides, `SetVisualMaterial/GetVisualMaterial`, `.Animation`, `.Equipment` |
+| `Animation`, playback, `ent.Animation` | [Animation](/lua/animation) | builder `:tween/:moveTo/:parallel/:clip/:wait/:loop/:reverse/:call/:run(ctx, {replace})`, playback `Pause/Resume/SetSpeed/GetSpeed/GetElapsed/GetDuration/Cancel/Seek/IsPlaying`, skeletal `Play/PlayClip/Stop/StopTimelines/SetSpeed/SetBoneMap/GetState/GetClip/IsPlaying` |
+| `ent.Equipment` | [Equipment](/lua/equipment) | `Wear/RemoveClothing/ClearClothing/GetClothing`, `Equip/Unequip/ClearEquipment/GetEquipped` |
+| `Materials` | [Materials](/lua/materials) | `Materials.Create(options)`, `Materials.LayeredKey(layers, face?)`; material `:WithChannel/:WithTint/:WithOpacity`, `.Albedo/.Normal/.Specular/.Emissive/.Opacity/.Red/.Green/.Blue/.Alpha` |
+| `Brushes` | [Entities](/lua/entities) | `Count/GetAll/GetQuickSlots/Resolve/Register`, `Brushes.GetRevision() -> int` |
+| `Access` | [Entities](/lua/entities) | `Can/GetOwner/SetOwner/GetGroup/SetGroup/Grant/Revoke/SetDefault/SetPolicy/ClearPolicy` |
+| `IO`, `IO.WireOverlay` | [IO](/lua/io) | ports/wires/subscriptions/publish, overlay show/clear |
+| `Sandbox`, `memory.*` | [Sandbox](/lua/sandbox) | `Create/Get/Destroy/Count/TickAll`; VM memory `memory.get/set/delete/clear/count` |
+| `Player` | [Player](/lua/player) | fields incl. `stamina`, `stamina_max`, `stamina_regen`; `move_and_slide`, `move_noclip`, `sample_ground_y`, `GetStamina()`, `RefillStamina()`, `ConfigureResources(...)` |
+| `Input`, `KeyBindingManager` | [Input](/lua/input) | bindings, `IsDown/WasPressed/IsPressed` (alias), `WasReleased`, press/hold/release actions, `Input.UnregisterAction(action)` (all three handler kinds), `BindKey*`, `Input.Suppress.*` |
+| `Screen`, `Screen.Draw`, `Screen.Cursor` | [Screen](/lua/screen) | drawing, projection, clipboard, `OnDraw`, cursor tokens, `AddRoot/RemoveRoot/ClearRoots/RootCount`, `PushDismissCapture` |
+| `GUI.Components.*` | [UI components](/lua/ui-components) | `Theme/Badge/ActionBar/SelectableCard/SlotGrid/ItemSlot/ItemIcon/StatBar/Modal/TabBar/SearchList/ToastFeed/Tooltip/InteractPrompt` |
+| `Tasks` | [Timers](/lua/tasks) | `set_timeout/set_interval/on_frame/cancel` |
+| `Conditions`, observers | [State](/lua/state#conditions) | `Observe/On/Once/Remove/Is/Has/Changed/Reset/EvaluateNow/HandlerCount/Snapshot/Count/GetInterval/SetInterval/Create`; observer handle: `IntervalMs`/`Count` are **properties** |
+| `GameKeys`, key handle | [State](/lua/state#gamekeys) | `Create/Get/GetById/Has/List`; `:GetValue/:SetValue/:Burn/:Consume/:OnChanged/…` |
+| `Tokens`, token handle | [State](/lua/state#tokens) | `Create/Get/Has/List`; `:Acquire/:Use/:IsActive/:GetCount/:GetClaims/:ReleaseAll/:On*` |
+| `ServerPlayerHandle` | [Networking](/lua/networking), [Gameplay systems](/lua/gameplay-systems) | `GetStamina()`, `GetMaxStamina()`, `RefillStamina()`, `ConfigureResources(maxStamina, staminaRegen, moveSpeedScale, jumpHeightScale)` |
+| Net | [Networking](/lua/networking) | `IsServer/IsClient/IsDedicated`, `Interact`, `EditTerrain/EditTerrainOp`, channels, `Expose/BindEntity` |
+| `Server` | [Networking](/lua/networking#server-event-subscriptions) | `On/Off/ClearOwner/GetPlayers/GetPlayer/GetPlayerByPeer/Dispatch/RegisterCommand` |
+| `Core.*` (Lua modules) | [Gameplay systems](/lua/gameplay-systems), [Progression](/lua/progression) | `Core.Session/Stats/Vitals/StatusEffects/Stamina/Interaction/Harvesting/Crafting/Containers/Loot/Items/Inventory/Hotbar/Progression/Engineering/Fieldwork/Build*/WorldEditor/Devices/Command*` |
+| `Commands` (`Core.Command*`) | [Commands](/lua/commands) | `Command {…}`, `Manager.Register/Unregister/Find/List/Execute`, `GUI.Console` |
+| Content script context | [Block events](/lua/block-events) | `ctx.*` fields, `:Log/:GetNeighbor/:SetBlock/:SetCover/:Schedule/…` |
 
-## Game Lifecycle & Settings
+## New-page entries (added in this restructure)
 
-```lua
-Game.GetState() -> "menu" | "loading" | "playing" | "paused"
-Game.IsWorldLoaded() -> bool
-Game.IsPaused() / Game.SetPaused(bool) / Game.TogglePause()
-Game.IsEditMode() -> bool                  -- alias World.IsEditMode()
-Game.ListWorlds() -> string[]
-Game.LoadWorld(opts?)                      -- opts?: { world_id?, new_world?, seed? }
-Game.ConnectServer(opts?)                  -- opts?: { host?, port?, player_name?, key? }
-Game.SaveWorld() -> bool                   -- false when connected as a remote client
-Game.ReturnToMenu()
-Game.Quit()
+- `Materials.Create(options)` / `Materials.LayeredKey(layers, face?)` — [Materials](/lua/materials)
+- `Brushes.GetRevision()` — revision counter that changes when the palette changes
+- `PlayerData.Transfer(fromActor, toActor, section, resource, amount)`,
+  `PlayerData.NormalizeActorId(actorId)` — [PlayerData](/lua/playerdata)
+- `Input.UnregisterAction(action)`, `Input.IsPressed(...)` (alias of `WasPressed`) — [Input](/lua/input)
+- `memory.count()` (with `memory.get/set/delete/clear`) — [Sandbox](/lua/sandbox)
+- VFS members `OpenRead`, `IsReadOnly`, `LoadMode` (plus `Name`) — [Files](/lua/files)
+- `EntityLuaHandle`: `.Animation` / `.Equipment` handles, `SetVisualMaterial/GetVisualMaterial` — [Animation](/lua/animation), [Equipment](/lua/equipment), [Materials](/lua/materials)
+- Player stamina fields `Player.stamina/stamina_max/stamina_regen` and methods — [Player](/lua/player)
+- `ServerPlayerHandle` stamina: `GetStamina/GetMaxStamina/RefillStamina/ConfigureResources` — [Gameplay systems](/lua/gameplay-systems)
+- New detail pages: [Animation](/lua/animation), [Equipment](/lua/equipment),
+  [Materials](/lua/materials), [Gameplay systems](/lua/gameplay-systems),
+  [UI components](/lua/ui-components)
 
-Settings.Get(section, key) -> any
-Settings.Set(section, key, value) -> bool
-Settings.Save() -> bool                    -- writes <data_dir>/user.toml partial overrides
-Settings.Reset() -> bool                   -- restores engine.toml defaults & clears user.toml
-Settings.GetUserConfigPath() -> string
-Settings.GetKeyBindings() -> table
-Settings.PollPressedChord() -> string?     -- next non-modifier key/mouse chord pressed this frame
-```
-
-## Save
-
-```lua
-Save.SaveWorld() -> ok, err?
-Save.LoadWorld(worldId?) -> ok, err?
-Save.NewGame(worldId?) -> ok, err?
-Save.GetDataDir() -> string
-Save.GetWorldId() -> string
-Save.HasInitialData() -> bool
-Save.ListWorlds() -> string[]
-Save.OnWorldLoaded(fn(worldId, isNewGame)) -> unsubscribe
-```
-
-## FS — writable `data/`
-
-```lua
-FS.Exists(path)
-FS.ReadAllText(path)        FS.ReadAllBytes(path)
-FS.WriteAllText(path, text) FS.WriteAllBytes(path, bytes)
-FS.AppendAllText(path, text)
-FS.Delete(path)             FS.EnsureDir(path)
-FS.List(prefix?)            FS.GetFileInfo(path)
-FS.SetRoot(path)
-FS.MountVFS(name, { folderPath?, zipPath?, zips?, mode? }) -> bool
-FS.UseVFS(name) -> vfs?
--- vfs: Exists, ReadAllText, ReadAllBytes, GetFileInfo, EnumerateFiles, List
-```
-
-## Assets — read-only `Assets/`
-
-```lua
-Assets.List(prefix?)
-Assets.ReadAllText(path)
-Assets.LoadYaml(path) / LoadJson(path) / LoadToml(path)
-Assets.LoadYamlInto(path, globalName) / LoadJsonInto / LoadTomlInto
-Assets.ToLua(value)
-Assets.SetVFS(name)
-```
-
-## World
-
-```lua
-World.Biomes.GetAt(x, z) -> biomeName
-World.GetTerrainHeight(x, z) -> y
-World.GetHeight() -> int
-World.GetSeaLevel() -> number
-World.GetActiveChunkCount() -> int
-World.GetTriangleCount() -> int
-World.GetDrawCallCount() -> int
-World.GetAtlasTileCount() -> int
-World.GetRenderDistance() -> int
-World.SetRenderDistance(radius)          -- 2..24
-World.IsChunkLoaded(x, y, z) -> bool
-World.GetWorldTime() -> number
-World.SetWorldTime(seconds)
-World.GetOfflineElapsedSeconds() -> number
-World.GetAppliedOfflineCatchupSeconds() -> number
-World.OnChunkLoaded(fn(cx, cy, cz)) -> unsubscribe
-World.OnChunkUnloaded(fn(cx, cy, cz)) -> unsubscribe
-World.Anchors.Set(id, x, y, z, radiusChunks?, opts?) -> table -- opts?: { owner?, persist? }
-World.Anchors.Remove(id) -> bool / Clear(owner?) -> int / Has(id) -> bool / Get(id) -> table? / List() -> table[]
-World.SetMaterialTint(material, r, g, b)
-World.ClearMaterialTint(material)
-World.Raycast(ox, oy, oz, dx, dy, dz, maxDist?, opts?) -> hit?
-World.RaycastFromCamera(maxDist?, opts?) -> hit?
-World.IsEditMode() -> bool
-World.Props.IsEnabled() / SetEnabled(enabled)
-World.Props.GetRenderDistance() / SetRenderDistance(units)  -- 24..320
-World.Props.GetRemovedCount() / GetActiveChunkCount() / GetVisibleCount() -> int
-World.Props.GetInChunk(cx, cz) -> array
-World.Props.QueryRadius(x, y, z, radius) -> array
-World.Props.Raycast(ox, oy, oz, dx, dy, dz, maxDist?) -> hit?
-World.Props.Remove(propId) / Restore(propId) -> bool
-World.Props.ConvertToEntity(propId, ownerId?) -> entity?
-World.Preview.SetBox(opts) / SetGridCell(e, cx, cy, cz, opts?) / Clear() / IsVisible() / GetState()
-```
-
-## Atmosphere & Lighting
-
-```lua
-Atmosphere.GetTimeOfDay() / SetTimeOfDay(hours)
-Atmosphere.GetTimeScale() / SetTimeScale(hoursPerSec)
-Atmosphere.SetSun(opts) / SetSky(opts) / SetFog(opts) / ResetOverrides()
-Atmosphere.IsShadowsEnabled() / SetShadowsEnabled(bool)
-Atmosphere.GetShadowMapSize() / SetShadowMapSize(512..4096)
-Atmosphere.GetShadowDistance() / SetShadowDistance(units)
-Atmosphere.GetShadowStrength() / SetShadowStrength(0..1)
-Atmosphere.GetMaxPointLights() / SetMaxPointLights(0..16)
-Atmosphere.GetPointLightDistance() / SetPointLightDistance(units)
-Atmosphere.GetState() -> table
-
-Lighting.CreatePointLight(opts) -> light
-Lighting.Get(id) / GetAll() / Count() / Clear()
--- light: GetId, IsValid, IsEnabled, SetEnabled, GetPosition, SetPosition,
---        SetColor, GetIntensity, SetIntensity, GetRadius, SetRadius, Destroy
--- entity: ent:SetLight(opts) / ClearLight() / HasLight()
-```
-
-## Audio
-
-```lua
-Audio.Play(vfsPath, opts?) -> bool         -- opts: { volume?, pitch?, pitchJitter?, bus?, pan? }
-Audio.Play3D(vfsPath, x, y, z, opts?) -> bool -- + { minDistance?, maxDistance? }
-Audio.PlayMusic(vfsPath, opts?) -> bool    -- opts: { volume?, loop?, fade? }
-Audio.StopMusic(fadeSeconds?)
-Audio.PlayAmbient(channelId, vfsPath, opts?) -> bool -- opts: { volume?, fade? }
-Audio.StopAmbient(channelId, fadeSeconds?) -> bool
-Audio.SetBusVolume(bus, vol) / GetBusVolume(bus) -- master | sfx | music | ambient | ui
-Audio.SetMuted(bus, bool) / IsMuted(bus)
-Audio.Preload(vfsPath) -> bool
-Audio.StopAll()
-Audio.GetState() -> table
-```
-
-## PlayerData
-
-```lua
-PlayerData.Get(actorId, section?) -> value
-PlayerData.Set(actorId, section, value) -> bool
-PlayerData.Patch(actorId, section, patchTable) -> table
-PlayerData.Delete(actorId, section?) -> bool
-PlayerData.Has(actorId, section?) -> bool
-PlayerData.ListActors() -> string[]
-PlayerData.ListSections(actorId) -> string[]
-PlayerData.OnChanged(fn(actor, section, new, old)) -> unsubscribe
-```
-
-## Entities
-
-```lua
-Entities.Spawn(prefabId, x, y, z, opts?) -> entity
-Entities.SpawnBuildableGrid(brushSpec, x, y, z, opts?) -> entity
-Entities.SpawnModelYaml(yamlText, x, y, z, opts?) -> entity
-Entities.AttachToGrid(child, grid, sx, sy, sz, opts?) -> bool
-Entities.Destroy(entityOrId) -> bool
-Entities.Get(entityId) -> entity?
-Entities.Count() -> int
-Entities.GetAll() / QueryRadius(x, y, z, r) / FindByPrefab(id) / FindByTag(tag)
-Entities.Interact(entityOrId, actorId?) -> ok, err?
-Entities.SnapToGrid(x, y, z, nx?, ny?, nz?) -> gx, gy, gz
-Entities.GetPrefabIds() -> string[]
--- EntityLuaHandle visual & Texture Mode overrides:
---   ent:SetColor(r, g, b, a?) / SetEmissive(bool) / SetVisualLabel(label?)
---   ent:SetVisualTexture(tex?, activeTex?) / SetVisualScale(sx,sy,sz) / SetVisualOffset(ox,oy,oz)
---   ent:SetSurfaceOverride(slot, tex, offU?, offV?, scaleU?, scaleV?, rotDeg?)
---   ent:GetSurfaceOverride(slot) -> table? | ent:ResolveSurfaceOverride(face) -> table?
---   ent:ClearSurfaceOverride(slot?) -> bool | ent:ResolveLocalFace(nx, ny, nz) -> string
-```
-
-## Brushes
-
-```lua
-Brushes.Count() -> int
-Brushes.GetAll() / Brushes.GetQuickSlots()
-Brushes.Resolve(spec) -> table
-Brushes.Register(label, spec?) -> table
-```
-
-## Access
-
-```lua
-Access.Can(actorId, entityOrId, perm) -> bool
-Access.GetOwner(e) / SetOwner(e, actorId?)
-Access.GetGroup(e) / SetGroup(e, group?)
-Access.Grant(e, actorId, perm) / Revoke(e, actorId, perm) / SetDefault(e, perm?)
-Access.SetPolicy(fn(actorId, entity, perm)) / ClearPolicy()
-```
-
-## IO & WireOverlay
-
-```lua
-IO.Connect(src, srcPort, dst, dstPort, actorId?) -> wireId?, err?
-IO.Disconnect(src, srcPort, dst, dstPort, actorId?) -> ok, err?
-IO.DisconnectWire(wireId, actorId?) -> ok, err?
-IO.GetPorts(e) / AddPort(e, dir, spec) / RemovePort(e, dir, name)
-IO.GetWires(e) / GetConnectedNetwork(e, actorId?) / GetMinDistanceToNetwork(ids, x, y, z)
-IO.GetWireCount() / GetTickCount() / StepTick()
-IO.Subscribe(e, ch) / Unsubscribe(e, ch) / UnsubscribeAll(e) / GetSubscriptions(e)
-IO.Publish(e, ch, payload?, opts?) -> bool
-IO.SilenceChannel(ch) / UnsilenceChannel(ch) / IsChannelSilenced(ch)
-IO.WireOverlay.Show(ids) / Clear() / IsVisible() / Contains(e) / GetVisibleEntities()
-IO.WireOverlay.SetSelectedSource(e?) / GetSelectedSource()
-```
-
-## Sandbox
-
-```lua
-Sandbox.Create(opts?) -> vm
-Sandbox.Get(id) -> vm?
-Sandbox.Destroy(id) -> bool
-Sandbox.Count() -> int
-Sandbox.TickAll() -> int
--- vm: IsValid, GetId, GetStatus, GetLastError, GetSource, Load, Call, Step,
---     Stop, Reset, GetLogs, ClearLogs, GetMemoryKeys, GetMemoryValue,
---     ClearMemory, AttachEntityIO, SetCapability, Destroy
-```
-
-## Player
-
-```lua
--- fields: x y z vx vy vz yaw pitch radius height eye_height
---         walk_speed sprint_multiplier fly_speed jump_height gravity step_height
---         is_grounded hit_wall hit_ceiling is_in_fluid is_head_in_fluid
---         submersion fluid_id fluid_viscosity fluid_damage
---         is_flying is_crouching is_sprinting mode_label id
-Player:move_and_slide(dt, step?)
-Player:move_noclip(dx, dy, dz)
-Player:sample_ground_y(x, z)
-Player:snap_to_ground()
-Player:log(message)
-```
-
-## Input / KeyBindingManager
-
-```lua
-Input.RegisterBinding(action, chord) -> bool
-Input.UnregisterBinding(action) -> bool
-Input.IsDown(actionOrChord) -> bool
-Input.WasPressed(actionOrChord) -> bool      -- alias IsPressed
-Input.WasReleased(actionOrChord) -> bool
-Input.GetMouseWheel() -> number
-Input.HandledAny() -> bool
-Input.GetRawKeyState(chord) -> table
-
-Input.RegisterPressAction(action, fn, priority?) -> unsubscribe
-Input.RegisterHoldAction(action, fn, priority?) -> unsubscribe
-Input.RegisterReleaseAction(action, fn, priority?) -> unsubscribe
-Input.RegisterAction(action, fn, priority?) -> unsubscribe
-Input.UnregisterPressAction(action)
-Input.UnregisterHoldAction(action)
-Input.UnregisterReleaseAction(action)
-Input.UnregisterAll()
-
-Input.BindKeyPress(chord, fn) -> action
-Input.BindKeyHold(chord, fn) -> action
-Input.BindKeyRelease(chord, fn) -> action
-
-Input.Suppress.BindToken(tokenOrName) / UnbindToken / IsActive / GetActiveTokens / OnChanged
-```
-
-Every call above also exists as `KeyBindingManager.*`.
-
-## Screen
-
-```lua
-Screen.GetWidth() / GetHeight()
-Screen.GetSize() -> w, h
-Screen.WorldToScreen(x, y, z) -> sx, sy, visible
-Screen.GetClipboard() / SetClipboard(text)
-Screen.OnDraw(fn, afterUI?) -> unsubscribe
-Screen.SetCursorUnlocked(bool)
-Screen.IsCursorUnlocked() / IsPointerOverUI() / IsKeyboardCaptured() / IsTextInputActive()
-Screen.AddRoot(root) / RemoveRoot(root) / ClearRoots()
-Screen.Focus(element) / ClearFocus()
-Screen.RootCount()
-
-Screen.Cursor.BindToken / UnbindToken / IsActive / GetActiveTokens / OnChanged
-
-Screen.Draw.Rect(x, y, w, h, color)
-Screen.Draw.RectangleRec(rect, color)
-Screen.Draw.RectLines(x, y, w, h, thickness, color)
-Screen.Draw.RectangleLinesEx(rect, thickness, color)
-Screen.Draw.Line(x1, y1, x2, y2, thickness, color)
-Screen.Draw.Circle(cx, cy, r, color)
-Screen.Draw.CircleLines(cx, cy, r, color)
-Screen.Draw.Text(text, x, y, size, color)
-Screen.Draw.Texture(spec, x, y, w, h, tint) -- supports #col,row@colsxrows atlas slices
-Screen.Draw.MeasureText(text, size) -> width
-Screen.Draw.PushScissor(x, y, w, h) -> bool / PopScissor()
-Screen.Draw.BeginScissor(x, y, w, h) / BeginScissorMode
-Screen.Draw.EndScissor() / EndScissorMode
-```
-
-## Tasks
-
-```lua
-Tasks.set_timeout(fn, ms) -> id
-Tasks.set_interval(fn, ms) -> id
-Tasks.on_frame(fn(dt)) -> id
-Tasks.cancel(id)
-```
-
-## Conditions
-
-```lua
-Conditions.Observe(name, predicate)
-Conditions.On(event, fn) -> unsubscribe
-Conditions.Once(event, fn) -> unsubscribe
-Conditions.Remove(name) / Clear()
-Conditions.Is(name) / Has(name) / Changed(name) / Reset(name)
-Conditions.EvaluateNow(name) -> bool
-Conditions.HandlerCount(event) -> int
-Conditions.Snapshot() -> table
-Conditions.Count() -> int
-Conditions.GetInterval() / SetInterval(ms)
-Conditions.Create(intervalMs?) -> observer
--- observer: Observe, On, Once, Remove, Is, Has, Changed, Reset, Clear,
---           EvaluateNow, HandlerCount, Snapshot, Advance, IntervalMs, Count, Dispose
-```
-
-## GameKeys
-
-```lua
-GameKeys.Create(name, initialValue?, opts?) -> key
-GameKeys.Get(name) / GetById(id) -> key?
-GameKeys.Has(name) -> bool
-GameKeys.List() -> array
-
-key:GetId() / GetName() / GetDescription() / GetState()
-key:IsNormal() / IsBurned() / IsConsumed() / IsReserved()
-key:GetValue()
-key:SetValue(value) -> true | false, error
-key:Burn(callback?) -> true, result? | false, error
-key:Consume(callback?) -> true, payload | false, error
-key:OnChanged(fn(new, old, key)) / OnBurned(fn(value, key)) / OnConsumed(fn(key))
-```
-
-## Tokens
-
-```lua
-Tokens.Create(name, opts?) -> token
-Tokens.Get(name) -> token?
-Tokens.Has(name) -> bool
-Tokens.List() -> array
-
-token.name / token.description
-token:IsActive() / GetCount()
-token:Acquire(opts?) -> release
-token:Use(fn, ...) -> result
-token:ReleaseAll()
-token:GetClaims() -> array
-token:OnAcquire(fn) / OnRelease(fn) / OnChanged(fn(active, count))
-```
-
-## Content script context
-
-```lua
--- Block/cover/resource/effect callbacks:
---   on_before_place, on_place, on_before_destroy, on_destroy, on_update (cellular sim)
-ctx.EventName, ctx.BlockId, ctx.ResourceId, ctx.CoverId, ctx.EffectId
-ctx.WorldX, ctx.WorldY, ctx.WorldZ, ctx.CellX, ctx.CellY, ctx.CellZ
-ctx.Face, ctx.FluidLevel, ctx.SubmergedFluidId
-ctx.Cancel = true
-ctx:Log(message)
-ctx:GetNeighbor(dx, dy, dz) -> neighborTable?
-ctx:SetBlock(dx, dy, dz, blockId, fluidLevel?) / Clear(dx, dy, dz)
-ctx:SetCover(dx, dy, dz, coverId?) / SetEffect(dx, dy, dz, effectId?)
-ctx:Schedule(dx, dy, dz, delaySeconds) / ScheduleSelf(delaySeconds)
-ctx:StepFluid(maxSpreadDist?, minFalloff?)
-```
-
-## Net
-
-```lua
--- Constants (also exposed as Lua globals)
--- Delivery: RELIABLE_ORDERED, RELIABLE_UNORDERED, SEQUENCED, UNRELIABLE
--- Attach:   PRE_ATTACH, POST_ATTACH
--- Types:    BOOL, INT, FLOAT, STRING, VEC3, ENTITYID, JSON
-
-Net.IsServer() / Net.IsClient() / Net.IsDedicated() -> bool
-Net.GetLocalPeerId() / Net.GetServerPeerId() / Net.GetSender() -> integer
-Net.GetConnectedPeers() -> integer[]
-Net.Expose(spec) -> classTable             -- ServerMethods, ClientMethods, ServerProperties
-Net.BindEntity(entityId, instance, classOrName) -> instance
-Net.UnbindEntity(entityId) -> bool
-Net.SetProperty(entityId, key, value)      -- server only
-Net.GetProperty(entityId, key) -> any
-Net.SyncProperties(entityId, targetPeerId?) -- server only
-local ch = Net.Channel(name, owner?)       -- ch:On, Handle, Emit, Request, Off
-```
-
-## Bundled Lua libraries
-
-```lua
-require("lib.LunarUI")              -- UI, Color, Theme, Element, Panel, Label, Image, Button,
-                                    -- Toggle, Slider, Input, TextBox, TextArea, ScrollView, Window
-require("lib.EventManager")         -- EventManager.New() host pub/sub bus
-require("lib.ParseArgs")            -- parseArgs(str) -> ArgParser
-require("lib.Predicates")           -- all, any, never, state, ...
-require("lib.Inspect")              -- Inspect(value) -> string
-require("Core.Command")             -- Command { ... }
-require("Core.Command.Manager")
-require("Core.Inventory")           -- Persisted inventory & equipment
-require("Core.Hotbar")              -- Persisted 9-slot hotbar
-require("Core.Stats")               -- Persisted actor stats + equipment modifiers
-require("Core.Build")               -- Opt-in Build pack (Catalog, GridBuilder, TextureMode)
-require("Core.Build.TextureMode")   -- Cube 2-style live per-face texturing mode
-require("Core.Devices")             -- Opt-in devices & StarMade wiring UX
-require("GUI.Console")
-require("GUI.Hotbar")
-require("GUI.BuildCatalog")
-require("GUI.TextureModeHud")
-require("GUI.MainMenu") / LoadingScreen / PauseMenu / SettingsMenu
-require("GUI.DeviceEditor.PortPicker")
-require("GUI.DeviceEditor.CodeTerminal")
-```
-
-See [LunarUI](/lua/screen#lunarui) and [Commands](/lua/commands).
+See also [Screen & LunarUI](/lua/screen) and [Commands](/lua/commands).

@@ -29,6 +29,13 @@ const embedUrl = `${studioUrl}?embed=1`
   />
 </div>
 
+::: tip Works offline from disk
+AssetStudio is a single self-contained HTML file with no dependencies. You can
+also open `tools/AssetStudio.html` in the repository directly in any modern
+browser — no server, build step or network needed. Exports are downloaded as
+LunarRay YAML you place under `package/Assets/`.
+:::
+
 <style scoped>
 .lr-tool-shell {
   display: flex;

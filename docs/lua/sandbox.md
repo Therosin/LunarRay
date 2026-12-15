@@ -18,9 +18,14 @@ bounded memory/logs, and explicit capability mounting.
 | `Sandbox.Get(id)` | `SandboxHandle?` | Looks up an active sandbox by ID |
 | `Sandbox.Destroy(id)` | `bool` | Disposes VM and detaches entity IO hooks |
 | `Sandbox.Count()` | `int` | Active sandboxes |
-| `Sandbox.TickAll()` | `int` | Advances cooperative sandboxes by one instruction slice |
+| `Sandbox.TickAll()` | `int` | Advances cooperative sandboxes (yielded, or with queued callbacks) by one instruction slice; returns how many stepped. Non-cooperative sandboxes run to completion/fault in a single call and are never stepped here |
 
 ### `Sandbox.Create(opts)` options
+
+`maxLineLength` is **not** honoured by `Sandbox.Create`: the budgets it parses carry no
+line-length field and unknown option keys are ignored, so per-line log clamping uses the
+budget default (256 characters) — or a value restored from a saved sandbox. Do not pass it
+expecting an effect.
 
 ```lua
 local vm = Sandbox.Create({
@@ -33,7 +38,6 @@ local vm = Sandbox.Create({
   maxMemoryEntries = 128,        -- key cap in sandbox `memory` store
   maxMemoryValueBytes = 4096,    -- per-value byte cap
   maxLogLines = 200,             -- ring-buffer line cap for `print()`
-  maxLineLength = 256,           -- per-line character clamp
 })
 ```
 
@@ -46,7 +50,7 @@ local vm = Sandbox.Create({
 | `vm:GetStatus()` | `string` | `"idle"`, `"running"`, `"yielded"`, `"halted"`, or `"error"` |
 | `vm:GetLastError()` | `string?` | Last compile, runtime, or budget error |
 | `vm:GetSource()` | `string` | Currently loaded Lua source |
-| `vm:Load(source, chunkName?)` | `ok, err?, status` | Rebuilds VM cleanly (preserving `memory` & capabilities) and executes top-level chunk |
+| `vm:Load(source, chunkName?)` | `ok, err?, status` | Rebuilds the VM cleanly — stale globals/locals from any previous script are dropped, while `memory` and mounted capabilities are preserved — then executes the top-level chunk |
 | `vm:Call(fnName, ...)` | `ok, err?, status` | Calls a global function in the sandbox with `IOValue`-marshaled args |
 | `vm:Step()` | `ok, err?, status` | Resumes a `yielded` cooperative sandbox by one slice |
 | `vm:Stop()` | — | Halts any active coroutine and clears queued callbacks |
@@ -86,6 +90,7 @@ memory.get(key) -> value
 memory.set(key, value)        -- persists across Load() reloads; enforces entry & byte caps
 memory.delete(key) -> bool
 memory.clear()
+memory.count() -> int         -- number of stored entries
 memory.keys() -> string[]
 ```
 

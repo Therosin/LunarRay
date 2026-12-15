@@ -11,7 +11,11 @@ visual:
   color: [195, 145, 70, 255]
   emissive: false
   wireframe_border: true
-  texture: Textures/Objects/default_chest_side.png
+  texture: Textures/Atlas/LunarRay/outpost.png
+  emissiveTexture: Textures/Atlas/LunarRay/outpost_EM.png
+  atlasCols: 2
+  atlasRows: 2
+  tile: [1, 1]
 affordances:
   reward: 0.90
   curiosity: 0.75
@@ -21,13 +25,28 @@ script:
     on_spawn: on_spawn
     on_interact: on_interact
   source: |
+    local function apply_faces(ctx)
+      local legacy = { sides = "side", front = "front", top = "top", bottom = "top" }
+      -- Resolve the front before installing the broader sides fallback.
+      for _, face in ipairs({ "front", "sides", "top", "bottom" }) do
+        local old = legacy[face]
+        local saved = ctx.entity:GetSurfaceOverride(face)
+        local original = saved and saved.texture == "Textures/Objects/default_chest_" .. old .. ".png"
+          and saved.offsetU == 0 and saved.offsetV == 0 and saved.rotationDeg == 0
+          and saved.scaleU == 1 and saved.scaleV == 1
+        if original or not ctx.entity:ResolveSurfaceOverride(face) then
+          local tile = face == "front" and "0,1" or "1,1"
+          ctx.entity:SetSurfaceOverride(face, "Textures/Atlas/LunarRay/outpost.png#" .. tile .. "@2x2")
+        end
+      end
+    end
+
     function on_spawn(ctx)
       ctx.state.opened = false
-      ctx.entity:SetSurfaceOverride("sides", "Textures/Objects/default_chest_side.png")
-      ctx.entity:SetSurfaceOverride("front", "Textures/Objects/default_chest_front.png")
-      ctx.entity:SetSurfaceOverride("top", "Textures/Objects/default_chest_top.png")
-      ctx.entity:SetSurfaceOverride("bottom", "Textures/Objects/default_chest_top.png")
+      apply_faces(ctx)
     end
+
+    on_load = apply_faces
 
     function on_interact(ctx)
       ctx.state.opened = not ctx.state.opened

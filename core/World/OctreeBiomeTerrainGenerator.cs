@@ -17,6 +17,8 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using LunarRay.Core.Renderer;
+
 namespace LunarRay.Core.World;
 
 public static class OctreeBiomeTerrainGenerator
@@ -51,20 +53,25 @@ public static class OctreeBiomeTerrainGenerator
         Empty = 1,
         Solid = 2,
         Water = 3,
+        Surface = 4,
     }
 
     private readonly record struct LayeredVoxelSpec(
         string BlockId,
         string? ResourceId,
         string? CoverId,
-        string LegacyMaterial);
+        string LegacyMaterial,
+        bool OresEnabled = false);
 
     /// <summary>
     /// Pre-sampled 2D height & biome column cache for a single octree volume.
     /// </summary>
     internal sealed class TerrainColumnCache
     {
-        private const int Capacity = 512;
+        // Raised from 512: a radius-24 streaming ring touches ~1800 columns; 4096 avoids thrashing.
+        // Tradeoff: each cached ColumnSampleCache holds two dense height grids for its chunk volume,
+        // so memory scales with distinct columns retained; 4096 is bounded and still modest.
+        private const int Capacity = 4096;
         private readonly Dictionary<(int X, int Z, int Size), Lazy<ColumnSampleCache>> _columns = new();
         private readonly Queue<(int X, int Z, int Size)> _insertionOrder = new();
 
@@ -114,6 +121,7 @@ public static class OctreeBiomeTerrainGenerator
         public readonly float[] CenterHeights;
         public readonly string[] CenterBiomes;
         public readonly string[] CenterSymbols;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(int X, int Y, int Z), string?> _oreCache = new();
 
         public ColumnSampleCache(
             int originX,
@@ -123,8 +131,18 @@ public static class OctreeBiomeTerrainGenerator
             IBiomeProvider provider,
             IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
             TemplateCatalog templateCatalog,
-            StampCatalog? stampCatalog)
+            StampCatalog? stampCatalog,
+            Func<float, float, float>? heightSampler = null,
+            float terrainQuantizationLevel = 0f,
+            bool geometryCleanup = true,
+            float geometryCleanupStrength = 1f)
         {
+            Func<float, float, float> sampleHeight = heightSampler ?? ((x, z) => BiomeMacroWorld.SampleTerrain(
+                x, z, seed, provider, catalog, templateCatalog, stampCatalog).Height);
+            float quantization = terrainQuantizationLevel > EditableOctreeWorld.GeometrySnapTolerance
+                ? terrainQuantizationLevel
+                : EditableOctreeWorld.GeometrySnapTolerance;
+
             OriginX = originX;
             OriginZ = originZ;
             WorldSize = worldSize;
@@ -144,16 +162,7 @@ public static class OctreeBiomeTerrainGenerator
                 int row = lz * CornerStride;
                 float wz = originZ + lz;
                 for (int lx = 0; lx <= worldSize; lx++)
-                {
-                    CornerHeights[row + lx] = BiomeMacroWorld.SampleTerrain(
-                        originX + lx,
-                        wz,
-                        seed,
-                        provider,
-                        catalog,
-                        templateCatalog,
-                        stampCatalog).Height;
-                }
+                    CornerHeights[row + lx] = QuantizeTerrainHeight(sampleHeight(originX + lx, wz), quantization);
             }
 
             for (int lz = 0; lz < worldSize; lz++)
@@ -171,12 +180,291 @@ public static class OctreeBiomeTerrainGenerator
                         templateCatalog,
                         stampCatalog);
                     int idx = row + lx;
-                    CenterHeights[idx] = sample.Height;
+                    CenterHeights[idx] = QuantizeTerrainHeight(
+                        heightSampler is null ? sample.Height : heightSampler(originX + lx + 0.5f, wz),
+                        quantization);
                     CenterBiomes[idx] = sample.BiomeName;
                     CenterSymbols[idx] = sample.Symbol;
                 }
             }
+
+            if (quantization > 1f && quantization < worldSize)
+                ApplyCoarseTerrainQuantization(worldSize, quantization);
+
+            if (geometryCleanup && geometryCleanupStrength > 0f)
+                CleanupTerrainGeometry(sampleHeight, quantization, geometryCleanupStrength);
         }
+
+        /// <summary>
+        /// Bounded heightfield cleanup after sampling and generation quantization, before octree
+        /// construction. Three cheap local operations over a 3x3 structuring element:
+        /// <list type="number">
+        /// <item>Morphological opening removes isolated protrusions: erode then dilate, accepted
+        /// only where the protrusion is no taller than the tolerance.</item>
+        /// <item>Morphological closing fills small notches and depressions: dilate then erode,
+        /// accepted only where the depression is no deeper than the tolerance.</item>
+        /// <item>Local planar fitting consolidates coherent slopes: a 3x3 window is accepted as a
+        /// plane only when every sample lies within tolerance of the fitted plane, in which case the
+        /// centre snaps onto it. A plane is unchanged by either morphological operator, so genuine
+        /// slopes, ridges and cliffs survive.</item>
+        /// </list>
+        /// The tolerance scales with the generation quantum (at Q1 it may remove one-unit spikes,
+        /// which is exactly the artefact being targeted). The neighbourhood is padded by three rings
+        /// re-sampled from the deterministic world-space height function, and every stage also runs
+        /// one ring past the chunk's own corners: opening + closing need a two-cell radius, the
+        /// planar fit needs one more so the neighbour sharing a corner reads the same cleaned
+        /// values. Otherwise the same world position can be cleaned differently on each side of a
+        /// chunk boundary. One pass, every change bounded by the tolerance.
+        /// </summary>
+        /// <summary>3x3 erosion (minimum) or dilation (maximum); borders are copied unchanged.</summary>
+        private static void Morph(float[] source, float[] target, int stride, bool minimum)
+        {
+            int cells = stride * stride;
+            Array.Copy(source, target, cells);
+            for (int z = 1; z < stride - 1; z++)
+            {
+                for (int x = 1; x < stride - 1; x++)
+                {
+                    int i = (z * stride) + x;
+                    float value = source[i];
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float sample = source[i + (dz * stride) + dx];
+                        value = minimum ? MathF.Min(value, sample) : MathF.Max(value, sample);
+                    }
+                    target[i] = value;
+                }
+            }
+        }
+
+        private void CleanupTerrainGeometry(Func<float, float, float> sampleHeight, float quantum, float strength)
+        {
+            float tolerance = strength * (0.35f + (0.65f * MathF.Max(quantum, 0f)));
+            const int pad = 3;
+            int stride = CornerStride + (pad * 2);
+            int cells = stride * stride;
+            var padded = new float[cells];
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
+
+            int coarseBlock = quantum > 1f && quantum < WorldSize ? CoarseBlockSize(WorldSize, quantum) : 1;
+            // The halo must use the same coarse reconstruction as the neighbouring interior,
+            // not just the raw quantized sampler.
+            for (int z = 0; z < stride; z++)
+            {
+                for (int x = 0; x < stride; x++)
+                {
+                    if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
+                        continue;
+                    padded[(z * stride) + x] = SampleQuantizedHeight(x - pad, z - pad);
+                }
+            }
+
+            float SampleQuantizedHeight(int lx, int lz)
+            {
+                if (coarseBlock < 2)
+                    return QuantizeTerrainHeight(sampleHeight(OriginX + lx, OriginZ + lz), quantum);
+
+                // Floor rather than truncate: the extended lattice includes negative coordinates.
+                int cx = (int)MathF.Floor(lx / (float)coarseBlock) * coarseBlock;
+                int cz = (int)MathF.Floor(lz / (float)coarseBlock) * coarseBlock;
+                float h00 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz), quantum);
+                float h10 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz), quantum);
+                float h01 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz + coarseBlock), quantum);
+                float h11 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz + coarseBlock), quantum);
+                return Bilerp(h00, h10, h01, h11, (lx - cx) / (float)coarseBlock, (lz - cz) / (float)coarseBlock);
+            }
+
+            var eroded = new float[cells];
+            var opened = new float[cells];
+            var dilated = new float[cells];
+            var closed = new float[cells];
+            var cleaned = new float[cells];
+            Array.Copy(padded, cleaned, cells);
+
+            Morph(padded, eroded, stride, minimum: true);
+            Morph(eroded, opened, stride, minimum: false);
+            Morph(padded, dilated, stride, minimum: false);
+            Morph(dilated, closed, stride, minimum: true);
+
+            // The planar fit below reads a 3x3 window, so the ring just outside the chunk has to
+            // hold cleaned values too: at a shared corner the neighbour reads those same world
+            // positions as its own interior. Pad = 3 keeps opened/closed valid one ring out.
+            for (int z = pad - 1; z <= pad + CornerStride; z++)
+            {
+                for (int x = pad - 1; x <= pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float raw = padded[i];
+                    // Opening can only lower a protrusion; closing can only raise a notch.
+                    if (raw - opened[i] <= tolerance && opened[i] < raw)
+                        cleaned[i] = opened[i];
+                    if (closed[i] - cleaned[i] <= tolerance && closed[i] > cleaned[i])
+                        cleaned[i] = closed[i];
+                }
+            }
+
+            // Local planar fitting: accept a 3x3 window as a plane only if all nine samples agree
+            // with the least-squares plane, then move the centre onto it. The window is read from a
+            // snapshot so the result cannot depend on iteration order (an in-place pass would make
+            // shared corners differ between chunks).
+            var stable = new float[cells];
+            Array.Copy(cleaned, stable, cells);
+            for (int z = pad; z < pad + CornerStride; z++)
+            {
+                for (int x = pad; x < pad + CornerStride; x++)
+                {
+                    int i = (z * stride) + x;
+                    float mean = 0f, gx = 0f, gz = 0f;
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float h = stable[i + (dz * stride) + dx];
+                        mean += h;
+                        gx += h * dx;
+                        gz += h * dz;
+                    }
+                    mean /= 9f;
+                    gx /= 6f;
+                    gz /= 6f;
+                    bool planar = true;
+                    for (int dz = -1; dz <= 1 && planar; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        float predicted = mean + (gx * dx) + (gz * dz);
+                        if (MathF.Abs(stable[i + (dz * stride) + dx] - predicted) > tolerance)
+                        {
+                            planar = false;
+                            break;
+                        }
+                    }
+                    if (planar)
+                    {
+                        // The least-squares plane value at the centre is the window mean. When the
+                        // sample already lies on that plane -- notably the bilerp of a coarse
+                        // generation lattice -- leave it untouched. Snapping it to the full quantum
+                        // would step an already-exact slope and prevent the intended cell collapse.
+                        if (MathF.Abs(mean - stable[i]) <= 1e-3f)
+                            continue;
+                        // Stay on the quantization lattice. A fractional mean here is what produced
+                        // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
+                        // aligned; rounding keeps every shared corner on the same grid as the
+                        // sampler while still consolidating the slope.
+                        float grid = MathF.Max(quantum, 1e-4f);
+                        float candidate = MathF.Round(mean / grid) * grid;
+                        // Opening/closing has already moved this sample; bound the net change against
+                        // the original to keep the whole cleanup within one tolerance.
+                        if (MathF.Abs(candidate - padded[i]) <= tolerance)
+                            cleaned[i] = candidate;
+                        else
+                            cleaned[i] = padded[i];
+                    }
+                }
+            }
+
+            for (int z = 0; z < CornerStride; z++)
+                Array.Copy(cleaned, ((z + pad) * stride) + pad, CornerHeights, z * CornerStride, CornerStride);
+
+            // Centre heights drive occupancy; corners drive the rendered patch. Make the centre the
+            // bilinear value of its corners when the two agree within tolerance, so a cell is never
+            // classified solid against a surface that its own corners do not describe.
+            for (int z = 0; z < WorldSize; z++)
+            {
+                int row = z * WorldSize;
+                int cornerRow = z * CornerStride;
+                for (int x = 0; x < WorldSize; x++)
+                {
+                    float cornerAverage = 0.25f * (
+                        CornerHeights[cornerRow + x] + CornerHeights[cornerRow + x + 1]
+                        + CornerHeights[cornerRow + CornerStride + x] + CornerHeights[cornerRow + CornerStride + x + 1]);
+                    if (MathF.Abs(CenterHeights[row + x] - cornerAverage) <= tolerance)
+                        CenterHeights[row + x] = cornerAverage;
+                }
+            }
+        }
+
+        private static int CoarseBlockSize(int worldSize, float quantizationLevel)
+        {
+            int block = 1 << (int)MathF.Floor(MathF.Log2(quantizationLevel));
+            while (block > 1 && (block > worldSize || (worldSize % block) != 0))
+                block >>= 1;
+            return block;
+        }
+
+        private static float Bilerp(float h00, float h10, float h01, float h11, float tx, float tz)
+        {
+            float h0 = h00 + ((h10 - h00) * tx);
+            float h1 = h01 + ((h11 - h01) * tx);
+            return h0 + ((h1 - h0) * tz);
+        }
+
+        private void ApplyCoarseTerrainQuantization(int worldSize, float quantizationLevel)
+        {
+            // Deliberate pre-collapse terrain quality dial. Heights are reconstructed from a
+            // coarser vertex grid so that Q-sized cells are genuinely planar and can collapse,
+            // instead of merely rounding each 1m sample into non-representable steps.
+            int block = CoarseBlockSize(worldSize, quantizationLevel);
+            if (block < 2)
+                return;
+
+            int vertices = (worldSize / block) + 1;
+            var vertexHeights = new float[vertices * vertices];
+            for (int vz = 0; vz < vertices; vz++)
+            {
+                for (int vx = 0; vx < vertices; vx++)
+                {
+                    int fineX = vx * block;
+                    int fineZ = vz * block;
+                    vertexHeights[(vz * vertices) + vx] = CornerHeights[(fineZ * CornerStride) + fineX];
+                }
+            }
+
+            for (int lz = 0; lz <= worldSize; lz++)
+            {
+                int cz = Math.Min(lz / block, vertices - 2);
+                float tz = (lz - (cz * block)) / (float)block;
+                int row = lz * CornerStride;
+                for (int lx = 0; lx <= worldSize; lx++)
+                {
+                    int cx = Math.Min(lx / block, vertices - 2);
+                    float tx = (lx - (cx * block)) / (float)block;
+                    float h00 = vertexHeights[(cz * vertices) + cx];
+                    float h10 = vertexHeights[(cz * vertices) + cx + 1];
+                    float h01 = vertexHeights[((cz + 1) * vertices) + cx];
+                    float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
+                    CornerHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
+                }
+            }
+
+            for (int lz = 0; lz < worldSize; lz++)
+            {
+                float worldTz = (lz + 0.5f) / block;
+                int cz = Math.Min((int)MathF.Floor(worldTz), vertices - 2);
+                float tz = worldTz - cz;
+                int row = lz * worldSize;
+                for (int lx = 0; lx < worldSize; lx++)
+                {
+                    float worldTx = (lx + 0.5f) / block;
+                    int cx = Math.Min((int)MathF.Floor(worldTx), vertices - 2);
+                    float tx = worldTx - cx;
+                    float h00 = vertexHeights[(cz * vertices) + cx];
+                    float h10 = vertexHeights[(cz * vertices) + cx + 1];
+                    float h01 = vertexHeights[((cz + 1) * vertices) + cx];
+                    float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
+                    CenterHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
+                }
+            }
+        }
+
+        public string? GetOreResource(int x, int y, int z, int seed)
+            => _oreCache.GetOrAdd((x, y, z), key => SampleOreResource(key.X, key.Y, key.Z, seed));
+
+        private static float QuantizeTerrainHeight(float height, float quantum)
+            => quantum <= EditableOctreeWorld.GeometrySnapTolerance
+                ? EditableOctreeWorld.SnapWorldCoordinate(height)
+                : MathF.Round(height / quantum) * quantum;
 
         public float GetCornerHeight(int worldX, int worldZ)
         {
@@ -270,7 +558,8 @@ public static class OctreeBiomeTerrainGenerator
         TemplateCatalog? preloadedTemplates,
         bool generateVoxelWater,
         StampCatalog? preloadedStamps,
-        TerrainColumnCache? sharedColumns)
+        TerrainColumnCache? sharedColumns,
+        Func<float, float, float>? heightSampler = null)
     {
         if (world is null) throw new ArgumentNullException(nameof(world));
         if (biomeProvider is null) throw new ArgumentNullException(nameof(biomeProvider));
@@ -291,25 +580,12 @@ public static class OctreeBiomeTerrainGenerator
             biomeProvider,
             biomeCatalog,
             templateCatalog,
-            stampCatalog);
+            stampCatalog,
+            heightSampler,
+            settings.TerrainQuantizationLevel,
+            settings.GeometryCleanup,
+            settings.GeometryCleanupStrength);
         var cache = sharedColumns?.GetOrAdd(settings.OriginX, settings.OriginZ, worldSize, CreateColumn) ?? CreateColumn();
-
-        List<IOctreeEditCommand>? commands = includeCommands ? new List<IOctreeEditCommand>(4096) : null;
-        if (commands is not null)
-        {
-            BuildNodeCommands(
-                path: [],
-                depth: 0,
-                minX: settings.OriginX,
-                minY: settings.OriginY,
-                minZ: settings.OriginZ,
-                size: worldSize,
-                maxDepth: maxDepth,
-                catalog: biomeCatalog,
-                cache: cache,
-                generateVoxelWater: generateVoxelWater,
-                commands: commands);
-        }
 
         var generated = BuildWorldNodeDirect(
             depth: 0,
@@ -322,108 +598,78 @@ public static class OctreeBiomeTerrainGenerator
             cache: cache,
             generateVoxelWater: generateVoxelWater);
 
+        // The aligned tree may now contain sibling groups whose payload and trilinearly
+        // reconstructed deformation agree; let the existing collapse mechanism coarsen them.
+        LunarRay.Core.World.Content.VoxelModelLoader.CollapseUniformSubtrees(generated.Node);
         world.Root.AdoptGeneratedTree(generated.Node);
-        int appliedCount = commands?.Count ?? generated.CommandEquivalentCount;
-        IReadOnlyList<IOctreeEditCommand> commandOutput = commands is null
-            ? Array.Empty<IOctreeEditCommand>()
-            : commands;
+
+        List<IOctreeEditCommand> commandOutput;
+        int appliedCount;
+        if (includeCommands)
+        {
+            var commands = new List<IOctreeEditCommand>(Math.Max(64, generated.CommandEquivalentCount));
+            EmitCommands(generated.Node, new List<byte>(), commands);
+            commandOutput = commands;
+            appliedCount = commands.Count;
+        }
+        else
+        {
+            commandOutput = new List<IOctreeEditCommand>(0);
+            appliedCount = generated.CommandEquivalentCount;
+        }
+
         return new OctreeBiomeGenerationResult(
             commandOutput,
             world.ComputeDeterministicStateHash(),
             appliedCount);
     }
 
-    private static void BuildNodeCommands(
-        List<byte> path,
-        int depth,
-        int minX,
-        int minY,
-        int minZ,
-        int size,
-        int maxDepth,
-        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
-        ColumnSampleCache cache,
-        bool generateVoxelWater,
-        List<IOctreeEditCommand> commands)
+    /// <summary>
+    /// Emits the edit-command sequence that reproduces the generated tree exactly. Derived from the
+    /// authoritative tree so generation and command replay can never diverge.
+    /// </summary>
+    private static void EmitCommands(EditableOctreeNode node, List<byte> path, List<IOctreeEditCommand> commands)
     {
-        int maxX = minX + size;
-        int maxY = minY + size;
-        int maxZ = minZ + size;
-
         var nodePath = new OctreeNodePath(path);
 
-        if (depth < maxDepth)
+        if (node.IsInternal)
         {
-            var occupancy = ClassifyNodeOccupancy(minX, minY, minZ, maxX, maxY, maxZ, cache, generateVoxelWater);
-            if (occupancy == NodeOccupancy.Empty)
-                return;
-
-            if (occupancy == NodeOccupancy.Water)
+            commands.Add(new SubdivideNodeCommand(nodePath));
+            for (byte i = 0; i < 8; i++)
             {
-                ApplyWaterLeafCommands(nodePath, commands);
-                return;
+                path.Add(i);
+                EmitCommands(node.GetChildOrThrow(i), path, commands);
+                path.RemoveAt(path.Count - 1);
             }
-
-            if (occupancy == NodeOccupancy.Solid)
-            {
-                ApplySolidLeafCommands(nodePath, minX, minY, minZ, maxX, maxY, maxZ, catalog, cache, isExposedSurface: false, submergedFluidId: null, commands);
-                return;
-            }
-        }
-
-        if (depth >= maxDepth)
-        {
-            float centerHeight = cache.GetCenterHeight(minX, minZ);
-            bool baseSolid = minY < centerHeight;
-            CaveSample cave = baseSolid
-                ? CaveMacroWorld.EvaluateCave(
-                    minX + 0.5f,
-                    minY + 0.5f,
-                    minZ + 0.5f,
-                    centerHeight,
-                    cache.Seed,
-                    cache.Provider,
-                    cache.Catalog,
-                    cache.Templates,
-                    cache.Stamps)
-                : default;
-            bool leafSolid = baseSolid && !cave.IsCarved;
-
-            if (leafSolid)
-            {
-                bool isSurface = centerHeight <= maxY && centerHeight > minY;
-                string? submergedFluid = (generateVoxelWater && isSurface && minY < SeaLevel && HasSubmergedTopCorner(minX, minY, minZ, maxX, maxY, maxZ, cache))
-                    ? "water"
-                    : null;
-                ApplySolidLeafCommands(nodePath, minX, minY, minZ, maxX, maxY, maxZ, catalog, cache, isExposedSurface: isSurface, submergedFluidId: submergedFluid, commands);
-
-                if (isSurface)
-                {
-                    AddTopCornerDisplacements(nodePath, minX, minY, minZ, maxX, maxY, maxZ, cache, commands);
-                }
-            }
-            else if (generateVoxelWater)
-            {
-                string? fluidId = ResolvePostCaveFluid(baseSolid, minY, centerHeight, cave);
-                if (fluidId is not null)
-                    ApplyFluidLeafCommands(nodePath, fluidId, commands);
-            }
-
             return;
         }
 
-        commands.Add(new SubdivideNodeCommand(nodePath));
+        if (node.LeafState != OctreeCellState.Solid)
+            return;
 
-        int childSize = size / 2;
-        for (byte child = 0; child < 8; child++)
+        commands.Add(new SetLeafStateCommand(nodePath, OctreeCellState.Solid));
+        commands.Add(new SetBlockLayersCommand(
+            nodePath,
+            node.BlockId,
+            node.ResourceId,
+            node.CoverId,
+            node.EffectId,
+            node.FluidLevel,
+            node.SubmergedFluidId));
+
+        for (int f = 0; f < 6; f++)
         {
-            int cx = minX + (((child & 1) != 0) ? childSize : 0);
-            int cy = minY + (((child & 2) != 0) ? childSize : 0);
-            int cz = minZ + (((child & 4) != 0) ? childSize : 0);
+            var material = node.GetStoredFaceMaterial((OctreeFace)f);
+            if (material is not null)
+                commands.Add(new SetFaceMaterialCommand(nodePath, (OctreeFace)f, material, storedValue: true));
+        }
 
-            path.Add(child);
-            BuildNodeCommands(path, depth + 1, cx, cy, cz, childSize, maxDepth, catalog, cache, generateVoxelWater, commands);
-            path.RemoveAt(path.Count - 1);
+        for (int c = 0; c < 8; c++)
+        {
+            var corner = (OctreeCorner)c;
+            var delta = node.GetCornerDisplacement(corner);
+            if (delta != System.Numerics.Vector3.Zero)
+                commands.Add(new CornerDisplacementCommand(nodePath, corner, delta));
         }
     }
 
@@ -436,65 +682,45 @@ public static class OctreeBiomeTerrainGenerator
         int maxDepth,
         IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
         ColumnSampleCache cache,
-        bool generateVoxelWater)
+        bool generateVoxelWater,
+        bool parentCaveFree = false)
     {
         int maxX = minX + size;
         int maxY = minY + size;
         int maxZ = minZ + size;
 
-        if (depth < maxDepth)
-        {
-            var occupancy = ClassifyNodeOccupancy(minX, minY, minZ, maxX, maxY, maxZ, cache, generateVoxelWater);
-            if (occupancy == NodeOccupancy.Empty)
-                return new GeneratedNodeResult(new EditableOctreeNode(OctreeCellState.Empty), 0);
-
-            if (occupancy == NodeOccupancy.Water)
-                return BuildWaterLeafNode();
-
-            if (occupancy == NodeOccupancy.Solid)
-                return BuildSolidLeafNode(minX, minY, minZ, maxX, maxY, maxZ, catalog, cache, isExposedSurface: false, includeSurfaceShaping: false);
-        }
-
         if (depth >= maxDepth)
+            return BuildUnitLeaf(minX, minY, minZ, maxX, maxY, maxZ, catalog, cache, generateVoxelWater);
+
+        // The envelope only proves *possible* intersection. When it reports a possibility, evaluate
+        // the actual cave network at cell resolution; a cave-free cell may still be emitted coarsely.
+        bool caveFree = parentCaveFree
+            || !CaveMacroWorld.MayContainCave(
+                minX, minY, minZ, maxX, maxY, maxZ,
+                cache.Seed, cache.Provider, cache.Catalog, cache.Templates, cache.Stamps)
+            || IsCellCaveFree(minX, minY, minZ, maxX, maxY, maxZ, cache);
+
+        if (caveFree)
         {
-            float centerHeight = cache.GetCenterHeight(minX, minZ);
-            bool baseSolid = minY < centerHeight;
-            CaveSample cave = baseSolid
-                ? CaveMacroWorld.EvaluateCave(
-                    minX + 0.5f,
-                    minY + 0.5f,
-                    minZ + 0.5f,
-                    centerHeight,
-                    cache.Seed,
-                    cache.Provider,
-                    cache.Catalog,
-                    cache.Templates,
-                    cache.Stamps)
-                : default;
-            bool leafSolid = baseSolid && !cave.IsCarved;
-            if (!leafSolid)
+            var occupancy = ClassifyNodeOccupancy(
+                minX, minY, minZ, maxX, maxY, maxZ,
+                catalog, cache, generateVoxelWater,
+                out var spec, out var submergedFluidId);
+
+            switch (occupancy)
             {
-                if (generateVoxelWater)
-                {
-                    string? fluidId = ResolvePostCaveFluid(baseSolid, minY, centerHeight, cave);
-                    if (fluidId is not null)
-                        return BuildFluidLeafNode(fluidId);
-                }
-                return new GeneratedNodeResult(new EditableOctreeNode(OctreeCellState.Empty), 0);
+                case NodeOccupancy.Empty:
+                    return new GeneratedNodeResult(new EditableOctreeNode(OctreeCellState.Empty), 0);
+
+                case NodeOccupancy.Water:
+                    return BuildWaterLeafNode();
+
+                case NodeOccupancy.Solid:
+                    return BuildSolidLeafNode(minX, minY, minZ, maxX, maxY, maxZ, cache, spec, includeSurfaceShaping: false, submergedFluidId: null);
+
+                case NodeOccupancy.Surface:
+                    return BuildSolidLeafNode(minX, minY, minZ, maxX, maxY, maxZ, cache, spec, includeSurfaceShaping: true, submergedFluidId: submergedFluidId);
             }
-
-            bool isSurface = centerHeight <= maxY && centerHeight > minY;
-            string? submergedFluid = (generateVoxelWater && isSurface && minY < SeaLevel && HasSubmergedTopCorner(minX, minY, minZ, maxX, maxY, maxZ, cache))
-                ? "water"
-                : null;
-            var generated = BuildSolidLeafNode(minX, minY, minZ, maxX, maxY, maxZ, catalog, cache, isExposedSurface: isSurface, includeSurfaceShaping: false, submergedFluidId: submergedFluid);
-            var solid = generated.Node;
-            int count = generated.CommandEquivalentCount;
-
-            if (isSurface)
-                count += ApplyTopCornerDisplacementsDirect(solid, minX, minY, minZ, maxX, maxY, maxZ, cache);
-
-            return new GeneratedNodeResult(solid, count);
         }
 
         var children = new EditableOctreeNode[8];
@@ -515,7 +741,8 @@ public static class OctreeBiomeTerrainGenerator
                 maxDepth,
                 catalog,
                 cache,
-                generateVoxelWater);
+                generateVoxelWater,
+                parentCaveFree: caveFree);
 
             children[child] = childResult.Node;
             totalCount += childResult.CommandEquivalentCount;
@@ -524,30 +751,107 @@ public static class OctreeBiomeTerrainGenerator
         return new GeneratedNodeResult(EditableOctreeNode.CreateGeneratedBranch(children), totalCount);
     }
 
-    private static void AddTopCornerDisplacements(
-        OctreeNodePath nodePath,
+    /// <summary>
+    /// Exact cave containment for one candidate cell: evaluates the cave network at unit-cell
+    /// resolution using the same rule as <see cref="BuildUnitLeaf"/>, short-circuiting on the first
+    /// carved (or fluid-bearing) cell. A cave-free result means the cell can be represented coarsely.
+    /// </summary>
+    private static bool IsCellCaveFree(
         int minX,
         int minY,
         int minZ,
         int maxX,
         int maxY,
         int maxZ,
-        ColumnSampleCache cache,
-        List<IOctreeEditCommand> commands)
+        ColumnSampleCache cache)
     {
-        AddTopCorner(OctreeCorner.TopLeftFront, minX, minZ);
-        AddTopCorner(OctreeCorner.TopRightFront, maxX, minZ);
-        AddTopCorner(OctreeCorner.TopLeftBack, minX, maxZ);
-        AddTopCorner(OctreeCorner.TopRightBack, maxX, maxZ);
-
-        void AddTopCorner(OctreeCorner corner, int x, int z)
+        for (int z = minZ; z < maxZ; z++)
         {
-            float h = cache.GetCornerHeight(x, z);
-            float deltaY = ComputeTopCornerDelta(h, minY, maxY);
-            if (MathF.Abs(deltaY) < 0.01f)
-                return;
-            commands.Add(new CornerDisplacementCommand(nodePath, corner, new System.Numerics.Vector3(0f, deltaY, 0f)));
+            for (int x = minX; x < maxX; x++)
+            {
+                float centerHeight = cache.GetCenterHeight(x, z);
+                int top = Math.Min(maxY, (int)MathF.Ceiling(centerHeight));
+                for (int y = minY; y < top; y++)
+                {
+                    var cave = CaveMacroWorld.EvaluateCave(
+                        x + 0.5f,
+                        y + 0.5f,
+                        z + 0.5f,
+                        centerHeight,
+                        cache.Seed,
+                        cache.Provider,
+                        cache.Catalog,
+                        cache.Templates,
+                        cache.Stamps);
+                    if (cave.IsCarved || cave.FluidId is not null)
+                        return false;
+                }
+            }
         }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Emits one max-depth cell. This is the ground truth that the coarser classifications must
+    /// agree with; the cell's payload is resolved exactly as it would have been at full resolution.
+    /// </summary>
+    private static GeneratedNodeResult BuildUnitLeaf(
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
+        ColumnSampleCache cache,
+        bool generateVoxelWater)
+    {
+        float centerHeight = cache.GetCenterHeight(minX, minZ);
+        bool baseSolid = minY < centerHeight;
+        CaveSample cave = baseSolid
+            ? CaveMacroWorld.EvaluateCave(
+                minX + 0.5f,
+                minY + 0.5f,
+                minZ + 0.5f,
+                centerHeight,
+                cache.Seed,
+                cache.Provider,
+                cache.Catalog,
+                cache.Templates,
+                cache.Stamps)
+            : default;
+        bool leafSolid = baseSolid && !cave.IsCarved;
+
+        if (!leafSolid)
+        {
+            if (generateVoxelWater)
+            {
+                string? fluidId = ResolvePostCaveFluid(baseSolid, minY, centerHeight, cave);
+                if (fluidId is not null)
+                    return BuildFluidLeafNode(fluidId);
+            }
+            return new GeneratedNodeResult(new EditableOctreeNode(OctreeCellState.Empty), 0);
+        }
+
+        bool isSurface = centerHeight <= maxY && centerHeight > minY;
+        string? submergedFluid = (generateVoxelWater && isSurface && minY < SeaLevel && HasSubmergedTopCorner(minX, minY, minZ, maxX, maxY, maxZ, cache))
+            ? "water"
+            : null;
+
+        int midX = minX + ((maxX - minX) / 2);
+        int midZ = minZ + ((maxZ - minZ) / 2);
+        var sample = cache.GetCenterSample(midX, midZ);
+        float slope = (maxX - minX) <= 1 ? cache.EstimateSlope(minX, minZ) : 0f;
+        var spec = ResolveLayeredVoxel(catalog, sample.BiomeName, sample.Height, midX, minY, maxY, midZ, slope, isSurface, cache.Seed);
+
+        var generated = BuildSolidLeafNode(minX, minY, minZ, maxX, maxY, maxZ, cache, spec, includeSurfaceShaping: false, submergedFluidId: submergedFluid);
+        int count = generated.CommandEquivalentCount;
+
+        if (isSurface)
+            count += ApplyTopCornerDisplacementsDirect(generated.Node, minX, minY, minZ, maxX, maxY, maxZ, cache);
+
+        return new GeneratedNodeResult(generated.Node, count);
     }
 
     private static int ApplyTopCornerDisplacementsDirect(
@@ -584,7 +888,9 @@ public static class OctreeBiomeTerrainGenerator
         float target = Math.Clamp(sampledHeight, minY, maxY);
         float cellSize = Math.Max(1, maxY - minY);
         float raw = target - maxY;
-        return Math.Clamp(raw / cellSize, -0.98f, 0f);
+        // The target is already on the world-space alignment grid. Allow the corner to reach the
+        // cell boundary (a genuinely zero-height wedge); the mesher omits zero-area regions.
+        return Math.Clamp(raw / cellSize, -1f, 0f);
     }
 
     private static LayeredVoxelSpec ResolveLayeredVoxel(
@@ -597,8 +903,14 @@ public static class OctreeBiomeTerrainGenerator
         int worldZ,
         float slope,
         bool isExposedSurface,
-        int seed)
+        int seed,
+        float seaLevel = float.NaN,
+        int worldHeight = 0)
     {
+        if (float.IsNaN(seaLevel))
+            seaLevel = SeaLevel;
+        if (worldHeight == 0)
+            worldHeight = WorldHeight;
         BiomeAssetDefinition? biome = null;
         if (!catalog.TryGetValue(biomeName, out biome))
         {
@@ -619,13 +931,13 @@ public static class OctreeBiomeTerrainGenerator
         if (depthBelowSurface >= 3.0f)
         {
             string? ore = SampleOreResource(worldX, minY, worldZ, seed);
-            return new LayeredVoxelSpec("stone", ore, null, "stone");
+            return new LayeredVoxelSpec("stone", ore, null, "stone", OresEnabled: true);
         }
 
         // 2. Sub-surface layer -> Sand only near/below sea level, Dirt inland
         if (depthBelowSurface >= 0.8f)
         {
-            if (surfaceHeight <= SeaLevel + 1.2f)
+            if (surfaceHeight <= seaLevel + 1.2f)
                 return new LayeredVoxelSpec("sand", null, null, "sand");
             return new LayeredVoxelSpec("dirt", null, null, "dirt");
         }
@@ -633,7 +945,7 @@ public static class OctreeBiomeTerrainGenerator
         // 3. Data-driven CryEngine-style SurfaceLayers (height band + slope band + smooth noise mask)
         if (biome is not null && biome.SurfaceLayers is { Count: > 0 })
         {
-            var matched = EvaluateSurfaceLayers(biome, surfaceHeight, worldX, minY, worldZ, slope, isExposedSurface, seed);
+            var matched = EvaluateSurfaceLayers(biome, surfaceHeight, worldX, minY, worldZ, slope, isExposedSurface, seed, seaLevel);
             if (matched.HasValue)
                 return matched.Value;
         }
@@ -643,9 +955,9 @@ public static class OctreeBiomeTerrainGenerator
                         + ((SmoothNoise2D(worldX * 0.075f, worldZ * 0.075f, seed ^ 0x19B7C4D) * 2f) - 1f) * 1.8f;
         bool isArctic = string.Equals(biome?.Category, "Arctic", StringComparison.OrdinalIgnoreCase);
         bool isAlpine = string.Equals(biome?.Category, "Alpine", StringComparison.OrdinalIgnoreCase);
-        float alpineOffset = WorldHeight >= 128 ? 46.0f : 20.5f;
-        float arcticOffset = WorldHeight >= 128 ? 14.0f : 5.0f;
-        float baseSnowLine = (isArctic ? (SeaLevel + arcticOffset) : (SeaLevel + alpineOffset)) + snowNoise;
+        float alpineOffset = worldHeight >= 128 ? 46.0f : 20.5f;
+        float arcticOffset = worldHeight >= 128 ? 14.0f : 5.0f;
+        float baseSnowLine = (isArctic ? (seaLevel + arcticOffset) : (seaLevel + alpineOffset)) + snowNoise;
         float slopeSnowPenalty = MathF.Max(0f, slope - 1.15f) * 14.0f;
         float effectiveSnowLine = baseSnowLine + slopeSnowPenalty;
 
@@ -654,13 +966,13 @@ public static class OctreeBiomeTerrainGenerator
         {
             string? cliffOre = SampleOreResource(worldX, minY, worldZ, seed);
             string? cliffCover = (isExposedSurface && surfaceHeight >= effectiveSnowLine) ? "snow" : null;
-            return new LayeredVoxelSpec("stone", cliffOre, cliffCover, "stone");
+            return new LayeredVoxelSpec("stone", cliffOre, cliffCover, "stone", OresEnabled: true);
         }
 
-        if (surfaceHeight <= SeaLevel + 1.15f)
+        if (surfaceHeight <= seaLevel + 1.15f)
         {
             float gravelNoise = SmoothNoise2D(worldX * 0.11f, worldZ * 0.11f, seed ^ 0x41C64E6D);
-            bool gravelPatch = gravelNoise > 0.72f && surfaceHeight < SeaLevel - 1.2f;
+            bool gravelPatch = gravelNoise > 0.72f && surfaceHeight < seaLevel - 1.2f;
             string beachBlock = gravelPatch ? "gravel" : "sand";
             return new LayeredVoxelSpec(beachBlock, null, null, beachBlock);
         }
@@ -669,7 +981,7 @@ public static class OctreeBiomeTerrainGenerator
         {
             string baseBlock = surfaceHeight >= baseSnowLine + 6.0f ? "stone" : "dirt";
             string? res = baseBlock == "stone" ? SampleOreResource(worldX, minY, worldZ, seed) : null;
-            return new LayeredVoxelSpec(baseBlock, res, isExposedSurface ? "snow" : null, "snow");
+            return new LayeredVoxelSpec(baseBlock, res, isExposedSurface ? "snow" : null, "snow", OresEnabled: baseBlock == "stone");
         }
 
         if (string.Equals(baseBiomeMat, "grass", StringComparison.OrdinalIgnoreCase))
@@ -700,8 +1012,14 @@ public static class OctreeBiomeTerrainGenerator
         float worldZ,
         float slope,
         int seed,
+        float seaLevel = float.NaN,
+        int worldHeight = 0,
         List<BiomeWeight>? scratchWeights = null)
     {
+        if (float.IsNaN(seaLevel))
+            seaLevel = SeaLevel;
+        if (worldHeight == 0)
+            worldHeight = WorldHeight;
         if (biomeProvider is not IBiomeWeightProvider weightProvider || biomeCatalog is null || biomeCatalog.Count == 0)
             return default;
 
@@ -739,7 +1057,9 @@ public static class OctreeBiomeTerrainGenerator
             worldZ: iz,
             slope: slope,
             isExposedSurface: true,
-            seed: seed);
+            seed: seed,
+            seaLevel: seaLevel,
+            worldHeight: worldHeight);
 
         string secondaryTopKey = LayeredTextureCompositor.ComposeKey(
             secondarySpec.BlockId,
@@ -759,9 +1079,10 @@ public static class OctreeBiomeTerrainGenerator
         int worldZ,
         float slope,
         bool isExposedSurface,
-        int seed)
+        int seed,
+        float seaLevel)
     {
-        float seaRef = biome.RelativeToSeaLevel ? SeaLevel : 0f;
+        float seaRef = biome.RelativeToSeaLevel ? seaLevel : 0f;
         var layers = biome.SurfaceLayers;
 
         for (int i = 0; i < layers.Count; i++)
@@ -807,12 +1128,11 @@ public static class OctreeBiomeTerrainGenerator
             string? coverId = (isExposedSurface && !string.IsNullOrWhiteSpace(layer.Cover))
                 ? layer.Cover.Trim()
                 : null;
-            string? ore = (layer.AllowOres && string.Equals(blockId, "stone", StringComparison.OrdinalIgnoreCase))
-                ? SampleOreResource(worldX, minY, worldZ, seed)
-                : null;
+            bool layerOres = layer.AllowOres && string.Equals(blockId, "stone", StringComparison.OrdinalIgnoreCase);
+            string? ore = layerOres ? SampleOreResource(worldX, minY, worldZ, seed) : null;
 
             string legacyMat = coverId ?? blockId;
-            return new LayeredVoxelSpec(blockId, ore, coverId, legacyMat);
+            return new LayeredVoxelSpec(blockId, ore, coverId, legacyMat, OresEnabled: layerOres);
         }
 
         return null;
@@ -837,13 +1157,16 @@ public static class OctreeBiomeTerrainGenerator
         return a + ((b - a) * sz);
     }
 
+    /// <summary>Lowest cluster roll that can produce any resource; below this every unit is null.</summary>
+    private const float LowestOreClusterThreshold = 0.885f;
+
+    private static float OreClusterRoll(int clusterX, int clusterY, int clusterZ, int seed)
+        => Hash3D01(clusterX, clusterY, clusterZ, seed ^ 0x2C1B3C6D);
+
     private static string? SampleOreResource(int x, int y, int z, int seed)
     {
         // Coherent 2x2x2 pocket clusters so veins appear naturally on cliff faces and underground
-        int gx = x >> 1;
-        int gy = y >> 1;
-        int gz = z >> 1;
-        float r = Hash3D01(gx, gy, gz, seed ^ 0x2C1B3C6D);
+        float r = OreClusterRoll(x >> 1, y >> 1, z >> 1, seed);
         float fine = Hash3D01(x, y, z, seed ^ 0x517CC1B7);
 
         if (r > 0.965f && fine > 0.35f)
@@ -867,6 +1190,13 @@ public static class OctreeBiomeTerrainGenerator
         }
     }
 
+    /// <summary>
+    /// Classifies a cell for coarse emission. A cell may become one authoritative leaf only when the
+    /// geometry it represents is exact within tolerance (bilinear top through the four corner
+    /// displacements), no cave can carve it, and its body material is uniform over the cell volume
+    /// and footprint. Exposure alone never forces subdivision; non-planar geometry and heterogeneous
+    /// material/resource data do.
+    /// </summary>
     private static NodeOccupancy ClassifyNodeOccupancy(
         int minX,
         int minY,
@@ -874,13 +1204,19 @@ public static class OctreeBiomeTerrainGenerator
         int maxX,
         int maxY,
         int maxZ,
+        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
         ColumnSampleCache cache,
-        bool generateVoxelWater)
+        bool generateVoxelWater,
+        out LayeredVoxelSpec spec,
+        out string? submergedFluidId)
     {
+        spec = default;
+        submergedFluidId = null;
+
         var (minHeight, maxHeight) = cache.SampleHeightRange(minX, minZ, maxX, maxZ);
 
         const float emptyMargin = 0.5f;
-        const float solidMargin = 3.5f;
+        const float surfaceEpsilon = 1e-3f;
 
         if (maxHeight < (minY - emptyMargin))
         {
@@ -893,27 +1229,305 @@ public static class OctreeBiomeTerrainGenerator
             return NodeOccupancy.Mixed;
         }
 
-        if (minHeight >= (maxY + solidMargin))
+        bool fullySolid = minHeight > maxY + surfaceEpsilon;
+        // The surface must actually enter the cell: a cell whose terrain surface sits at its bottom
+        // boundary is open air and must subdivide (or be empty), not become a degenerate solid sliver.
+        bool surfaceCell = !fullySolid
+            && minHeight >= minY - surfaceEpsilon
+            && maxHeight > minY + surfaceEpsilon;
+
+        if (!fullySolid && !surfaceCell)
+            return NodeOccupancy.Mixed;
+
+        if (surfaceCell && !IsSurfaceGeometryRepresentable(minX, minY, minZ, maxX, maxY, maxZ, cache))
+            return NodeOccupancy.Mixed;
+
+        int midX = minX + ((maxX - minX) / 2);
+        int midZ = minZ + ((maxZ - minZ) / 2);
+        var center = cache.GetCenterSample(midX, midZ);
+        float slope = (maxX - minX) <= 1 ? cache.EstimateSlope(minX, minZ) : 0f;
+
+        // Exposed cells resolve their payload at the surface band (the skin the cell represents),
+        // not at the cell top: the terrain surface may lie above the top at the cell center while
+        // dipping inside the cell elsewhere, which must not change the represented surface material.
+        int specMaxY = surfaceCell ? (int)MathF.Floor(center.Height) : maxY;
+
+        spec = ResolveLayeredVoxel(
+            catalog,
+            center.BiomeName,
+            center.Height,
+            midX,
+            minY,
+            specMaxY,
+            midZ,
+            slope,
+            isExposedSurface: surfaceCell,
+            cache.Seed);
+
+        // Coarse cells must not swallow a material/resource band boundary or a footprint transition.
+        if (!IsCellPayloadUniform(catalog, cache, minX, minY, minZ, maxX, maxY, maxZ, (minHeight, maxHeight), surfaceCell, spec))
+            return NodeOccupancy.Mixed;
+
+        // Resources are a layer of a cell. Only where the applicable content rule permits resources,
+        // evaluate the rule over the candidate volume; the coarse payload is the uniform result of
+        // that evaluation, never an arbitrary sample point.
+        if (spec.OresEnabled && string.Equals(spec.BlockId, "stone", StringComparison.OrdinalIgnoreCase))
         {
-            if (CaveMacroWorld.MayContainCave(
-                minX,
-                minY,
-                minZ,
-                maxX,
-                maxY,
-                maxZ,
-                cache.Seed,
-                cache.Provider,
-                cache.Catalog,
-                cache.Templates,
-                cache.Stamps))
-            {
+            if (!TryProbeUniformResource(cache, minX, minY, minZ, maxX, maxY, maxZ, surfaceCell, out var resource))
                 return NodeOccupancy.Mixed;
-            }
-            return NodeOccupancy.Solid;
+            spec = spec with { ResourceId = resource };
+        }
+        else if (spec.ResourceId is not null)
+        {
+            spec = spec with { ResourceId = null };
         }
 
-        return NodeOccupancy.Mixed;
+        if (surfaceCell && generateVoxelWater && minY < SeaLevel)
+        {
+            int submerged = CountSubmergedTopCorners(minX, minY, minZ, maxX, maxY, maxZ, cache);
+            if (submerged == 4)
+                submergedFluidId = "water";
+            else if (submerged != 0)
+                return NodeOccupancy.Mixed; // shoreline: keep fine so the water cap stays local
+        }
+
+        return surfaceCell ? NodeOccupancy.Surface : NodeOccupancy.Solid;
+    }
+
+    /// <summary>
+    /// Maximum deviation between the heightfield and a cell's bilinear top. This is deliberately at
+    /// float-noise level: a coarse cell must reproduce the fine representation's surface exactly.
+    /// A looser tolerance would move terrain vertices and silently trade geometry for node counts.
+    /// </summary>
+    private const float SurfaceFitTolerance = 1e-3f;
+
+    /// <summary>Depth band boundaries of <see cref="ResolveLayeredVoxel"/>; must stay in sync with it.</summary>
+    private const float SurfaceBandDepth = 0.8f;
+    private const float StoneBandDepth = 3.0f;
+
+    /// <summary>
+    /// True when the terrain heightfield over the cell footprint is reproduced by the bilinear
+    /// surface through the four displaced top corners within <see cref="SurfaceFitTolerance"/>.
+    /// </summary>
+    private static bool IsSurfaceGeometryRepresentable(
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ,
+        ColumnSampleCache cache)
+    {
+        int size = maxX - minX;
+        float h00 = Math.Clamp(cache.GetCornerHeight(minX, minZ), minY, maxY);
+        float h10 = Math.Clamp(cache.GetCornerHeight(maxX, minZ), minY, maxY);
+        float h01 = Math.Clamp(cache.GetCornerHeight(minX, maxZ), minY, maxY);
+        float h11 = Math.Clamp(cache.GetCornerHeight(maxX, maxZ), minY, maxY);
+
+        for (int z = minZ; z < maxZ; z++)
+        {
+            float v = ((z + 0.5f) - minZ) / size;
+            for (int x = minX; x < maxX; x++)
+            {
+                float u = ((x + 0.5f) - minX) / size;
+                float predicted = Bilinear(h00, h10, h01, h11, u, v);
+                float actual = Math.Clamp(cache.GetCenterHeight(x, z), minY, maxY);
+                if (MathF.Abs(actual - predicted) > SurfaceFitTolerance)
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static float Bilinear(float h00, float h10, float h01, float h11, float u, float v)
+    {
+        float a = h00 + ((h10 - h00) * u);
+        float b = h01 + ((h11 - h01) * u);
+        return a + ((b - a) * v);
+    }
+
+    /// <summary>
+    /// True when a coarse cell can carry one body block (and, for a surface cell, one cover) without
+    /// crossing a strata/surface band boundary, a footprint material transition, or a resource-bearing
+    /// cell. The ore rule is probed at its own resolution (2x2x2 cluster hash + per-unit fine hash);
+    /// probing decides whether fine storage is required and allocates no octree nodes.
+    /// </summary>
+    private static bool IsCellPayloadUniform(
+        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
+        ColumnSampleCache cache,
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ,
+        (float Min, float Max) heightRange,
+        bool exposed,
+        in LayeredVoxelSpec spec)
+    {
+        float minHeight = heightRange.Min;
+        float maxHeight = heightRange.Max;
+
+        if (exposed)
+        {
+            // A surface cell may span the surface band but must not swallow the stone band.
+            if (minHeight - minY >= StoneBandDepth)
+                return false;
+        }
+        else
+        {
+            // Sub-surface cells must lie entirely within one material band.
+            bool entirelyStone = minHeight - maxY >= StoneBandDepth;
+            bool entirelyDirt = maxHeight - minY < StoneBandDepth && minHeight - maxY >= SurfaceBandDepth;
+            if (!entirelyStone && !entirelyDirt)
+                return false;
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            int cx = (i & 1) == 0 ? minX : maxX;
+            int cz = (i & 2) == 0 ? minZ : maxZ;
+            var sample = cache.GetCenterSample(cx, cz);
+            float slope = cache.EstimateSlope(cx, cz);
+
+            LayeredVoxelSpec corner = exposed
+                ? ResolveLayeredVoxel(catalog, sample.BiomeName, sample.Height, cx, minY, (int)MathF.Floor(sample.Height), cz, slope, isExposedSurface: true, cache.Seed)
+                : ResolveLayeredVoxel(catalog, sample.BiomeName, sample.Height, cx, minY, maxY, cz, slope, isExposedSurface: false, cache.Seed);
+
+            if (!SameBodyMaterial(spec, corner))
+                return false;
+            if (exposed && !string.Equals(spec.CoverId, corner.CoverId, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Evaluates the established ore rule over a candidate cell volume and returns whether every
+    /// unit cell resolves the same resource. This is a rule probe, not a representation: it allocates
+    /// no octree nodes. The rule's 2x2x2 cluster roll gates per-unit fine hashes so clusters that
+    /// cannot carry resources are skipped.
+    /// </summary>
+    private static bool TryProbeUniformResource(
+        ColumnSampleCache cache,
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ,
+        bool surfaceCell,
+        out string? resource)
+    {
+        resource = null;
+        bool hasValue = false;
+        int seed = cache.Seed;
+
+        for (int gz = minZ >> 1; gz <= (maxZ - 1) >> 1; gz++)
+        {
+            int z0 = Math.Max(minZ, gz << 1);
+            int z1 = Math.Min(maxZ, (gz << 1) + 2);
+            for (int gy = minY >> 1; gy <= (maxY - 1) >> 1; gy++)
+            {
+                int y0 = Math.Max(minY, gy << 1);
+                int y1 = Math.Min(maxY, (gy << 1) + 2);
+                for (int gx = minX >> 1; gx <= (maxX - 1) >> 1; gx++)
+                {
+                    int x0 = Math.Max(minX, gx << 1);
+                    int x1 = Math.Min(maxX, (gx << 1) + 2);
+
+                    if (surfaceCell)
+                    {
+                        var range = cache.SampleHeightRange(x0, z0, x1, z1);
+                        if (y0 >= range.MaxHeight)
+                            continue; // this cluster is entirely above the represented surface
+                    }
+
+                    bool clusterFree = OreClusterRoll(gx, gy, gz, seed) <= LowestOreClusterThreshold;
+                    bool clusterHadSolid = false;
+                    bool clusterHadOre = false;
+
+                    for (int y = y0; y < y1; y++)
+                    {
+                        for (int z = z0; z < z1; z++)
+                        {
+                            for (int x = x0; x < x1; x++)
+                            {
+                                if (surfaceCell && y >= cache.GetCenterHeight(x, z))
+                                    continue; // air above the represented solid body
+
+                                clusterHadSolid = true;
+                                if (clusterFree)
+                                    continue;
+
+                                string? ore = cache.GetOreResource(x, y, z, seed);
+                                if (ore is null)
+                                    continue;
+                                clusterHadOre = true;
+
+                                if (!hasValue)
+                                {
+                                    resource = ore;
+                                    hasValue = true;
+                                }
+                                else if (!string.Equals(ore, resource, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!clusterHadSolid)
+                        continue;
+
+                    // Every solid cluster contributes its resource result to the candidate.
+                    // A cluster with no ore contributes null and must agree with all other
+                    // represented solid units.
+                    if (!clusterHadOre)
+                    {
+                        if (!hasValue)
+                        {
+                            resource = null;
+                            hasValue = true;
+                        }
+                        else if (resource is not null)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Generation-side body comparison for footprint/band consistency. Resource uniformity over the
+    /// cell volume is established exactly by <see cref="TryProbeUniformResource"/>.
+    /// </summary>
+    private static bool SameBodyMaterial(in LayeredVoxelSpec a, in LayeredVoxelSpec b)
+        => string.Equals(a.BlockId, b.BlockId, StringComparison.OrdinalIgnoreCase);
+
+    private static int CountSubmergedTopCorners(
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ,
+        ColumnSampleCache cache)
+    {
+        float threshold = WaterSurfaceY - 0.005f;
+        int count = 0;
+        if (Math.Clamp(cache.GetCornerHeight(minX, minZ), minY, maxY) < threshold) count++;
+        if (Math.Clamp(cache.GetCornerHeight(maxX, minZ), minY, maxY) < threshold) count++;
+        if (Math.Clamp(cache.GetCornerHeight(minX, maxZ), minY, maxY) < threshold) count++;
+        if (Math.Clamp(cache.GetCornerHeight(maxX, maxZ), minY, maxY) < threshold) count++;
+        return count;
     }
 
     private static string? ResolvePostCaveFluid(bool baseSolid, int minY, float centerHeight, in CaveSample cave)
@@ -933,15 +1547,6 @@ public static class OctreeBiomeTerrainGenerator
         return null;
     }
 
-    private static void ApplyWaterLeafCommands(OctreeNodePath nodePath, List<IOctreeEditCommand> commands)
-        => ApplyFluidLeafCommands(nodePath, "water", commands);
-
-    private static void ApplyFluidLeafCommands(OctreeNodePath nodePath, string fluidId, List<IOctreeEditCommand> commands)
-    {
-        commands.Add(new SetLeafStateCommand(nodePath, OctreeCellState.Solid));
-        commands.Add(new SetBlockLayersCommand(nodePath, fluidId, null, null, null, fluidLevel: 0));
-    }
-
     private static GeneratedNodeResult BuildWaterLeafNode()
         => BuildFluidLeafNode("water");
 
@@ -950,7 +1555,7 @@ public static class OctreeBiomeTerrainGenerator
         var fluid = new EditableOctreeNode(OctreeCellState.Solid);
         fluid.SetLayeredState(fluidId, null, null, null, fluidLevel: 0);
         for (int f = 0; f < 6; f++)
-            fluid.SetFaceMaterial((OctreeFace)f, fluidId);
+            fluid.SetStoredFaceMaterial((OctreeFace)f, fluidId);
         return new GeneratedNodeResult(fluid, 2);
     }
 
@@ -962,41 +1567,7 @@ public static class OctreeBiomeTerrainGenerator
         int maxY,
         int maxZ,
         ColumnSampleCache cache)
-    {
-        float threshold = WaterSurfaceY - 0.005f;
-        float h00 = Math.Clamp(cache.GetCornerHeight(minX, minZ), minY, maxY);
-        float h10 = Math.Clamp(cache.GetCornerHeight(maxX, minZ), minY, maxY);
-        float h01 = Math.Clamp(cache.GetCornerHeight(minX, maxZ), minY, maxY);
-        float h11 = Math.Clamp(cache.GetCornerHeight(maxX, maxZ), minY, maxY);
-        return h00 < threshold || h10 < threshold || h01 < threshold || h11 < threshold;
-    }
-
-    private static void ApplySolidLeafCommands(
-        OctreeNodePath nodePath,
-        int minX,
-        int minY,
-        int minZ,
-        int maxX,
-        int maxY,
-        int maxZ,
-        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
-        ColumnSampleCache cache,
-        bool isExposedSurface,
-        string? submergedFluidId,
-        List<IOctreeEditCommand> commands)
-    {
-        commands.Add(new SetLeafStateCommand(nodePath, OctreeCellState.Solid));
-
-        int midX = minX + ((maxX - minX) / 2);
-        int midZ = minZ + ((maxZ - minZ) / 2);
-        var sample = cache.GetCenterSample(midX, midZ);
-        float slope = (maxX - minX) <= 1 ? cache.EstimateSlope(minX, minZ) : 0f;
-        var spec = ResolveLayeredVoxel(catalog, sample.BiomeName, sample.Height, midX, minY, maxY, midZ, slope, isExposedSurface, cache.Seed);
-
-        commands.Add(new SetBlockLayersCommand(nodePath, spec.BlockId, spec.ResourceId, spec.CoverId, submergedFluidId: submergedFluidId));
-        for (int f = 0; f < 6; f++)
-            commands.Add(new SetFaceMaterialCommand(nodePath, (OctreeFace)f, spec.LegacyMaterial));
-    }
+        => CountSubmergedTopCorners(minX, minY, minZ, maxX, maxY, maxZ, cache) > 0;
 
     private static GeneratedNodeResult BuildSolidLeafNode(
         int minX,
@@ -1005,27 +1576,20 @@ public static class OctreeBiomeTerrainGenerator
         int maxX,
         int maxY,
         int maxZ,
-        IReadOnlyDictionary<string, BiomeAssetDefinition> catalog,
         ColumnSampleCache cache,
-        bool isExposedSurface,
+        in LayeredVoxelSpec spec,
         bool includeSurfaceShaping,
         string? submergedFluidId = null)
     {
         var solid = new EditableOctreeNode(OctreeCellState.Solid);
         int count = 1;
 
-        int midX = minX + ((maxX - minX) / 2);
-        int midZ = minZ + ((maxZ - minZ) / 2);
-        var sample = cache.GetCenterSample(midX, midZ);
-        float slope = (maxX - minX) <= 1 ? cache.EstimateSlope(minX, minZ) : 0f;
-        var spec = ResolveLayeredVoxel(catalog, sample.BiomeName, sample.Height, midX, minY, maxY, midZ, slope, isExposedSurface, cache.Seed);
-
         solid.SetLayeredState(spec.BlockId, spec.ResourceId, spec.CoverId, submergedFluidId: submergedFluidId);
         count++;
 
         for (int f = 0; f < 6; f++)
         {
-            solid.SetFaceMaterial((OctreeFace)f, spec.LegacyMaterial);
+            solid.SetStoredFaceMaterial((OctreeFace)f, spec.LegacyMaterial);
             count++;
         }
 

@@ -19,7 +19,9 @@
 
 using System.Numerics;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
 using LunarRay.Core.IO;
+using LunarRay.Core.Materials;
 using MoonSharp.Interpreter;
 using Raylib_cs;
 
@@ -34,9 +36,14 @@ public sealed class EntityLuaHandle
 {
     private readonly EntityNode _entity;
     private readonly EntityManager _manager;
+    private EntityAnimationHandle? _animationHandle;
+    private EntityEquipmentLuaHandle? _equipmentHandle;
 
     [MoonSharpHidden]
     internal EntityNode Node => _entity;
+
+    public EntityAnimationHandle Animation => _animationHandle ??= new EntityAnimationHandle(_entity, _manager);
+    public EntityEquipmentLuaHandle Equipment => _equipmentHandle ??= new EntityEquipmentLuaHandle(_entity);
 
     public EntityLuaHandle(EntityNode entity, EntityManager manager)
     {
@@ -84,6 +91,19 @@ public sealed class EntityLuaHandle
         _entity.SetYaw((float)yawDeg);
     }
 
+    [LuaMember("Get the entity Euler rotation in degrees (pitch, yaw, roll).", Returns = "number, number, number")]
+    public DynValue GetRotation()
+    {
+        var r = _entity.RotationEulerDeg;
+        return DynValue.NewTuple(DynValue.NewNumber(r.X), DynValue.NewNumber(r.Y), DynValue.NewNumber(r.Z));
+    }
+
+    public void SetRotation(double x, double y, double z)
+    {
+        EnsureValid();
+        _entity.SetRotationEuler(new Vector3((float)x, (float)y, (float)z));
+    }
+
     public bool IsSolid() => _entity.IsSolid;
 
     public void SetSolid(bool solid)
@@ -117,6 +137,17 @@ public sealed class EntityLuaHandle
     {
         EnsureValid();
         _entity.IsEmissive = emissive;
+        _entity.EmissionIntensity = emissive ? MathF.Max(1f, _entity.EmissionIntensity) : 0f;
+    }
+
+    public float GetEmissionIntensity() => _entity.EmissionIntensity;
+
+    public void SetEmissionIntensity(double intensity)
+    {
+        EnsureValid();
+        float v = MathF.Max(0f, (float)intensity);
+        _entity.EmissionIntensity = v;
+        _entity.IsEmissive = v > 0.001f;
     }
 
     public void SetVisualLabel(string? label)
@@ -128,9 +159,28 @@ public sealed class EntityLuaHandle
     public void SetVisualTexture(string? texture, string? activeTexture = null)
     {
         EnsureValid();
+        _entity.VisualMaterial = null;
+        _entity.VisualActiveMaterial = null;
         _entity.VisualTexture = string.IsNullOrWhiteSpace(texture) ? null : texture.Trim();
         if (activeTexture is not null)
             _entity.VisualActiveTexture = string.IsNullOrWhiteSpace(activeTexture) ? null : activeTexture.Trim();
+    }
+
+    [LuaMember("Sets a runtime appearance on a box entity. Pass nil to return to the prefab texture.")]
+    public void SetVisualMaterial(LuaCompositeMaterial? material = null, LuaCompositeMaterial? activeMaterial = null)
+    {
+        EnsureValid();
+        if ((material is not null || activeMaterial is not null) && !_entity.AcceptsVisualMaterial)
+            throw new ScriptRuntimeException("Visual composite materials currently apply to box entities.");
+        _entity.VisualMaterial = material;
+        _entity.VisualActiveMaterial = activeMaterial;
+    }
+
+    [LuaMember("Returns the current scripted material, or its active variant if requested.", Returns = "LuaCompositeMaterial|nil")]
+    public LuaCompositeMaterial? GetVisualMaterial(bool active = false)
+    {
+        EnsureValid();
+        return active ? _entity.VisualActiveMaterial : _entity.VisualMaterial;
     }
 
     public void SetSurfaceOverride(

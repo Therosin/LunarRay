@@ -20,10 +20,12 @@
 using System.Globalization;
 using LunarRay.Assets;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
 using LunarRay.Lua;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.Serialization;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World.Content;
 
@@ -590,6 +592,9 @@ public sealed class PrefabDefinition
     public ScriptSpec? Script { get; init; }
     public EntityAffordances? Affordances { get; init; }
     public PrefabAiSpec? Ai { get; init; }
+    public PrefabAnimationSpec? Animation { get; init; }
+    public Dictionary<string, string>? Clothing { get; init; }
+    public Dictionary<string, PrefabEquipmentSlotSpec>? Equipment { get; init; }
 
     public bool IsEntityPrefab => string.Equals(Kind?.Trim(), "entity", StringComparison.OrdinalIgnoreCase)
                                || IsGridPrefab;
@@ -628,6 +633,7 @@ public sealed class WorldContentRegistry
         registry.LoadFolder("Covers", registry._covers, static d => d.Id, lua, "cover");
         registry.LoadFolder("Effects", registry._effects, static d => d.Id, lua, "effect");
         registry.LoadFolder("Prefabs", registry._prefabs, static d => d.Id, lua, "prefab");
+        registry.LoadFolder("Characters/Prefabs", registry._prefabs, static d => d.Id, lua, "character prefab");
         registry.LoadAiCatalogs();
         return registry;
     }

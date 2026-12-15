@@ -16,9 +16,11 @@ using LunarRay.Core.Rendering;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.World.Editor;
 using LunarRay.FileSystem;
 using MoonSharp.Interpreter;
 using LunarRay.Assets;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay;
 
@@ -26,10 +28,6 @@ internal static class Program
 {
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
-
-    private const int MinEditGridDepth = 2; // 4.0 units
-    private const int MaxEditGridDepth = 7; // 0.125 units
-    private const float SculptStep = 0.125f;
 
     [System.STAThread]
     [LuaBindingGroup("Game lifecycle")]
@@ -40,6 +38,7 @@ internal static class Program
     [LuaBinding("Game.IsPaused", "", "boolean", "is paused.")]
     [LuaBinding("Game.IsEditMode", "", "boolean", "is edit mode.")]
     [LuaBinding("World.IsEditMode", "", "boolean", "is edit mode.")]
+    [LuaBinding("World.SetEditMode", "active:boolean", "void", "Set the engine terrain interaction mode; UI and tool ownership stay in Lua.")]
     [LuaBinding("Game.SetPaused", "arg1:boolean", "void", "set paused.")]
     [LuaBinding("Game.TogglePause", "", "void", "toggle pause.")]
     [LuaBinding("Game.SaveWorld", "", "boolean", "save world.")]
@@ -190,11 +189,14 @@ internal static class Program
         var scenePreset = ResolveScenePreset(args, engineSettings);
         _logger.LogDebug($"Boot scene preset: {scenePreset}");
 
-        const int WarmupTargetRadius = 8;
         const float WarmupTimeoutSeconds = 20f;
 
         GameLifecycleState gameState = GameLifecycleState.Menu;
         WorldSession? session = null;
+        LocalPlayerPrediction? predictor = null;
+        Vector3 predictionVisualOffset = Vector3.Zero;
+        WorldSession? pendingPersistentCacheSession = null;
+        bool pendingPersistentCacheReopen = false;
         WorldLoadRequest? pendingLoad = null;
         RemoteConnectRequest? pendingConnect = null;
         LiteNetTransport? connectingTransport = null;
@@ -208,14 +210,16 @@ internal static class Program
         string loadDetail = string.Empty;
         OctreeChunkStreamer.WorldWarmupProgress lastWarmupProgress = default;
         float warmupElapsedSec = 0f;
-        (int Loads, int BgLoads, int GpuUploads)? savedWarmupBudgets = null;
+        float lastWarmupAdvanceSec = 0f;
+        int warmupHighWater = 0;
+        int warmupTargetChunks = 0;
+        Stopwatch warmupStopwatch = new();
+        const float MaxTerrainWarmupSeconds = 120f;
         bool quitRequested = false;
         bool saveOnQuit = engineSettings.SaveOnExit;
         bool editMode = false;
         bool showHud = engineSettings.ShowDevHud;
         bool wireframeMode = false;
-        int editGridDepth = Math.Clamp(engineSettings.DefaultEditGridDepth, MinEditGridDepth, MaxEditGridDepth);
-        int selectedMaterialIndex = 2; // stone
         float autosaveTimer = 0f;
         double? lastAutosaveMs = null;
 
@@ -250,13 +254,8 @@ internal static class Program
 
         void RestoreWarmupBudgets()
         {
-            if (savedWarmupBudgets is { } budgets && session?.Streamer is { } s)
-            {
-                s.MaxChunkLoadsPerTick = budgets.Loads;
-                s.MaxBackgroundLoadSchedulesPerTick = budgets.BgLoads;
-                s.MaxGpuUploadsPerTick = budgets.GpuUploads;
-            }
-            savedWarmupBudgets = null;
+            if (session?.Streamer is { } streamer)
+                streamer.WarmingTerrain = false;
         }
 
         void CleanupPendingConnect()
@@ -293,20 +292,18 @@ internal static class Program
 
             if (session.Streamer is { } warmupStreamer)
             {
-                savedWarmupBudgets = (
-                    warmupStreamer.MaxChunkLoadsPerTick,
-                    warmupStreamer.MaxBackgroundLoadSchedulesPerTick,
-                    warmupStreamer.MaxGpuUploadsPerTick);
-                warmupStreamer.MaxChunkLoadsPerTick = Math.Max(warmupStreamer.MaxChunkLoadsPerTick, 32);
-                warmupStreamer.MaxBackgroundLoadSchedulesPerTick = Math.Max(warmupStreamer.MaxBackgroundLoadSchedulesPerTick, 32);
-                warmupStreamer.MaxGpuUploadsPerTick = Math.Max(warmupStreamer.MaxGpuUploadsPerTick, 24);
+                warmupStreamer.WarmingTerrain = warmupStreamer.IsMultiChunkStreamingEnabled;
+                warmupHighWater = 0;
+                warmupTargetChunks = 0;
+                lastWarmupAdvanceSec = 0f;
                 warmupStreamer.FocusPosition = session.Player.Position;
                 warmupElapsedSec = 0f;
-                lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
-                if (lastWarmupProgress.IsReady)
+                warmupStopwatch.Restart();
+                lastWarmupProgress = warmupStreamer.GetWarmupProgress(session.Player.Position, warmupStreamer.LoadRadius);
+                if (lastWarmupProgress.IsReady && !warmupStreamer.IsMultiChunkStreamingEnabled)
                     FinishWorldLoadingIntoPlaying();
                 else
-                    EmitLoadProgress("streaming", 0.25f, $"Streaming terrain (0/{lastWarmupProgress.TargetChunks} chunks)...");
+                    EmitLoadProgress("streaming", 0.25f, "Finding terrain around spawn...");
             }
             else
             {
@@ -329,6 +326,7 @@ internal static class Program
                 tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
             gameState = GameLifecycleState.Playing;
             InvokeLuaGlobal("OnGameStateChanged", "playing");
+            _logger.LogInfo($"Entered play for '{session.Persistence.WorldId}' with {session.Streamer?.VisibleChunkCount ?? 0} visible terrain chunks.");
         }
 
         void SetPaused(bool paused)
@@ -356,6 +354,17 @@ internal static class Program
             InvokeLuaGlobal("OnGameStateChanged", gameState.ToString().ToLowerInvariant());
         }
 
+        InputChord? ResolveDismissChord()
+            => KeyBindingManager.TryGetBinding("ui_dismiss", out var chord) ? chord : null;
+
+        static bool SharesPrimary(InputChord a, InputChord b)
+            => (a.Key.HasValue && a.Key == b.Key) || (a.Mouse.HasValue && a.Mouse == b.Mouse);
+
+        bool DismissShares(bool pressed, InputChord? chord, string action)
+            => pressed && chord is { } dismiss
+                && KeyBindingManager.TryGetBinding(action, out var other)
+                && SharesPrimary(dismiss, other);
+
         void UnloadActiveWorld(bool saveFirst)
         {
             CleanupPendingConnect();
@@ -380,6 +389,10 @@ internal static class Program
 
             session.Dispose();
             session = null;
+            predictor = null;
+            predictionVisualOffset = Vector3.Zero;
+            pendingPersistentCacheSession = null;
+            pendingPersistentCacheReopen = false;
             autosaveTimer = 0f;
             lastAutosaveMs = null;
         }
@@ -419,7 +432,7 @@ internal static class Program
                 string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim(),
                 Math.Clamp(port, 1, 65535),
                 string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim(),
-                string.IsNullOrWhiteSpace(key) ? "LunarRay:v1" : key.Trim());
+                string.IsNullOrWhiteSpace(key) ? LiteNetTransport.DefaultConnectionKey : key.Trim());
             BeginLoadingState($"Connecting to {pendingConnect.Host}:{pendingConnect.Port}...");
         }
 
@@ -444,6 +457,7 @@ internal static class Program
         lua.RegisterFunction("Game.IsPaused", new Func<bool>(() => gameState == GameLifecycleState.Paused));
         lua.RegisterFunction("Game.IsEditMode", new Func<bool>(() => editMode));
         lua.RegisterFunction("World.IsEditMode", new Func<bool>(() => editMode));
+        lua.RegisterFunction("World.SetEditMode", new Action<bool>(active => editMode = active));
         lua.RegisterFunction("Game.SetPaused", new Action<bool>(SetPaused));
         lua.RegisterFunction("Game.TogglePause", new Action(() => SetPaused(gameState != GameLifecycleState.Paused)));
         lua.RegisterFunction("Game.SaveWorld", new Func<bool>(() =>
@@ -482,7 +496,7 @@ internal static class Program
             string host = "127.0.0.1";
             int port = 27015;
             string playerName = "Player";
-            string key = "LunarRay:v1";
+            string key = LiteNetTransport.DefaultConnectionKey;
             if (opts.Type == DataType.Table && opts.Table is Table t)
             {
                 var hv = t.Get("host");
@@ -534,6 +548,7 @@ internal static class Program
         // Live-apply user settings changes immediately to running engine & world session
         userSettings.OnSettingsChanged += updated =>
         {
+            int previousPersistentCacheMb = engineSettings.TerrainPersistentCacheMegabytes;
             engineSettings = updated;
             Container.Register(engineSettings);
             KeyBindingManager.ApplySettings(updated);
@@ -543,12 +558,25 @@ internal static class Program
             if (updated.TargetFps >= 0)
                 Raylib.SetTargetFPS(updated.TargetFps);
             session?.ApplySettings(updated);
+
+            // Reopen the world-scoped persistent cache when its budget/enabled state changes,
+            // without reloading or discarding authoritative world state.
+            if (session is not null && !session.IsRemoteClient
+                && previousPersistentCacheMb != updated.TerrainPersistentCacheMegabytes)
+            {
+                session.Persistence.PersistentCacheEnabled = updated.TerrainPersistentCacheMegabytes > 0;
+                session.Persistence.PersistentCacheBudgetBytes = (long)updated.TerrainPersistentCacheMegabytes * 1024 * 1024;
+                // Defer the storage reopen to the owner thread at a safe frame boundary.
+                pendingPersistentCacheSession = session;
+                pendingPersistentCacheReopen = true;
+            }
         };
 
         // Stage 1: fire OnInitPreloaded() (init.lua boot / main menu / settings / loading screen setup)
         bootConfig.InvokeOnInitPreloaded();
 
-        if (!bootConfig.DeferWorldLoad)
+        bool autoPlayForDiagnostics = Environment.GetEnvironmentVariable("LUNARRAY_AUTOPLAY") == "1";
+        if (!bootConfig.DeferWorldLoad || autoPlayForDiagnostics)
         {
             RequestLoadWorld(bootConfig.WorldId, bootConfig.WorldSeed, newWorld: false);
         }
@@ -559,11 +587,49 @@ internal static class Program
 
         var playerInput = new PlayerInputSnapshot();
         var frameProf = new FrameProfilerState();
+        bool streamDiagEnabled = Environment.GetEnvironmentVariable("LUNARRAY_STREAM_DIAG") == "1";
+        long nextStreamDiagAt = 0;
+        string? captureDirectory = Environment.GetEnvironmentVariable("LUNARRAY_CAPTURE_FRAMES");
+        bool capturedLoading = false;
+        int capturedWorldFrames = 0;
+        long nextCaptureAt = 0;
+
+        void CaptureDiagnosticFrame(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(captureDirectory))
+                return;
+            Directory.CreateDirectory(captureDirectory);
+            Rlgl.DrawRenderBatchActive();
+            var image = Raylib.LoadImageFromScreen();
+            try { Raylib.ExportImage(image, Path.Combine(captureDirectory, fileName)); }
+            finally { Raylib.UnloadImage(image); }
+        }
 
         while (!quitRequested && !Raylib.WindowShouldClose())
         {
             long frameStart = Stopwatch.GetTimestamp();
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
+            KeyBindingManager.BeginFrame();
+            screenOverlay.BeginFrame();
+
+            // Owner-thread reopen of persistent cache after a settings budget change.
+            if (pendingPersistentCacheReopen && pendingPersistentCacheSession is not null)
+            {
+                var reopenSession = pendingPersistentCacheSession;
+                pendingPersistentCacheReopen = false;
+                pendingPersistentCacheSession = null;
+                if (ReferenceEquals(reopenSession, session) && !reopenSession.IsRemoteClient)
+                {
+                    reopenSession.Streamer?.ClosePersistentProductStore();
+                    if (reopenSession.Persistence.PersistentCacheEnabled)
+                    {
+                        reopenSession.Streamer?.OpenPersistentProductStore(
+                            Path.Combine(reopenSession.Persistence.ActiveWorldDirectory, "cache.bin"),
+                            reopenSession.Persistence.PersistentCacheBudgetBytes,
+                            true);
+                    }
+                }
+            }
 
             // Handle pending deferred world load or server connect after rendering at least 1 LoadingScreen frame
             if (gameState == GameLifecycleState.Loading && pendingLoad is not null && loadingFramesRendered >= 1)
@@ -582,6 +648,8 @@ internal static class Program
                         enableScaffold,
                         lua,
                         audioManager,
+                        () => engineSettings.EditReach,
+                        () => engineSettings.DefaultEditGridDepth,
                         out bool loadOk,
                         out string? loadErr);
 
@@ -666,6 +734,8 @@ internal static class Program
                                 enableScaffold,
                                 lua,
                                 audioManager,
+                                () => engineSettings.EditReach,
+                                () => engineSettings.DefaultEditGridDepth,
                                 out bool loadOk,
                                 out string? loadErr,
                                 remoteJoin: joinResp,
@@ -710,32 +780,67 @@ internal static class Program
                     }
                     if (session.Streamer is { } warmupStreamer)
                     {
-                        warmupElapsedSec += dt;
+                        var loadingSession = session;
+                        warmupElapsedSec = (float)warmupStopwatch.Elapsed.TotalSeconds;
                         warmupStreamer.FocusPosition = session.Player.Position;
+                        float warmAspect = Raylib.GetScreenHeight() > 0
+                            ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
+                            : 16f / 9f;
+                        warmupStreamer.SetDemandView(
+                            session.Player.GetVisualEyePosition(),
+                            session.Player.GetLookDirection(),
+                            engineSettings.FieldOfView,
+                            warmAspect,
+                            warmupStreamer.ChunkWorldSize * (warmupStreamer.LoadRadius + 4));
                         warmupStreamer.Update(dt);
 
-                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, WarmupTargetRadius);
-                        lastWarmupProgress = wp;
-                        float overallProgress = 0.25f + (0.75f * wp.Progress01);
-                        EmitLoadProgress(
-                            "streaming",
-                            overallProgress,
-                            $"Streaming terrain ({wp.LoadedChunks}/{wp.TargetChunks} chunks)...");
+                        var warmCamera = session.Camera;
+                        warmCamera.Position = session.Player.GetVisualEyePosition();
+                        warmCamera.Target = warmCamera.Position + session.Player.GetLookDirection();
+                        if (warmupStreamer.IsMultiChunkStreamingEnabled)
+                            warmupStreamer.UpdateFrustumVisibility(warmCamera, warmAspect);
+                        var wp = warmupStreamer.GetWarmupProgress(session.Player.Position, warmupStreamer.LoadRadius);
+                        bool presentationReady = !warmupStreamer.IsMultiChunkStreamingEnabled
+                            || (wp.PlayerChunkLoaded && warmupStreamer.IsSpawnTerrainPresented(warmCamera.Position));
+                        lastWarmupProgress = wp with { IsReady = wp.IsReady && presentationReady };
+                        EmitLoadProgress("streaming", 0.25f + (0.70f * wp.Progress01),
+                            warmupStreamer.DemandDiscoveryPending ? "Finding terrain around spawn..." :
+                            $"Terrain loaded {wp.LoadedChunks}/{wp.TargetChunks}   Prepared {wp.PublishedChunks}/{wp.TargetChunks}");
 
-                        bool timedOut = warmupElapsedSec >= WarmupTimeoutSeconds
-                            && (wp.PlayerChunkLoaded || warmupElapsedSec >= WarmupTimeoutSeconds + 5f);
+                        // OnLoadProgress is user script code: it can return to the menu and dispose
+                        // the session. Do not touch the session again or finish loading in that case.
+                        if (!ReferenceEquals(session, loadingSession) || gameState != GameLifecycleState.Loading)
+                            continue;
+
+                        // Keep warming a productive cold cache. A missing spawn, a stalled job or a
+                        // continually changing world still has a bounded escape from the loading UI.
+                        if (wp.TargetChunks != warmupTargetChunks)
+                        {
+                            warmupTargetChunks = wp.TargetChunks;
+                            warmupHighWater = wp.LoadedChunks + wp.PublishedChunks;
+                            lastWarmupAdvanceSec = warmupElapsedSec;
+                        }
+                        else if (wp.LoadedChunks + wp.PublishedChunks > warmupHighWater)
+                        {
+                            warmupHighWater = wp.LoadedChunks + wp.PublishedChunks;
+                            lastWarmupAdvanceSec = warmupElapsedSec;
+                        }
+                        bool timedOut = !wp.PlayerChunkLoaded
+                            ? warmupElapsedSec >= WarmupTimeoutSeconds + 5f
+                            : warmupElapsedSec - lastWarmupAdvanceSec >= WarmupTimeoutSeconds
+                                || warmupElapsedSec >= (session.IsRemoteClient ? 30f : MaxTerrainWarmupSeconds);
                         if (timedOut && !wp.PlayerChunkLoaded && session.IsRemoteClient)
                         {
                             FailLoadingToMenu($"Timed out loading spawn terrain after {warmupElapsedSec:F1}s.");
                             continue;
                         }
-                        if (wp.IsReady || timedOut)
+                        if (lastWarmupProgress.IsReady || timedOut)
                         {
-                            if (timedOut && !wp.IsReady)
+                            if (timedOut && !lastWarmupProgress.IsReady)
                             {
                                 _logger.LogWarning(
                                     $"World load warmup timed out after {warmupElapsedSec:F1}s " +
-                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}).");
+                                    $"(loaded={wp.LoadedChunks}/{wp.TargetChunks}, published={wp.PublishedChunks}, playerChunkLoaded={wp.PlayerChunkLoaded}, firstViewReady={presentationReady}).");
                             }
                             FinishWorldLoadingIntoPlaying();
                             continue;
@@ -751,7 +856,13 @@ internal static class Program
                 LuaMainThread.RunQueued();
                 audioManager.Update(dt, Vector3.Zero, Vector3.UnitZ, Vector3.UnitY);
 
+                // No KeyBindingManager.Update runs outside an active world, so a UI-consumed
+                // chord is already suppressed by the LunarUI input pass; no frame reservation
+                // is needed for subsequent action dispatch here.
                 bool menuUnlocked = screenOverlay.CursorGate.IsActive;
+                screenOverlay.ProcessInput(menuUnlocked,
+                    KeyBindingManager.WasPressed("ui_dismiss"), ResolveDismissChord());
+                menuUnlocked = screenOverlay.CursorGate.IsActive;
                 if (!menuUnlocked != cameraCaptured)
                 {
                     cameraCaptured = !menuUnlocked;
@@ -759,13 +870,25 @@ internal static class Program
                     else Raylib.EnableCursor();
                 }
 
+                ModelAssetCache.Shared.BeginFrame();
                 Raylib.BeginDrawing();
                 Raylib.ClearBackground(new Color(14, 18, 26, 255));
-                screenOverlay.RenderFrame(menuUnlocked, null);
+                screenOverlay.RenderFrame();
+                if (captureDirectory is not null && gameState == GameLifecycleState.Loading && !capturedLoading)
+                {
+                    capturedLoading = true;
+                    CaptureDiagnosticFrame("loading.png");
+                }
                 Raylib.EndDrawing();
 
                 if (gameState == GameLifecycleState.Loading)
+                {
+                    if (session is not null)
+                    {
+                        ModelAssetCache.Shared.WarmupEntityModelsStep(session.EntityManager, litShader: null, maxUploads: 2);
+                    }
                     loadingFramesRendered++;
+                }
                 continue;
             }
 
@@ -773,7 +896,6 @@ internal static class Program
             var streamerNode = session.Streamer;
             var player = session.Player;
             var persistence = session.Persistence;
-            var brushRegistry = session.BrushRegistry;
             var entityManager = session.EntityManager;
             var atmosphere = session.Atmosphere;
             var pointLights = session.PointLights;
@@ -787,16 +909,77 @@ internal static class Program
             var root = session.SceneRoot;
             var camera = session.Camera;
 
-            // Esc toggles Pause Menu when no text input or other modal is open
-            if (Raylib.IsKeyPressed(KeyboardKey.Escape) && !screenOverlay.ConsumedTextInput)
+            // The UI input pass runs here, at the frame's normal input point and before
+            // gameplay action dispatch. Dismissal is resolved inside it using same-frame
+            // focus/text state; the engine only applies pause/resume when UI did not.
+            bool isPaused = gameState == GameLifecycleState.Paused;
+            bool dismissPressed = KeyBindingManager.WasPressed("ui_dismiss");
+            var dismissChord = ResolveDismissChord();
+
+            // Cursor gates are resolved before the UI input pass so Alt/Tab unlocking is
+            // visible to this frame's pointer. A chord that is itself the dismiss intent
+            // must not also toggle a cursor gate.
+            bool altDown = !isPaused && !DismissShares(dismissPressed, dismissChord, "cursor_unlock")
+                && KeyBindingManager.IsDown("cursor_unlock");
+            if (altDown && altCursorClaim is null)
+                altCursorClaim = altCursorToken.Acquire("Input", "AltHold");
+            else if (!altDown && altCursorClaim is not null)
             {
-                if (gameState == GameLifecycleState.Paused)
-                    SetPaused(false);
-                else if (!KeyBindingManager.SuppressGate.IsActive)
-                    SetPaused(true);
+                altCursorClaim.Dispose();
+                altCursorClaim = null;
             }
 
-            bool isPaused = gameState == GameLifecycleState.Paused;
+            bool tabDismiss = DismissShares(dismissPressed, dismissChord, "cursor_toggle");
+            if (!isPaused && !tabDismiss && !KeyBindingManager.SuppressGate.IsActive
+                && KeyBindingManager.WasPressed("cursor_toggle"))
+            {
+                if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
+                else
+                {
+                    tabCursorClaim.Dispose();
+                    tabCursorClaim = null;
+                }
+            }
+
+            bool consoleToggleGrave = !isPaused && KeyBindingManager.TryGetBinding("toggle_console", out var consoleChord)
+                && consoleChord.Key == KeyboardKey.Grave && KeyBindingManager.WasPressed("toggle_console");
+            var inputSession = session;
+            var uiInput = screenOverlay.ProcessInput(screenOverlay.CursorGate.IsActive, dismissPressed, dismissChord,
+                consoleToggleGrave);
+            // UI click callbacks may unload the world (PauseMenu → Return to Menu/Quit).
+            // Do not continue this frame with disposed session locals.
+            if (quitRequested || !ReferenceEquals(session, inputSession)
+                || gameState is not (GameLifecycleState.Playing or GameLifecycleState.Paused))
+            {
+                continue;
+            }
+            // UI click callbacks may have changed play/pause; use the post-input state.
+            isPaused = gameState == GameLifecycleState.Paused;
+            bool pointerDismiss = dismissChord?.Mouse.HasValue == true;
+            bool dismissConsumed = uiInput.DismissHandled || uiInput.DismissReserved
+                || (dismissPressed && pointerDismiss && uiInput.PointerPressConsumed);
+            var dismissOutcome = UiDismiss.Resolve(dismissPressed, dismissConsumed, isPaused,
+                KeyBindingManager.SuppressGate.IsActive);
+            switch (dismissOutcome)
+            {
+                case UiDismissOutcome.Pause:
+                    SetPaused(true);
+                    break;
+                case UiDismissOutcome.Resume:
+                    SetPaused(false);
+                    break;
+            }
+            if (dismissPressed && dismissChord is { } reservedDismissChord
+                && (dismissConsumed || dismissOutcome is UiDismissOutcome.Pause or UiDismissOutcome.Resume))
+            {
+                KeyBindingManager.ReservePressChord(reservedDismissChord);
+            }
+            isPaused = gameState == GameLifecycleState.Paused;
+            if (isPaused && altCursorClaim is not null)
+            {
+                altCursorClaim.Dispose();
+                altCursorClaim = null;
+            }
 
             if (!isPaused && !session.IsRemoteClient && engineSettings.AutosaveIntervalSeconds > 0)
             {
@@ -808,29 +991,12 @@ internal static class Program
                     persistence.SaveWorld(out _);
                     lastAutosaveMs = Stopwatch.GetElapsedTime(saveStart).TotalMilliseconds;
                     _logger.LogInfo($"Autosave took {lastAutosaveMs:F1} ms.");
+                    // Periodic space reclaim for the disposable product cache; queued off-thread.
+                    session.Streamer?.RequestPersistentCheckpoint();
                 }
             }
 
             // --- Token-based Cursor & Input Suppression ---
-            bool altDown = !isPaused && KeyBindingManager.IsDown("cursor_unlock");
-            if (altDown && altCursorClaim is null)
-                altCursorClaim = altCursorToken.Acquire("Input", "AltHold");
-            else if (!altDown && altCursorClaim is not null)
-            {
-                altCursorClaim.Dispose();
-                altCursorClaim = null;
-            }
-
-            if (!isPaused && !KeyBindingManager.SuppressGate.IsActive && KeyBindingManager.WasPressed("cursor_toggle"))
-            {
-                if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
-                else
-                {
-                    tabCursorClaim.Dispose();
-                    tabCursorClaim = null;
-                }
-            }
-
             bool cursorUnlocked = screenOverlay.CursorGate.IsActive;
             bool nextCaptured = !cursorUnlocked;
             if (nextCaptured != cameraCaptured)
@@ -843,46 +1009,27 @@ internal static class Program
             bool suppressGameplayKeys = isPaused || KeyBindingManager.SuppressGate.IsActive;
 
             // --- Action-based key/mouse bindings (C# & Lua Input.* / KeyBindingManager.*) ---
-            if (!suppressGameplayKeys)
+            // Suppression is now per-handler (Input.Suppress marks individual handlers); pause is a hard stop.
+            if (!isPaused)
             {
                 KeyBindingManager.Update();
-            }
-            else if (!isPaused)
-            {
-                if (KeyBindingManager.WasPressed("toggle_console"))
-                {
-                    KeyBindingManager.TriggerActionPress("toggle_console");
-                }
-                else if (!screenOverlay.ConsumedTextInput && KeyBindingManager.WasPressed("toggle_inventory"))
-                {
-                    KeyBindingManager.TriggerActionPress("toggle_inventory");
-                }
             }
 
             // --- Mode & diagnostic toggles ---
             if (!suppressGameplayKeys)
             {
-                if (KeyBindingManager.WasPressed("toggle_edit"))
-                    editMode = !editMode;
                 if (KeyBindingManager.WasPressed("toggle_hud"))
                     showHud = !showHud;
-                if (KeyBindingManager.WasPressed("toggle_wireframe"))
-                    wireframeMode = !wireframeMode;
-                if (streamerNode is not null && KeyBindingManager.WasPressed("toggle_depth_view"))
-                    streamerNode.DebugColorByLeafDepth = !streamerNode.DebugColorByLeafDepth;
+                if (streamerNode is not null && KeyBindingManager.WasPressed("toggle_debug_renderer"))
+                    streamerNode.CycleDebugRenderer();
+                if (streamerNode is not null && KeyBindingManager.WasPressed("lod_override"))
+                    streamerNode.CycleTerrainLodOverride();
+                if (streamerNode is not null && KeyBindingManager.WasPressed("lod_toggle"))
+                    streamerNode.ToggleTerrainLod();
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_down"))
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius - 1, 2, 24);
                 if (streamerNode is not null && KeyBindingManager.WasPressed("view_dist_up"))
                     streamerNode.LoadRadius = Math.Clamp(streamerNode.LoadRadius + 1, 2, 24);
-
-                if (KeyBindingManager.WasPressed("palette_1")) selectedMaterialIndex = 0;
-                if (KeyBindingManager.WasPressed("palette_2")) selectedMaterialIndex = 1;
-                if (KeyBindingManager.WasPressed("palette_3")) selectedMaterialIndex = 2;
-                if (KeyBindingManager.WasPressed("palette_4")) selectedMaterialIndex = 3;
-                if (KeyBindingManager.WasPressed("palette_5")) selectedMaterialIndex = 4;
-                if (KeyBindingManager.WasPressed("palette_6")) selectedMaterialIndex = 5;
-                if (KeyBindingManager.WasPressed("palette_7")) selectedMaterialIndex = 6;
-                if (KeyBindingManager.WasPressed("palette_8")) selectedMaterialIndex = 7;
             }
 
             if (session.ClientSession is { } activeNetClient)
@@ -906,35 +1053,101 @@ internal static class Program
             if (!isPaused)
             {
                 long tPhysStart = Stopwatch.GetTimestamp();
-                PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode, engineSettings);
-                player.Step(playerInput, dt);
+                bool allowRemoteFlight = session.ClientSession?.LocalJoinInfo?.AllowClientFlight == true;
+                PopulatePlayerInput(playerInput, cameraCaptured && !suppressGameplayKeys, editMode,
+                    editMode && !session.IsRemoteClient, !session.IsRemoteClient || allowRemoteFlight, engineSettings);
+
+                int joinedMovementHz = session.ClientSession?.LocalJoinInfo?.MovementTickHz ?? 0;
+                int movementHz = joinedMovementHz > 0 ? joinedMovementHz : engineSettings.MovementTickHz;
+                float movementStepDt = 1f / Math.Clamp(movementHz, 20, 240);
+                if (predictor is null
+                    || !ReferenceEquals(predictor.Player, player)
+                    || MathF.Abs(predictor.StepDt - movementStepDt) > 1e-6f)
+                {
+                    predictor = new LocalPlayerPrediction(player, movementStepDt);
+                }
+
+                void AdvanceBounded(float frameDt, PlayerInputSnapshot live, Action<PlayerInputCommand>? send)
+                {
+                    if (predictor is null)
+                        return;
+
+                    var edgelessInput = new PlayerInputSnapshot
+                    {
+                        forward = live.forward,
+                        strafe = live.strafe,
+                        jump_down = live.jump_down,
+                        jump_pressed = false,
+                        crouch_down = live.crouch_down,
+                        sprint_down = live.sprint_down,
+                        fly_toggle_pressed = false,
+                        mouse_dx = 0f,
+                        mouse_dy = 0f,
+                        mouse_sensitivity = live.mouse_sensitivity,
+                        invert_y = live.invert_y,
+                        captured = live.captured,
+                        edit_mode = live.edit_mode,
+                    };
+
+                    float remaining = Math.Clamp(frameDt, 0f, 0.25f);
+                    bool firstChunk = true;
+                    int guard = 0;
+                    while (remaining > 1e-6f && guard < 8)
+                    {
+                        float chunk = Math.Min(remaining, predictor.StepDt * 5f);
+                        predictor.Advance(chunk, firstChunk ? live : edgelessInput, send);
+                        remaining -= chunk;
+                        firstChunk = false;
+                        guard++;
+                        if (chunk < predictor.StepDt)
+                            break;
+                    }
+                }
+                predictionVisualOffset *= MathF.Exp(-14f * dt);
+                if (predictionVisualOffset.LengthSquared() < 1e-6f)
+                    predictionVisualOffset = Vector3.Zero;
                 if (session.ClientSession is { } netClient)
                 {
-                    netClient.SendInput(
-                        playerInput.forward,
-                        playerInput.strafe,
-                        player.Yaw,
-                        player.Pitch,
-                        playerInput.jump_down,
-                        playerInput.sprint_down,
-                        playerInput.crouch_down,
-                        dt);
+                    AdvanceBounded(dt, playerInput, cmd => netClient.SendCommand(cmd));
 
                     if (netClient.LocalJoinInfo is { } joinInfo
                         && netClient.PlayerStates.TryGetValue(joinInfo.NetId, out var authState)
                         && authState.X is { } ax
                         && authState.Y is { } ay
-                        && authState.Z is { } az)
+                        && authState.Z is { } az
+                        && authState.AckSequence is { } ack)
                     {
-                        var authPos = new Vector3(ax, ay, az);
-                        float errSq = Vector3.DistanceSquared(player.Position, authPos);
-                        if (errSq > 9f)
-                            player.Position = authPos;
-                        else if (errSq > 0.04f)
-                            player.Position = Vector3.Lerp(player.Position, authPos, Math.Clamp(dt * 10f, 0f, 1f));
+                        var presentedFeetBefore = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                        var predictedEye = player.GetVisualEyePosition(presentedFeetBefore);
+                        bool reconciled = predictor.Reconcile(
+                            ack,
+                            authState.ServerStep ?? 0,
+                            new Vector3(ax, ay, az),
+                            new Vector3(authState.Vx ?? 0f, authState.Vy ?? 0f, authState.Vz ?? 0f),
+                            authState.Yaw ?? player.Yaw,
+                            authState.Pitch ?? player.Pitch,
+                            authState.Flags ?? 0,
+                            authState.Height,
+                            authState.EyeHeight);
+                        // Only a real correction may rewrite the visual offset; duplicate/outdated
+                        // server steps must not reset the smoothing already in flight.
+                        if (reconciled)
+                        {
+                            var presentedFeetAfter = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                            var correctedEye = player.GetVisualEyePosition(presentedFeetAfter);
+                            predictionVisualOffset = Vector3.Clamp(
+                                predictionVisualOffset + (predictedEye - correctedEye),
+                                new Vector3(-2f), new Vector3(2f));
+                        }
                     }
                 }
-                var eyePos = player.GetVisualEyePosition();
+                else
+                {
+                    AdvanceBounded(dt, playerInput, send: null);
+                }
+
+                var presentedFeet = Vector3.Lerp(predictor.PreviousPosition, player.Position, predictor.StepAlpha);
+                var eyePos = player.GetVisualEyePosition(presentedFeet) + predictionVisualOffset;
                 camera.Position = eyePos;
                 camera.Target = eyePos + player.GetLookDirection();
                 session.Camera = camera;
@@ -946,6 +1159,22 @@ internal static class Program
                 luaQMs = Stopwatch.GetElapsedTime(tLuaQStart, tWorldStart).TotalMilliseconds;
 
                 root.Update(dt);
+                if (streamDiagEnabled && session.Streamer is { } diagStreamer && Environment.TickCount64 >= nextStreamDiagAt)
+                {
+                    nextStreamDiagAt = Environment.TickCount64 + 2000;
+                    _logger.LogInfo($"STREAMDIAG resident={diagStreamer.LoadedChunkWorldCount} " +
+                        $"genQueued={diagStreamer.PendingGenerationDemandCount} genActive={diagStreamer.ActiveGenerationTaskCount} " +
+                        $"genAvgMs={diagStreamer.AverageGenerationExecutionMs:F1} gpuChunks={diagStreamer.ActiveChunkCount} " +
+                        $"renderPending={diagStreamer.PendingUploadCount} uploads={diagStreamer.LastGpuUploadCount} " +
+                        $"visible={diagStreamer.VisibleChunkCount} triangles={diagStreamer.VisibleTriangleCount} draws={diagStreamer.VisibleDrawCallCount} " +
+                        $"fps={Raylib.GetFPS()} frameMs={frameProf.TotalFrameMs:F1} worldMs={frameProf.WorldMs:F1} " +
+                        $"prepareMs={frameProf.PrepareMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
+                    float diagnosticAspect = (float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight());
+                    _logger.LogInfo($"STREAMCOVERAGE wanted/resident/published {diagStreamer.DescribeTerrainCoverage(camera, diagnosticAspect)}");
+                    var buildSummary = diagStreamer.BuildSummary;
+                    if (!string.IsNullOrEmpty(buildSummary))
+                        _logger.LogInfo($"STREAMBUILD {buildSummary}");
+                }
                 long tEntStart = Stopwatch.GetTimestamp();
                 worldMs = Stopwatch.GetElapsedTime(tWorldStart, tEntStart).TotalMilliseconds;
 
@@ -962,92 +1191,9 @@ internal static class Program
                 luaQMs = Stopwatch.GetElapsedTime(tLuaQStart).TotalMilliseconds;
             }
 
-            // --- Sauerbraten / Cube 2 octree editing ---
-            OctreeRaycastHit? currentTargetHit = null;
-            GridEditSelection? currentGridSel = null;
-            bool ctrlDown = Raylib.IsKeyDown(KeyboardKey.LeftControl) || Raylib.IsKeyDown(KeyboardKey.RightControl);
-            bool fDown = !suppressGameplayKeys && KeyBindingManager.IsDown("edit_face_mode");
-            bool rDown = !suppressGameplayKeys && KeyBindingManager.IsDown("edit_corner_mode");
-
+            // --- Frustum visibility (terrain interaction lives in the optional Lua editor) ---
             if (streamerNode is not null)
             {
-                if (editMode && !suppressGameplayKeys && !screenOverlay.ConsumedPointer)
-                {
-                    var forward = Vector3.Normalize(camera.Target - camera.Position);
-                    if (streamerNode.TryRaycast(camera.Position, forward, maxDistance: engineSettings.EditReach, out var hit))
-                    {
-                        currentTargetHit = hit;
-                        if (streamerNode.TryGetGridSelection(hit, editGridDepth, stepOutward: false, out var sel))
-                            currentGridSel = sel;
-                    }
-
-                    if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_undo"))
-                        streamerNode.UndoEdit();
-                    else if (!session.IsRemoteClient && KeyBindingManager.WasPressed("edit_redo"))
-                        streamerNode.RedoEdit();
-
-                    float wheel = Raylib.GetMouseWheelMove();
-                    if (MathF.Abs(wheel) > 0.05f)
-                    {
-                        int scrollDir = wheel > 0f ? 1 : -1;
-
-                        if (ctrlDown)
-                        {
-                            editGridDepth = Math.Clamp(editGridDepth + scrollDir, MinEditGridDepth, MaxEditGridDepth);
-                            if (currentTargetHit.HasValue && streamerNode.TryGetGridSelection(currentTargetHit.Value, editGridDepth, stepOutward: false, out var refreshed))
-                                currentGridSel = refreshed;
-                        }
-                        else if (cameraCaptured && currentTargetHit.HasValue)
-                        {
-                            var activeHit = currentTargetHit.Value;
-                            var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
-
-                            if (session.ClientSession is { } terrainClient)
-                            {
-                                if (!fDown && !rDown)
-                                    _ = ReportTerrainEditAsync(terrainClient.EditTerrainAsync(scrollDir > 0 ? "break" : "place", editGridDepth, activeItem.BlockId,
-                                        resourceId: activeItem.ResourceId, coverId: activeItem.CoverId));
-                            }
-                            else if (fDown)
-                            {
-                                float faceDelta = scrollDir > 0 ? -SculptStep : SculptStep;
-                                streamerNode.TryPushPullFaceAtGrid(activeHit, editGridDepth, faceDelta, activeItem.BlockId);
-                            }
-                            else if (rDown && currentGridSel.HasValue)
-                            {
-                                var normal = OctreeRaycaster.GetFaceNormal(currentGridSel.Value.Face);
-                                var cornerDelta = (scrollDir > 0 ? -normal : normal) * SculptStep;
-                                streamerNode.TryPushPullCornerAtGrid(
-                                    activeHit,
-                                    editGridDepth,
-                                    currentGridSel.Value.NearestCorner,
-                                    cornerDelta,
-                                    activeItem.BlockId);
-                            }
-                            else
-                            {
-                                if (scrollDir > 0)
-                                    streamerNode.TryCarveAtGrid(activeHit, editGridDepth);
-                                else
-                                    streamerNode.TryPlaceBlockAtGrid(activeHit, editGridDepth, activeItem.BlockId, activeItem.ResourceId, activeItem.CoverId);
-                            }
-                        }
-                    }
-
-                    if (!session.IsRemoteClient && cameraCaptured && currentTargetHit.HasValue)
-                    {
-                        var activeItem = brushRegistry.GetByIndex(selectedMaterialIndex);
-                        if (Raylib.IsMouseButtonPressed(MouseButton.Left))
-                            streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: true);
-                        else if (Raylib.IsMouseButtonPressed(MouseButton.Right))
-                            streamerNode.TryPaintAtGrid(currentTargetHit.Value, editGridDepth, activeItem.BlockId, singleFaceOnly: false, activeItem.ResourceId, activeItem.CoverId);
-                        else if (KeyBindingManager.WasPressed("edit_paint"))
-                            streamerNode.TryCycleCoverAtGrid(currentTargetHit.Value, editGridDepth);
-                        else if (KeyBindingManager.WasPressed("edit_subdivide"))
-                            streamerNode.TryCycleEffectAtGrid(currentTargetHit.Value, editGridDepth);
-                    }
-                }
-
                 long tFrustStart = Stopwatch.GetTimestamp();
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
@@ -1073,6 +1219,7 @@ internal static class Program
             // --- Render ---
             long colorStart = Stopwatch.GetTimestamp();
             if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
+            ModelAssetCache.Shared.BeginFrame();
             Raylib.BeginDrawing();
             Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
 
@@ -1081,7 +1228,9 @@ internal static class Program
             skyDome.Draw3D(camera.Position, atmo);
             shadowMap.BindShadowTexture(ShadowMapRenderer.DefaultShadowTextureSlot);
 
+            wireframeMode = streamerNode?.DebugRenderer is DebugRendererMode.Wireframe or DebugRendererMode.All;
             if (wireframeMode) Rlgl.EnableWireMode();
+            streamerNode?.DrawTerrainOpaque();
             root.Draw(dt);
 
             long tPropsDrawStart = Stopwatch.GetTimestamp();
@@ -1089,14 +1238,12 @@ internal static class Program
                 ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                 : 16f / 9f;
             biomeProps.Draw3D(camera, propAspect);
+            streamerNode?.DrawTerrainTranslucent();
             double propsDrawMs = Stopwatch.GetElapsedTime(tPropsDrawStart).TotalMilliseconds;
             if (wireframeMode) Rlgl.DisableWireMode();
 
             if (engineSettings.ShowWater && streamerNode?.HasVoxelWaterEnabled != true)
                 DrawWaterPlane(camera.Position, streamerNode);
-
-            if (editMode && currentGridSel.HasValue)
-                DrawSauerbratenSelection(currentGridSel.Value, fDown, rDown);
 
             wireOverlay.Draw3D((float)Raylib.GetTime());
             buildPreview.Draw3D();
@@ -1122,7 +1269,7 @@ internal static class Program
                 int cx = Raylib.GetScreenWidth() / 2;
                 int cy = Raylib.GetScreenHeight() / 2;
                 Color crossColor = editMode
-                    ? (currentGridSel.HasValue ? new Color(90, 245, 255, 235) : new Color(255, 220, 100, 175))
+                    ? new Color(90, 245, 255, 235)
                     : new Color(255, 255, 255, 110);
                 Raylib.DrawLine(cx - 7, cy, cx + 7, cy, crossColor);
                 Raylib.DrawLine(cx, cy - 7, cx, cy + 7, crossColor);
@@ -1134,14 +1281,6 @@ internal static class Program
                     camera,
                     player,
                     streamerNode,
-                    editMode,
-                    editGridDepth,
-                    currentTargetHit,
-                    currentGridSel,
-                    brushRegistry.GetByIndex(selectedMaterialIndex).Label,
-                    fDown,
-                    rDown,
-                    wireframeMode,
                     cameraCaptured,
                     biomeProps.LastDrawCalls,
                     shadowMap.LastDrawCalls,
@@ -1149,7 +1288,15 @@ internal static class Program
                     shadowCpuMs,
                     colorCpuMs,
                     lastAutosaveMs,
-                    frameProf);
+                    frameProf,
+                    shadowMap);
+            }
+
+            // Drawn independently of the main HUD so it works even with the HUD hidden.
+            if (streamerNode is not null)
+            {
+                DrawChunkLifecycleOverlay(streamerNode, camera);
+                streamerNode.LogCrosshairDiagnostics(camera);
             }
 
             if (isPaused)
@@ -1157,10 +1304,15 @@ internal static class Program
 
             // --- Topmost Lua Screen Overlay (raw Screen.Draw.* + retained lib.LunarUI tree) ---
             long tUiStart = Stopwatch.GetTimestamp();
-            screenOverlay.RenderFrame(cursorUnlocked, camera);
+            screenOverlay.RenderFrame(camera);
             long tEndDrawStart = Stopwatch.GetTimestamp();
             double uiMs = Stopwatch.GetElapsedTime(tUiStart, tEndDrawStart).TotalMilliseconds;
 
+            if (captureDirectory is not null && capturedWorldFrames < 5 && Environment.TickCount64 >= nextCaptureAt)
+            {
+                CaptureDiagnosticFrame($"world-{capturedWorldFrames++}.png");
+                nextCaptureAt = Environment.TickCount64 + 4500;
+            }
             Raylib.EndDrawing();
             long frameEnd = Stopwatch.GetTimestamp();
             double endDrawMs = Stopwatch.GetElapsedTime(tEndDrawStart, frameEnd).TotalMilliseconds;
@@ -1189,7 +1341,7 @@ internal static class Program
         Raylib.CloseWindow();
     }
 
-    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, EngineSettings settings)
+    private static void PopulatePlayerInput(PlayerInputSnapshot input, bool captured, bool editMode, bool editFlight, bool allowFly, EngineSettings settings)
     {
         float forward = 0f;
         float strafe = 0f;
@@ -1208,13 +1360,13 @@ internal static class Program
         input.jump_pressed = captured && KeyBindingManager.WasPressed("jump");
         input.crouch_down = captured && (KeyBindingManager.IsDown("crouch") || (!editMode && Raylib.IsKeyDown(KeyboardKey.LeftControl)));
         input.sprint_down = captured && KeyBindingManager.IsDown("sprint");
-        input.fly_toggle_pressed = captured && KeyBindingManager.WasPressed("toggle_fly");
+        input.fly_toggle_pressed = captured && allowFly && KeyBindingManager.WasPressed("toggle_fly");
         input.mouse_dx = mouseDelta.X;
         input.mouse_dy = mouseDelta.Y;
         input.mouse_sensitivity = settings.MouseSensitivity;
         input.invert_y = settings.InvertY;
         input.captured = captured;
-        input.edit_mode = editMode;
+        input.edit_mode = editFlight;
     }
 
     private static void DrawWaterPlane(Vector3 cameraPos, OctreeChunkStreamer? streamer)
@@ -1226,56 +1378,10 @@ internal static class Program
         Raylib.DrawPlane(waterCenter, new Vector2(extent, extent), new Color(36, 118, 174, 150));
     }
 
-    private static void DrawSauerbratenSelection(GridEditSelection sel, bool faceMode, bool cornerMode)
-    {
-        var center = sel.CellMin + new Vector3(sel.CellSize * 0.5f);
-        float pad = sel.CellSize + 0.012f;
-
-        Color boxColor = cornerMode
-            ? new Color(255, 110, 235, 240)
-            : (faceMode ? new Color(255, 190, 50, 240) : new Color(64, 238, 255, 240));
-
-        // 1. Grid-aligned octree selection box
-        Raylib.DrawCubeWires(center, pad, pad, pad, boxColor);
-
-        // 2. Highlighted targeted face ("the face you are facing") + normal indicator
-        var normal = OctreeRaycaster.GetFaceNormal(sel.Face);
-        var corners = OctreeRaycaster.GetFaceCorners(sel.Face);
-        var p0 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[0]) + (normal * 0.018f);
-        var p1 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[1]) + (normal * 0.018f);
-        var p2 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[3]) + (normal * 0.018f);
-        var p3 = OctreeRaycaster.GetCornerWorldPosition(sel.CellMin, sel.CellSize, corners[2]) + (normal * 0.018f);
-
-        Color faceEdgeColor = faceMode ? Color.Orange : Color.Yellow;
-        Raylib.DrawLine3D(p0, p1, faceEdgeColor);
-        Raylib.DrawLine3D(p1, p2, faceEdgeColor);
-        Raylib.DrawLine3D(p2, p3, faceEdgeColor);
-        Raylib.DrawLine3D(p3, p0, faceEdgeColor);
-
-        var faceCenter = (p0 + p1 + p2 + p3) * 0.25f;
-        Raylib.DrawLine3D(faceCenter, faceCenter + (normal * MathF.Max(0.30f, sel.CellSize * 0.45f)), faceEdgeColor);
-
-        // 3. Corner indicator when holding R (push/pull corner mode)
-        if (cornerMode)
-        {
-            float markerSize = MathF.Max(0.08f, sel.CellSize * 0.16f);
-            Raylib.DrawCube(sel.NearestCornerWorldPos + (normal * 0.02f), markerSize, markerSize, markerSize, Color.Magenta);
-            Raylib.DrawCubeWires(sel.NearestCornerWorldPos + (normal * 0.02f), markerSize * 1.25f, markerSize * 1.25f, markerSize * 1.25f, Color.Yellow);
-        }
-    }
-
     private static void DrawDevHud(
         Camera3D camera,
         PlayerNode player,
         OctreeChunkStreamer? streamer,
-        bool editMode,
-        int editGridDepth,
-        OctreeRaycastHit? targetHit,
-        GridEditSelection? gridSel,
-        string activeMaterial,
-        bool fDown,
-        bool rDown,
-        bool wireframeMode,
         bool cursorCaptured,
         int propDraws,
         int shadowDraws,
@@ -1283,87 +1389,237 @@ internal static class Program
         double shadowCpuMs,
         double colorCpuMs,
         double? lastAutosaveMs,
-        FrameProfilerState prof)
+        FrameProfilerState prof,
+        ShadowMapRenderer? shadowMap = null)
     {
-        float gridSize = streamer is not null ? streamer.ChunkWorldSize / (1 << editGridDepth) : 1f;
+        // Full-width, compact multi-column debug band (adapts to resolution; no overflow/overlap).
+        int screenW = Raylib.GetScreenWidth();
+        int px = 8, py = 8, pw = screenW - 16;
+        int colW = Math.Max(200, pw / 4);
+        int tx0 = px + 10, tx1 = tx0 + colW, tx2 = tx0 + (2 * colW), tx3 = tx0 + (3 * colW);
+        const int lineH = 15, small = 13;
+        bool showSurface = streamer is not null && streamer.DebugRenderer != DebugRendererMode.Off;
+        int ph = DevHudPanelHeight(showSurface);
+        Raylib.DrawRectangle(px, py, pw, ph, new Color(14, 20, 30, 185));
+        Raylib.DrawRectangleLines(px, py, pw, ph, new Color(110, 150, 190, 180));
 
-        Raylib.DrawRectangle(10, 10, 620, 266, new Color(14, 20, 30, 185));
-        Raylib.DrawRectangleLines(10, 10, 620, 266, editMode ? new Color(80, 225, 255, 220) : new Color(110, 150, 190, 180));
+        var cText = new Color(205, 222, 240, 255);
+        var cGreen = new Color(180, 232, 195, 255);
+        var cBlue = new Color(185, 220, 255, 255);
+        var cPurple = new Color(210, 200, 245, 255);
+        var cGrey = new Color(180, 190, 205, 255);
+        var cLime = new Color(255, 232, 160, 255);
 
+        int y = py + 8;
         int fps = Raylib.GetFPS();
         string biome = streamer?.CurrentBiome ?? "?";
-        Raylib.DrawText($"LunarRay Engine | {fps} FPS | Biome: {biome}", 20, 18, 18, Color.RayWhite);
-        Raylib.DrawText(
-            $"Pos: ({player.Position.X:F1}, {player.Position.Y:F1}, {player.Position.Z:F1}) | State: {player.ModeLabel}{(player.HasLuaScript ? " [Lua]" : "")}",
-            20, 40, 15, new Color(205, 222, 240, 255));
+        Raylib.DrawText($"LunarRay Engine | {fps} FPS | Biome: {biome}", tx0, y, 17, Color.RayWhite);
+        y += 22;
 
-        if (streamer is not null)
-        {
-            int drawnTris = streamer.EnableFrustumCulling ? streamer.VisibleTriangleCount : streamer.LoadedTriangleCount;
-            Raylib.DrawText(
-                $"Chunks: {streamer.VisibleChunkCount}/{streamer.ActiveChunkCount} | Draws: {streamer.VisibleDrawCallCount} (Atlas:{streamer.AtlasTileCount}) | Dist[[/]]: {streamer.LoadRadius} | Tris: {drawnTris:N0}",
-                20, 58, 15, new Color(180, 232, 195, 255));
-        }
+        int drawnTris = streamer is not null && streamer.EnableFrustumCulling
+            ? streamer.VisibleTriangleCount
+            : streamer?.LoadedTriangleCount ?? 0;
+        string tris = drawnTris >= 1_000_000 ? $"{drawnTris / 1_000_000.0:F2}M"
+            : drawnTris >= 1_000 ? $"{drawnTris / 1_000.0:F1}k"
+            : drawnTris.ToString();
 
-        string modeLabel = !editMode
-            ? $"EXPLORE ({player.ModeLabel}) | V: Toggle Fly | B: Edit Mode"
-            : (rDown ? "EDIT: Corner Push/Pull (R+Scroll)"
-                : (fDown ? "EDIT: Face Push/Pull (F+Scroll)"
-                    : "EDIT: Carve/Place (Scroll) | T: Cover | G: Effect"));
-        Color modeColor = editMode ? new Color(100, 240, 255, 255) : new Color(210, 215, 225, 255);
-        Raylib.DrawText(modeLabel, 20, 78, 15, modeColor);
+        Raylib.DrawText($"Pos ({player.Position.X:F1}, {player.Position.Y:F1}, {player.Position.Z:F1})", tx0, y, small, cText);
+        Raylib.DrawText($"State: {player.ModeLabel}{(player.HasLuaScript ? " [Lua]" : "")}", tx1, y, small, cText);
+        Raylib.DrawText($"Cursor: {(cursorCaptured ? "Locked" : "Free")} | Debug: {(streamer?.DebugRenderer.ToString() ?? "Off")}", tx2, y, small, cGrey);
+        Raylib.DrawText($"3D {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " cached" : "")}", tx3, y, small, cGreen);
+        y += lineH;
 
-        Raylib.DrawText(
-            $"Grid: {gridSize:0.###} (d{editGridDepth}) | Brush: {activeMaterial} | Undo/Redo: {streamer?.UndoCount ?? 0}/{streamer?.RedoCount ?? 0}",
-            20, 98, 15, new Color(250, 220, 140, 255));
+        Raylib.DrawText($"Chunks {streamer?.VisibleChunkCount ?? 0} / {streamer?.ActiveChunkCount ?? 0} pub", tx0, y, small, cGreen);
+        Raylib.DrawText($"Draws {streamer?.VisibleDrawCallCount ?? 0} (Atlas {streamer?.AtlasTileCount ?? 0})", tx1, y, small, cGreen);
+        Raylib.DrawText($"Dist {streamer?.LoadRadius ?? 0}", tx2, y, small, cGreen);
+        Raylib.DrawText($"Tris {tris}", tx3, y, small, cGreen);
+        y += lineH;
 
-        string targetText = "Edit overlay hidden (press B)";
-        if (editMode && gridSel.HasValue)
-        {
-            string layerInfo = string.Empty;
-            if (targetHit.HasValue && streamer is not null
-                && streamer.TryInspectHitLeaf(targetHit.Value, out var bid, out var rid, out var cid, out var eid)
-                && !string.IsNullOrWhiteSpace(bid))
-            {
-                layerInfo = $" | {bid}";
-                if (!string.IsNullOrWhiteSpace(rid)) layerInfo += $"+{rid}";
-                if (!string.IsNullOrWhiteSpace(cid)) layerInfo += $" [{cid}]";
-                if (!string.IsNullOrWhiteSpace(eid)) layerInfo += $" ({eid})";
-            }
-            targetText = $"Face: {gridSel.Value.Face}{layerInfo}";
-        }
-        else if (editMode)
-        {
-            targetText = "Target: <aim at terrain>";
-        }
-        Raylib.DrawText(targetText, 20, 118, 14, new Color(160, 210, 255, 255));
+        Raylib.DrawText($"Frame {prof.TotalFrameMs:F1} ms", tx0, y, small, cLime);
+        Raylib.DrawText($"Phys {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2}", tx1, y, small, cLime);
+        Raylib.DrawText($"World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2}", tx2, y, small, cLime);
+        Raylib.DrawText($"Frust {prof.FrustumMs:F2} | Read {prof.ReadMs:F2}", tx3, y, small, cLime);
+        y += lineH;
 
-        string flags = $"Cursor[Alt/Tab]: {(cursorCaptured ? "Locked" : "Free")} | Wire[F2]: {(wireframeMode ? "ON" : "OFF")} | Depth[F3]: {(streamer?.DebugColorByLeafDepth == true ? "ON" : "OFF")}";
-        Raylib.DrawText(flags, 20, 138, 14, new Color(180, 190, 205, 255));
-        Raylib.DrawText($"3D draws (terrain/props/grids/shadow)  {streamer?.VisibleDrawCallCount ?? 0}/{propDraws}/{streamer?.VoxelEntityDrawCalls ?? 0}/{shadowDraws}{(shadowReused ? " (cached)" : "")}",
-            20, 158, 14, new Color(180, 232, 195, 255));
-        string saveTime = lastAutosaveMs is { } ms ? $" | Last autosave {ms:F1} ms" : string.Empty;
-        Raylib.DrawText($"Frame {prof.TotalFrameMs:F1}ms | Phys/Plr {prof.PhysMs:F2} | LuaQ {prof.LuaQMs:F2} | World {prof.WorldMs:F2} | Ent/IO {prof.EntIoMs:F2} | Frust {prof.FrustumMs:F2}",
-            20, 178, 13, new Color(255, 232, 160, 255));
-        Raylib.DrawText($"World: Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2} | GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}",
-            20, 196, 13, new Color(185, 220, 255, 255));
-        Raylib.DrawText($"Render: Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2} | 3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | EndDraw {prof.EndDrawMs:F1}{saveTime}",
-            20, 214, 13, new Color(180, 232, 195, 255));
+        Raylib.DrawText($"Sim {prof.SimMs:F2} | Remesh {prof.RemeshMs:F2} | Stream {prof.StreamMs:F2}", tx0, y, small, cBlue);
+        Raylib.DrawText($"Prep {prof.PrepareMs:F2} | GpuUp {prof.GpuUpMs:F2} | GpuUn {prof.GpuUnMs:F2}", tx1, y, small, cBlue);
+        Raylib.DrawText($"Props {prof.PropsMs:F2} | Shadow {prof.ShadowMs:F2}", tx2, y, small, cGreen);
+        Raylib.DrawText($"3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | End {prof.EndDrawMs:F1}", tx3, y, small, cGreen);
+        y += lineH;
+
+        var sim = streamer?.VoxelSim;
         long heapMb = GC.GetTotalMemory(false) / (1024 * 1024);
         int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
-        var sim = streamer?.VoxelSim;
-        Raylib.DrawText($"SimQ: {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp ({sim?.LastProcessedCount ?? 0}/tk, {sim?.LastMutatedCount ?? 0} mut) | Dirty {streamer?.DirtyChunkCount ?? 0} | InFlt {streamer?.PendingRemeshInFlightCount ?? 0} | Up {streamer?.LastGpuUploadCount ?? 0}",
-            20, 232, 13, new Color(210, 200, 245, 255));
-        Raylib.DrawText($"GC Heap: {heapMb} MB | Collections (G0/G1/G2): {g0}/{g1}/{g2}",
-            20, 250, 13, new Color(180, 190, 205, 255));
+        Raylib.DrawText($"SimQ {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp", tx0, y, small, cPurple);
+        Raylib.DrawText($"Gen {streamer?.ActiveGenerationTaskCount ?? 0}/{streamer?.PendingGenerationDemandCount ?? 0}", tx1, y, small, cPurple);
+        Raylib.DrawText($"Render pending {streamer?.PendingUploadCount ?? 0}", tx2, y, small, cPurple);
+        Raylib.DrawText($"GC {heapMb} MB | {g0}/{g1}/{g2}", tx3, y, small, cGrey);
+        y += lineH;
+
+        Raylib.DrawText(streamer?.LodSummary ?? "LOD n/a", tx0, y, small, cPurple);
+        y += lineH;
+        Raylib.DrawText(streamer?.PipelineSummary ?? "Pipeline n/a", tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.CacheSummary ?? "Cache n/a", tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentCacheSummary ?? "persistent cache n/a", tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentCacheDetail ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentLatencySummary ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+        Raylib.DrawText(streamer?.PersistentProductSummary ?? string.Empty, tx0, y, small, cGrey);
+        y += lineH;
+
+        string saveTime = lastAutosaveMs is { } ms ? $" | Autosave {ms:F1} ms" : string.Empty;
+        Raylib.DrawText($"Shadow rb={shadowMap?.RebuildCount ?? 0} reuse={shadowMap?.ReuseCount ?? 0} why={shadowMap?.LastInvalidationReason ?? "-"}{saveTime}", tx0, y, small, cGreen);
+        y += lineH;
+
+        if (showSurface)
+        {
+            Raylib.DrawText($"Surface {streamer!.DebugExtractionBranches} branches | {streamer.DebugExtractionClips} clips | {streamer.DebugAllocatedBytes / 1048576.0:F1} MB", tx0, y, small, new Color(255, 210, 140, 255));
+        }
 
         int h = Raylib.GetScreenHeight();
-        string footer = editMode
-            ? "B: Exit | Scroll: Carve/Place | F+Scr: Face | R+Scr: Corner | Ctrl+Scr: Grid | T: Cover | G: Fx | 1-8: Brush | Ctrl+Z/Y"
-            : "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | B: Edit | [/]: Dist | F1-F3 | Alt/Tab: Cursor | `: Console";
+        string footer = "WASD: Move | Space: Jump/Swim | Shift: Sprint | C/Ctrl: Crouch | V: Fly | [/]: Dist | F7/F8: LOD | F1, F10 | Alt/Tab: Cursor | `: Console";
         int barW = Math.Min(Raylib.GetScreenWidth() - 20, 1080);
         Raylib.DrawRectangle(10, h - 34, barW, 24, new Color(14, 20, 30, 175));
         Raylib.DrawText(footer, 18, h - 29, 14, new Color(220, 230, 242, 255));
+    }
+
+    /// <summary>
+    /// Computed pixel height of the debug HUD panel: outer padding, header band and one line per
+    /// content row (the surface row only exists while a debug renderer is active). Overlays that
+    /// must sit below the panel reuse this instead of guessing a fixed offset.
+    /// </summary>
+    private static int DevHudPanelHeight(bool showSurface)
+    {
+        const int lineH = 15;
+        int contentRows = 13 + (showSurface ? 1 : 0);
+        return 8 + 20 + (contentRows * lineH) + 8;
+    }
+
+    // Per-chunk lifecycle diagnostic: walks chunk cells along the camera ray (including cells with
+    // no resident world) so a missing chunk can be inspected without an octree hit. F4 toggles,
+    // F5 cycles the focus cell, F6 locks/unlocks the focused cell for monitoring while moving.
+    private static void DrawChunkLifecycleOverlay(OctreeChunkStreamer streamer, Camera3D camera)
+    {
+        if (Raylib.IsKeyPressed(KeyboardKey.F4))
+            streamer.ChunkDiagnosticsEnabled = !streamer.ChunkDiagnosticsEnabled;
+        if (!streamer.ChunkDiagnosticsEnabled)
+            return;
+
+        var chunks = streamer.ChunksAlongCameraRay(camera, 6);
+        if (chunks.Count > 0)
+        {
+            if (Raylib.IsKeyPressed(KeyboardKey.F5))
+                streamer.DiagnosticFocusIndex = (streamer.DiagnosticFocusIndex + 1) % chunks.Count;
+            if (Raylib.IsKeyPressed(KeyboardKey.F6))
+            {
+                int focus = Math.Clamp(streamer.DiagnosticFocusIndex, 0, chunks.Count - 1);
+                streamer.LockedDiagnosticChunk = streamer.LockedDiagnosticChunk == chunks[focus] ? null : chunks[focus];
+            }
+        }
+
+        // Narrow strip pinned to the left edge, below the HUD, so it never covers the crosshair.
+        // Each chunk is its own block, word-wrapped to the measured INNER pixel width (so nothing
+        // runs past the border) with a vertical gap between blocks.
+        const int x = 8;
+        // Derived from the HUD's own panel height (and its 8px panel origin) so the strip starts
+        // below the panel for both the 13-row and the 14-row (surface) layouts.
+        const int hudPanelY = 8;
+        const int hudBottomMargin = 8;
+        int startY = hudPanelY
+            + DevHudPanelHeight(streamer.DebugRenderer != DebugRendererMode.Off)
+            + hudBottomMargin;
+        const int width = 300;
+        const int padding = 8;
+        const int rightPad = 8;
+        const int lineH = 13;
+        const int fontSize = 12;
+        const int blockGap = 6;
+        int contentWidth = width - padding - rightPad;
+        int indent = Raylib.MeasureText("  ", fontSize);
+        int detailWidth = contentWidth - indent;
+
+        var cHeader = new Color(150, 250, 190, 255);
+        var cText = new Color(200, 224, 214, 255);
+        var cFocus = new Color(255, 240, 150, 255);
+        var cWarn = new Color(255, 180, 160, 255);
+
+        var lines = new List<(string Text, Color Color, int GapAfter)>
+        {
+            ("CHUNK DIAG  F5 focus  F6 lock  F4 off", cHeader, blockGap)
+        };
+
+        if (streamer.LockedDiagnosticChunk is { } locked)
+        {
+            lines.Add(($"LOCKED {locked.X},{locked.Y},{locked.Z}", cFocus, 0));
+            int before = lines.Count;
+            foreach (var raw in streamer.DescribeChunkLifecycle(locked, camera.Position).Split('\n'))
+                foreach (var w in WrapToPixels(raw.Trim(), detailWidth, fontSize))
+                    lines.Add(("  " + w, cText, 0));
+            if (lines.Count > before)
+                lines[^1] = (lines[^1].Text, lines[^1].Color, blockGap);
+        }
+        else if (chunks.Count == 0)
+        {
+            lines.Add(("no chunk cells along ray", cWarn, 0));
+        }
+        else
+        {
+            int focus = Math.Clamp(streamer.DiagnosticFocusIndex, 0, chunks.Count - 1);
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                var c = chunks[i];
+                bool f = i == focus;
+                lines.Add(($"{(f ? ">" : " ")} {c.X},{c.Y},{c.Z}", f ? cFocus : cText, 0));
+                var wrapped = WrapToPixels(streamer.DescribeChunkStateCompact(c).Trim(), detailWidth, fontSize).ToList();
+                foreach (var w in wrapped)
+                    lines.Add(("  " + w, cText, 0));
+                lines[^1] = (lines[^1].Text, lines[^1].Color, blockGap);
+            }
+        }
+
+        int height = (padding * 2) + lines.Sum(l => lineH + l.GapAfter);
+        Raylib.DrawRectangle(x, startY, width, height, new Color(10, 26, 20, 210));
+        Raylib.DrawRectangleLines(x, startY, width, height, new Color(90, 220, 160, 210));
+        int ty = startY + padding;
+        foreach (var (text, color, gap) in lines)
+        {
+            if (text.Length != 0)
+                Raylib.DrawText(text, x + padding, ty, fontSize, color);
+            ty += lineH + gap;
+        }
+    }
+
+    /// <summary>Word-wraps to a measured pixel width so a narrow panel never overflows its border.</summary>
+    private static IEnumerable<string> WrapToPixels(string text, int maxPixels, int fontSize)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            yield return string.Empty;
+            yield break;
+        }
+        var sb = new System.Text.StringBuilder();
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (sb.Length == 0)
+            {
+                sb.Append(word);
+                continue;
+            }
+            sb.Append(' ').Append(word);
+            if (Raylib.MeasureText(sb.ToString(), fontSize) > maxPixels)
+            {
+                sb.Length -= word.Length + 1;
+                yield return sb.ToString();
+                sb.Clear();
+                sb.Append(word);
+            }
+        }
+        if (sb.Length > 0)
+            yield return sb.ToString();
     }
 
     private static bool TryHandleValidationCli(string[] args, EngineSettings engineSettings)
@@ -1638,11 +1894,13 @@ internal static class Program
         public double SimMs { get; private set; }
         public double RemeshMs { get; private set; }
         public double StreamMs { get; private set; }
+        public double PrepareMs { get; private set; }
+        public double ReadMs { get; private set; }
         public double GpuUpMs { get; private set; }
         public double GpuUnMs { get; private set; }
 
         private static double Smooth(double prev, double sample, bool init)
-            => init ? (prev + (sample - prev) * Alpha) : sample;
+            => init ? (prev + ((sample - prev) * Alpha)) : sample;
 
         public void SampleFrustum(double frustumMs)
             => FrustumMs = Smooth(FrustumMs, frustumMs, _initialized);
@@ -1669,6 +1927,8 @@ internal static class Program
                 SimMs = Smooth(SimMs, streamer.LastSimTickMs, _initialized);
                 RemeshMs = Smooth(RemeshMs, streamer.LastRemeshDispatchMs, _initialized);
                 StreamMs = Smooth(StreamMs, streamer.LastStreamEnqueueMs, _initialized);
+                PrepareMs = Smooth(PrepareMs, streamer.LastPrepareMs, _initialized);
+                ReadMs = Smooth(ReadMs, streamer.LastReadChunksMs, _initialized);
                 GpuUpMs = Smooth(GpuUpMs, streamer.LastGpuUploadMs, _initialized);
                 GpuUnMs = Smooth(GpuUnMs, streamer.LastGpuUnloadMs, _initialized);
             }
@@ -1692,15 +1952,6 @@ internal static class Program
     }
 
     private sealed record WorldLoadRequest(string WorldId, int Seed, bool NewWorld);
-    private static async Task ReportTerrainEditAsync(Task<ServerWorldHost.ActionResponse> request)
-    {
-        try
-        {
-            var result = await request.ConfigureAwait(false);
-            if (!result.Ok) new Logger("Editor").LogWarning(result.Error ?? "Server rejected terrain edit.");
-        }
-        catch (Exception ex) { new Logger("Editor").LogWarning($"Terrain request failed: {ex.Message}"); }
-    }
 
     private sealed record RemoteConnectRequest(string Host, int Port, string PlayerName, string Key);
 
@@ -1721,6 +1972,7 @@ internal static class Program
         public IONetworkManager IoNetwork { get; }
         public WireOverlayRenderer WireOverlay { get; }
         public BuildPreviewRenderer BuildPreview { get; }
+        public WorldEditLuaBindings? EditBindings { get; set; }
         public BiomePropManager BiomeProps { get; }
         public SandboxManager SandboxManager { get; }
         public PlayerDataStore PlayerDataStore { get; }
@@ -1784,6 +2036,8 @@ internal static class Program
             bool enableScaffold,
             LuaState lua,
             AudioManager audioManager,
+            Func<float> editReachProvider,
+            Func<int> defaultEditDepthProvider,
             out bool ok,
             out string? error,
             WorldJoinResponse? remoteJoin = null,
@@ -1799,6 +2053,8 @@ internal static class Program
                 request.WorldId,
                 engineSettings.InitialDataPrefix);
             persistence.OfflineCatchupMaxSeconds = engineSettings.OfflineCatchupMaxSeconds;
+            persistence.PersistentCacheEnabled = !isRemote && engineSettings.TerrainPersistentCacheMegabytes > 0;
+            persistence.PersistentCacheBudgetBytes = (long)engineSettings.TerrainPersistentCacheMegabytes * 1024 * 1024;
             persistence.EnsureInitialDataOnFirstBoot();
             persistence.LoadGameKeys(GameKeys.Default);
             Container.Register(persistence);
@@ -1817,6 +2073,7 @@ internal static class Program
                 LoadRadius = baseOptions.LoadRadius,
                 MinStreamChunkY = baseOptions.MinStreamChunkY,
                 MaxStreamChunkY = baseOptions.MaxStreamChunkY,
+                TerrainQuantizationLevel = baseOptions.TerrainQuantizationLevel,
                 UseOrganicBiomeBlending = remoteJoin?.OrganicBiomeBlending ?? baseOptions.UseOrganicBiomeBlending,
                 EnableMultiChunkStreaming = baseOptions.EnableMultiChunkStreaming,
                 EnableBiomeGenerationScaffold = baseOptions.EnableBiomeGenerationScaffold,
@@ -1834,12 +2091,21 @@ internal static class Program
             streamerNode?.ApplyEngineSettings(engineSettings);
 
             var player = sceneTree.Player01 ?? new PlayerNode("Player01");
+            // A remote client predicts with the server's authoritative controller path; JoinAsync
+            // already verified that this local VFS hashes to the server's controller content.
+            string playerScriptPath = remoteJoin?.ControllerPath is { Length: > 0 } serverControllerPath
+                ? serverControllerPath
+                : bootConfig.PlayerScript;
             if (remoteJoin is not null)
             {
+                player.Position = new Vector3(remoteJoin.InitX ?? remoteJoin.SpawnX, remoteJoin.InitY ?? remoteJoin.SpawnY, remoteJoin.InitZ ?? remoteJoin.SpawnZ);
+                player.Yaw = remoteJoin.InitYaw ?? remoteJoin.Yaw;
+                player.Pitch = remoteJoin.InitPitch ?? remoteJoin.Pitch;
+                player.BindWorld(streamerNode, lua, remoteJoin.MovementTuning!.ApplyTo(engineSettings), playerScriptPath,
+                    controllerSource: remoteClient!.VerifiedControllerSource, loadController: !remoteJoin.NativeFallback);
                 player.Position = new Vector3(remoteJoin.SpawnX, remoteJoin.SpawnY, remoteJoin.SpawnZ);
                 player.Yaw = remoteJoin.Yaw;
                 player.Pitch = remoteJoin.Pitch;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
             }
             else
             {
@@ -1848,7 +2114,7 @@ internal static class Program
                 player.Position = new Vector3(spawnX, streamerNode?.SampleTerrainHeightAt(spawnX, spawnZ) ?? (bootConfig.SeaLevel + 6f), spawnZ);
                 player.Yaw = -0.65f;
                 player.Pitch = -0.14f;
-                player.BindWorld(streamerNode, lua, engineSettings, bootConfig.PlayerScript);
+                player.BindWorld(streamerNode, lua, engineSettings, playerScriptPath);
                 player.SnapToGround();
             }
             if (streamerNode is not null)
@@ -1879,6 +2145,7 @@ internal static class Program
             brushRegistry.BindLua(lua);
             var accessManager = new AccessManager();
             var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+            ModelAssetCache.Shared.WarmupPrefabAnimationBanks(contentRegistry);
             remoteClient?.BindEntities(entityManager);
             if (streamerNode is not null) remoteClient?.BindTerrain(streamerNode);
             var atmosphere = new AtmosphereManager(engineSettings);
@@ -1913,6 +2180,14 @@ internal static class Program
             biomeProps.BindLua(lua);
             sandboxManager.BindLua(lua);
             playerDataStore.BindLua(lua);
+
+            var editBindings = new WorldEditLuaBindings(
+                () => streamerNode,
+                () => isRemote,
+                editReachProvider,
+                defaultEditDepthProvider);
+            editBindings.BindLua(lua);
+            session.EditBindings = editBindings;
 
             Container.Register(brushRegistry);
             Container.Register(accessManager);
@@ -1966,6 +2241,11 @@ internal static class Program
                 if (streamerNode is not null)
                     streamerNode.FocusPosition = player.Position;
             }
+            else if (!isRemote && persistence.PersistentCacheEnabled)
+            {
+                streamerNode?.OpenPersistentProductStore(Path.Combine(persistence.ActiveWorldDirectory, "cache.bin"),
+                    persistence.PersistentCacheBudgetBytes, true);
+            }
 
             return session;
         }
@@ -1983,6 +2263,7 @@ internal static class Program
 
         public void Dispose()
         {
+            EditBindings?.Disable();
             RemotePlayers?.Clear();
             ClientSession?.Dispose();
             ClientTransport?.Dispose();
@@ -1994,6 +2275,7 @@ internal static class Program
             SkyDome.Dispose();
             SandboxManager.Dispose();
             IoNetwork.Dispose();
+            Streamer?.ClosePersistentProductStore();
             EntityManager.ClearAll();
             PlayerDataStore.ClearAll();
             AccessManager.ClearPolicy();

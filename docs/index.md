@@ -35,7 +35,7 @@ features:
     link: /guide/devices
   - icon: 🌱
     title: Lua-first & built-in tools
-    details: Movement, HUDs, LunarUI windows, commands, brushes and wiring UX are all Lua — paired with an in-game editor and standalone AssetStudio.
+    details: Movement, HUDs, LunarUI windows, commands, brushes and wiring UX are all Lua — paired with an optional Lua terrain editor and standalone AssetStudio.
     link: /lua/
 ---
 
@@ -44,7 +44,7 @@ features:
 LunarRay is an **engine you make games with** — not a finished game. **The engine provides
 the capabilities. You define the game.** It gives you adaptive octree worlds, a first-person
 player, streaming terrain, YAML content & voxel prefabs, scripted entities, typed IO
-networks, isolated Lua sandboxes, LunarUI, an in-game editor, and AssetStudio. You supply
+networks, isolated Lua sandboxes, LunarUI, an optional Lua terrain editor, and AssetStudio. You supply
 the rules, the look, the interface, and the Lua that ties them together.
 
 ::: tip The short version
@@ -85,29 +85,47 @@ If you prefer C#, the engine itself is open for contributors.
 
 ## The 30-second tour
 
+Boot is two files. `Scripts/init.lua` runs first — before any world exists — and returns
+the game/world settings. `Scripts/main.lua` runs later, in the same shared Lua
+environment, once a world has loaded; its `OnInitAllLoaded()` loads the commands,
+gameplay systems and HUDs:
+
 ```lua
--- Scripts/init.lua — runs before the world exists
+-- Scripts/init.lua — runs before the world exists; return the boot table
 return {
   game = {
     title = "My Moon Game",
     player_script = "Core/Player.lua",
+    main_script = "main.lua",     -- runs after a world loads (the default)
+    defer_world_load = true,      -- shipped default: show the Main Menu first
   },
 
   world = {
+    id = "default",
     seed = 42,
     chunk_depth = 4,        -- 16×16×16 chunks
     height = 256,           -- normalised to the chunk grid
     organic_biomes = true,
     spawn = { x = 24, z = 24 },
   },
-
-  on_world_ready = function()
-    print("Biome here: " .. World.Biomes.GetAt(Player.x, Player.z))
-    Script.LoadScriptFolder("Commands")
-    require("GUI.Console").Init({ visible = false })
-  end,
 }
 ```
+
+```lua
+-- Scripts/main.lua — runs after a world loads, in the same shared environment
+function OnInitAllLoaded()
+  Script.LoadScriptFolder("Commands")
+  require("GUI.Console").Init({ visible = false })
+end
+
+function OnWorldReady(worldId)
+  print("Biome here: " .. World.Biomes.GetAt(Player.x, Player.z))
+end
+```
+
+On first launch you land on the **Main Menu** (the shipped `init.lua` sets
+`defer_world_load = true`): pick/make a world, enter a name/seed, then choose
+**Play / Continue World** or **New World (Reset Save)**. Terrain streams in after that.
 
 Everything else — blocks, resources, covers, biomes, templates — is data. No compile step
 between an idea and seeing it in the world.

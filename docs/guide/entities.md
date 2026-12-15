@@ -12,6 +12,16 @@ Every entity is defined in YAML under `Assets/Prefabs/` (or spawned directly fro
 driven by ordinary Lua scripts. The C# engine owns spatial indexing, unified raycasting,
 solid collision, voxel meshing, and permission enforcement; your game owns the behaviour.
 
+**Where prefabs are discovered:** the content registry loads **two** folders into the
+same prefab registry — `Assets/Prefabs/` and `Assets/Characters/Prefabs/`
+(`WorldContentRegistry.LoadFromAssetsVfs`). Characters (animated, clothed,
+equipment-bearing NPCs) conventionally live in the second folder; plain devices and
+props in the first. Either folder's prefab can reference the other's fields below.
+
+**`kind` values:** `entity` (a placed world object) and `grid` (a buildable voxel
+grid prefab — connectivity pruning defaults **on** for this kind). Both are entity
+prefabs under the hood; see [Buildable grids](#buildable-grids-structural-connectivity).
+
 ## Authoring an entity prefab
 
 Drop a `.yml` file into `package/Assets/Prefabs/` with `kind: entity`:
@@ -78,6 +88,30 @@ end
 Supported lifecycle callbacks: `on_spawn`, `on_update`, `on_interact`, `on_input_changed`,
 `on_message`, `on_save`, `on_load`, and `on_destroy`. Map them under `script.events` in your
 prefab YAML. See [Entities & Access API](/lua/entities).
+
+### Optional prefab fields
+
+Beyond `bounds`/`visual`/`io`/`script`, a prefab may declare:
+
+| Field | What it does |
+|---|---|
+| `animation:` | Skeletal animation model, clip sources, and named states (clip, loop, blend, fps) — see [Animation](/lua/animation) |
+| `clothing:` | Map of slot → skinned clothing model worn by the character (e.g. `body:`, `legs:`) — see [Equipment](/lua/equipment) |
+| `equipment:` | Map of slot → socketed item (`bone`, `model`, `offset`, `rotation`, `scale`) attached to a named bone |
+| `ai:` | NPC brain configuration (role, senses, speed, trait biases) — see [NPCs & AI](/guide/npcs) |
+| `affordances:` | What NPCs perceive this entity to offer (reward, curiosity, interaction, …) |
+| `anchorCell:` | `[x, y, z]` root cell of a `kind: grid` prefab that structural pruning measures connectivity from |
+| `gridRootSize:` | Root size (cells) of a buildable grid prefab; default `16` |
+| `enforceConnectivity:` | Prune cells disconnected from the anchor (defaults to `true` for `kind: grid`, `false` otherwise — unless you set it explicitly) |
+
+A complete worked example is the shipped ranger character,
+`package/Assets/Characters/Prefabs/ranger.yml` (`id: ranger_npc`): a `.gltf` body
+with modular clothing slots, a bow socketed to `hand_l` and a quiver to `spine_03`,
+UAL animation states (`idle`/`walking`/`running`/`interact`/`dying`), and an `ai:`
+block whose `on_ai_decision` callback switches `ctx.entity.Animation:play(...)` by
+task. Copy that file's shape for animated characters; the
+[animation](/lua/animation) and [equipment](/lua/equipment) pages document each
+field.
 
 ## Multi-resolution voxel prefabs (AssetStudio)
 

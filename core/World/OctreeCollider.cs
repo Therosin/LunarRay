@@ -20,6 +20,8 @@
 using System.Numerics;
 using LunarRay.Core.Entities;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 
@@ -63,27 +65,16 @@ public static class OctreeCollider
     }
 
     /// <summary>
-    /// Computes the exact top surface height of a solid leaf at (worldX, worldZ) by bilinearly
-    /// interpolating its four corner displacements and top face offset, matching OctreeMesher geometry.
+    /// Samples the same displaced top surface used for meshing and picking.
     /// </summary>
     public static float SampleLeafTopY(EditableOctreeNode leaf, Vector3 leafMin, float leafSize, float worldX, float worldZ)
     {
-        float u = Math.Clamp((worldX - leafMin.X) / MathF.Max(leafSize, 1e-5f), 0f, 1f);
-        float v = Math.Clamp((worldZ - leafMin.Z) / MathF.Max(leafSize, 1e-5f), 0f, 1f);
-
-        float baseTop = leafMin.Y + leafSize;
-        float topOffset = leaf.GetFaceOffset(OctreeFace.Top) * leafSize;
-
-        float y00 = baseTop + (leaf.GetCornerDisplacement(OctreeCorner.TopLeftFront).Y * leafSize) + topOffset;
-        float y10 = baseTop + (leaf.GetCornerDisplacement(OctreeCorner.TopRightFront).Y * leafSize) + topOffset;
-        float y01 = baseTop + (leaf.GetCornerDisplacement(OctreeCorner.TopLeftBack).Y * leafSize) + topOffset;
-        float y11 = baseTop + (leaf.GetCornerDisplacement(OctreeCorner.TopRightBack).Y * leafSize) + topOffset;
-
-        float a = y00 + ((y10 - y00) * u);
-        float b = y01 + ((y11 - y01) * u);
-        float h = a + ((b - a) * v);
-
-        return Math.Clamp(h, leafMin.Y, leafMin.Y + leafSize + MathF.Max(0f, topOffset));
+        if (!leaf.HasAnyGeometryDeformation)
+            return leafMin.Y + leafSize;
+        var patch = OctreeCellGeometry.Face(leaf, leafMin, leafSize, OctreeFace.Top);
+        float above = MathF.Max(MathF.Max(patch.A.Y, patch.B.Y), MathF.Max(patch.C.Y, patch.D.Y)) + leafSize;
+        return patch.TryIntersect(new Vector3(worldX, above, worldZ), -Vector3.UnitY, out float distance)
+            ? above - distance : float.NegativeInfinity;
     }
 
     public static FluidProbeResult SampleFluid(
@@ -131,12 +122,13 @@ public static class OctreeCollider
         bool wasGrounded,
         float dt,
         EntityManager? entityManager = null,
-        EntityNode? ignoredEntity = null)
+        EntityNode? ignoredEntity = null,
+        float? eyeHeight = null)
     {
         if (dt <= 0f)
         {
             var fluidIdle = streamer is not null
-                ? SampleFluid(streamer, feetPos, height, MathF.Min(height * 0.9f, height - 0.15f))
+                ? SampleFluid(streamer, feetPos, height, eyeHeight ?? MathF.Min(height * 0.9f, height - 0.15f))
                 : default;
             return new MoveAndSlideResult(feetPos, velocity, wasGrounded, false, false, 0f, fluidIdle);
         }
@@ -149,7 +141,7 @@ public static class OctreeCollider
         // Never clamp Y up to surface terrain height, which would teleport underground/cave players to the surface.
         if (streamer is not null && !streamer.IsChunkLoadedAt(new Vector3(feetPos.X, MathF.Max(0.5f, feetPos.Y), feetPos.Z)))
         {
-            var safeFluid = SampleFluid(streamer, feetPos, height, height - 0.18f);
+            var safeFluid = SampleFluid(streamer, feetPos, height, eyeHeight ?? height - 0.18f);
             return new MoveAndSlideResult(feetPos, Vector3.Zero, wasGrounded, false, false, 0f, safeFluid);
         }
 
@@ -266,7 +258,7 @@ public static class OctreeCollider
         }
 
         var fluid = streamer is not null
-            ? SampleFluid(streamer, pos, height, MathF.Min(height * 0.9f, height - 0.16f))
+            ? SampleFluid(streamer, pos, height, eyeHeight ?? MathF.Min(height * 0.9f, height - 0.16f))
             : default;
         return new MoveAndSlideResult(pos, vel, grounded, hitWall, hitCeiling, totalStepUp, fluid);
     }
@@ -678,9 +670,8 @@ public static class OctreeCollider
         // Direct fluid voxel
         if (registry.TryGetBlock(leaf.BlockId, out var def) && def.IsFluid)
         {
-            float topY = leaf.FluidLevel == 0
-                ? (leafMin.Y + leafSize) - MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, leafSize * 0.12f)
-                : leafMin.Y + (leafSize * Math.Clamp(leaf.FluidLevel / 7.5f, 0.14f, 0.86f));
+            float topY = OctreeCellGeometry.FluidTop(leafMin.Y, leafSize, leaf.FluidLevel,
+                OctreeBiomeTerrainGenerator.WaterSurfaceRecess);
             if (point.Y <= topY + 0.05f)
             {
                 fluidDef = def;
@@ -694,7 +685,7 @@ public static class OctreeCollider
             && registry.TryGetBlock(leaf.SubmergedFluidId, out var subDef)
             && subDef.IsFluid)
         {
-            float waterTopY = (leafMin.Y + leafSize) - MathF.Min(OctreeBiomeTerrainGenerator.WaterSurfaceRecess, leafSize * 0.12f);
+            float waterTopY = OctreeCellGeometry.FluidTop(leafMin.Y, leafSize, 0, OctreeBiomeTerrainGenerator.WaterSurfaceRecess);
             if (point.Y <= waterTopY + 0.02f)
             {
                 fluidDef = subDef;

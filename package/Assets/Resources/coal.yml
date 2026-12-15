@@ -6,4 +6,4 @@ maxYield: 3
 allowedBlocks:
   - stone
 overlay:
-  all: Textures/Resources/default_mineral_coal.png
+  all: Textures/Atlas/LunarRay/ore.png#0,0@2x3

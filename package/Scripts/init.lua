@@ -27,9 +27,17 @@ function OnInitPreloaded()
 end
 
 function OnGameStateChanged(state)
+    local MainMenu = require("GUI.MainMenu")
     local LoadingScreen = require("GUI.LoadingScreen")
-    if state == "playing" or state == "menu" then
+    if state == "loading" then
+        MainMenu.Hide()
+        LoadingScreen.Show()
+    elseif state == "playing" or state == "paused" then
+        MainMenu.Hide()
         LoadingScreen.Hide()
+    elseif state == "menu" then
+        LoadingScreen.Hide()
+        MainMenu.Show()
     end
 end
 
@@ -44,14 +52,14 @@ function OnWorldReady(worldId)
 end
 
 function OnReturnToMenu()
-    local MainMenu = require("GUI.MainMenu")
-    MainMenu.Show()
+    OnGameStateChanged("menu")
 end
 
 return {
     game = {
         title = "LunarRay - Octree World Engine",
-        player_script = "Core/Player.lua",
+        -- player_script intentionally inherits [controls].player_script from engine.toml.
+        -- A game-specific init.lua may still override it explicitly.
         main_script = "main.lua",
         defer_world_load = true,
     },

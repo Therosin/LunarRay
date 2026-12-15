@@ -21,6 +21,9 @@ using System.Numerics;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using Raylib_cs;
+using LunarRay.Core.Mesher;
+using LunarRay.Core.Renderer;
+using LunarRay.Core.Materials;
 
 namespace LunarRay.Core.Entities;
 
@@ -56,11 +59,12 @@ public sealed class VoxelGridComponent : IDisposable
     ];
 
     private readonly HashSet<VoxelGridCell> _occupiedCells = [];
-    private readonly List<OctreeChunkStreamer.VoxelGpuMeshEntry> _gpuMeshes = [];
+    private readonly List<VoxelDrawMesh> _gpuMeshes = [];
     private SharedPrefabMesh? _sharedPrefab;
     private SharedPrefabMesh.Lease? _sharedMesh;
-    private IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
+    private IReadOnlyList<VoxelDrawMesh> Meshes => _sharedMesh?.Meshes ?? _gpuMeshes;
     private bool _meshDirty = true;
+    private long _builtMaterialRevision = -1;
     private float? _renderDeformation;
 
     public EditableOctreeWorld World { get; }
@@ -209,17 +213,17 @@ public sealed class VoxelGridComponent : IDisposable
         return (size, offset);
     }
 
-    internal (Vector3 Min, Vector3 Max) GetRenderBounds(Vector3 position, float yawDeg, Vector3 scale)
+    internal (Vector3 Min, Vector3 Max) GetRenderBounds(Vector3 position, Vector3 rotationEulerDeg, Vector3 scale)
     {
         float pad = _renderDeformation ??= MeasureDeformation(World.Root, RootSize);
-        var rotation = Matrix4x4.CreateRotationY(yawDeg * (MathF.PI / 180f));
+        var rotation = EntityNode.CreateEulerRotationMatrix(rotationEulerDeg);
         var center = ((ContentMinVoxel + ContentMaxVoxel) * 0.5f + ModelOriginOffset) * (scale * VoxelScale);
         var extent = ((ContentMaxVoxel - ContentMinVoxel) * 0.5f + new Vector3(pad)) * Vector3.Abs(scale * VoxelScale);
-        var worldCenter = position + Vector3.TransformNormal(center, rotation);
+        var worldCenter = position + Vector3.Transform(center, rotation);
         var worldExtent = new Vector3(
-            (extent.X * MathF.Abs(rotation.M11)) + (extent.Z * MathF.Abs(rotation.M31)),
-            extent.Y,
-            (extent.X * MathF.Abs(rotation.M13)) + (extent.Z * MathF.Abs(rotation.M33)));
+            (extent.X * MathF.Abs(rotation.M11)) + (extent.Y * MathF.Abs(rotation.M21)) + (extent.Z * MathF.Abs(rotation.M31)),
+            (extent.X * MathF.Abs(rotation.M12)) + (extent.Y * MathF.Abs(rotation.M22)) + (extent.Z * MathF.Abs(rotation.M32)),
+            (extent.X * MathF.Abs(rotation.M13)) + (extent.Y * MathF.Abs(rotation.M23)) + (extent.Z * MathF.Abs(rotation.M33)));
         return (worldCenter - worldExtent, worldCenter + worldExtent);
     }
 
@@ -256,24 +260,25 @@ public sealed class VoxelGridComponent : IDisposable
 
     internal sealed class SharedPrefabMesh
     {
-        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?), Lease> _leases = [];
+        private readonly Dictionary<(OctreeChunkStreamer, WorldContentRegistry?, long), Lease> _leases = [];
 
-        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry)
+        internal Lease Acquire(VoxelGridComponent grid, OctreeChunkStreamer streamer, WorldContentRegistry? registry,
+            long materialRevision)
         {
-            var key = (streamer, registry);
+            var key = (streamer, registry, materialRevision);
             if (!_leases.TryGetValue(key, out var lease))
             {
-                lease = new Lease(this, key, streamer.BuildGpuMeshesForOctree(grid.BuildCpuMesh(registry)));
+                lease = new Lease(this, key, streamer.UploadStandaloneSurface(grid.BuildCpuMesh(registry)));
                 _leases.Add(key, lease);
             }
             lease.Users++;
             return lease;
         }
 
-        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?) key,
-            IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+        internal sealed class Lease(SharedPrefabMesh owner, (OctreeChunkStreamer, WorldContentRegistry?, long) key,
+            IReadOnlyList<VoxelDrawMesh> meshes)
         {
-            public IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> Meshes { get; } = meshes;
+            public IReadOnlyList<VoxelDrawMesh> Meshes { get; } = meshes;
             public int Users { get; set; }
 
             public void Release()
@@ -397,7 +402,7 @@ public sealed class VoxelGridComponent : IDisposable
 
     public bool TryRaycastLocal(
         Vector3 entityPosition,
-        float entityYawDeg,
+        Vector3 entityRotationEulerDeg,
         Vector3 worldRayOrigin,
         Vector3 worldRayDirection,
         float maxWorldDistance,
@@ -408,22 +413,13 @@ public sealed class VoxelGridComponent : IDisposable
             return false;
 
         var worldDir = Vector3.Normalize(worldRayDirection);
-        float rad = entityYawDeg * (MathF.PI / 180f);
-        float c = MathF.Cos(rad);
-        float s = MathF.Sin(rad);
+        var rotation = EntityNode.CreateEulerRotationMatrix(entityRotationEulerDeg);
+        var inverse = Matrix4x4.Transpose(rotation);
 
         // Inverse transform from world space into octree [0..RootSize] local space.
-        // Forward Y-rotation: rx = x*c + z*s, rz = -x*s + z*c
-        // Inverse Y-rotation: lx = rx*c - rz*s, lz = rx*s + rz*c
         var relOrigin = worldRayOrigin - entityPosition;
-        var invOrigin = new Vector3(
-            (relOrigin.X * c) - (relOrigin.Z * s),
-            relOrigin.Y,
-            (relOrigin.X * s) + (relOrigin.Z * c));
-        var invDir = new Vector3(
-            (worldDir.X * c) - (worldDir.Z * s),
-            worldDir.Y,
-            (worldDir.X * s) + (worldDir.Z * c));
+        var invOrigin = Vector3.Transform(relOrigin, inverse);
+        var invDir = Vector3.TransformNormal(worldDir, inverse);
 
         var octreeOrigin = (invOrigin / VoxelScale) - ModelOriginOffset;
         float octreeMaxDist = maxWorldDistance / VoxelScale;
@@ -442,24 +438,22 @@ public sealed class VoxelGridComponent : IDisposable
         }
 
         var localNormal = OctreeRaycaster.GetFaceNormal(octHit.Face);
-        var worldNormal = new Vector3(
-            (localNormal.X * c) + (localNormal.Z * s),
-            localNormal.Y,
-            (-localNormal.X * s) + (localNormal.Z * c));
+        var worldNormal = Vector3.TransformNormal(localNormal, rotation);
 
         var shiftedHit = (octHit.HitPoint + ModelOriginOffset) * VoxelScale;
-        var worldHitPoint = new Vector3(
-            entityPosition.X + (shiftedHit.X * c) + (shiftedHit.Z * s),
-            entityPosition.Y + shiftedHit.Y,
-            entityPosition.Z + (-shiftedHit.X * s) + (shiftedHit.Z * c));
+        var worldHitPoint = entityPosition + Vector3.Transform(shiftedHit, rotation);
 
         // Derive the exact hit voxel cell from the surface hit point nudged slightly inward along the face normal,
-        // so collapsed uniform octree leaves larger than 1 cell still report the true surface voxel and exterior neighbor.
+        // clamped inside the hit leaf's nominal [LeafMin, LeafMin + LeafSize) bounds so protruding deformed
+        // geometry resolves to its owning voxel while collapsed undeformed leaves still report the hit cell.
         var inwardPoint = octHit.HitPoint - (localNormal * MathF.Min(0.01f, octHit.LeafSize * 0.25f));
+        float leafEps = MathF.Min(1e-4f, octHit.LeafSize * 0.25f);
+        var leafMax = octHit.LeafMin + new Vector3(MathF.Max(0f, octHit.LeafSize - leafEps));
+        var clampedPoint = Vector3.Clamp(inwardPoint, octHit.LeafMin, leafMax);
         var hitCell = new VoxelGridCell(
-            Math.Clamp((int)MathF.Floor(inwardPoint.X), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Y), 0, RootSize - 1),
-            Math.Clamp((int)MathF.Floor(inwardPoint.Z), 0, RootSize - 1));
+            Math.Clamp((int)MathF.Floor(clampedPoint.X), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Y), 0, RootSize - 1),
+            Math.Clamp((int)MathF.Floor(clampedPoint.Z), 0, RootSize - 1));
         var adjacentCell = new VoxelGridCell(
             hitCell.X + (int)MathF.Round(localNormal.X),
             hitCell.Y + (int)MathF.Round(localNormal.Y),
@@ -475,20 +469,13 @@ public sealed class VoxelGridComponent : IDisposable
         return true;
     }
 
-    public OctreeMesher.MeshResult BuildCpuMesh(WorldContentRegistry? contentRegistry)
-    {
-        return OctreeMesher.GenerateMesh(
-            World.Root,
-            Vector3.Zero,
-            RootSize,
-            BaseDepth,
-            static _ => false,
-            contentRegistry: contentRegistry);
-    }
+    public SurfaceMesh BuildCpuMesh(WorldContentRegistry? contentRegistry)
+        => OctreeChunkStreamer.BuildStandaloneSurface(World.Root, RootSize, contentRegistry);
 
     public void EnsureGpuMeshes(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry)
     {
-        if (!IsMeshDirty)
+        long materialRevision = streamer?.MaterialVertexColorRevision ?? 0;
+        if (!IsMeshDirty && _builtMaterialRevision == materialRevision)
             return;
 
         if (streamer is null || !Raylib.IsWindowReady())
@@ -496,13 +483,14 @@ public sealed class VoxelGridComponent : IDisposable
 
         ReleaseGpuMeshes();
         if (_sharedPrefab is not null)
-            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry);
+            _sharedMesh = _sharedPrefab.Acquire(this, streamer, contentRegistry, materialRevision);
         else
-            _gpuMeshes.AddRange(streamer.BuildGpuMeshesForOctree(BuildCpuMesh(contentRegistry)));
+            _gpuMeshes.AddRange(streamer.UploadStandaloneSurface(BuildCpuMesh(contentRegistry)));
+        _builtMaterialRevision = materialRevision;
         IsMeshDirty = false;
     }
 
-    public int Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, float yawDeg, Vector3 scale)
+    public int Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, Vector3 rotationEulerDeg, Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
             return 0;
@@ -512,10 +500,9 @@ public sealed class VoxelGridComponent : IDisposable
         if (meshes.Count == 0)
             return 0;
 
-        float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
                 * Matrix4x4.CreateScale(scale * VoxelScale)
-                * Matrix4x4.CreateRotationY(rad)
+                * EntityNode.CreateEulerRotationMatrix(rotationEulerDeg)
                 * Matrix4x4.CreateTranslation(position);
         var transform = Matrix4x4.Transpose(srt);
 
@@ -533,13 +520,19 @@ public sealed class VoxelGridComponent : IDisposable
                 {
                     if (hasAtlas)
                     {
+                        streamer.BindAtlasChannels();
                         Raylib.DrawMesh(entry.Mesh, atlasMaterial, transform);
                         drawCalls++;
                     }
                 }
                 else
                 {
-                    Raylib.DrawMesh(entry.Mesh, entry.Material, transform);
+                    // Bind channel state per material: DrawMesh does not set this
+                    // shader's normal/specular/emissive mode uniforms, so faces
+                    // without overrides would inherit the previous draw's channels.
+                    var material = entry.Material;
+                    MaterialChannelBinder.Bind(ref material);
+                    Raylib.DrawMesh(entry.Mesh, material, transform);
                     drawCalls++;
                 }
             }
@@ -586,7 +579,7 @@ public sealed class VoxelGridComponent : IDisposable
         WorldContentRegistry? contentRegistry,
         ShadowMapRenderer shadowMap,
         Vector3 position,
-        float yawDeg,
+        Vector3 rotationEulerDeg,
         Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
@@ -597,10 +590,9 @@ public sealed class VoxelGridComponent : IDisposable
         if (meshes.Count == 0)
             return 0;
 
-        float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
                 * Matrix4x4.CreateScale(scale * VoxelScale)
-                * Matrix4x4.CreateRotationY(rad)
+                * EntityNode.CreateEulerRotationMatrix(rotationEulerDeg)
                 * Matrix4x4.CreateTranslation(position);
         var transform = Matrix4x4.Transpose(srt);
 
@@ -663,13 +655,13 @@ public sealed class VoxelGridComponent : IDisposable
         _gpuMeshes.Clear();
     }
 
-    private static void UnloadMeshes(IReadOnlyList<OctreeChunkStreamer.VoxelGpuMeshEntry> meshes)
+    private static void UnloadMeshes(IReadOnlyList<VoxelDrawMesh> meshes)
     {
         if (meshes.Count == 0) return;
         if (Raylib.IsWindowReady())
         {
             for (int i = 0; i < meshes.Count; i++)
-                Raylib.UnloadMesh(meshes[i].Mesh);
+                meshes[i].Dispose();
         }
     }
 
@@ -719,26 +711,57 @@ public sealed class VoxelGridComponent : IDisposable
 
     private void RecomputeContentBounds()
     {
-        if (_occupiedCells.Count == 0)
+        _renderDeformation = null;
+
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        bool anySolid = false;
+
+        CollectBounds(World.Root, Vector3.Zero, RootSize);
+
+        if (!anySolid)
         {
             ContentMinVoxel = Vector3.Zero;
             ContentMaxVoxel = Vector3.One;
             return;
         }
 
-        int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
-        int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
-        foreach (var c in _occupiedCells)
-        {
-            if (c.X < minX) minX = c.X;
-            if (c.Y < minY) minY = c.Y;
-            if (c.Z < minZ) minZ = c.Z;
-            if (c.X + 1 > maxX) maxX = c.X + 1;
-            if (c.Y + 1 > maxY) maxY = c.Y + 1;
-            if (c.Z + 1 > maxZ) maxZ = c.Z + 1;
-        }
+        ContentMinVoxel = min;
+        ContentMaxVoxel = max;
 
-        ContentMinVoxel = new Vector3(minX, minY, minZ);
-        ContentMaxVoxel = new Vector3(maxX, maxY, maxZ);
+        void CollectBounds(EditableOctreeNode node, Vector3 leafMin, float leafSize)
+        {
+            if (node.IsInternal)
+            {
+                float half = leafSize * 0.5f;
+                for (byte i = 0; i < 8; i++)
+                {
+                    var childMin = leafMin + new Vector3(
+                        (i & 1) != 0 ? half : 0f,
+                        (i & 2) != 0 ? half : 0f,
+                        (i & 4) != 0 ? half : 0f);
+                    CollectBounds(node.GetChildOrThrow(i), childMin, half);
+                }
+                return;
+            }
+
+            if (node.LeafState != OctreeCellState.Solid)
+                return;
+
+            anySolid = true;
+            if (!node.HasAnyGeometryDeformation)
+            {
+                min = Vector3.Min(min, leafMin);
+                max = Vector3.Max(max, leafMin + new Vector3(leafSize));
+                return;
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = OctreeCellGeometry.Corner(node, leafMin, leafSize, (OctreeCorner)i);
+                min = Vector3.Min(min, corner);
+                max = Vector3.Max(max, corner);
+            }
+        }
     }
 }

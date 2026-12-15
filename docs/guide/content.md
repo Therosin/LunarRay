@@ -23,7 +23,7 @@ maxYield: 2
 allowedBlocks:
   - stone
 overlay:
-  all: .local/textures/modern/default_mineral_copper.png
+  all: Textures/Atlas/LunarRay/ore.png#1,0@2x3   # as shipped in Assets/Resources/copper.yml
 script:
   source: |
     function on_destroy(ctx)
@@ -61,15 +61,15 @@ name: Grass Cover
 feather: medium
 biomeBlend: true
 overlay:
-  top: .local/textures/modern/default_grass.png
-  sides: .local/textures/modern/default_grass_side.png
+  top: Textures/Atlas/LunarRay/meadow.png#0,0@2x2
+  sides: Textures/Atlas/LunarRay/cover-sides.png#0,0@2x3
 foliageDensity: 0.42
 foliage:
-  - texture: .local/textures/modern/default_grass_2.png
+  - texture: Textures/Foliage/default_grass_2.png
     weight: 3.0
     minScale: 0.65
     maxScale: 0.95
-  - texture: .local/textures/modern/flowers_rose.png
+  - texture: Textures/Foliage/flowers_rose.png
     weight: 0.20
     minScale: 0.60
     maxScale: 0.85
@@ -82,8 +82,8 @@ foliage:
 | `foliageDensity` | Billboards per surface area; `0` disables |
 | `foliage` | Weighted list of billboards with scale range and texture |
 
-Foliage rendering is controlled by `[graphics].foliage_enabled`,
-`foliage_distance` and `foliage_density` in `engine.toml`.
+Foliage rendering is controlled by `[rendering.foliage] enabled`,
+`distance` and `density` in `engine.toml`.
 
 Covers can carry scripts too, and their `on_before_destroy` handler runs before the
 block itself is removed.
@@ -97,7 +97,7 @@ Effects are overlays that do not add geometry: cracks, wetness, scorch marks.
 id: crack
 name: Cracked Surface
 overlay:
-  all: .local/textures/modern/crack_anylength.png
+  all: Textures/Effects/crack_anylength.png
   spriteFrame: 8
   frameHeight: 32
 ```
@@ -118,48 +118,96 @@ darkenFactor: 0.72
 In the editor, <kbd>G</kbd> cycles effects on the targeted block (the key is named
 `edit_subdivide` in `engine.toml`, but it cycles effects in the default game).
 
-## Prefabs — 3D models, voxel structures & entities
+## Prefabs — voxel stamps, entities, grids & characters
 
-Prefabs under `Assets/Prefabs/` come in two kinds:
+Prefabs are loaded from **two** folders at startup: `Assets/Prefabs/` and
+`Assets/Characters/Prefabs/` (the second is where character/NPC prefabs live). They come
+in three kinds (`kind:`):
 
-- **`kind: octree_stamp`** — voxel offsets relative to an origin (useful for terrain props
-  and authored structures).
-- **`kind: entity`** — interactive world entities with optional solid collision, `access`
-  rules, typed `io` ports, flyweight Lua `script` callbacks, an adaptive multi-resolution
-  **AssetStudio** voxel model (`palette` + `layers` + `voxel_scale`), sprite-sheet box
-  textures (`atlasCols`/`tile`/`activeTile`), or a **3D mesh model** (`.obj`, `.glb`, `.gltf`,
-  `.iqm`, `.m3d`).
+- **`kind: octree_stamp`** — voxel offsets relative to an origin (terrain props and
+  authored structures). The shipped `Assets/Prefabs/boulder.yml`:
+
+  ```yaml
+  id: boulder
+  name: Mossy Boulder
+  kind: octree_stamp
+  voxels:
+    - { x: 0, y: 0, z: 0, block: stone, resource: copper }
+    - { x: 1, y: 0, z: 0, block: cobble }
+    - { x: 0, y: 0, z: 1, block: stone }
+    - { x: 0, y: 1, z: 0, block: stone, cover: grass }
+  ```
+
+- **`kind: entity`** — an interactive world entity: optional solid collision, typed `io`
+  ports, flyweight Lua `script` callbacks, an adaptive multi-resolution **AssetStudio**
+  voxel model, sprite-sheet box textures, or a **3D mesh model**
+  (`.obj`, `.glb`, `.gltf`, `.iqm`, `.m3d`). Model paths are relative to `Assets/` —
+  characters use `Characters/Models/…`, props/equipment use `Objects/…` (there is no
+  shipped `Assets/Models/` folder; don't invent one).
+- **`kind: grid`** — a buildable grid prefab placed through the Grid Builder. Grid
+  prefabs count as entity prefabs for placement, and connectivity enforcement defaults
+  to on for them (see `enforceConnectivity` below). See
+  [Grid Builder, Placeables & Hotbar](/guide/building).
+
+### A character prefab (the real thing)
+
+Copy `Assets/Characters/Prefabs/ranger.yml` to make your own NPC. Trimmed to the fields
+you'll reach for — the shipped file's `script:` plays `idle`/`walking`/`running`/
+`interact` states from its `on_ai_decision` handler:
 
 ```yaml
-# Assets/Prefabs/boulder.yml
-id: boulder
-name: Mossy Boulder
-kind: octree_stamp
-voxels:
-  - { x: 0, y: 0, z: 0, block: stone, resource: copper }
-  - { x: 1, y: 0, z: 0, block: cobble }
-  - { x: 0, y: 0, z: 1, block: stone }
-  - { x: 0, y: 1, z: 0, block: stone, cover: grass }
+# Assets/Characters/Prefabs/ranger.yml (trimmed — see the shipped file for all slots)
+id: ranger_npc
+name: Frontier Ranger
+kind: entity
+solid: true
+tags: [npc, character, ranger]
+bounds:
+  size: [0.8, 1.8, 0.8]
+  offset: [0.0, 0.9, 0.0]
+visual:
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+clothing:                       # slot -> mesh, relative to Assets/
+  body: Clothing/Modular Parts/Male_Ranger_Body.gltf
+  legs: Clothing/Modular Parts/Male_Ranger_Legs.gltf
+  boots: Clothing/Modular Parts/Male_Ranger_Feet_Boots.gltf
+equipment:                      # slot -> { bone, model, offset, rotation, scale }
+  offhand:
+    bone: hand_l
+    model: Objects/Equipment/bow_withString.obj
+    offset: [0.0, 0.06, 0.03]
+    rotation: [90.0, 0.0, 0.0]
+    scale: [0.55, 0.55, 0.55]
+animation:                      # states map to clips in the source .glb files
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+  sources:
+    - Animations/Characters/UAL1_Standard.glb
+  default: idle
+  fps: 60
+  states:
+    idle:    { clip: Idle_Loop,  loop: true,  blend: 0.2 }
+    walking: { clip: Walk_Loop,  loop: true,  blend: 0.2 }
+    running: { clip: Sprint_Loop, loop: true, blend: 0.15 }
+ai:
+  enabled: true
+  role: scout
+  sightRadius: 20
+  hearingRadius: 30
+  moveSpeed: 3.6
 ```
+
+Paths in that example are real and shipped: the body mesh under
+`Assets/Characters/Models/SuperheroBase/`, clothing under `Assets/Clothing/Modular Parts/`,
+equipment under `Assets/Objects/Equipment/`, clips under `Assets/Animations/Characters/`.
 
 ### 3D models (`.obj`, `.glb`, `.gltf`, `.iqm`, `.m3d`)
 
-Both `kind: entity` prefabs and Biome Props support 3D meshes under `Assets/Models/`:
-
-```yaml
-# Assets/Prefabs/autumn_birch.yml
-id: autumn_birch
-name: Autumn Birch
-kind: entity
-solid: true
-visual:
-  model: Models/Nature/BirchTree_1.obj
-  mtl: Models/Nature/BirchTree_Autumn.mtl   # optional shared .mtl override
-  scale: [1.5, 1.5, 1.5]
-  offset: [0.0, 0.0, 0.0]
-  materialColors:                           # optional per-material RGBA tint overrides
-    Green: [235, 120, 40, 255]
-```
+`kind: entity` prefabs (and biome props) render 3D meshes whose paths are relative to
+`Assets/` — e.g. the ranger's `Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf`
+above, or an equipment mesh like `Objects/Equipment/bow_withString.obj`. Authoring a
+character like the ranger is covered step by step in
+[Animation](/lua/animation) (clips, states, `Animation:play`) and
+[Equipment & clothing](/lua/equipment) (slots, bones, offsets).
 
 - **Wavefront `.obj` optimization:** Untextured solid `Kd` materials in an `.obj`/`.mtl`
   (plus Blender `.001` duplicates) automatically collapse into a single vertex-colored mesh
@@ -172,19 +220,26 @@ visual:
 
 | Field | Meaning |
 |---|---|
-| `id`, `name`, `kind` | Identity; `kind` is `octree_stamp` or `entity` |
-| `visual.model` / `mtl` / `scale` / `offset` / `materialColors` | 3D `.obj`/`.glb`/`.gltf` model rendering & shared palette overrides |
+| `id`, `name`, `kind` | Identity; `kind` is `octree_stamp`, `entity`, or `grid` |
+| `animation` | Character animation spec: `model`, `sources`, `default`, `fps`, `states` (clip/loop/blend) — see [Animation](/lua/animation) |
+| `clothing` | Map of slot → clothing mesh path (relative to `Assets/`) — see [Equipment & clothing](/lua/equipment) |
+| `equipment` | Map of slot → `{ bone, model, offset, rotation, scale }` worn/held meshes — see [Equipment & clothing](/lua/equipment) |
+| `ai` | NPC AI spec: `enabled`, `role`, `dialogueRole`, `sightRadius`, `hearingRadius`, `moveSpeed`, `decisionCooldown`, `traitBiases` |
+| `affordances` | Entity affordances (what actors/players can do with it) |
+| `anchorCell` | Grid placement anchor cell (`[x, y, z]`-style offsets for `kind: grid`) |
+| `gridRootSize` | Root cell size for grid prefabs (default `16`) |
+| `enforceConnectivity` | Require structurally connected cells; defaults to `kind == grid` |
+| `visual.model` / `mtl` / `scale` / `offset` / `materialColors` | 3D `.obj`/`.glb`/`.gltf` model rendering & shared palette overrides (paths relative to `Assets/`, e.g. `Characters/Models/…`, `Objects/…`) |
 | `visual.texture` / `activeTexture` / `atlasCols` / `atlasRows` / `tile` / `activeTile` | Box/sprite-sheet textures (supports idle ↔ active state swaps) |
 | `voxels[].x/y/z` | Offset in cells (for `octree_stamp`) |
 | `voxels[].block` / `resource` / `cover` | Block, optional resource, and optional cover IDs |
 | `model` / `palette` / `layers` / `voxel_scale` | Multi-resolution AssetStudio voxel geometry for entities (or direct `.obj`/`.glb` path) |
-| `io` / `access` / `solid` / `bounds` / `tags` | Entity IO ports, permissions, collision, and metadata |
+| `io` / `solid` / `bounds` / `tags` | Entity IO ports, collision, bounds, and metadata |
 | `script` | Optional Lua (flyweight per prefab for `entity` prefabs) |
 
 See [Entities, voxel prefabs & access](/guide/entities) and [AssetStudio](/tools/asset-studio)
 to design and spawn interactive voxel prefabs. Biome terrain generation uses **templates**
 (32×32 symbolic maps) and **stamps** (heightfield images) — see [World](/world/).
-
 ## Layers in one cell
 
 A single octree leaf can hold:
@@ -202,6 +257,8 @@ without becoming five separate objects.
 - Files may be `.yml` or `.yaml`.
 - The file name does not matter; the `id` field does.
 - Ids are matched case-insensitively.
+- Prefabs load from both `Assets/Prefabs/` and `Assets/Characters/Prefabs/`; AI
+  catalogues load from `Assets/AI/Situations/` and `Assets/AI/Dialogue/`.
 - Everything is loaded at startup. There is no hot-reload for assets — restart.
 - A missing texture logs a warning; the cell still exists with its block id.
 

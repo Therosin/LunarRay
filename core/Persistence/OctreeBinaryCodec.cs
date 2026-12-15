@@ -152,7 +152,7 @@ public static class OctreeBinaryCodec
         RegisterString(node.EffectId, palette, lookup);
         RegisterString(node.SubmergedFluidId, palette, lookup);
         for (int f = 0; f < 6; f++)
-            RegisterString(node.GetFaceMaterial((OctreeFace)f), palette, lookup);
+            RegisterString(node.GetStoredFaceMaterial((OctreeFace)f), palette, lookup);
     }
 
     private static void RegisterString(string? value, List<string> palette, Dictionary<string, ushort> lookup)
@@ -192,7 +192,7 @@ public static class OctreeBinaryCodec
         bool hasFaceMaterials = false;
         for (int f = 0; f < 6; f++)
         {
-            if (!string.IsNullOrEmpty(node.GetFaceMaterial((OctreeFace)f)))
+            if (!string.IsNullOrEmpty(node.GetStoredFaceMaterial((OctreeFace)f)))
             {
                 hasFaceMaterials = true;
                 break;
@@ -247,7 +247,7 @@ public static class OctreeBinaryCodec
         if (flags.HasFlag(LeafFlags.FaceMaterials))
         {
             for (int f = 0; f < 6; f++)
-                writer.Write(GetPaletteId(node.GetFaceMaterial((OctreeFace)f), lookup));
+                writer.Write(GetPaletteId(node.GetStoredFaceMaterial((OctreeFace)f), lookup));
         }
     }
 
@@ -304,7 +304,7 @@ public static class OctreeBinaryCodec
                 if (flags.HasFlag(LeafFlags.FaceMaterials))
                 {
                     for (int f = 0; f < 6; f++)
-                        target.SetFaceMaterial((OctreeFace)f, ResolvePaletteId(reader.ReadUInt16(), palette));
+                        target.SetStoredFaceMaterial((OctreeFace)f, ResolvePaletteId(reader.ReadUInt16(), palette));
                 }
                 return;
 

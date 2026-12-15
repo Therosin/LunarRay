@@ -5,14 +5,24 @@ description: Use the built-in developer console, then register your own commands
 
 # The console & commands
 
-The console is Lua, not engine C#. It is loaded by `init.lua`:
+The console is Lua, not engine C#. It is loaded by `Scripts/main.lua`, inside
+`OnInitAllLoaded()` — the hook the engine calls after `main.lua` runs in a loaded world
+(the same place the shipped game loads the `Commands` folder and Core systems):
 
 ```lua
-on_world_ready = function()
+-- Scripts/main.lua
+function OnInitAllLoaded()
   Script.LoadScriptFolder("Commands")
   require("GUI.Console").Init({ visible = false })
-end,
+end
 ```
+
+In the shipped `package/`, you don't need to write this yourself: `main.lua` already
+does it (alongside Session/Stats/Inventory/etc. and the HUDs). If your own `main.lua`
+dropped those lines — or you replaced `main.lua` — the <kbd>&#96;</kbd> key will do
+nothing until you add them back. (`init.lua` has no console/boot hook for this; its
+returned table only sets settings such as `game.main_script` — see
+[Your first game](/guide/first-game).)
 
 Press <kbd>&#96;</kbd> (grave) to toggle it. Commands also work from chat-style input with a
 leading `/` or `!`.

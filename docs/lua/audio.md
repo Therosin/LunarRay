@@ -59,3 +59,25 @@ wired opt-in by the bundled Lua `Switch` prefab and `GridBuilder`. Replace any f
 `Assets/Audio/` with your own `.wav`, `.ogg`, or `.mp3` assets.
 
 Console helper: `audio [vol <bus> <0..1> | mute <bus> <on|off> | play <path> | stop]`.
+
+## Troubleshooting: nothing plays
+
+```lua
+local st = Audio.GetState()
+print(st.enabled, st.deviceReady, st.loadedSounds, st.activeMusic)
+```
+
+`Audio.GetState()` (`core/Audio/AudioManager.cs:551-565`) returns
+`{ enabled, deviceReady, loadedSounds, activeMusic, activeAmbients, master,
+sfx, music, ambient, ui }` (bus fields are current volumes).
+
+- `enabled == false` or `deviceReady == false` — sounds cannot load yet; check
+  `[audio]` config and that the platform audio device opened. `Play*` calls
+  return `false` in this state rather than erroring.
+- `loadedSounds` not increasing after a `Play` — the path did not resolve.
+  Paths are VFS paths relative to `Assets/` (e.g. `"Audio/ui_click.wav"`), read
+  through the Assets VFS, so a loose file or the packaged zip both work; a
+  wrong case or a path outside `Assets/` fails silently (returns `false`).
+  `Audio.Preload(path)` returning `true` is a quick existence check.
+- Bus volume `0` or muted (`Audio.IsMuted(bus)`) — check with
+  `Audio.GetBusVolume(bus)`.

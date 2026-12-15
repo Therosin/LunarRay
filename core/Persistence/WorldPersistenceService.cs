@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -25,6 +25,7 @@ using LunarRay.Core.Access;
 using LunarRay.Core.AI;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
+using LunarRay.Core.Rendering;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
@@ -32,6 +33,7 @@ using LunarRay.FileSystem;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Persistence;
 
@@ -49,7 +51,7 @@ public sealed class SavedWorldMetadata
 {
     public int FormatVersion { get; set; } = 1;
     public string WorldId { get; set; } = "default";
-    public int Seed { get; set; } = 1337;
+    public int Seed { get; set; } = 183694;
     public int WorldHeight { get; set; } = 256;
     public float SeaLevel { get; set; } = 85f;
     public int ChunkDepth { get; set; } = 4;
@@ -198,6 +200,14 @@ public sealed class WorldPersistenceService
     public WorldStartupOptions? ActiveWorldOptions => _worldOptions;
 
     public string DataDirectory { get; }
+    /// <summary>
+    /// Opt-in switch for the world-scoped persistent product cache. Hosts that never set it keep it
+    /// off: the service must not open a default-sized cache on behalf of a host (for example a
+    /// dedicated server) that never asked for one.
+    /// </summary>
+    public bool PersistentCacheEnabled { get; set; }
+    /// <summary>Disk budget for the world-scoped cache; a non-positive budget also keeps it closed.</summary>
+    public long PersistentCacheBudgetBytes { get; set; } = 1024L * 1024 * 1024;
     public string WorldId { get; private set; }
     public double OfflineCatchupMaxSeconds { get; set; } = 86400.0;
     public event Action<string, bool>? OnWorldLoaded;
@@ -241,6 +251,9 @@ public sealed class WorldPersistenceService
 
     public string GetWorldDirectory(string worldId)
         => Path.Combine(DataDirectory, "worlds", SanitizeWorldId(worldId));
+
+    private string GetPersistentCachePath(string worldId)
+        => Path.Combine(GetWorldDirectory(worldId), "cache.bin");
 
     public string GetWorldMetadataPath(string? worldId = null)
         => Path.Combine(GetWorldDirectory(worldId ?? WorldId), "world.json");
@@ -446,6 +459,7 @@ public sealed class WorldPersistenceService
             LoadRadius = defaults.LoadRadius,
             MinStreamChunkY = defaults.MinStreamChunkY,
             MaxStreamChunkY = Math.Max(3, (worldHeight / chunkRes) - 1),
+            TerrainQuantizationLevel = defaults.TerrainQuantizationLevel,
             UseOrganicBiomeBlending = meta.OrganicBiomeBlending,
             EnableMultiChunkStreaming = defaults.EnableMultiChunkStreaming,
             EnableBiomeGenerationScaffold = defaults.EnableBiomeGenerationScaffold,
@@ -599,7 +613,7 @@ public sealed class WorldPersistenceService
             {
                 FormatVersion = 1,
                 WorldId = WorldId,
-                Seed = opts?.BiomeSeed ?? existingMeta?.Seed ?? 1337,
+                Seed = opts?.BiomeSeed ?? existingMeta?.Seed ?? 183694,
                 WorldHeight = opts?.WorldHeight ?? existingMeta?.WorldHeight ?? 256,
                 SeaLevel = opts?.SeaLevel ?? existingMeta?.SeaLevel ?? 85f,
                 ChunkDepth = opts?.ChunkDepth ?? existingMeta?.ChunkDepth ?? 4,
@@ -763,6 +777,10 @@ public sealed class WorldPersistenceService
             if (!isNewGame)
                 ImportLegacyGameKeys(targetWorldId);
 
+            // The cache handle is intentionally left open until this load commits: a load that fails
+            // validation must not leave the session running without persistence. It is detached at
+            // the commit point below, before the new world's cache is requested.
+
             WorldId = targetWorldId;
 
             // Clear transient runtime state cleanly before restoring
@@ -793,6 +811,12 @@ public sealed class WorldPersistenceService
             var meta = TryReadWorldMetadata();
             var resolvedOptions = ApplySavedWorldMetadata(_defaultWorldOptions ?? _worldOptions ?? new WorldStartupOptions());
             _worldOptions = resolvedOptions;
+
+            // The world change is committed: WorldId and the generation options now describe the
+            // target world. Detach the previous world's cache before any chunk is regenerated or any
+            // product requested, so nothing produced for the new world can still be appended to the
+            // previous world's cache.bin.
+            _streamer?.ClosePersistentProductStore();
 
             // Reload terrain chunks from disk / generator (invalidating any in-flight jobs via epoch bump)
             if (reloadChunks)
@@ -865,6 +889,16 @@ public sealed class WorldPersistenceService
                 }
             }
 
+            // Only a host that opted in gets a cache. The enabled flag alone is not enough: an unset
+            // budget still defaults to 1 GiB, which a host such as a dedicated server must not open
+            // on its behalf. LoadWorldCore only ever serves local worlds (remote sessions unbind the
+            // streamer), so the local check is the enabled-and-budget guard.
+            bool cacheOptedIn = PersistentCacheEnabled && PersistentCacheBudgetBytes > 0;
+            _streamer?.OpenPersistentProductStore(
+                GetPersistentCachePath(WorldId),
+                PersistentCacheBudgetBytes,
+                cacheOptedIn);
+
             _logger.LogInfo($"Loaded world '{WorldId}' (entities={_entities?.Count ?? 0}, wires={_io?.WireCount ?? 0}, sandboxes={_sandboxes?.Count ?? 0}, isNewGame={isNewGame}).");
             NotifyWorldLoaded(WorldId, isNewGame);
             return true;
@@ -908,8 +942,22 @@ public sealed class WorldPersistenceService
         if (_saving) { error = "Cannot create a world during a save."; return false; }
         try
         {
-            if (!string.IsNullOrWhiteSpace(worldId))
-                WorldId = SanitizeWorldId(worldId);
+            string targetWorldId = string.IsNullOrWhiteSpace(worldId) ? WorldId : SanitizeWorldId(worldId);
+            string worldDir = GetWorldDirectory(targetWorldId);
+
+            // The world directory cannot be deleted while its cache file is still mapped. Detach and
+            // drain the cache before clearing runtime state, so a drain that is still pending aborts
+            // the reset with a retryable error instead of leaving a half-wiped session behind.
+            _streamer?.ClosePersistentProductStore();
+            if (!OctreeChunkStreamer.WaitForPersistentStoreDrain(GetPersistentCachePath(targetWorldId)) ||
+                _streamer?.WaitForPersistentStoreDrain() == false)
+            {
+                error = "The persistent terrain cache is still flushing to disk; retry the new game.";
+                _logger.LogWarning($"NewGame('{targetWorldId}') aborted: persistent cache drain still pending.");
+                return false;
+            }
+
+            WorldId = targetWorldId;
 
             _wireOverlay?.Clear();
             _sandboxes?.ClearAll();
@@ -920,7 +968,6 @@ public sealed class WorldPersistenceService
             _atmosphere?.ResetOverrides();
             _gameKeys?.ClearAll();
 
-            string worldDir = ActiveWorldDirectory;
             if (Directory.Exists(worldDir))
                 Directory.Delete(worldDir, recursive: true);
 
@@ -1111,6 +1158,37 @@ public sealed class WorldPersistenceService
                 }
             }
 
+            Dictionary<string, SavedClothingPart>? savedClothing = null;
+            Dictionary<string, SavedSocketEquipment>? savedEquipment = null;
+            if (ent.Equipment is { } eq)
+            {
+                savedClothing = new Dictionary<string, SavedClothingPart>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in eq.Clothing)
+                {
+                    savedClothing[kv.Key] = new SavedClothingPart
+                    {
+                        Model = kv.Value.ModelPath,
+                        Tint = kv.Value.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+                        Visible = kv.Value.Visible,
+                    };
+                }
+
+                savedEquipment = new Dictionary<string, SavedSocketEquipment>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in eq.Equipment)
+                {
+                    savedEquipment[kv.Key] = new SavedSocketEquipment
+                    {
+                        Bone = kv.Value.BoneName,
+                        Model = kv.Value.ModelPath,
+                        Offset = ToArr(kv.Value.LocalOffset),
+                        Rotation = ToArr(kv.Value.LocalRotationDeg),
+                        Scale = ToArr(kv.Value.LocalScale),
+                        Tint = kv.Value.Tint is { } c ? [c.R, c.G, c.B, c.A] : null,
+                        Visible = kv.Value.Visible,
+                    };
+                }
+            }
+
             file.Entities.Add(new SavedEntityEntry
             {
                 Id = ent.EntityId,
@@ -1129,6 +1207,8 @@ public sealed class WorldPersistenceService
                 VisualModel = ent.VisualModel,
                 VisualMtlOverride = ent.VisualMtlOverride,
                 SurfaceOverrides = savedSurfaces,
+                Clothing = savedClothing,
+                Equipment = savedEquipment,
                 VisualScale = ToArr(ent.VisualScale),
                 VisualOffset = ToArr(ent.VisualOffset),
                 Tags = ent.Tags.Count > 0 ? ent.Tags.OrderBy(static t => t, StringComparer.OrdinalIgnoreCase).ToList() : null,
@@ -1280,6 +1360,40 @@ public sealed class WorldPersistenceService
                             kv.Value.ScaleV,
                             kv.Value.RotationDeg));
                     }
+                }
+            }
+
+            if (e.Clothing is not null)
+            {
+                var eq = restored.EnsureEquipment();
+                eq.ClearClothing();
+                foreach (var kv in e.Clothing)
+                {
+                    var part = kv.Value;
+                    if (string.IsNullOrWhiteSpace(kv.Key) || part is null
+                        || !ModelAssetCache.TryValidateAssetPath(part.Model, out string normModel, requireSupportedModelExtension: true))
+                        continue;
+                    Color? tint = part.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Wear(kv.Key, normModel, tint, part.Visible);
+                }
+            }
+
+            if (e.Equipment is not null)
+            {
+                var eq = restored.EnsureEquipment();
+                eq.ClearEquipment();
+                foreach (var kv in e.Equipment)
+                {
+                    var item = kv.Value;
+                    if (string.IsNullOrWhiteSpace(kv.Key) || item is null
+                        || string.IsNullOrWhiteSpace(item.Bone)
+                        || !ModelAssetCache.TryValidateAssetPath(item.Model, out string normModel, requireSupportedModelExtension: true))
+                        continue;
+                    var offset = FromArrFinite(item.Offset, Vector3.Zero);
+                    var rot = FromArrFinite(item.Rotation, Vector3.Zero);
+                    var scale = FromArrFinite(item.Scale, Vector3.One);
+                    Color? tint = item.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
+                    eq.Equip(kv.Key, item.Bone, normModel, offset, rot, scale, tint, item.Visible);
                 }
             }
 
@@ -1665,6 +1779,10 @@ public sealed class WorldPersistenceService
     private static float[] ToArr(Vector3 v) => [v.X, v.Y, v.Z];
     private static Vector3 FromArr(float[]? arr, Vector3 fallback)
         => arr is { Length: 3 } ? new Vector3(arr[0], arr[1], arr[2]) : fallback;
+    private static Vector3 FromArrFinite(float[]? arr, Vector3 fallback)
+        => arr is { Length: 3 } && float.IsFinite(arr[0]) && float.IsFinite(arr[1]) && float.IsFinite(arr[2])
+            ? new Vector3(arr[0], arr[1], arr[2])
+            : fallback;
 
     // ==================== JSON DTOs ====================
 
@@ -1714,6 +1832,8 @@ public sealed class WorldPersistenceService
         public string? VisualModel { get; set; }
         public string? VisualMtlOverride { get; set; }
         public Dictionary<string, SavedSurfaceOverride>? SurfaceOverrides { get; set; }
+        public Dictionary<string, SavedClothingPart>? Clothing { get; set; }
+        public Dictionary<string, SavedSocketEquipment>? Equipment { get; set; }
         public float[]? VisualScale { get; set; }
         public float[]? VisualOffset { get; set; }
         public List<string>? Tags { get; set; }
@@ -1741,6 +1861,24 @@ public sealed class WorldPersistenceService
         public float ScaleU { get; set; } = 1f;
         public float ScaleV { get; set; } = 1f;
         public float RotationDeg { get; set; }
+    }
+
+    private sealed class SavedClothingPart
+    {
+        public string Model { get; set; } = string.Empty;
+        public byte[]? Tint { get; set; }
+        public bool Visible { get; set; } = true;
+    }
+
+    private sealed class SavedSocketEquipment
+    {
+        public string Bone { get; set; } = string.Empty;
+        public string Model { get; set; } = string.Empty;
+        public float[]? Offset { get; set; }
+        public float[]? Rotation { get; set; }
+        public float[]? Scale { get; set; }
+        public byte[]? Tint { get; set; }
+        public bool Visible { get; set; } = true;
     }
 
     private sealed class SavedNpcAiMeta

@@ -8,4 +8,4 @@ canContainResource: true
 feather: none
 biomeBlend: false
 textures:
-  all: Textures/Foliage/default_leaves.png
+  all: Textures/Atlas/LunarRay/canopy.png#0,0@2x2

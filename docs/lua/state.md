@@ -217,7 +217,12 @@ fast:Dispose()
 
 The handle exposes the same calls as `Conditions.*` but for its own observer:
 `Observe`, `On`, `Once`, `Remove`, `Is`, `Has`, `Changed`, `Reset`, `Clear`,
-`EvaluateNow`, `HandlerCount`, `Snapshot`, `Advance`, `Count`, `IntervalMs`.
+`EvaluateNow`, `HandlerCount`, `Snapshot`, `Advance` — plus two **properties**,
+not methods (`core/ConditionObserver.cs:395-401`): `IntervalMs` is a read/write
+property (assign `fast.IntervalMs = 50`, don't call it) and `Count` is a
+read-only property (`fast.Count`, the number of defined conditions). Note the
+global `Conditions.Count()` / `Conditions.GetInterval()` remain ordinary
+functions; only the dedicated-observer handle uses properties.
 
 ### Semantics worth knowing
 

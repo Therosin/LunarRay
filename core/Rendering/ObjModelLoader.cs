@@ -157,8 +157,9 @@ public static partial class ObjModelLoader
                 else if (keyword.Equals("map_Kd", StringComparison.OrdinalIgnoreCase))
                 {
                     string texToken = ExtractMapPathToken(rest);
-                    if (!string.IsNullOrWhiteSpace(texToken))
-                        mapKd = CombineAssetPath(baseAssetDir, texToken);
+                    if (!string.IsNullOrWhiteSpace(texToken)
+                        && ModelAssetCache.TryResolveRelativeAssetPath(baseAssetDir, texToken, out string resolvedMapKd))
+                        mapKd = resolvedMapKd;
                 }
             }
         }
@@ -175,7 +176,9 @@ public static partial class ObjModelLoader
         if (string.IsNullOrWhiteSpace(objAssetPath))
             throw new ArgumentException("OBJ asset path is required.", nameof(objAssetPath));
 
-        string normalizedPath = NormalizePath(objAssetPath);
+        if (!ModelAssetCache.TryValidateAssetPath(objAssetPath, out string normalizedPath))
+            throw new FileNotFoundException($"OBJ model '{objAssetPath}' is invalid or outside mounted assets.", objAssetPath);
+
         string? objText = DefaultReadText(normalizedPath);
         if (objText is null)
             throw new FileNotFoundException($"OBJ model '{normalizedPath}' was not found.", normalizedPath);
@@ -198,7 +201,7 @@ public static partial class ObjModelLoader
         var materials = new Dictionary<string, ParsedMtlMaterial>(StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(mtlOverridePath))
-            TryLoadMtlInto(materials, mtlOverridePath, baseAssetDir, readText);
+            TryLoadMtlInto(materials, mtlOverridePath, baseAssetDir, readText, allowTopLevelFallback: true);
 
         var accumulators = new Dictionary<string, SubMeshAccumulator>(StringComparer.Ordinal);
         string currentMtl = string.Empty;
@@ -242,7 +245,7 @@ public static partial class ObjModelLoader
             else if (keyword.Equals("mtllib", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(mtlOverridePath) && !string.IsNullOrWhiteSpace(rest))
-                    TryLoadMtlInto(materials, rest, baseAssetDir, readText);
+                    TryLoadMtlInto(materials, rest, baseAssetDir, readText, allowTopLevelFallback: false);
             }
             else if (keyword.Equals("usemtl", StringComparison.OrdinalIgnoreCase))
             {
@@ -401,14 +404,33 @@ public static partial class ObjModelLoader
         Dictionary<string, ParsedMtlMaterial> target,
         string mtlRef,
         string? baseAssetDir,
-        Func<string, string?> readText)
+        Func<string, string?> readText,
+        bool allowTopLevelFallback)
     {
-        string path = CombineAssetPath(baseAssetDir, mtlRef);
-        string? text = readText(path);
-        if (text is null)
+        string? resolvedPath = null;
+        string? text = null;
+
+        if (ModelAssetCache.TryResolveRelativeAssetPath(baseAssetDir, mtlRef, out string relPath))
+        {
+            text = readText(relPath);
+            if (text is not null)
+                resolvedPath = relPath;
+        }
+
+        if (text is null
+            && allowTopLevelFallback
+            && ModelAssetCache.TryValidateAssetPath(mtlRef, out string topPath)
+            && !string.Equals(topPath, resolvedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            text = readText(topPath);
+            if (text is not null)
+                resolvedPath = topPath;
+        }
+
+        if (text is null || resolvedPath is null)
             return;
 
-        string? mtlDir = GetParentAssetDir(path);
+        string? mtlDir = GetParentAssetDir(resolvedPath);
         foreach (var kv in ParseMtl(text, mtlDir))
             target[kv.Key] = kv.Value;
     }
@@ -506,23 +528,27 @@ public static partial class ObjModelLoader
 
     private static string? DefaultReadText(string path)
     {
-        string norm = NormalizePath(path);
+        if (!ModelAssetCache.TryValidateAssetPath(path, out string norm))
+            return null;
+
         if (AssetLoader.Exists(norm))
             return AssetLoader.ReadAllText(norm);
 
-        string[] candidates =
+        string relPlatform = norm.Replace('/', Path.DirectorySeparatorChar);
+        string[] assetRoots =
         [
-            norm,
-            Path.Combine(Directory.GetCurrentDirectory(), norm),
-            Path.Combine(Directory.GetCurrentDirectory(), "Assets", norm),
-            Path.Combine(Directory.GetCurrentDirectory(), "package", "Assets", norm),
-            Path.Combine(AppContext.BaseDirectory, "Assets", norm),
+            Path.Combine(Directory.GetCurrentDirectory(), "Assets"),
+            Path.Combine(Directory.GetCurrentDirectory(), "package", "Assets"),
+            Path.Combine(AppContext.BaseDirectory, "Assets"),
+            Path.Combine(AppContext.BaseDirectory, "package", "Assets"),
         ];
 
-        for (int i = 0; i < candidates.Length; i++)
+        for (int i = 0; i < assetRoots.Length; i++)
         {
-            if (File.Exists(candidates[i]))
-                return File.ReadAllText(candidates[i]);
+            string root = Path.GetFullPath(assetRoots[i]);
+            string candidate = Path.GetFullPath(Path.Combine(root, relPlatform));
+            if (ModelAssetCache.IsPathUnderRoot(candidate, root) && File.Exists(candidate))
+                return File.ReadAllText(candidate);
         }
 
         return null;

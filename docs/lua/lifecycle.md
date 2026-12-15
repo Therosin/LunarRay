@@ -32,14 +32,14 @@ window created (title & graphics settings applied)
 OnInitAllLoaded()                               ← World, Content, Entities, IO, and Player are live
   ↓
 [Chunk-Burst Warmup]
-  OnLoadProgress("streaming", 0.25..1.0, ...)    ← streams initial 8-chunk ring around player before stepping physics
+  OnLoadProgress("streaming", 0.25..1.0, ...)    ← streams terrain around the player up to the warmup target (load radius) before stepping physics
   ↓
-OnWorldReady(worldId)                           ← player chunk + initial ring are loaded & rendered
+OnWorldReady(worldId)                           ← player chunk loaded and warmup reported ready
   ↓
-OnGameStateChanged("playing") → main loop       (Esc toggles pause / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
+OnGameStateChanged("playing") → main loop       (ui_dismiss closes topmost UI or falls back to pause/resume / OnPauseChanged; Game.ReturnToMenu fires OnReturnToMenu)
 ```
 
-If `defer_world_load = false` (or omitted), the engine creates/loads the world immediately after window creation and runs `Scripts/main.lua` (`OnInitAllLoaded`) or `init.lua`'s `on_world_ready()`.
+If `defer_world_load = false` (or omitted), the engine creates/loads the world immediately after window creation and runs `Scripts/main.lua`, then fires `OnInitAllLoaded()`. There is no boot-table `on_world_ready` hook — `init.lua`'s returned config table only carries `game` / `world` settings (plus the optional `on_init_preloaded` function described below).
 
 ## What `init.lua` & `main.lua` look like
 
@@ -61,7 +61,10 @@ function OnLoadProgress(stage, progress, detail) -- "initializing" | "connecting
   require("GUI.LoadingScreen").SetProgress(stage, progress, detail)
 end
 
-function OnWorldReady(worldId) -- fired once the initial 8-chunk ring around the player is loaded
+function OnWorldReady(worldId) -- fired once the player chunk is loaded and warmup is ready
+end
+
+function OnPauseChanged(paused)
 end
 
 function OnReturnToMenu()
@@ -87,25 +90,63 @@ return {
 
 ```lua
 -- Scripts/main.lua (Stage 2: runs AFTER world creation in the SAME Lua environment)
+local Session = require("Core.Session")
+local Devices = require("Core.Devices")
+local BuildSystem = require("Core.BuildSystem")
+local PauseMenu = require("GUI.PauseMenu")
+local Console = require("GUI.Console")
+local _inputUnsubs = {}
+
 function OnInitAllLoaded()
   Script.LoadScriptFolder("Commands")
-  require("GUI.Console").Init({ visible = false })
-  require("Core.Devices").Init()
-  require("Core.Build").Init()
-  require("GUI.PauseMenu").Init()
+
+  Session.Init()
+  require("Core.Stats").Init()
+  require("Core.Inventory").Init()
+
+  local actor = Session.GetLocalActorId()
+  Devices.Init({ actorId = actor })
+  BuildSystem.Init({ actorId = actor })
+
+  Console.Init({ visible = false })
+  PauseMenu.Init()
+
+  -- Input.RegisterPressAction returns an unsubscribe function; keep it for teardown.
+  -- (Use an action bound in engine.toml [controls], e.g. "toggle_crafting" as in the bundled main.lua.)
+  if Input and Input.RegisterPressAction then
+    _inputUnsubs[#_inputUnsubs + 1] = Input.RegisterPressAction("toggle_crafting", function()
+      print("crafting toggle pressed")
+      return true
+    end, 50)
+  end
 end
 
 function OnPauseChanged(paused)
-  require("GUI.PauseMenu").SetVisible(paused == true)
+  PauseMenu.SetVisible(paused == true)
 end
 
 function OnWorldUnloading()
-  require("GUI.PauseMenu").Destroy()
-  require("Core.Build").Shutdown()
-  require("Core.Devices").Shutdown()
-  require("GUI.Console").Destroy()
+  for i = 1, #_inputUnsubs do
+    if type(_inputUnsubs[i]) == "function" then pcall(_inputUnsubs[i]) end
+  end
+  _inputUnsubs = {}
+
+  local cleanups = {
+    PauseMenu.Destroy,
+    BuildSystem.Shutdown,
+    Devices.Shutdown,
+    Console.Destroy,
+  }
+  for i = 1, #cleanups do
+    if type(cleanups[i]) == "function" then pcall(cleanups[i]) end
+  end
 end
 ```
+
+On a **dedicated server** there is no `main.lua` stage: `Scripts/Server/main.lua` runs in the
+server VM instead and subscribes with `Server.On` (`world.ready`, `player.joined`,
+`shutdown`), initialising the same `Core.*` modules — see
+[the dedicated-server bootstrap](/lua/networking#dedicated-server-bootstrap-scriptsmainlua).
 
 Anything omitted from `init.lua` inherits `engine.toml` and `<data_dir>/user.toml`.
 
@@ -132,7 +173,7 @@ Settings.Set(section, key, value) -> bool   -- applies immediately to live subsy
 Settings.Save() -> bool                     -- persists partial overrides to user.toml
 Settings.Reset() -> bool                    -- reverts to engine.toml defaults
 Settings.GetUserConfigPath() -> string
-Settings.GetKeyBindings() -> { { action, chord }, ... }
+Settings.GetKeyBindings() -> { [action] = chord, ... }
 Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for UI rebind
 ```
 
@@ -140,45 +181,83 @@ Settings.PollPressedChord() -> string?      -- captures next key/mouse chord for
 
 Every frame, in order:
 
-1. Cursor/input leases resolved; gameplay keys may be suppressed by UI.
-2. Player input snapshot built; Lua `on_update(player, input, dt)` runs.
-3. `LuaMainThread.RunQueued()` — timer and background callbacks.
-4. Scene tree update; condition observers sample.
-5. Editor input and world edits.
-6. 3D render.
-7. HUD and `Screen.OnDraw` callbacks.
-8. LunarUI roots render; input is routed to them.
+1. Cursor leases (Alt hold, Tab latch) resolve first so the UI input pass sees this
+   frame's cursor gate. A chord shared with `ui_dismiss` does not also toggle a cursor gate.
+2. LunarUI input pass: pointer/key/text routing and `ui_dismiss` resolution happen in the
+   same `Context:Update`. Dismiss captures (such as Settings key-rebind listening) get
+   first refusal; a text field keeps edit keys while typing, Escape still dismisses. A
+   consumed/reserved chord is claimed and not dispatched as a gameplay action.
+3. If UI did not consume dismissal, pause/resume falls back; cursor lock/camera capture is
+   recomputed after UI callbacks. Gameplay keys may be suppressed by UI.
+4. Player input snapshot built; fixed-step movement prediction runs
+   `on_update(player, input, dt)` (zero or more steps per render frame).
+5. `LuaMainThread.RunQueued()` — timer/background callbacks, including the optional
+   `Core.WorldEditor` frame task (raycast, selection, edits, preview).
+6. Scene tree update; condition observers sample.
+7. Frustum visibility and render preparation.
+8. 3D render, including the shared preview channel (editor selection or build ghost).
+9. HUD and `Screen.OnDraw` callbacks.
+10. LunarUI roots render; input was already processed in step 2.
 
 Consequences:
 
-- A timer callback never interrupts your `on_update`; it runs at step 3.
-- Draw callbacks see the same frame's player position.
+- A timer callback never interrupts your `on_update`; it runs at step 5.
+- Draw callbacks see the same frame's interpolated player presentation.
 - Conditions sample once per configured interval, not every frame by default.
 
-## `on_world_ready`
+## Lifecycle globals
 
-Runs once, after:
+Define these as **globals** in `init.lua` / `main.lua` (plain `function Name(...)`) — the
+engine looks them up by name on the shared Lua globals table:
 
-- the world runtime exists (`World.*` is bound),
-- content is loaded (blocks, covers, resources, effects, prefabs),
-- biomes are registered (`World.Biomes.GetAt` works),
-- the player exists and `Player` is bound.
+| Global | Defined in | When |
+|---|---|---|
+| `OnInitPreloaded()` | `init.lua` global, **or** returned `on_init_preloaded` key in `init.lua`'s config table | Once VFS, window, audio, `Screen`, `Settings` and `Game` are ready — no world loaded yet |
+| `OnInitAllLoaded()` | `main.lua` | After `main.lua` executes in the shared environment: world runtime, content, biomes, entities, IO and `Player` are live |
+| `OnWorldReady(worldId)` | either file | After chunk warmup reports the player chunk ready; just before `OnGameStateChanged("playing")` |
+| `OnGameStateChanged(state)` | either file | `"menu"` \| `"loading"` \| `"playing"` \| `"paused"` |
+| `OnLoadProgress(stage, progress, detail)` | either file | During load (e.g. `"loading_world"`, `"scripts"`, `"streaming"`, `"ready"`); `progress` is 0..1 |
+| `OnReturnToMenu()` | either file | `Game.ReturnToMenu()` fires it (after `OnGameStateChanged("menu")`) |
+| `OnPauseChanged(paused)` | either file | Pause toggled |
+| `OnWorldUnloading()` | `main.lua` | World unloading (return to menu) — tear down here, see below |
+
+By `OnWorldReady(worldId)` the world runtime exists (`World.*` is bound), content is
+loaded (blocks, covers, resources, effects, prefabs), biomes are registered
+(`World.Biomes.GetAt` works), and the player exists (`Player` is bound):
 
 ```lua
-on_world_ready = function()
+function OnWorldReady(worldId)
   local biome = World.Biomes.GetAt(Player.x, Player.z)
-  print("Spawning in " .. biome)
-
-  Script.LoadScriptFolder("Commands")
-  require("GUI.Console").Init({ visible = false })
-end,
+  print("Ready in world " .. tostring(worldId) .. ", biome " .. biome)
+end
 ```
 
 ::: warning Streaming is asynchronous
-The world is ready, but chunks around you may still be generating. Terrain height
-queries are valid; meshes may pop in for a second. Use `Tasks.set_timeout` if a system
-needs a warm world.
+Warmup only covers the spawn target. Chunks further out may still be generating;
+terrain height queries are valid, but meshes may pop in for a second. Use
+`Tasks.set_timeout` if a system needs a warm world.
 :::
+
+### Cleanup at `OnWorldUnloading` is required
+
+`OnWorldUnloading()` is your one teardown hook when the world unloads. Anything you
+subscribed in `OnInitAllLoaded()` — input press actions, UI windows/models, timers,
+`Conditions` observers, module state — must be released there, or it leaks into the next
+world load (the bundled `main.lua` unsubscribes its stored input actions and calls each
+module's `Shutdown()`/`Destroy()` inside `pcall`, so one failure cannot abort teardown).
+Keep unsubscribe functions returned by `Input.RegisterPressAction(...)` in a list and call
+them, mirroring the `main.lua` sample above.
+
+### Verify it worked
+
+Hooks fail silently from the player's seat — errors are caught and logged. To confirm a
+hook ran:
+
+1. `print(...)` inside the hook and watch the console / log, or check for the engine's
+   `Executed main script 'Scripts/main.lua'` line.
+2. From the console, check `Game.GetState()` and `Game.IsWorldLoaded()`.
+3. If a hook never fires, check the name and casing (`OnWorldReady`, not `on_world_ready`)
+   and that it is a true global, not a local or a table field.
 
 ## Loading scripts
 
@@ -249,7 +328,7 @@ What does **not** hot-reload:
 ## Error handling
 
 A failure in `init.lua` is logged and the engine falls back to `engine.toml` defaults,
-then continues starting. Errors in `on_world_ready`, timers, draw hooks and content event
+then continues starting. Errors in `OnWorldReady`, timers, draw hooks and content event
 handlers are caught and logged; they do not take down the process.
 
 That makes the console the first place to look when something silently does nothing.

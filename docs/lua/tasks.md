@@ -26,8 +26,8 @@ end)
 
 | Call | Returns | Notes |
 |---|---|---|
-| `Tasks.set_timeout(fn, ms)` | id | One-shot; `ms < 0` becomes 0 |
-| `Tasks.set_interval(fn, ms)` | id | Repeating; `ms < 1` becomes 1 |
+| `Tasks.set_timeout(fn, ms)` | id | One-shot; `ms < 1` is clamped to 1 ms |
+| `Tasks.set_interval(fn, ms)` | id | Repeating; `ms < 1` is clamped to 1 ms |
 | `Tasks.on_frame(fn(dt))` | id | Runs each scheduler tick, `dt` in seconds |
 | `Tasks.cancel(id)` | — | Cancels a timer or frame task |
 
@@ -74,11 +74,17 @@ end, 5000)
 `set_timeout` ids can be cancelled too, before they fire. Ids are re-used across the
 process lifetime only after a restart; store the id you were given.
 
+**Per-VM ownership:** each Lua VM (the main game VM, a dedicated-server VM) owns its own
+task registry. `Tasks.cancel(id)` only cancels tasks created by the *calling* VM — ids from
+another VM are ignored — and disposing/reloading a VM cancels all of its pending tasks,
+including callbacks already queued for the main thread. Store-and-cancel is therefore safe
+across hot-reloads, but do not assume an id minted in one VM means anything in another.
+
 ## Patterns
 
 ### Delayed start
 
-The world exists at `on_world_ready`, but streaming is still warming up:
+The world exists at `OnWorldReady`, but streaming beyond the spawn target may still be warming up:
 
 ```lua
 Tasks.set_timeout(function()
@@ -116,6 +122,7 @@ end
 |---|---|
 | "Do this in 2 seconds" | `Tasks.set_timeout` |
 | "Poll this every N ms" | `Tasks.set_interval` |
-| "Every frame, with dt" | `Tasks.on_frame` or the player controller |
+| "Every render frame, with dt" | `Tasks.on_frame` |
+| "Every fixed movement step, with dt" | the player controller's `on_update` |
 | "Draw every frame" | `Screen.OnDraw` |
 | "React when a boolean flips" | `Conditions` |

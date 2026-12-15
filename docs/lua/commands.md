@@ -8,6 +8,21 @@ description: The Command descriptor, the manager, argument parsing and the Conso
 This page is the API reference. For a walkthrough, see
 [The console & commands](/guide/console).
 
+## How commands load
+
+The bundled commands in `Scripts/Commands/*.lua` are **loaded, not required**:
+`Scripts/main.lua` runs `Script.LoadScriptFolder("Commands")` inside
+`OnInitAllLoaded()` (main.lua:71) and logs the count. Each file registers
+itself with `Manager.Register(...)` at load time. To add a command, drop a
+`.lua` file in `Scripts/Commands/` that registers on load — no edit to
+`main.lua` needed.
+
+Reloading: `Script.ReloadScript(path)` / `Script.LoadScriptFolder(path)` re-run
+files (see [Files](/lua/files#loading-lua)); the sample game also ships a
+`reload` command (`Scripts/Commands/Reload.lua`). After editing a command
+file, reload the folder or restart so the new descriptor replaces the old one
+(`Manager.Register` replaces an existing name).
+
 ## Command
 
 ```lua

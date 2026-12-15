@@ -57,6 +57,13 @@ arguments, multiple return values, nils, method `self`, errors and coroutine yie
 Skipped calls return no values (assignment receives nil) and are silent unless debug logging
 is enabled, when the wrapper logs the skipped side. Both constructors require a function.
 
+For authority checks that are not wrapper-gated, `Core.Session` (loaded by both entry
+points) provides `Session.IsAuthoritative()` (`true` in standalone/host and on a dedicated
+server, `false` on a remote client), `Session.IsStandalone()`, `Session.IsServer()`,
+`Session.IsClient()` and `Session.IsDedicated()` — see
+[Core gameplay modules](/lua/gameplay-systems). The `Server.*` namespace itself exists only
+in the dedicated-server VM; singleplayer code should use `ServerOnly(...)` plus `Net.*`.
+
 These wrappers gate a local function call. To send work to another process, use
 [network RPCs or channels](/lua/networking).
 
@@ -80,6 +87,22 @@ These wrappers gate a local function call. To send work to another process, use
 | `Tasks` | timers and per-frame callbacks | [Timers](/lua/tasks) |
 | `GameKeys`, `Tokens`, `Conditions` | persistent state, leases, edge detection | [State](/lua/state) |
 | `lib.LunarUI`, `lib.EventManager`, `lib.ParseArgs`, `lib.Predicates` | bundled Lua libraries | [Screen](/lua/screen), [IO](/lua/io), [Commands](/lua/commands) |
+| `Core.WorldEditor` | optional terrain editor module | [World editor module](/lua/world-editor) |
+| `Settings` | layered `engine.toml`/`user.toml` config and live rebinding | [Boot & lifecycle](/lua/lifecycle#game-lifecycle-settings-apis) |
+| `Save` | world save/load and data-directory queries | [PlayerData & 3D preview](/lua/playerdata) |
+| `Atmosphere`, `Lighting` | time of day, sky/fog/shadows, dynamic point lights | [Atmosphere & lighting](/lua/atmosphere) |
+| `Audio` | music/ambient/SFX playback, buses, muting | [Audio](/lua/audio) |
+| `PlayerData` | schema-free persisted per-actor storage | [PlayerData](/lua/playerdata) |
+| `Materials` | runtime-installed composite-material userdata | [Materials](/lua/materials) |
+| `Animation` | runtime-installed skeletal-animation userdata | [Animation](/lua/animation) |
+
+Bundled gameplay modules live under `Core/*` and are initialised by both entry points
+(`Scripts/main.lua` for singleplayer/host, `Scripts/Server/main.lua` for a dedicated server).
+The current set is `Core.Session`, `Core.Stats`, `Core.StatusEffects`, `Core.Vitals`,
+`Core.Containers`, `Core.Inventory`, `Core.Stamina`, `Core.Interaction`, `Core.Harvesting`,
+`Core.Crafting`, `Core.Engineering`, `Core.Fieldwork`, `Core.BuildSystem`, `Core.WorldEditor`
+and `Core.Devices` (plus their GUI companions) — full actor-scoped reference:
+[Core gameplay modules](/lua/gameplay-systems).
 
 ## Conventions
 

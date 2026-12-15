@@ -37,7 +37,7 @@ internal static class Program
         int idleTickRate = 2;
         double? offlineCatchupMaxSecOverride = null;
         int maxPlayers = 16;
-        string key = "LunarRay:v1";
+        string key = LiteNetTransport.DefaultConnectionKey;
         string? logLevelArg = null;
         string? logFileOverride = null;
         bool smokeTest = false;

@@ -3,6 +3,8 @@ using LunarRay.Core.Entities;
 using LunarRay.Core.World;
 using LunarRay.Lua;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
+using MoonSharp.Interpreter;
 
 namespace LunarRay.Core;
 
@@ -201,6 +203,8 @@ public sealed class PlayerNode : Node
     private EntityManager? _entityManager;
     private PlayerScriptHost? _scriptHost;
     private PlayerScriptContext? _scriptContext;
+    private readonly string _controllerInstanceId = Guid.NewGuid().ToString("N");
+    private int _controllerNamespaceGeneration;
     private float _stepSmoothOffset;
     private float _currentEyeHeight = 1.56f;
 
@@ -217,8 +221,14 @@ public sealed class PlayerNode : Node
     public float TargetEyeHeight { get; set; } = 1.56f;
 
     // Movement defaults populated from engine.toml (freely overridable by scripts/player.lua)
-    public float WalkSpeed { get; set; } = 6.5f;
-    public float SprintMultiplier { get; set; } = 2.0f;
+    public float WalkSpeed { get; set; } = 4.7f;
+    public float SprintMultiplier { get; set; } = 1.2f;
+    public float GroundAccel { get; set; } = 10.0f;
+    public float GroundFriction { get; set; } = 5.2f;
+    public float AirAccel { get; set; } = 12.0f;
+    public float AirWishRatio { get; set; } = 0.35f;
+    public float BhopMaxSpeed { get; set; } = 1.60f;
+    public float BhopForwardGain { get; set; } = 0.10f;
     public float FlySpeed { get; set; } = 14f;
     public float JumpHeight { get; set; } = 1.45f;
     public float Gravity { get; set; } = 24f;
@@ -240,8 +250,62 @@ public sealed class PlayerNode : Node
     public bool IsCrouching { get; set; }
     public bool IsSprinting { get; set; }
     public string ModeLabel { get; set; } = "Standing";
+
+    // Gameplay resources. The movement controller owns the simulation (drain,
+    // regen, gating) so prediction replays identically; Core.Stamina mirrors
+    // these into Core.Vitals for HUD, sync and persistence.
+    public float Stamina { get; set; } = 100f;
+    public float MaxStamina { get; set; } = 100f;
+    public float StaminaRegen { get; set; } = 14f;
+    /// <summary>Scales the tuned walk speed (1.0 = 100% of engine.toml tuning).</summary>
+    public float MoveSpeedScale { get; set; } = 1f;
+    /// <summary>Scales the tuned jump height (1.0 = 100% of engine.toml tuning).</summary>
+    public float JumpHeightScale { get; set; } = 1f;
+
     public bool HasLuaScript => _scriptHost is not null && _scriptHost.IsLoaded;
+    public bool HasScriptedMovement => _scriptHost is { HasOperationalUpdate: true };
+    public bool SupportsStateSnapshot => _scriptHost is { SupportsStateSnapshot: true };
     public PlayerScriptContext ScriptContext => _scriptContext ??= new PlayerScriptContext(this);
+
+    /// <summary>Captures the controller's internal simulation state for replay after reconciliation.</summary>
+    public Table? CaptureControllerState() => _scriptHost?.CaptureState(ScriptContext);
+
+    /// <summary>Restores a controller-state snapshot produced by <see cref="CaptureControllerState"/>.</summary>
+    public bool RestoreControllerState(Table? state)
+        => state is not null && _scriptHost is not null && _scriptHost.RestoreState(ScriptContext, state);
+
+    /// <summary>
+    /// Applies authoritative movement state before replaying unacknowledged inputs.
+    /// Engine state only; controller state is restored separately by the script.
+    /// </summary>
+    public void ApplyAuthoritativeMovementState(
+        Vector3 position,
+        Vector3 velocity,
+        float yaw,
+        float pitch,
+        byte movementFlags,
+        float? height = null,
+        float? eyeHeight = null)
+    {
+        Position = position;
+        Velocity = velocity;
+        Yaw = float.IsFinite(yaw) ? yaw : Yaw;
+        Pitch = float.IsFinite(pitch) ? Math.Clamp(pitch, -1.52f, 1.52f) : Pitch;
+        // Collider dimensions are controller-defined (custom scripts may not use the bundled
+        // standing/crouching values), so prefer the authoritative snapshot when it carries them.
+        if (height is float h && float.IsFinite(h) && h > 0f)
+            Height = h;
+        if (eyeHeight is float eh && float.IsFinite(eh) && eh > 0f)
+            TargetEyeHeight = eh;
+        IsGrounded = (movementFlags & 1) != 0;
+        IsFlying = (movementFlags & 2) != 0;
+        IsCrouching = (movementFlags & 4) != 0;
+        IsSprinting = (movementFlags & 8) != 0;
+        HitWall = (movementFlags & 16) != 0;
+        HitCeiling = (movementFlags & 32) != 0;
+        RefreshFluidSensor();
+        SyncCameraChild();
+    }
 
     public PlayerNode(string playerId)
     {
@@ -254,13 +318,26 @@ public sealed class PlayerNode : Node
         if (settings is null) return;
         WalkSpeed = settings.WalkSpeed;
         SprintMultiplier = settings.SprintMultiplier;
+        GroundAccel = settings.GroundAccel;
+        GroundFriction = settings.GroundFriction;
+        AirAccel = settings.AirAccel;
+        AirWishRatio = settings.AirWishRatio;
+        BhopMaxSpeed = settings.BhopMaxSpeed;
+        BhopForwardGain = settings.BhopForwardGain;
         FlySpeed = settings.FlySpeed;
         JumpHeight = settings.JumpHeight;
         Gravity = settings.Gravity;
         StepHeight = settings.StepHeight;
     }
 
-    public void BindWorld(OctreeChunkStreamer? streamer, LuaState? lua = null, EngineSettings? settings = null, string? scriptPathOverride = null)
+    public void BindWorld(
+        OctreeChunkStreamer? streamer,
+        LuaState? lua = null,
+        EngineSettings? settings = null,
+        string? scriptPathOverride = null,
+        string? controllerNamespaceKey = null,
+        string? controllerSource = null,
+        bool loadController = true)
     {
         _streamer = streamer;
         if (settings is not null)
@@ -269,11 +346,16 @@ public sealed class PlayerNode : Node
         _scriptContext ??= new PlayerScriptContext(this);
 
         if (lua is not null)
+            ReleaseScript();
+        if (lua is not null && loadController)
         {
             string scriptPath = !string.IsNullOrWhiteSpace(scriptPathOverride)
                 ? scriptPathOverride
                 : (settings?.PlayerScript ?? "Core/Player.lua");
-            _scriptHost = PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath);
+            string namespaceKey = $"{_controllerInstanceId}_{++_controllerNamespaceGeneration}_{controllerNamespaceKey ?? PlayerId}";
+            _scriptHost = controllerSource is null
+                ? PlayerScriptHost.TryLoadFromVfs(lua, PlayerId, scriptPath, namespaceKey)
+                : PlayerScriptHost.TryLoadFromSource(lua, PlayerId, controllerSource, $"scripts/{scriptPath}", namespaceKey);
             _scriptHost?.InvokeInit(_scriptContext);
         }
 
@@ -281,16 +363,32 @@ public sealed class PlayerNode : Node
         RefreshFluidSensor();
     }
 
-    public bool BindLuaSource(LuaState lua, string sourceCode, string label = "player.lua")
+    public bool BindLuaSource(
+        LuaState lua,
+        string sourceCode,
+        string label = "player.lua",
+        string? controllerNamespaceKey = null)
     {
         _scriptContext ??= new PlayerScriptContext(this);
-        _scriptHost = PlayerScriptHost.TryLoadFromSource(lua, PlayerId, sourceCode, label);
+        ReleaseScript();
+        string namespaceKey = $"{_controllerInstanceId}_{++_controllerNamespaceGeneration}_{controllerNamespaceKey ?? PlayerId}";
+        _scriptHost = PlayerScriptHost.TryLoadFromSource(lua, PlayerId, sourceCode, label, namespaceKey);
         if (_scriptHost is null)
             return false;
 
         _scriptHost.InvokeInit(_scriptContext);
         _currentEyeHeight = TargetEyeHeight;
         return true;
+    }
+
+    /// <summary>
+    /// Releases the controller script and its private Lua namespace. Called after disconnect
+    /// callbacks have finished so session-owned script state does not accumulate in the host VM.
+    /// </summary>
+    public void ReleaseScript()
+    {
+        _scriptHost?.Dispose();
+        _scriptHost = null;
     }
 
     public void Step(PlayerInputSnapshot input, float dt)
@@ -300,14 +398,25 @@ public sealed class PlayerNode : Node
 
         _scriptContext ??= new PlayerScriptContext(this);
 
-        if (_scriptHost is not null && _scriptHost.IsLoaded)
+        bool hasOperationalController = _scriptHost is { HasOperationalUpdate: true };
+        bool updateFailed = false;
+        if (hasOperationalController)
         {
-            _scriptHost.InvokeUpdate(_scriptContext, input, dt);
+            if (!_scriptHost!.InvokeUpdate(_scriptContext, input, dt))
+                updateFailed = true;
         }
-        else
+
+        // Fallback only when no operational controller exists at step entry. If an update
+        // was attempted and failed part-way through, do not run the fallback this step,
+        // avoiding double movement from the partial scripted update.
+        if (!hasOperationalController)
         {
             // Minimal fallback only if no scripts/player.lua is mounted
             FallbackUpdate(input, dt);
+        }
+        else if (updateFailed)
+        {
+            // The controller disabled itself; later steps use the fallback via HasScriptedMovement.
         }
 
         // Smooth visual step-up damping and crouch eye-height interpolation
@@ -344,7 +453,8 @@ public sealed class PlayerNode : Node
             stepHeight,
             IsGrounded,
             dt,
-            _entityManager);
+            _entityManager,
+            eyeHeight: TargetEyeHeight);
 
         Position = result.Position;
         Velocity = result.Velocity;
@@ -383,7 +493,21 @@ public sealed class PlayerNode : Node
     }
 
     public Vector3 GetVisualEyePosition()
-        => new(Position.X, Position.Y + _currentEyeHeight + _stepSmoothOffset, Position.Z);
+        => GetVisualEyePosition(Position);
+
+    /// <summary>Eye position for a (possibly interpolated) feet position, keeping presentation separate from simulation.</summary>
+    public Vector3 GetVisualEyePosition(Vector3 feetPosition)
+        => new(feetPosition.X, feetPosition.Y + _currentEyeHeight + _stepSmoothOffset, feetPosition.Z);
+
+    internal (float EyeHeight, float StepOffset) CapturePresentationState()
+        => (_currentEyeHeight, _stepSmoothOffset);
+
+    internal void RestorePresentationState((float EyeHeight, float StepOffset) state)
+    {
+        _currentEyeHeight = state.EyeHeight;
+        _stepSmoothOffset = state.StepOffset;
+        SyncCameraChild();
+    }
 
     public Vector3 GetLookDirection()
     {
@@ -402,7 +526,7 @@ public sealed class PlayerNode : Node
             return;
         }
 
-        ApplyFluidProbe(OctreeCollider.SampleFluid(_streamer, Position, Height, _currentEyeHeight));
+        ApplyFluidProbe(OctreeCollider.SampleFluid(_streamer, Position, Height, TargetEyeHeight));
     }
 
     private void ApplyFluidProbe(FluidProbeResult fluid)
@@ -453,10 +577,11 @@ public sealed class PlayerNode : Node
         var wish = (flatFwd * input.forward) + (flatRight * input.strafe);
         if (wish.LengthSquared() > 1f) wish = Vector3.Normalize(wish);
 
-        float spd = WalkSpeed * (input.sprint_down ? MathF.Min(SprintMultiplier, 1.75f) : 1f);
+        float spd = WalkSpeed * MoveSpeedScale * (input.sprint_down ? SprintMultiplier : 1f);
+        if (input.crouch_down) spd *= 0.52f;
         float vy = Velocity.Y - (Gravity * dt);
-        if (IsGrounded && input.jump_pressed)
-            vy = MathF.Sqrt(2f * Gravity * JumpHeight);
+        if (IsGrounded && (input.jump_down || input.jump_pressed))
+            vy = MathF.Sqrt(2f * Gravity * JumpHeight * JumpHeightScale);
 
         Velocity = new Vector3(wish.X * spd, vy, wish.Z * spd);
         IsFlying = false;

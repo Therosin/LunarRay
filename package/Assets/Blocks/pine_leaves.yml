@@ -8,4 +8,4 @@ canContainResource: false
 feather: none
 biomeBlend: false
 textures:
-  all: Textures/Foliage/default_pine_needles.png
+  all: Textures/Atlas/LunarRay/canopy.png#0,1@2x2

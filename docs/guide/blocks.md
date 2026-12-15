@@ -11,7 +11,7 @@ that folder at startup, so adding a block means adding a file.
 ## A complete block
 
 ```yaml
-# Assets/Blocks/moonstone.yml
+# Assets/Blocks/moonstone.yml — copy Assets/Blocks/stone.yml and change id/name
 id: moonstone
 name: Moonstone
 baseMaterial: stone
@@ -19,11 +19,10 @@ opacity: opaque
 collision: solid
 canHostCover: true
 canContainResource: true
-alpha: 1.0
 feather: short
 biomeBlend: false
 textures:
-  all: .local/textures/modern/default_stone.png
+  all: Textures/Atlas/LunarRay/earth.png#0,1@2x2
 ```
 
 Restart, and `moonstone` can be used by biome surface layers, templates and editor
@@ -35,7 +34,7 @@ palettes (after adding a brush) or painted by the generator.
 |---|---|---|
 | `id` | string | Unique id used by all other content and scripts |
 | `name` | string | Human-readable name |
-| `baseMaterial` | material id | Render material folder under `Assets/Materials/<id>/`; biomes also use this as their `material` |
+| `baseMaterial` | material id | Material key for tint/vertex-colour fallback (and the legacy manifest lookup in [Material folders](#material-folders)); current rendering comes from `textures` + overlays, not this field |
 | `textures` | map | Texture paths inside the **assets** VFS |
 | `opacity` | `opaque`, `cutout`, `translucent` | Render pass and sorting behaviour |
 | `collision` | `solid`, `fluid`, `none` | How the player and physics treat the block |
@@ -49,33 +48,38 @@ palettes (after adding a brush) or painted by the generator.
 
 ### Textures & Sprite Sheet Atlases
 
+The shipped `Assets/Blocks/stone.yml` uses a single atlas tile — copy that shape:
+
+```yaml
+# Assets/Blocks/stone.yml (shipped)
+textures:
+  all: Textures/Atlas/LunarRay/earth.png#0,1@2x2
+```
+
+Single-image blocks work too — e.g. `Textures/Blocks/default_stone.png` (shipped under
+`Assets/Textures/Blocks/`):
+
 ```yaml
 textures:
   all: Textures/Blocks/default_stone.png
 ```
 
-or per face:
+or per face (`top` / `bottom` / `sides`):
 
 ```yaml
 textures:
-  top: Textures/Blocks/default_tree_top.png
-  bottom: Textures/Blocks/default_tree_top.png
-  sides: Textures/Blocks/default_wood.png
+  top: Textures/Blocks/default_stone.png
+  bottom: Textures/Blocks/default_stone.png
+  sides: Textures/Blocks/default_stone.png
 ```
 
-You can also slice any grid sprite sheet / texture atlas (`16×16` default or any `cols×rows`) without splitting PNGs — using either explicit YAML keys or inline `#col,row@colsxrows` syntax (`0`-indexed):
+You can also slice any grid sprite sheet / texture atlas without splitting PNGs, using the
+inline `#col,row@colsxrows` suffix (`0`-indexed), as the shipped stone block does
+(`earth.png#0,1@2x2` = column 0, row 1 of a 2×2 atlas):
 
 ```yaml
 textures:
-  all: Textures/Blocks/SM0201/t000.png
-  atlasCols: 16
-  atlasRows: 16
-  topTile: [2, 0]
-  sidesTile: [2, 1]
-  bottomTile: [2, 2]
-
-# Or inline on any texture string across blocks, resources, covers, foliage, and prefabs:
-#   all: Textures/Blocks/DirtySpaceRedux/64/t001.png#5,11@16x16
+  all: Textures/Atlas/LunarRay/earth.png#0,1@2x2
 ```
 
 Paths are **relative to the assets folder** (`Assets/`).
@@ -97,19 +101,33 @@ dirt over several metres.
 ```yaml
 id: lava
 name: Lava
+baseMaterial: lava
 opacity: translucent
 collision: fluid
 alpha: 0.92
 textures:
-  all: .local/textures/modern/default_lava.png
+  all: Textures/Atlas/LunarRay/wilds.png#0,1@2x2
 fluid:
   maxLevel: 7
   spreadRange: 3
   viscosity: 4
   renewable: false
   damagePerSec: 8
-  flowingTexture: .local/textures/modern/default_lava_flowing_animated.png
+  flowingTexture: Textures/Fluids/default_lava_flowing_animated.png
+simulation:            # generic cellular-update scheduler for this block
+  activation:
+    - on_load_exposed
+    - on_neighbor_changed
+  interval: 0.75       # seconds between updates for this block (water uses 0.25)
+script:
+  file: Content/Lava.lua   # Scripts/Content/Lava.lua — delegates to ctx:StepFluid()
+  events:
+    on_update: update
 ```
+
+The block above mirrors the shipped `Assets/Blocks/lava.yml`; `water.yml` has the same
+shape with `interval: 0.25`, `Textures/Atlas/LunarRay/wilds.png#1,1@2x2`, and
+`Content/Water.lua`.
 
 | Fluid field | Meaning |
 |---|---|
@@ -119,8 +137,13 @@ fluid:
 | `renewable` | Whether source cells may refill |
 | `damagePerSec` | Damage dealt while submerged (0 = harmless) |
 | `flowingTexture` | Animated texture used while moving |
+| `simulation.activation` | When the block's cellular update wakes: e.g. `on_load_exposed`, `on_neighbor_changed` |
+| `simulation.interval` | Seconds between this block's updates (water `0.25`, lava `0.75` in the shipped files) |
+| `script.events.on_update` | Lua handler run by the simulation scheduler; the shipped `Scripts/Content/Water.lua`/`Lava.lua` just call `ctx:StepFluid()` — override the file/event to customise flow. See [Block events](/lua/block-events) |
 
-Fluid simulation is a global toggle: `[performance].fluid_simulation` in `engine.toml`.
+Fluid/cellular simulation is a global toggle: `[simulation] enabled` in `engine.toml`
+(legacy `[performance] fluid_simulation` still maps onto it — see
+[engine.toml](/reference/engine-toml)).
 
 ### Opacity, collision and pass order
 
@@ -130,32 +153,30 @@ Fluid simulation is a global toggle: `[performance].fluid_simulation` in `engine
 - `collision: none` — decorative blocks the player passes through.
 - `collision: fluid` — triggers swim sensors, buoyancy and optional damage.
 
-## Material folders
+## How block rendering actually picks textures
 
-`baseMaterial` points at a render material manifest:
+You do **not** create a per-material folder for a block. Current rendering is driven by
+the block's own `textures` plus any resource, cover and effect overlays, composed into
+layered per-face textures by the terrain material cache / layered texture compositor
+(`core/Renderer/TerrainMaterialCache.cs`). That's why `Assets/Blocks/stone.yml` gets its
+look from one line — `Textures/Atlas/LunarRay/earth.png#0,1@2x2` — and why a leaf can be
+"grass-covered cracked stone with a copper vein" without becoming separate objects.
 
-```text
-Assets/Materials/grass/
-├─ material.yml
-├─ top.png
-├─ sides.png
-└─ bottom.png
-```
+`baseMaterial` is therefore **not** the texture source for a block. It survives as the
+material key used for vertex-colour/tint fallback (e.g. `stone`, `grass`, `water` get
+built-in fallback colours) and for the legacy manifest lookup:
 
-```yaml
-# Assets/Materials/grass/material.yml
-type: block
-top: Materials/grass/top.png
-sides: Materials/grass/sides.png
-bottom: Materials/grass/bottom.png
-```
+::: warning Legacy material manifests (fallback only)
+If a `Materials/<id>/material.yml` manifest exists under `Assets/`, the terrain material
+cache consults it as a legacy fallback when no layered texture was composed for that
+material key. The shipped `package/Assets/` contains **no** such folder — don't author
+new blocks expecting a manifest folder to drive their look. Put textures on the block's
+`textures` (and overlays on resources/covers/effects) instead.
+:::
 
-Biomes choose a material (`material: grass`), and generated surfaces inherit it. The
-mesher composes per-face texture atlases from the block's `textures` plus any resource,
-cover and effect overlays.
-
-You can reuse an existing material folder for a new block — that is what the
-`moonstone` example above does with `baseMaterial: stone`.
+Reusing `baseMaterial: stone` in the `moonstone` example above just says "fall back to
+stone's key if no texture resolves" — the visible surface still comes from the block's
+own `textures`.
 
 ## Block scripts
 
@@ -170,7 +191,7 @@ collision: solid
 canHostCover: true
 canContainResource: true
 textures:
-  all: .local/textures/modern/default_dirt.png
+  all: Textures/Atlas/LunarRay/earth.png#0,0@2x2
 script:
   source: |
     function on_destroy(ctx)
@@ -181,11 +202,13 @@ script:
     on_destroy: on_destroy
 ```
 
-Or keep the code in a file:
+Or keep the code in a file under `Scripts/` (looked up in the scripts VFS first, then
+assets) — the shipped fluids do exactly this with `Content/Water.lua` / `Content/Lava.lua`.
+The file below is yours to create at `Scripts/Content/moonstone.lua`:
 
 ```yaml
 script:
-  file: Scripts/Content/moonstone.lua   # looked up in scripts VFS first, then assets
+  file: Content/moonstone.lua   # Scripts/Content/moonstone.lua — create this file
   events:
     on_before_place: guard_place
     on_place: announce

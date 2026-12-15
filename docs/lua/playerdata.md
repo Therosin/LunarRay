@@ -22,6 +22,8 @@ restored on `Save.LoadWorld()` or materialized from `Assets/InitialData/`.
 | `PlayerData.ListActors()` | `string[]` | All actor IDs with stored data |
 | `PlayerData.ListSections(actorId)` | `string[]` | All section names stored for `actorId` |
 | `PlayerData.OnChanged(fn(actor, sec, new, old))` | `unsubscribe` | Subscribe to section mutations |
+| `PlayerData.Transfer(fromActor, toActor, section, resource, amount)` | `bool` | Atomically moves a positive numeric balance of `resource` between two actors' sections; notifies after both writes and rejects insufficient/malformed balances, same-actor transfers, and inexact arithmetic (failed validation changes neither side) |
+| `PlayerData.NormalizeActorId(actorId)` | `string` | Canonical actor key (trimmed, upper-cased) for script-side guards so whitespace/case aliases share one entry |
 
 ```lua
 PlayerData.Set("player:Player01", "stats", { hp = 100, armor = 10 })
@@ -38,19 +40,25 @@ the 3D pass so Lua builders and tools can show crisp placement previews:
 |---|---|
 | `World.Preview.SetBox(opts)` | `{ x, y, z, sx?, sy?, sz?, yaw?, valid?, color?, wireColor?, showArrow?, label? }` |
 | `World.Preview.SetGridCell(entityOrId, cx, cy, cz, opts?)` | Highlights a voxel cell transformed by the grid's position, yaw, and `voxelScale` |
+| `World.Preview.SetSelection(selection, opts?)` | Draws an octree grid selection (`mode = "default" \| "face" \| "corner"`) |
 | `World.Preview.Clear()` | Hides the preview |
 | `World.Preview.IsVisible()` | `-> bool` |
 | `World.Preview.GetState()` | `-> table?` |
 
-Also available: `World.IsEditMode() -> bool`, so Lua hotbars and builders can yield cleanly
-while the Sauerbraten terrain sculpt editor (<kbd>B</kbd>) is active.
+Also available: `World.IsEditMode() -> bool` and `World.SetEditMode(active)`, so Lua
+hotbars and builders can yield cleanly while the terrain editor (<kbd>F2</kbd>) is active.
+The preview renderer has a single shared slot; only the active mode should write to it.
 
 ## Bundled Lua modules built on `PlayerData`
 
-- `require("lib.Inventory")` — stackable items (`Add`, `Remove`, `Count`, `HasAll`, `ConsumeAll`) and equipment slots (`Equip`, `Unequip`, `GetEquipment`).
-- `require("lib.Stats")` — base numeric stats + named additive modifiers (`SetBase`, `SetModifier`, `RemoveSource`, `Get`, `GetAll`).
-- `require("lib.Hotbar")` — 9-slot quickbar (`SetSlot`, `GetSlot`, `Select`, `Cycle`, `GetActiveItemId`).
-- `require("Build.Catalog")` — placeable buildables & gear registry (`Register`, `Get`, `List`, `Categories`, `RegisterDefaultPack`).
-- `require("Build.GridBuilder")` — interactive grid/entity placer & preview controller.
+All of these are **actor-scoped**: every call takes `actorId` first (the bundled main/server
+entry points resolve the local/joined actor for you). Full reference:
+[Core gameplay modules](/lua/gameplay-systems).
+
+- `require("Core.Inventory")` — stackable items and equipment: `Add(actorId, itemId, amount, opts?)`, `Remove(actorId, itemId, amount)`, `Count(actorId, itemId)`, `Has(actorId, itemId, amount)`, `HasAll(actorId, costMap)`, `ConsumeAll(actorId, costMap)`, `GetAll(actorId)`, `Transfer(fromActor, toActor, itemId, amount)`, and equipment slots `Equip(actorId, slot, itemId)`, `Unequip(actorId, slot)`, `GetEquipment(actorId)`, `GetEquipped(actorId, slot)`. Register item specs with `require("Core.Items").Register(spec)`; the module opens the character window and shares item ids with the hotbar.
+- `require("Core.Stats")` — base numeric stats + named modifiers, all actor-first: `GetBase(actorId, statName)`, `SetBase(actorId, statName, value)`, `AddBase(actorId, statName, delta)`, `SetModifier(actorId, sourceId, statName, delta)`, `RemoveSource(actorId, sourceId)`, `Get(actorId, statName)`, `GetAll(actorId)`. Mutations only apply on the authority (`Session.IsAuthoritative()`); elsewhere reads return the cached snapshot.
+- `require("Core.Hotbar")` — quickbar slots, actor-first: `GetSlots(actorId)`, `GetSlot(actorId, index)`, `SetSlot(actorId, index, itemId)`, `ClearSlot(actorId, index)`, `GetActiveIndex(actorId)`, `GetActiveItemId(actorId)`, `Select(actorId, index)`, `Cycle(actorId, delta)`.
+- `require("Core.Build.Catalog")` — placeable buildables registry (`Register`, `Get`, `List`, `Categories`, `RegisterDefaultPack`); item specs registered here are forwarded to the inventory for compatibility.
+- `require("Core.Build.GridBuilder")` — interactive grid/entity placer & preview controller.
 
 Next: [Grid Builder guide](/guide/building) · [Entities API](/lua/entities).

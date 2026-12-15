@@ -344,7 +344,8 @@ end
 function TextureMode.ResetTarget(hitOverride)
     local ent, slot = resolveTargetAndSlot(hitOverride)
     if not ent then return false end
-    local ok = ent:ClearSurfaceOverride(TextureMode._scope == "all" and nil or slot)
+    if TextureMode._scope == "all" then slot = nil end
+    local ok = ent:ClearSurfaceOverride(slot)
     syncHud()
     return ok
 end
@@ -409,12 +410,6 @@ function TextureMode.Update(hitOverride)
     local shift = isKeyDown("Shift")
     local ctrl = isKeyDown("Ctrl")
     local alt = isKeyDown("Alt")
-
-    if wasKeyPressed("LeftBracket") then
-        TextureMode.CycleFolder(-1)
-    elseif wasKeyPressed("RightBracket") then
-        TextureMode.CycleFolder(1)
-    end
 
     if Input and Input.GetMouseWheel then
         local wheel = Input.GetMouseWheel()

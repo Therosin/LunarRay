@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.World.Content;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 

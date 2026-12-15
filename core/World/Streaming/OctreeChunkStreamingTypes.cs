@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -45,12 +45,12 @@ public enum ChunkLifecycleState
     Unloaded = 0,
     QueuedForLoad = 1,
     Generating = 2,
-    Meshing = 3,
-    PendingGpuUpload = 4,
     Active = 5,
     QueuedForUnload = 6,
     Unloading = 7,
     Failed = 8,
+    /// <summary>Authoritative world data is published.</summary>
+    Generated = 9,
 }
 
 public sealed record ChunkLifecycleTransition(
@@ -65,17 +65,13 @@ public sealed record ChunkGenerationPayload(
     string DeterministicHash,
     EditableOctreeWorld? WorldData = null);
 
-public sealed record ChunkMeshPayload(
-    OctreeChunkCoord Coord,
-    string DeterministicHash,
-    int VertexCount,
-    OctreeMesher.MeshResult? MeshData = null,
-    EditableOctreeWorld? WorldData = null,
-    Dictionary<string, FoliageMeshData>? FoliageData = null,
-    long Revision = 0,
-    IReadOnlyList<VoxelCellCoord>? InitialSimCells = null,
-    byte BoundaryOpenMask = 0,
-    byte BoundarySimMask = 0,
-    bool IsDirtyRemesh = false,
-    EditableOctreeWorld? RemeshSource = null,
-    long RemeshJobId = 0);
+/// <summary>
+/// Named streaming interest anchor keeping chunks loaded around non-player regions
+/// (machinery, NPC villages, Lua-controlled simulation zones), optionally persisted with the world.
+/// </summary>
+public sealed record StreamingAnchor(
+    string Id,
+    Vector3 Position,
+    int RadiusChunks,
+    string Owner = "script",
+    bool Persist = false);

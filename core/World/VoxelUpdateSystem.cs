@@ -21,6 +21,7 @@ using System.Diagnostics;
 using System.Numerics;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.World.Streaming;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
 

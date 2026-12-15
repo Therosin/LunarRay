@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -137,11 +137,24 @@ public sealed class BiomeRuleDefinition
 
 public sealed class OctreeBiomeGenerationSettings
 {
-    public int Seed { get; init; } = 1337;
+    public int Seed { get; init; } = 183694;
     public int TargetDepth { get; init; } = 4;
     public int OriginX { get; init; }
     public int OriginY { get; init; }
     public int OriginZ { get; init; }
+
+    /// <summary>
+    /// Intentional vertical terrain quantum in world units applied before octree construction and
+    /// collapse. 0 keeps the existing 1/32 alignment. Values such as 1.0 deliberately trade surface
+    /// detail for larger representable leaves; this is an explicit world-quality choice.
+    /// </summary>
+    public float TerrainQuantizationLevel { get; init; }
+
+    /// <summary>Bounded heightfield cleanup before octree construction (see CleanupTerrainGeometry).</summary>
+    public bool GeometryCleanup { get; init; } = true;
+
+    /// <summary>Cleanup tolerance multiplier. 0 disables the pass.</summary>
+    public float GeometryCleanupStrength { get; init; } = 1f;
 }
 
 public sealed record OctreeBiomeGenerationResult(

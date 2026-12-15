@@ -1,0 +1,100 @@
+id: ranger_npc
+name: Frontier Ranger
+kind: entity
+solid: true
+tags: [npc, character, ranger]
+bounds:
+  size: [0.8, 1.8, 0.8]
+  offset: [0.0, 0.9, 0.0]
+visual:
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+  wireframe_border: false
+clothing:
+  body: Clothing/Modular Parts/Male_Ranger_Body.gltf
+  belts: Clothing/Modular Parts/Male_Ranger_Body_Belts.gltf
+  arms: Clothing/Modular Parts/Male_Ranger_Arms.gltf
+  bracer: Clothing/Modular Parts/Male_Ranger_Arms_Bracer.gltf
+  legs: Clothing/Modular Parts/Male_Ranger_Legs.gltf
+  boots: Clothing/Modular Parts/Male_Ranger_Feet_Boots.gltf
+  kneepads: Clothing/Modular Parts/Male_Ranger_Feet_KneePads.gltf
+  pauldron: Clothing/Modular Parts/Male_Ranger_Acc_Pauldron.gltf
+  hood: Clothing/Modular Parts/Male_Ranger_Head_Hood.gltf
+equipment:
+  offhand:
+    bone: hand_l
+    model: Objects/Equipment/bow_withString.obj
+    offset: [0.0, 0.06, 0.03]
+    rotation: [90.0, 0.0, 0.0]
+    scale: [0.55, 0.55, 0.55]
+  back:
+    bone: spine_03
+    model: Objects/Equipment/quiver.obj
+    offset: [0.0, 0.05, -0.18]
+    rotation: [0.0, 0.0, 18.0]
+    scale: [0.55, 0.55, 0.55]
+animation:
+  model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
+  sources:
+    - Animations/Characters/UAL1_Standard.glb
+    - Animations/Characters/UAL2_Standard.glb
+  default: idle
+  fps: 60
+  states:
+    idle:
+      clip: Idle_Loop
+      loop: true
+      blend: 0.2
+    walking:
+      clip: Walk_Loop
+      loop: true
+      blend: 0.2
+    running:
+      clip: Sprint_Loop
+      loop: true
+      blend: 0.15
+    interact:
+      clip: Yes
+      loop: false
+      blend: 0.1
+    dying:
+      clip: Death01
+      loop: false
+      blend: 0.15
+ai:
+  enabled: true
+  role: scout
+  dialogueRole: any
+  sightRadius: 20
+  hearingRadius: 30
+  moveSpeed: 3.6
+  decisionCooldown: 1.5
+  traitBiases:
+    curiosity: 18
+    courage: 12
+script:
+  events:
+    on_spawn: on_spawn
+    on_ai_decision: on_ai_decision
+    on_interact: on_interact
+  source: |
+    function on_spawn(ctx)
+      ctx.entity.Animation:play("idle")
+    end
+
+    function on_ai_decision(ctx)
+      local task = tostring(ctx.action.task or ""):lower()
+      ctx.state.last_task = task
+      if task == "fleedanger" or task == "flee" or task == "chase" or task == "pursue" then
+        ctx.entity.Animation:play("running")
+      elseif task == "wander" or task == "approachentity" or task == "investigatestimulus" or task == "patrol" or task == "move" then
+        ctx.entity.Animation:play("walking")
+      elseif task == "interactentity" or task == "socialize" then
+        ctx.entity.Animation:play("interact")
+      else
+        ctx.entity.Animation:play("idle")
+      end
+    end
+
+    function on_interact(ctx)
+      ctx.entity.Animation:play("interact")
+    end

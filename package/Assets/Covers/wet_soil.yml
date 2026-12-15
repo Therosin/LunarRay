@@ -3,8 +3,8 @@ name: Wet Soil Cover
 feather: short
 biomeBlend: true
 overlay:
-  top: Textures/Covers/farming_soil_wet.png
-  sides: Textures/Covers/farming_soil_wet_side.png
+  top: Textures/Atlas/LunarRay/meadow.png#0,1@2x2
+  sides: Textures/Atlas/LunarRay/cover-sides.png#0,1@2x3
 foliageDensity: 0.25
 foliage:
   - texture: Textures/Foliage/default_papyrus.png

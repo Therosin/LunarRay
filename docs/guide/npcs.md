@@ -60,6 +60,24 @@ ai:
 
 When spawned, the NPC rolls a 6-axis personality profile (`Greed`, `Curiosity`, `Industrious`, `Courage`, `Patience`, `Teamwork`), initializes its bounded `NpcMind`, and begins staggered perception every `0.5s`.
 
+::: tip A shipped animated character to copy
+`package/Assets/Characters/Prefabs/ranger.yml` (`id: ranger_npc`) is a complete
+animated scout: a `.gltf` body (`visual.model`), modular `clothing:` slots, bone-socketed
+`equipment:` (bow on `hand_l`, quiver on `spine_03`), an `animation:` block with
+`idle`/`walking`/`running`/`interact`/`dying` clip states, and an `on_ai_decision`
+callback that plays the matching state per task. Character prefabs under
+`Assets/Characters/Prefabs/` load into the same registry as `Assets/Prefabs/` — see
+[Animation](/lua/animation) and [Equipment](/lua/equipment) for the field details.
+:::
+
+**Spawn and verify:** with the prefab saved, open the console and run
+`spawn scout_npc`, then look at the spawned entity. You should see the box scout
+appear in front of you and the log line `Scout spawned!` (from `ctx:Log` in
+`on_spawn`). If nothing appears, check the console error output first — the usual
+causes are a YAML indentation error or a script `source:` block that failed to
+compile. Once it spawns and starts perceiving, the sections below add affordances,
+stimuli, situations, dialogue and custom actions on top of this base.
+
 ## 3. Define objects with affordances
 
 Other entities advertise what they offer to NPCs using `affordances:` in YAML or `ent:SetAffordances(...)` in Lua:

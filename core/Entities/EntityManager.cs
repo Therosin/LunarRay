@@ -22,12 +22,15 @@ using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Core.Access;
 using LunarRay.Core.AI;
+using LunarRay.Core.Animation;
+using LunarRay.Core.Materials;
 using LunarRay.Core.Rendering;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
 using Raylib_cs;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.Entities;
 
@@ -90,6 +93,7 @@ public sealed class EntityManager
     public BrushRegistry Brushes => _brushes;
     public PointLightManager? PointLights { get; internal set; }
     public AiSimulationManager Ai { get; } = new();
+    public AnimationScheduler Animations { get; } = new();
 
     /// <summary>Fired after an entity is instantiated and added to the scene, right before flyweight on_spawn runs. Prefab is null for ad-hoc grids/models.</summary>
     public event Action<EntityNode, PrefabDefinition?>? OnEntitySpawned;
@@ -410,6 +414,7 @@ public sealed class EntityManager
 
             OnEntityDestroying?.Invoke(entity);
             DispatchEntityEvent(entity, "on_destroy");
+            Animations.CancelForTarget($"entity:{entity.EntityId}");
 
             entity.IsAlive = false;
             entity.OnBoundsChanged = null;
@@ -428,9 +433,11 @@ public sealed class EntityManager
 
     public void ClearAll()
     {
+        Animations.Clear();
         var ids = _entities.Keys.ToArray();
         for (int i = 0; i < ids.Length; i++)
             Destroy(ids[i]);
+        Animations.Clear();
         _nextEntityNumber = 0;
     }
 
@@ -483,19 +490,25 @@ public sealed class EntityManager
             _contentRegistry.TryGetPrefab(prefabId, out prefab);
         }
 
+        string? resolvedModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model)
+            ? prefab!.Visual!.Model!.Trim()
+            : (!string.IsNullOrWhiteSpace(prefab?.Animation?.Model) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation.Model)
+                ? prefab!.Animation!.Model!.Trim()
+                : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null));
+
         var entity = new EntityNode(id, string.IsNullOrWhiteSpace(prefabId) ? "__entity" : prefabId.Trim(), displayName)
         {
             IsSolid = isSolid,
             IsReplica = replica,
             Color = color,
             IsEmissive = isEmissive,
-            DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(prefab?.Visual?.Model ?? (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model : null)),
+            DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(resolvedModel),
             VisualShape = string.IsNullOrWhiteSpace(visualShape) ? "box" : visualShape,
             VisualTexture = prefab?.Visual?.ResolveTextureSpec(),
             VisualActiveTexture = prefab?.Visual?.ResolveActiveTextureSpec(),
             VisualEmissiveTexture = prefab?.Visual?.EmissiveTexture,
             VisualLabel = string.IsNullOrWhiteSpace(prefab?.Visual?.Label) ? null : prefab!.Visual!.Label!.Trim(),
-            VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model) ? prefab!.Visual!.Model!.Trim() : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null),
+            VisualModel = resolvedModel,
             VisualMtlOverride = string.IsNullOrWhiteSpace(prefab?.Visual?.Mtl) ? null : prefab!.Visual!.Mtl!.Trim(),
             VisualScale = visualScale,
             VisualOffset = visualOffset,
@@ -516,6 +529,15 @@ public sealed class EntityManager
 
         if (voxelGrid is not null)
             entity.SyncBoundsFromVoxelGrid();
+
+        if (prefab is not null)
+        {
+            if (prefab.Animation is not null)
+                entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
+
+            if (!replica && (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 }))
+                entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
+        }
 
         if (tags is not null)
         {
@@ -785,7 +807,7 @@ public sealed class EntityManager
 
             if (entity.VoxelGrid is not null)
             {
-                if (entity.VoxelGrid.TryRaycastLocal(entity.Position, entity.GetYaw(), origin, dir, bestDist, out var vHit)
+                if (entity.VoxelGrid.TryRaycastLocal(entity.Position, entity.RotationEulerDeg, origin, dir, bestDist, out var vHit)
                     && vHit.Distance >= 0f
                     && vHit.Distance < bestDist)
                 {
@@ -913,7 +935,7 @@ public sealed class EntityManager
 
     public void Tick(float dt)
     {
-        if (dt <= 0f)
+        if (!float.IsFinite(dt) || dt <= 0f)
             return;
 
         // Next-tick structural connectivity prune for buildable grids whose cells were removed
@@ -971,6 +993,17 @@ public sealed class EntityManager
         }
 
         Ai.Tick(dt, this, _entities, _contentRegistry, _renderStreamer);
+
+        if (_entities.Count > 0)
+        {
+            foreach (var ent in _entities.Values)
+            {
+                if (ent.IsAlive && ent.SkeletalAnimation is { HasActiveClip: true } skeletal)
+                    skeletal.Tick(dt);
+            }
+        }
+
+        Animations.Tick(dt);
     }
 
     public bool DispatchEntityEvent(EntityNode entity, string eventName, string? actorId = null, float dt = 0f)
@@ -1023,8 +1056,8 @@ public sealed class EntityManager
     [LuaBinding("Entities.Interact", "entityOrId:any;actorId?:string|nil", "boolean, string|nil", "interact.")]
     [LuaBinding("Entities.SnapToGrid", "x:number;y:number;z:number;nx?:number|nil;ny?:number|nil;nz?:number|nil", "number, number, number", "snap to grid.")]
     [LuaBinding("Entities.GetPrefabIds", "", "string[]", "get prefab ids.")]
-    [LuaBinding("World.Raycast", "ox:number;oy:number;oz:number;dx:number;dy:number;dz:number;maxDist?:number|nil;opts?:any|nil", "any", "raycast.")]
-    [LuaBinding("World.RaycastFromCamera", "maxDist?:number|nil;opts?:any|nil", "any", "raycast from camera.")]
+    [LuaBinding("World.Raycast", "ox:number;oy:number;oz:number;dx:number;dy:number;dz:number;maxDist?:number|nil;opts?:RaycastOptions|nil", "RaycastHit|nil", "raycast.")]
+    [LuaBinding("World.RaycastFromCamera", "maxDist?:number|nil;opts?:RaycastOptions|nil", "RaycastHit|nil", "raycast from camera.")]
     [LuaBindingType(typeof(EntityLuaHandle))]
     [LuaBindingType(typeof(EntityScriptContext))]
     [LuaBindingType(typeof(AiActionView))]
@@ -1038,6 +1071,8 @@ public sealed class EntityManager
         lua.RegisterType<EntityLuaHandle>();
         lua.RegisterType<EntityScriptContext>();
         lua.RegisterType<AiActionView>();
+        CompositeMaterialLuaBindings.Install(lua.Global.Globals, LayeredTextureCompositor.ComposeKey);
+        AnimationLuaBindings.Install(lua.Global.Globals, Animations, this);
 
         lua.RegisterFunction("Entities.Spawn", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((prefabId, x, y, z, opts) =>
         {
@@ -1236,7 +1271,24 @@ public sealed class EntityManager
             if (hit.Entity is not null)
                 tbl["entity"] = UserData.Create(GetHandle(hit.Entity));
             if (hit.TerrainHit.HasValue)
-                tbl["face"] = hit.TerrainHit.Value.Face.ToString();
+            {
+                var terrain = hit.TerrainHit.Value;
+                tbl["face"] = terrain.Face.ToString();
+                tbl["depth"] = terrain.Path.Depth;
+                tbl["chunkX"] = terrain.ChunkCoord.X;
+                tbl["chunkY"] = terrain.ChunkCoord.Y;
+                tbl["chunkZ"] = terrain.ChunkCoord.Z;
+                tbl["leafX"] = terrain.LeafMin.X;
+                tbl["leafY"] = terrain.LeafMin.Y;
+                tbl["leafZ"] = terrain.LeafMin.Z;
+                tbl["leafSize"] = terrain.LeafSize;
+
+                var pathTable = lua.CreateTable();
+                var segments = terrain.Path.Segments;
+                for (int i = 0; i < segments.Length; i++)
+                    pathTable[i + 1] = segments[i];
+                tbl["path"] = pathTable;
+            }
             if (hit.HitCell.HasValue)
             {
                 tbl["hitCellX"] = hit.HitCell.Value.X;
@@ -1379,6 +1431,8 @@ public sealed class EntityManager
             entity.VoxelVisuals = prefab.Voxels;
 
         string? modelPath = prefab.Visual?.Model;
+        if (string.IsNullOrWhiteSpace(modelPath) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation?.Model))
+            modelPath = prefab.Animation!.Model;
         if (string.IsNullOrWhiteSpace(modelPath) && ModelAssetCache.IsSupportedModelExtension(prefab.Model))
             modelPath = prefab.Model;
 
@@ -1438,6 +1492,12 @@ public sealed class EntityManager
         {
             entity.VisualShape = "voxels";
         }
+
+        if (prefab.Animation is not null)
+            entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
+
+        if (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 })
+            entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
 
         if (prefab.Bounds is not null)
         {

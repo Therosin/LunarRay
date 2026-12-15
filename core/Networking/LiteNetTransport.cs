@@ -70,7 +70,9 @@ public sealed class LiteNetTransport : INetTransport
     public event Action<long>? OnPeerConnected;
     public event Action<long>? OnPeerDisconnected;
 
-    public static LiteNetTransport StartServer(int port = 27015, string connectionKey = "LunarRay:v1", int maxPeers = 16)
+    public const string DefaultConnectionKey = "LunarRay:v4";
+
+    public static LiteNetTransport StartServer(int port = 27015, string connectionKey = DefaultConnectionKey, int maxPeers = 16)
     {
         var transport = new LiteNetTransport(isServer: true);
         transport.WireEvents(connectionKey, maxPeers);
@@ -82,7 +84,7 @@ public sealed class LiteNetTransport : INetTransport
         return transport;
     }
 
-    public static LiteNetTransport ConnectClient(string host, int port = 27015, string connectionKey = "LunarRay:v1")
+    public static LiteNetTransport ConnectClient(string host, int port = 27015, string connectionKey = DefaultConnectionKey)
     {
         if (string.IsNullOrWhiteSpace(host))
             throw new ArgumentException("Server host cannot be empty.", nameof(host));

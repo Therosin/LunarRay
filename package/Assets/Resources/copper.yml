@@ -6,7 +6,7 @@ maxYield: 2
 allowedBlocks:
   - stone
 overlay:
-  all: Textures/Resources/default_mineral_copper.png
+  all: Textures/Atlas/LunarRay/ore.png#1,0@2x3
 script:
   source: |
     function on_destroy(ctx)

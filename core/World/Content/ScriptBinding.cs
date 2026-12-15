@@ -22,6 +22,7 @@ using LunarRay.Assets;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
 using MoonSharp.Interpreter;
+using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World.Content;
 

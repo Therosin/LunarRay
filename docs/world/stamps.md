@@ -45,6 +45,33 @@ stamp:
   weight: 1.4
 ```
 
+## Creating a stamp
+
+1. **Paint the heightfield.** Make a square grayscale PNG (512×512 is plenty):
+   white = highest, black = lowest. Keep the borders dark for raised features so
+   the stamp fades into the terrain instead of ending in a wall (an explicit
+   `mask` or `edgeFade` helps, but a painted falloff is better). Save it under
+   `package/Assets/World/Stamps/`, next to the other stamp images.
+2. **Write the definition.** Add a `.yml` beside the PNG with `name`,
+   `description`, `category`, and a `stamp:` block whose `source` is the PNG path
+   relative to `Assets/` (see [A complete stamp](#a-complete-stamp) above).
+3. **Register it with a biome.** Either list its name under the biome's `stamps:`,
+   its category under `stampCategories:`, or rely on the fallback in
+   [Placement](#placement). A stamp no biome selects is never placed.
+4. **Restart the engine.** Biome/stamp catalogs load at startup; there is no
+   hot reload, so a running game will not see the new files.
+5. **Verify with a preview** instead of walking the world:
+
+```sh
+dotnet run --project LunarRay.csproj -- --preview-stamp "Alpine Peak" --seed 1337 --size 512 --res 512
+```
+
+   Success prints `TerrainPreview.Success=True` with `TerrainPreview.Heightmap=`
+   and `TerrainPreview.Slice=` paths (PNGs land in `previews/` by default, or the
+   `--out` folder); failure prints a reason and exits **7** — see
+   [Validation](/engine/validation#preview-cli). Iterate on the image/fields and
+   re-run the preview until the shape looks right, then confirm in game.
+
 ## Fields
 
 | Field | Default | Meaning |

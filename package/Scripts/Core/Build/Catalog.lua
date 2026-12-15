@@ -10,13 +10,18 @@
 --]]
 
 -- Build/Catalog.lua
--- Lua-driven library of placeable buildables, voxel grid blocks, devices, tools, and equippable items.
+-- Lua-driven library of placeable buildables, voxel grid blocks, devices, and tools.
 -- Everything is registered, instanced, and configured purely in Lua — zero C# item/recipe hardcoding.
+-- Item definitions live in Core.Items; Catalog owns placeables.
 
 local Catalog = {
     _entries = {},
     _order = {},
     _defaultsLoaded = false,
+    _brushesEnabled = false,
+    _brushSource = nil,
+    _brushRevision = nil,
+    _brushEntries = {},
 }
 
 local function normalizeId(id)
@@ -40,6 +45,7 @@ function Catalog.Register(spec)
         kind = spec.kind or "entity", -- "grid_block" | "entity" | "tool" | "item"
         color = spec.color or { r = 130, g = 148, b = 175, a = 255 },
         icon = spec.icon,
+        iconOverlays = spec.iconOverlays,
         brush = spec.brush,
         prefabId = spec.prefabId,
         modelPath = spec.modelPath,
@@ -80,16 +86,19 @@ function Catalog.Unregister(id)
 end
 
 function Catalog.Get(id)
+    if Catalog._brushesEnabled then Catalog.SyncBrushes() end
     local key = normalizeId(id)
     return key and Catalog._entries[key] or nil
 end
 
 function Catalog.List(category)
+    if Catalog._brushesEnabled then Catalog.SyncBrushes() end
     local out = {}
     local filter = (type(category) == "string" and category ~= "" and category:lower() ~= "all") and category:lower() or nil
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and (not filter or entry.category:lower() == filter) then
+        -- Items live in the Inventory window; the Build Library lists placeables only.
+        if entry and entry.kind ~= "item" and (not filter or entry.category:lower() == filter) then
             table.insert(out, entry)
         end
     end
@@ -97,11 +106,13 @@ function Catalog.List(category)
 end
 
 function Catalog.Categories()
+    if Catalog._brushesEnabled then Catalog.SyncBrushes() end
     local seen = {}
     local list = {}
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
-        if entry and not seen[entry.category] then
+        -- Do not advertise a category whose only entries are catalog-registered items.
+        if entry and entry.kind ~= "item" and not seen[entry.category] then
             seen[entry.category] = true
             table.insert(list, entry.category)
         end
@@ -113,9 +124,59 @@ function Catalog.Clear()
     Catalog._entries = {}
     Catalog._order = {}
     Catalog._defaultsLoaded = false
+    Catalog._brushesEnabled = false
+    Catalog._brushSource = nil
+    Catalog._brushRevision = nil
+    Catalog._brushEntries = {}
 end
 
---- Populates a starter catalog of buildable grid blocks, bundled devices, tools, and example equippable gear.
+local function gridId(label)
+    -- Keep the ID used by existing hotbars for this original starter item.
+    if label:lower() == "stone+copper" then return "grid_copper" end
+    return "grid_" .. label:lower():gsub("[^a-z0-9_]", function(c)
+        return string.format("~%02x", c:byte())
+    end)
+end
+
+--- Projects the engine palette into build entries. Explicit Catalog.Register entries take priority.
+function Catalog.SyncBrushes()
+    Catalog._brushesEnabled = true
+    if not Brushes or not Brushes.GetAll then return Catalog end
+    local revision = Brushes.GetRevision and Brushes.GetRevision() or nil
+    if revision ~= nil and Catalog._brushSource == Brushes.GetAll and Catalog._brushRevision == revision then
+        return Catalog
+    end
+    local previous = Catalog._brushEntries
+    local current = {}
+    local function add(id, spec)
+        if Catalog._entries[id] == nil or Catalog._entries[id] == previous[id] then
+            spec.id = id
+            current[id] = Catalog.Register(spec)
+        end
+    end
+    for _, brush in ipairs(Brushes.GetAll() or {}) do
+        if type(brush.label) == "string" and brush.label ~= "" then
+            local name = brush.name or brush.label:gsub("[%+_%-]+", " "):gsub("^%l", string.upper)
+            local id = gridId(brush.label)
+            add(id, { name = name, category = "Blocks", kind = "grid_block", brush = brush.label, icon = brush.icon, iconOverlays = brush.iconOverlays })
+            if id == "grid_stone" then
+                add("grid_micro_stone", {
+                    name = "Micro Stone (0.5m)", shortLabel = "M.5", category = "Blocks",
+                    kind = "grid_block", brush = brush.label, icon = brush.icon, iconOverlays = brush.iconOverlays, voxelScale = 0.5,
+                })
+            end
+        end
+    end
+    for id, entry in pairs(previous) do
+        if not current[id] and Catalog._entries[id] == entry then Catalog.Unregister(id) end
+    end
+    Catalog._brushEntries = current
+    Catalog._brushSource = Brushes.GetAll
+    Catalog._brushRevision = revision
+    return Catalog
+end
+
+--- Populates a starter catalog of buildable grid blocks, bundled devices and tools.
 --- Game authors may call Catalog.Clear() or add/replace any entry from their own scripts.
 function Catalog.RegisterDefaultPack()
     if Catalog._defaultsLoaded then
@@ -123,79 +184,7 @@ function Catalog.RegisterDefaultPack()
     end
     Catalog._defaultsLoaded = true
 
-    -- 1. Buildable Voxel Grid Blocks
-    Catalog.Register({
-        id = "grid_stone",
-        name = "Stone Block",
-        shortLabel = "STN",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "stone",
-        voxelScale = 1.0,
-        icon = "Textures/Blocks/default_stone.png",
-        color = { r = 138, g = 148, b = 160, a = 255 },
-        description = "1m structural stone block (starts or extends a buildable grid)",
-    })
-    Catalog.Register({
-        id = "grid_wood",
-        name = "Timber Block",
-        shortLabel = "WOD",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "wood",
-        voxelScale = 1.0,
-        icon = "Textures/Blocks/default_wood.png",
-        color = { r = 148, g = 104, b = 68, a = 255 },
-        description = "1m structural timber block",
-    })
-    Catalog.Register({
-        id = "grid_cobble",
-        name = "Cobble Block",
-        shortLabel = "CBL",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "cobble",
-        voxelScale = 1.0,
-        icon = "Textures/Blocks/default_cobble.png",
-        color = { r = 112, g = 118, b = 128, a = 255 },
-        description = "1m cobblestone block",
-    })
-    Catalog.Register({
-        id = "grid_glass",
-        name = "Glass Block",
-        shortLabel = "GLS",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "glass",
-        voxelScale = 1.0,
-        icon = "Textures/Blocks/default_glass.png",
-        color = { r = 120, g = 200, b = 235, a = 255 },
-        description = "1m clear glass block",
-    })
-    Catalog.Register({
-        id = "grid_copper",
-        name = "Copper Stone",
-        shortLabel = "CPR",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "stone+copper",
-        voxelScale = 1.0,
-        icon = "Textures/Resources/default_mineral_copper.png",
-        color = { r = 204, g = 136, b = 78, a = 255 },
-        description = "1m copper-veined stone block",
-    })
-    Catalog.Register({
-        id = "grid_micro_stone",
-        name = "Micro Stone (0.5m)",
-        shortLabel = "M.5",
-        category = "Blocks",
-        kind = "grid_block",
-        brush = "stone",
-        voxelScale = 0.5,
-        icon = "Textures/Blocks/default_stone.png",
-        color = { r = 160, g = 175, b = 195, a = 255 },
-        description = "0.5m fine-scale structural grid block",
-    })
+    Catalog.SyncBrushes()
 
     -- 2. Entity Devices & Logic Prefabs (auto-discovered if loaded)
     local lampSheet = "Textures/Atlas/LunarRay/indicator-lamps.png"
@@ -280,30 +269,6 @@ function Catalog.RegisterDefaultPack()
         kind = "tool",
         color = { r = 225, g = 90, b = 90, a = 255 },
         description = "Removes targeted voxel grid blocks or deconstructs entities",
-    })
-
-    -- 4. Example Equippable Gear (demonstrates persisted PlayerData equipment & stats!)
-    Catalog.Register({
-        id = "suit_lunar",
-        name = "Lunar Exosuit",
-        shortLabel = "SUIT",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "armor",
-        stats = { armor = 20, max_hp = 25 },
-        color = { r = 135, g = 175, b = 245, a = 255 },
-        description = "Equippable exosuit (+20 Armor, +25 Max HP)",
-    })
-    Catalog.Register({
-        id = "tool_plasma_wrench",
-        name = "Plasma Wrench",
-        shortLabel = "WRN",
-        category = "Gear",
-        kind = "item",
-        equipSlot = "mainhand",
-        stats = { build_speed = 15, reach_bonus = 2 },
-        color = { r = 245, g = 180, b = 85, a = 255 },
-        description = "Equippable engineer wrench (+15 Build Speed, +2 Reach)",
     })
 
     return Catalog

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -17,6 +17,8 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Security.Cryptography;
+using System.Text;
 using LunarRay.Core.World;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
@@ -43,7 +45,7 @@ public sealed class GameBootConfig
     public string MainScript { get; init; } = "main.lua";
     public bool DeferWorldLoad { get; init; }
     public string WorldId { get; init; } = "default";
-    public int WorldSeed { get; init; } = 1337;
+    public int WorldSeed { get; init; } = 183694;
     public int WorldHeight { get; init; } = 256;
     public float SeaLevel { get; init; } = 85f;
     public int ChunkDepth { get; init; } = 4;
@@ -67,6 +69,48 @@ public sealed class GameBootConfig
 
     public static float ComputeDefaultSeaLevel(int worldHeight)
         => MathF.Floor(Math.Max(MinWorldHeight, worldHeight) / 3f);
+
+    /// <summary>
+    /// Content hash for the authoritative player controller in the trusted 'scripts' VFS.
+    /// Line endings are normalized to LF (and any leading UTF-8 BOM is stripped) so cross-platform
+    /// checkouts produce identical hashes while still rejecting actual source differences.
+    /// Returns empty when the script is unavailable.
+    /// </summary>
+    public static string ComputeScriptHash(string scriptPath)
+        => HashScriptSource(ReadScriptSource(scriptPath));
+
+    public static string HashScriptSource(string? source)
+    {
+        if (source is null)
+            return string.Empty;
+
+        string normalized = source.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
+    }
+
+    public static string? ReadScriptSource(string scriptPath)
+    {
+        if (string.IsNullOrWhiteSpace(scriptPath))
+            return null;
+
+        var vfs = LuaFSBinder.UseVFS("scripts");
+        if (vfs is null)
+            return null;
+
+        string path = scriptPath.Trim();
+        try
+        {
+            if (!vfs.Exists(path))
+                return null;
+
+            return vfs.ReadAllText(path);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Could not hash player controller '{path}': {ex.Message}");
+            return null;
+        }
+    }
 
     public static GameBootConfig FromEngineSettings(EngineSettings settings)
     {
@@ -226,6 +270,7 @@ public sealed class GameBootConfig
             LoadRadius = settings.RenderDistance,
             MinStreamChunkY = 0,
             MaxStreamChunkY = MaxStreamChunkY,
+            TerrainQuantizationLevel = settings.TerrainQuantizationLevel,
             UseOrganicBiomeBlending = OrganicBiomeBlending,
             EnableMultiChunkStreaming = true,
             EnableBiomeGenerationScaffold = enableScaffold,
