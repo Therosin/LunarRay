@@ -217,6 +217,53 @@ public sealed partial class ServerWorldHost : IDisposable
         PropertyNameCaseInsensitive = true,
     };
 
+    // PlayerInputCommand parsing only. Bounds edge-id arrays while reading so an oversized
+    // command is rejected before the ignored tail is ever materialized (see HandleInputNotification).
+    private static readonly JsonSerializerOptions InputJsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new BoundedEdgeIdArrayConverter() },
+    };
+
+    private sealed class BoundedEdgeIdArrayConverter : JsonConverter<uint[]?>
+    {
+        public override uint[]? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+                return null;
+            if (reader.TokenType != JsonTokenType.StartArray)
+                throw new JsonException("Movement edge ids must be an array.");
+
+            var ids = new List<uint>(MaxEdgeIdsPerInput);
+            while (true)
+            {
+                if (!reader.Read())
+                    throw new JsonException("Truncated movement edge id array.");
+                if (reader.TokenType == JsonTokenType.EndArray)
+                    break;
+                if (ids.Count >= MaxEdgeIdsPerInput)
+                    throw new JsonException(
+                        $"Movement edge id array exceeds the {MaxEdgeIdsPerInput}-entry limit.");
+                ids.Add(reader.GetUInt32());
+            }
+            return ids.ToArray();
+        }
+
+        public override void Write(Utf8JsonWriter writer, uint[]? value, JsonSerializerOptions options)
+        {
+            if (value is null)
+            {
+                writer.WriteNullValue();
+                return;
+            }
+            writer.WriteStartArray();
+            foreach (uint id in value)
+                writer.WriteNumberValue(id);
+            writer.WriteEndArray();
+        }
+    }
+
     private readonly INetTransport _transport;
     private readonly NetScope _sessionScope;
     private readonly BinarySyncScope _syncScope;
@@ -240,6 +287,10 @@ public sealed partial class ServerWorldHost : IDisposable
     private const int MaxPendingEdges = 256;
     private const int MaxSeenEdgeIds = 4096;
     private const int MaxEdgeIdsPerInput = 64;
+    // A legitimate input command (64+64 edge ids, every scalar field) serializes to well under
+    // 2 KB; this generous cap rejects bloated payloads before deserialization allocates anything
+    // proportional to them. The transport envelope already caps payloads at 256 KB.
+    private const int MaxPlayerInputJsonChars = 8192;
     private readonly WorldManagerNode? _worldManager;
 
     public LuaState Lua { get; }
@@ -858,10 +909,17 @@ public sealed partial class ServerWorldHost : IDisposable
         if (!_players.TryGetValue(msg.SenderPeerId, out var session) || !session.IsClientReady)
             return;
 
+        // Reject oversized payloads before parsing, matching the malformed-input policy below:
+        // drop the command without touching session state. BoundedEdgeIdArrayConverter additionally
+        // aborts edge-id arrays past MaxEdgeIdsPerInput while reading, so the ignored tail of an
+        // oversized array is never allocated.
+        if (json.Length > MaxPlayerInputJsonChars)
+            return;
+
         PlayerInputCommand? cmd;
         try
         {
-            cmd = JsonSerializer.Deserialize<PlayerInputCommand>(json, JsonOpts);
+            cmd = JsonSerializer.Deserialize<PlayerInputCommand>(json, InputJsonOpts);
         }
         catch
         {
@@ -879,6 +937,10 @@ public sealed partial class ServerWorldHost : IDisposable
         // Edges must be accepted even when this command's movement sequence is a late duplicate or
         // already covered by the input ack watermark; it may be the first copy that arrives.
         ProcessInputEdges(session, cmd);
+
+        // The edges now live in session.PendingEdges; nothing downstream reads the wire arrays, so
+        // do not retain them in LatestInput or the input queue.
+        cmd = cmd with { JumpEdgeIds = null, FlyToggleEdgeIds = null };
 
         if (cmd.Sequence <= session.LastAckedSequence)
             return;

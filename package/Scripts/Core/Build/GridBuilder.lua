@@ -117,6 +117,180 @@ local function reachOkForEntity(actor, entityId, cellX, cellY, cellZ)
     return Session.IsWithinReach(actor, entityId, GridBuilder._reach + 2)
 end
 
+-- Removal preflight: deleting a grid cell (or the grid itself) can destroy
+-- entities attached to it -- directly when the support cell goes, or via the
+-- engine's next-tick connectivity prune (EntityManager.Tick) when the cell's
+-- component disconnects from the anchor, and recursively when a destroyed
+-- child's own attachments go with it. Those attached entities never see a
+-- before_remove dispatch on their own, so a stocked chest attached to the
+-- grid would be destroyed with its contents stranded. Identify the attached
+-- descendants this edit would destroy and dispatch before_remove for each of
+-- them BEFORE committing the removal; any cancellation aborts the edit.
+--
+-- The Lua surface exposes HasVoxel/GetVoxelCount/GetAnchorCell and an
+-- attachment's parent grid id, but not its support cell or the occupied-cell
+-- set, so affected attachments are identified exactly only when that data
+-- proves it: BFS the occupied cells from the anchor (cross-checked against
+-- GetVoxelCount), recompute reachability without the removed cell, and match
+-- each direct child's support cell by its engine-derived position above the
+-- support cell (the default AttachToGrid offset). Whenever anything cannot
+-- be proven -- missing APIs, undiscovered occupied cells, unidentified
+-- support (e.g. custom attachment offsets) -- fall back to treating every
+-- descendant of the grid as affected, which is safe if over-broad.
+local NEIGHBORS = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } }
+
+local function cellKey(x, y, z)
+    return tostring(x) .. "," .. tostring(y) .. "," .. tostring(z)
+end
+
+local function collectDescendants(root)
+    local order, childrenOf = {}, {}
+    if not (root and type(root.GetId) == "function" and Entities and type(Entities.GetAll) == "function") then
+        return order, childrenOf
+    end
+    local rootId = root:GetId()
+    if type(rootId) ~= "string" then return order, childrenOf end
+    local ok, all = pcall(Entities.GetAll)
+    if not ok or type(all) ~= "table" then return order, childrenOf end
+    for _, e in ipairs(all) do
+        if e ~= nil and type(e.GetParentGridId) == "function" and type(e.GetId) == "function" then
+            local valid = true
+            if type(e.IsValid) == "function" then
+                local okValid, v = pcall(function() return e:IsValid() end)
+                valid = okValid and v == true
+            end
+            if valid then
+                local parentId = e:GetParentGridId()
+                if type(parentId) == "string" then
+                    childrenOf[parentId] = childrenOf[parentId] or {}
+                    childrenOf[parentId][#childrenOf[parentId] + 1] = e
+                end
+            end
+        end
+    end
+    local seen, queue = { [rootId] = true }, { rootId }
+    while #queue > 0 do
+        local id = table.remove(queue, 1)
+        for _, child in ipairs(childrenOf[id] or {}) do
+            local childId = child:GetId()
+            if type(childId) == "string" and not seen[childId] then
+                seen[childId] = true
+                order[#order + 1] = child
+                queue[#queue + 1] = childId
+            end
+        end
+    end
+    return order, childrenOf
+end
+
+-- Support cell of an attachment placed with the default offset sits exactly
+-- one cell below the child's position. Returns the matching occupied cell's
+-- key, or nil unless exactly one occupied cell matches.
+local function identifySupportCell(gridEnt, child, occupied)
+    if type(child.GetPosition) ~= "function" or type(gridEnt.GetCellBaseWorldPosition) ~= "function" then
+        return nil
+    end
+    local cx, cy, cz = child:GetPosition()
+    cx, cy, cz = tonumber(cx), tonumber(cy), tonumber(cz)
+    if not (cx and cy and cz) then return nil end
+    local match, matches = nil, 0
+    for key, cell in pairs(occupied) do
+        local bx, by, bz = gridEnt:GetCellBaseWorldPosition(cell.x, cell.y + 1, cell.z)
+        bx, by, bz = tonumber(bx), tonumber(by), tonumber(bz)
+        if bx and by and bz then
+            local dx, dy, dz = bx - cx, by - cy, bz - cz
+            if dx * dx + dy * dy + dz * dz < 1e-6 then
+                match, matches = key, matches + 1
+            end
+        end
+    end
+    if matches == 1 then return match end
+    return nil
+end
+
+-- Direct attachments of gridEnt destroyed by removing cell (rx,ry,rz):
+-- supports inside the removed cell's disconnected remainder. Returns nil
+-- when the affected set cannot be proven exactly.
+local function affectedDirectChildren(gridEnt, direct, rx, ry, rz)
+    if type(gridEnt.HasVoxel) ~= "function" or type(gridEnt.GetVoxelCount) ~= "function"
+        or type(gridEnt.GetAnchorCell) ~= "function" then
+        return nil
+    end
+    local ax, ay, az = gridEnt:GetAnchorCell()
+    ax, ay, az = tonumber(ax), tonumber(ay), tonumber(az)
+    if not (ax and ay and az) then return nil end
+    local function reachable(excludeKey)
+        local visited, queue = {}, {}
+        local anchorKey = cellKey(ax, ay, az)
+        if anchorKey ~= excludeKey and gridEnt:HasVoxel(ax, ay, az) then
+            visited[anchorKey] = { x = ax, y = ay, z = az }
+            queue[1] = visited[anchorKey]
+        end
+        while #queue > 0 do
+            local cur = table.remove(queue, 1)
+            for _, d in ipairs(NEIGHBORS) do
+                local nx, ny, nz = cur.x + d[1], cur.y + d[2], cur.z + d[3]
+                local key = cellKey(nx, ny, nz)
+                if not visited[key] and key ~= excludeKey and gridEnt:HasVoxel(nx, ny, nz) then
+                    visited[key] = { x = nx, y = ny, z = nz }
+                    queue[#queue + 1] = visited[key]
+                end
+            end
+        end
+        return visited
+    end
+    local before = reachable(nil)
+    local count = 0
+    for _ in pairs(before) do count = count + 1 end
+    if count ~= gridEnt:GetVoxelCount() then return nil end
+    local after = reachable(cellKey(rx, ry, rz))
+    local affected = {}
+    for _, child in ipairs(direct) do
+        local supportKey = identifySupportCell(gridEnt, child, before)
+        if supportKey == nil then return nil end
+        if not after[supportKey] then affected[child:GetId()] = true end
+    end
+    return affected
+end
+
+-- Dispatches before_remove for every descendant of ent that removing cell
+-- (or nil cell: destroying ent itself) would destroy. Returns false and the
+-- cancelling handler's reason when any of them vetoes the removal.
+local function removalPreflight(actor, ent, cell)
+    local order, childrenOf = collectDescendants(ent)
+    if #order == 0 then return true end
+    local rootId = ent:GetId()
+    local targets = order
+    if cell ~= nil then
+        local direct = childrenOf[rootId] or {}
+        local affectedDirect = affectedDirectChildren(ent, direct, cell.x, cell.y, cell.z)
+        if affectedDirect ~= nil then
+            local keep, queue = {}, {}
+            for id in pairs(affectedDirect) do queue[#queue + 1] = id end
+            while #queue > 0 do
+                local id = table.remove(queue, 1)
+                if not keep[id] then
+                    keep[id] = true
+                    for _, child in ipairs(childrenOf[id] or {}) do
+                        queue[#queue + 1] = child:GetId()
+                    end
+                end
+            end
+            targets = {}
+            for _, desc in ipairs(order) do
+                if keep[desc:GetId()] then targets[#targets + 1] = desc end
+            end
+        end
+    end
+    for _, desc in ipairs(targets) do
+        local ctx = { actorId = actor, entity = desc }
+        if not Session.Dispatch("game.build.before_remove", ctx, true) then
+            return false, ctx.reason or "Removal cancelled"
+        end
+    end
+    return true
+end
+
 local function requestBuild(event, payload)
     if not GridBuilder._channel then return false, "build channel unavailable" end
     GridBuilder._channel.RequestServer(event, payload, function(err, res)
@@ -136,6 +310,13 @@ local function serverPlace(actor, entry, req)
         local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
         if Access and not Access.Can(actor, ent, "configure") then return false, "Permission denied (configure)." end
+        -- PlaceVoxel overwrites an occupied cell and still reports success,
+        -- so a build extension must require an empty destination before it
+        -- mutates the grid or charges the player. (The overwrite primitive
+        -- itself stays available to intentional repaint callers.)
+        if type(ent.HasVoxel) == "function" and ent:HasVoxel(x, y, z) then
+            return false, "Cell already occupied."
+        end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
         local ok = ent:PlaceVoxel(x, y, z, entry.brush or "stone")
         if not ok then return false, "Failed to place voxel on grid." end
@@ -234,6 +415,8 @@ local function serverRemove(actor, req)
         if not (x and y and z) then return false, "invalid cell" end
         local reachOk, reachErr = reachOkForEntity(actor, req.entityId, x, y, z)
         if not reachOk then return false, reachErr end
+        local preOk, preErr = removalPreflight(actor, ent, { x = x, y = y, z = z })
+        if not preOk then return false, preErr end
         local removed = ent:RemoveVoxel(x, y, z)
         return removed == true, removed and nil or "Could not remove voxel."
     end
@@ -245,6 +428,10 @@ local function serverRemove(actor, req)
     if not Session.Dispatch("game.build.before_remove", ctx, true) then
         return false, ctx.reason or "Removal cancelled"
     end
+    -- Destroying the grid recursively destroys everything attached to it;
+    -- those descendants get their own before_remove say before we commit.
+    local preOk, preErr = removalPreflight(actor, ent, nil)
+    if not preOk then return false, preErr end
     local ok = Entities.Destroy(ent)
     return ok == true, ok and nil or "Could not destroy entity."
 end
@@ -465,6 +652,13 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             if Access and not Access.Can(actor, hit.entity, "configure") then
                 return false, "Permission denied (configure)."
             end
+            -- Same empty-destination rule as the server path: PlaceVoxel
+            -- overwrites occupied cells, so never charge for a repaint via
+            -- build extension (and never roll back by deleting that cell).
+            if type(hit.entity.HasVoxel) == "function"
+                and hit.entity:HasVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ) then
+                return false, "Cell already occupied."
+            end
             local ok = hit.entity:PlaceVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ, entry.brush or "stone")
             if ok then
                 if not consumeCost(actor, entry) then
@@ -610,6 +804,9 @@ function GridBuilder.SecondaryAction(actorId, hitOverride)
         return sent, sent and "removal requested" or "build channel unavailable"
     end
     if target:HasVoxelGrid() and hit.hitCellX ~= nil then
+        local preOk, preErr = removalPreflight(actor, target,
+            { x = hit.hitCellX, y = hit.hitCellY, z = hit.hitCellZ })
+        if not preOk then return false, preErr end
         local removed = target:RemoveVoxel(hit.hitCellX, hit.hitCellY, hit.hitCellZ)
         if removed and Audio and Audio.Play3D then
             Audio.Play3D("Audio/block_break.wav", hit.hitX or tx, hit.hitY or ty, hit.hitZ or tz, { volume = 0.65, pitchJitter = 0.08 })
@@ -621,6 +818,8 @@ function GridBuilder.SecondaryAction(actorId, hitOverride)
     if not Session.Dispatch("game.build.before_remove", ctx, true) then
         return false, ctx.reason or "Removal cancelled"
     end
+    local preOk, preErr = removalPreflight(actor, target, nil)
+    if not preOk then return false, preErr end
     local ok = Entities.Destroy(target)
     if ok and Audio and Audio.Play3D then
         Audio.Play3D("Audio/block_break.wav", tx, ty, tz, { volume = 0.65, pitchJitter = 0.08 })

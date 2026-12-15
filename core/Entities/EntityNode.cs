@@ -1046,7 +1046,7 @@ public sealed class EntityNode : Node3D
             // A failed pose application (e.g. unresolved clip) must still restore the bind
             // pose; otherwise this entity keeps showing the last pose another entity wrote
             // into the shared cached model.
-            bool posed = SkeletalAnimation is { IsPlaying: true } skeletal && skeletal.ApplyPoseForDraw(modelAsset);
+            bool posed = SkeletalAnimation is { HasActiveClip: true } skeletal && skeletal.ApplyPoseForDraw(modelAsset);
             if (!posed && modelAsset.HasAppliedNonBindPose)
                 modelAsset.TryApplyBindPose();
         }

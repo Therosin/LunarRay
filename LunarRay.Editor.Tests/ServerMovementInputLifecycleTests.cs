@@ -464,4 +464,77 @@ public sealed class ServerMovementInputLifecycleTests
             RestorePackageScripts(scriptsDir);
         }
     }
+
+    [TestMethod]
+    public void OversizedEdgeArrays_AreRejectedBeforeSessionStateChanges()
+    {
+        string scriptsDir = WriteController("NoOp.lua", NoOpController);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/NoOp.lua" });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+            using var client = fixture.Connect("OversizedEdges");
+
+            // 65 entries in each array exceeds the server's 64-entry per-input edge limit.
+            uint[] jumpIds = Enumerable.Range(1, 65).Select(i => (uint)i).ToArray();
+            uint[] flyIds = Enumerable.Range(1, 65).Select(i => (uint)i).ToArray();
+            client.Session.SendCommand(new PlayerInputCommand(
+                65, 0f, 0f, 0f, 0f, Jump: false, Sprint: false, Crouch: false, Dt: StepDt,
+                JumpEdgeIds: jumpIds, FlyToggleEdgeIds: flyIds));
+            fixture.Network.PumpAll();
+
+            var session = fixture.Host.Players[client.PeerId];
+            Assert.AreEqual(0u, session.LastAckedSequence,
+                "An oversized input command must not advance the acknowledgement watermark.");
+            Assert.IsNull(session.ReceivedLatestInput,
+                "An oversized input command must not become the session's latest input.");
+            Assert.AreEqual(0, session.InputQueue.Count,
+                "An oversized input command must not be queued.");
+            Assert.AreEqual(0, session.PendingEdges.Count,
+                "No edge from an oversized input command may be queued for simulation.");
+            Assert.AreEqual(0, session.SeenJumpEdgeIds.Count,
+                "No jump edge from an oversized input command may be marked as seen.");
+            Assert.AreEqual(0, session.SeenFlyEdgeIds.Count,
+                "No fly-toggle edge from an oversized input command may be marked as seen.");
+        }
+        finally { RestorePackageScripts(scriptsDir); }
+    }
+
+    [TestMethod]
+    public void LargestLegitimateEdgeBatch_IsAcceptedAndNotRetainedOnQueuedCommand()
+    {
+        string scriptsDir = WriteController("NoOp.lua", NoOpController);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with
+            {
+                PlayerScript = "Core/NoOp.lua",
+                AllowClientFlight = true,
+            });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+            using var client = fixture.Connect("MaxEdgeBatch");
+
+            // Exactly the server's per-input limit in both arrays must still be accepted.
+            uint[] jumpIds = Enumerable.Range(1, 64).Select(i => (uint)i).ToArray();
+            uint[] flyIds = Enumerable.Range(1, 64).Select(i => (uint)i).ToArray();
+            client.Session.SendCommand(new PlayerInputCommand(
+                64, 0f, 0f, 0f, 0f, Jump: false, Sprint: false, Crouch: false, Dt: StepDt,
+                JumpEdgeIds: jumpIds, FlyToggleEdgeIds: flyIds));
+            fixture.Network.PumpAll();
+
+            var session = fixture.Host.Players[client.PeerId];
+            Assert.AreEqual(64u, session.LastAckedSequence,
+                "A command carrying the maximum legitimate edge batch must be accepted.");
+            Assert.AreEqual(128, session.PendingEdges.Count,
+                "All 64 jump and 64 fly-toggle edges must be queued for simulation.");
+            Assert.AreEqual(64, session.SeenJumpEdgeIds.Count);
+            Assert.AreEqual(64, session.SeenFlyEdgeIds.Count);
+            Assert.IsNotNull(session.ReceivedLatestInput);
+            Assert.IsNull(session.ReceivedLatestInput!.JumpEdgeIds,
+                "The queued command must not retain the wire jump-edge array once edges are extracted.");
+            Assert.IsNull(session.ReceivedLatestInput!.FlyToggleEdgeIds,
+                "The queued command must not retain the wire fly-toggle-edge array once edges are extracted.");
+        }
+        finally { RestorePackageScripts(scriptsDir); }
+    }
 }

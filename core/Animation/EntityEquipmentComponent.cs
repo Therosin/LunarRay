@@ -220,7 +220,7 @@ public sealed class EntityEquipmentComponent
                         if (baseModelAsset.HasLastAppliedPose)
                             posed = partAsset.TryApplyPoseFromBase(baseModelAsset);
                     }
-                    else if (skeletal is { IsPlaying: true })
+                    else if (skeletal is { HasActiveClip: true })
                     {
                         posed = skeletal.ApplyPoseForDraw(partAsset, clipSourceAsset: baseModelAsset);
                     }

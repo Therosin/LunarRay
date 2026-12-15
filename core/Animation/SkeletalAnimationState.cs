@@ -70,7 +70,22 @@ public sealed class SkeletalAnimationState
     public float Time { get; private set; }
     public float Speed { get; private set; } = 1f;
     public bool Loop { get; private set; } = true;
-    public bool IsPlaying { get; private set; }
+
+    private bool _hasActiveClip;
+    private bool _activeClipDurationResolved;
+    private float _activeClipBaseDurationSeconds;
+
+    /// <summary>Whether a clip is active, including a completed non-looping clip whose final pose is held.</summary>
+    public bool HasActiveClip => _hasActiveClip;
+
+    /// <summary>True while an active clip is still advancing toward its end; looping clips never complete.</summary>
+    public bool IsPlaying => _hasActiveClip && !IsCompleted;
+
+    /// <summary>
+    /// True once a non-looping clip has reached its resolved duration. The final pose stays held
+    /// (<see cref="HasActiveClip"/> remains true) until a new clip replaces it or <see cref="Stop"/> is called.
+    /// </summary>
+    public bool IsCompleted { get; private set; }
 
     public string? PreviousClip { get; private set; }
     public float PreviousTime { get; private set; }
@@ -119,7 +134,7 @@ public sealed class SkeletalAnimationState
         float blend = float.IsFinite(rawBlend) && rawBlend > 0f ? rawBlend : 0f;
 
         // Avoid restarting the same looping state if already active; non-looping one-shots always restart.
-        if (IsPlaying
+        if (_hasActiveClip
             && loop
             && Loop
             && string.Equals(ActiveState, key, StringComparison.OrdinalIgnoreCase)
@@ -142,7 +157,7 @@ public sealed class SkeletalAnimationState
         float safeBlend = float.IsFinite(blend) && blend > 0f ? blend : 0f;
 
         string trimmed = clipName.Trim();
-        if (IsPlaying
+        if (_hasActiveClip
             && loop
             && Loop
             && string.Equals(ActiveClip, trimmed, StringComparison.OrdinalIgnoreCase))
@@ -162,7 +177,10 @@ public sealed class SkeletalAnimationState
 
     public void Stop()
     {
-        IsPlaying = false;
+        _hasActiveClip = false;
+        IsCompleted = false;
+        _activeClipDurationResolved = false;
+        _activeClipBaseDurationSeconds = 0f;
         ActiveState = null;
         ActiveClip = null;
         PreviousClip = null;
@@ -176,12 +194,15 @@ public sealed class SkeletalAnimationState
     internal void SetTime(float timeSeconds)
     {
         if (float.IsFinite(timeSeconds) && timeSeconds >= 0f)
+        {
             Time = timeSeconds;
+            RefreshCompletion();
+        }
     }
 
     public void Tick(float dt)
     {
-        if (!IsPlaying || !float.IsFinite(dt) || dt <= 0f || string.IsNullOrWhiteSpace(ActiveClip))
+        if (!_hasActiveClip || !float.IsFinite(dt) || dt <= 0f || string.IsNullOrWhiteSpace(ActiveClip))
             return;
 
         Time += dt * Speed;
@@ -197,6 +218,33 @@ public sealed class SkeletalAnimationState
                 BlendElapsed = 0f;
             }
         }
+
+        RefreshCompletion();
+    }
+
+    /// <summary>
+    /// Marks a non-looping clip completed once <see cref="Time"/> reaches its resolved base duration
+    /// (unscaled seconds; <see cref="Time"/> already accumulates speed-scaled time). Looping clips and
+    /// clips whose duration cannot be resolved (missing asset/clip) never complete. Recomputed from
+    /// <see cref="Time"/> so timeline seeks (<see cref="SetTime"/>) can also clear the flag.
+    /// </summary>
+    private void RefreshCompletion()
+    {
+        if (!_hasActiveClip || Loop || string.IsNullOrWhiteSpace(ActiveClip))
+        {
+            IsCompleted = false;
+            return;
+        }
+
+        if (!_activeClipDurationResolved
+            && TryGetActiveClipBaseDurationSeconds(Controller?.Model, out float baseDuration)
+            && float.IsFinite(baseDuration) && baseDuration >= 0f)
+        {
+            _activeClipBaseDurationSeconds = baseDuration;
+            _activeClipDurationResolved = true;
+        }
+
+        IsCompleted = _activeClipDurationResolved && Time >= _activeClipBaseDurationSeconds;
     }
 
     public bool TryGetActiveClipBaseDurationSeconds(string? modelAssetPath, out float baseDurationSeconds)
@@ -268,7 +316,7 @@ public sealed class SkeletalAnimationState
     /// </summary>
     public unsafe bool ApplyPoseForDraw(LoadedModelAsset asset, LoadedModelAsset? clipSourceAsset = null)
     {
-        if (asset is null || !IsPlaying || string.IsNullOrWhiteSpace(ActiveClip))
+        if (asset is null || !_hasActiveClip || string.IsNullOrWhiteSpace(ActiveClip))
             return false;
 
         var sourceAsset = clipSourceAsset ?? asset;
@@ -333,7 +381,7 @@ public sealed class SkeletalAnimationState
     {
         if (!playing || string.IsNullOrWhiteSpace(clip))
         {
-            if (IsPlaying)
+            if (_hasActiveClip)
                 Stop();
             Revision = revision;
             return;
@@ -344,7 +392,7 @@ public sealed class SkeletalAnimationState
         float safeTime = float.IsFinite(replicatedTime) && replicatedTime >= 0f ? replicatedTime : 0f;
 
         if (revision == Revision
-            && IsPlaying
+            && _hasActiveClip
             && string.Equals(ActiveClip, clip, StringComparison.OrdinalIgnoreCase)
             && string.Equals(ActiveState, state, StringComparison.OrdinalIgnoreCase))
         {
@@ -356,6 +404,7 @@ public sealed class SkeletalAnimationState
                 if (safeTime > 0f)
                     Time = safeTime;
             }
+            RefreshCompletion();
             return;
         }
 
@@ -363,6 +412,7 @@ public sealed class SkeletalAnimationState
         TransitionTo(state, clip, loop, safeSpeed, isInitialSync ? 0f : safeBlend);
         if (isInitialSync && safeTime > 0f)
             Time = safeTime;
+        RefreshCompletion();
         _receivedAuthoritativeSnapshot = true;
         Revision = revision;
     }
@@ -372,7 +422,7 @@ public sealed class SkeletalAnimationState
         float safeSpeed = float.IsFinite(speed) && speed >= 0f ? speed : 1f;
         float safeBlend = float.IsFinite(blend) && blend > 0f ? blend : 0f;
 
-        if (IsPlaying && !string.IsNullOrWhiteSpace(ActiveClip) && safeBlend > 0.001f)
+        if (_hasActiveClip && !string.IsNullOrWhiteSpace(ActiveClip) && safeBlend > 0.001f)
         {
             PreviousClip = ActiveClip;
             PreviousTime = Time;
@@ -393,8 +443,12 @@ public sealed class SkeletalAnimationState
         Loop = loop;
         Speed = safeSpeed;
         Time = 0f;
-        IsPlaying = true;
+        _hasActiveClip = true;
+        IsCompleted = false;
+        _activeClipDurationResolved = false;
+        _activeClipBaseDurationSeconds = 0f;
         Revision++;
+        RefreshCompletion();
     }
 
     private static float ComputeFramePosition(float rawFrame, int frameCount, bool loop)

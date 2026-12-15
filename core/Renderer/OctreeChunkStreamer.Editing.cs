@@ -588,5 +588,4 @@ public sealed partial class OctreeChunkStreamer : Node
         List<IOctreeEditCommand> Inverses,
         Vector3 EditMin,
         float EditSize);
-
 }

@@ -348,5 +348,4 @@ public sealed class TerrainMaterialCache
     }
     private static CompositeTexture TextureOrEmpty(Texture2D texture)
         => texture.Id > 0 ? CompositeTexture.Standalone(texture) : default;
-
 }

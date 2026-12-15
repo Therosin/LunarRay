@@ -998,7 +998,7 @@ public sealed class EntityManager
         {
             foreach (var ent in _entities.Values)
             {
-                if (ent.IsAlive && ent.SkeletalAnimation is { IsPlaying: true } skeletal)
+                if (ent.IsAlive && ent.SkeletalAnimation is { HasActiveClip: true } skeletal)
                     skeletal.Tick(dt);
             }
         }

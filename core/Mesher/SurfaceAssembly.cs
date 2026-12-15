@@ -511,7 +511,6 @@ internal static class SurfaceAssembly
             }
         }
         return result.ToArray();
-
     }
 
     private static LineKey EdgeLine(Vector3 a, Vector3 b)

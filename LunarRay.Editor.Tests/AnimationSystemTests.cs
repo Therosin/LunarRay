@@ -1210,6 +1210,64 @@ public sealed class AnimationSystemTests
     }
 
     [TestMethod]
+    public void CompletedOneShot_ReportsNotPlayingWhileLoopingClipKeepsPlaying()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        entities.BindLua(lua);
+
+        var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+        ranger.Ai = null; // Isolate clip progress from AI decision transitions.
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+        var skel = ranger.SkeletalAnimation!;
+        Assert.IsTrue(ModelAssetCache.Shared.TryGetClipDurationSeconds("Animations/Characters/UAL2_Standard.glb", "Yes", out float yesDur));
+        Assert.AreEqual(2.5f, yesDur, 1e-3f);
+
+        // One-shot "interact" (Yes, 2.5s, loop=false) still reports playing before its end.
+        lua.Global.DoString("""ranger.Animation:play("interact")""");
+        Assert.AreEqual("Yes", skel.ActiveClip);
+        Assert.IsTrue(skel.IsPlaying);
+        Assert.IsFalse(skel.IsCompleted);
+        skel.Tick(1.0f);
+        Assert.IsTrue(skel.IsPlaying, "One-shot must keep playing before reaching its duration.");
+        Assert.IsTrue(lua.Global.DoString("return ranger.Animation:IsPlaying()").Boolean);
+
+        // Past the duration: completed, Lua/C# report not playing, final clip/pose still held.
+        skel.Tick(2.0f);
+        Assert.IsTrue(skel.IsCompleted);
+        Assert.IsFalse(skel.IsPlaying, "Finished one-shot must not report playback indefinitely.");
+        Assert.IsFalse(lua.Global.DoString("return ranger.Animation:IsPlaying()").Boolean);
+        Assert.IsTrue(skel.HasActiveClip, "Completed one-shot must retain its held final pose.");
+        Assert.AreEqual("Yes", skel.ActiveClip);
+
+        // Completed state replicates as an active (held) clip and completes on the replica too.
+        var snapshot = ReplicatedEntity.Capture(ranger);
+        Assert.IsTrue(snapshot.Animation!.Playing, "Replication must carry the held completed clip, not a stop.");
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = snapshot.Apply(clientEntities);
+        replica.Ai = null;
+        Assert.AreEqual("Yes", replica.SkeletalAnimation?.ActiveClip);
+        replica.SkeletalAnimation!.Tick(3.0f);
+        Assert.IsTrue(replica.SkeletalAnimation.IsCompleted);
+        Assert.IsFalse(replica.SkeletalAnimation.IsPlaying);
+
+        // A completed one-shot can be replayed.
+        lua.Global.DoString("""ranger.Animation:play("interact")""");
+        Assert.IsTrue(skel.IsPlaying);
+        Assert.IsFalse(skel.IsCompleted);
+
+        // Looping clips never complete, however long they run.
+        lua.Global.DoString("""ranger.Animation:play("idle")""");
+        skel.Tick(100f);
+        Assert.IsTrue(skel.IsPlaying, "Looping clip must keep reporting playback.");
+        Assert.IsFalse(skel.IsCompleted);
+        Assert.IsTrue(lua.Global.DoString("return ranger.Animation:IsPlaying()").Boolean);
+    }
+
+    [TestMethod]
     public void ReverseSequenceAndLoop_EvaluateForwardEndpointsWithoutJumping()
     {
         var (lua, entities, _, _) = CreateTestWorld();

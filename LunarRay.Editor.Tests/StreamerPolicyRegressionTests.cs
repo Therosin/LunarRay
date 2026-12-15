@@ -102,4 +102,51 @@ public sealed class StreamerPolicyRegressionTests
         scanRunning.SetValue(streamer, 1);
         Assert.IsFalse(Pending(undiscovered), "A resident neighbour is never pending.");
     }
+
+    [TestMethod]
+    public void LoadedChunkInUnresolvedRetentionRingSurvivesEvictionBelowCap()
+    {
+        var streamer = new OctreeChunkStreamer
+        {
+            FocusPosition = Vector3.Zero,
+            LoadRadius = 2,
+            WorldRetentionChunks = 2,
+            MinStreamChunkY = 0,
+            MaxStreamChunkY = 15,
+        };
+        void SetField(string name, object? value)
+            => typeof(OctreeChunkStreamer).GetField(name, PrivateInstance)!.SetValue(streamer, value);
+        SetField("_multiChunkStreamingEnabled", true);
+        // Non-null catalog enables the smart vertical band; the (empty) extent cache is the
+        // state after a generation-settings change cleared it via ResetColumnSurfaceCache.
+        SetField("_streamBiomeCatalog", new Dictionary<string, BiomeAssetDefinition>());
+
+        var worlds = (System.Collections.IDictionary)typeof(OctreeChunkStreamer)
+            .GetField("_chunkWorlds", PrivateInstance)!.GetValue(streamer)!;
+        // Just outside demand radius (2), inside the retention ring (2 + 2).
+        var retained = new OctreeChunkCoord(3, 0, 0);
+        var outsideRing = new OctreeChunkCoord(20, 0, 0);
+        worlds[retained] = new EditableOctreeWorld(OctreeCellState.Empty);
+        worlds[outsideRing] = new EditableOctreeWorld(OctreeCellState.Empty);
+
+        typeof(OctreeChunkStreamer).GetMethod("RefreshChunkDemand", PrivateInstance)!
+            .Invoke(streamer, [1f]);
+        typeof(OctreeChunkStreamer).GetMethod("EvictChunkWorlds", PrivateInstance)!
+            .Invoke(streamer, null);
+
+        Assert.IsTrue(worlds.Contains(retained),
+            "Loaded chunk in the retention ring must survive below the soft cap while its column extent is unresolved.");
+        Assert.IsFalse(worlds.Contains(outsideRing),
+            "Loaded chunk outside the retention envelope must still be evicted.");
+
+        var demand = (System.Collections.IDictionary)typeof(OctreeChunkStreamer)
+            .GetField("_chunkDemand", PrivateInstance)!.GetValue(streamer)!;
+        Assert.IsTrue(demand.Contains(retained), "Provisional retention must record demand interest.");
+        var entry = demand[retained]!;
+        Assert.IsTrue((bool)entry.GetType().GetField("WorldRetention")!.GetValue(entry)!);
+        Assert.IsFalse((bool)entry.GetType().GetField("WorldDemand")!.GetValue(entry)!,
+            "Provisional retention must not create generation demand.");
+        // No retention interest is recorded for unloaded chunks in unresolved columns.
+        Assert.IsFalse(demand.Contains(new OctreeChunkCoord(3, 5, 0)));
+    }
 }

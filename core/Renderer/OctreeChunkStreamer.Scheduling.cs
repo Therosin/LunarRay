@@ -311,6 +311,14 @@ public sealed partial class OctreeChunkStreamer : Node
                     }
                     else
                     {
+                        if (worldRetention && !worldDemand)
+                        {
+                            // Unresolved extent: provisionally retain already-resident chunks in this
+                            // column so a cleared extent cache cannot evict them inside the retention
+                            // ring. Retention alone never creates generation demand for unloaded chunks.
+                            RetainLoadedChunksInUnresolvedColumn(focus, x, z, xzSq, minY, maxY, now);
+                            continue;
+                        }
                         if (!worldDemand)
                             continue;
                         RequestColumnSurfaceSample(colChunkX, colChunkZ);
@@ -357,6 +365,23 @@ public sealed partial class OctreeChunkStreamer : Node
                     }
                 }
             }
+        }
+    }
+
+    private void RetainLoadedChunksInUnresolvedColumn(
+        OctreeChunkCoord focus, int offsetX, int offsetZ, int xzSq, int minY, int maxY, DateTime now)
+    {
+        for (int y = minY; y <= maxY; y++)
+        {
+            var coord = new OctreeChunkCoord(focus.X + offsetX, y, focus.Z + offsetZ);
+            if (!_chunkWorlds.ContainsKey(coord))
+                continue;
+            int dy = y - focus.Y;
+            long distSq = xzSq + ((long)dy * dy * 2);
+            var entry = GetOrCreateDemand(coord);
+            entry.WorldRetention = true;
+            if (distSq < entry.WorldDistSq) entry.WorldDistSq = distSq;
+            entry.LastWorldRelevantUtc = now;
         }
     }
 
@@ -531,7 +556,6 @@ public sealed partial class OctreeChunkStreamer : Node
         {
             ApplyGenerationCompletion(generation);
         }
-
     }
 
     private void DispatchChunkWork()
@@ -573,7 +597,6 @@ public sealed partial class OctreeChunkStreamer : Node
         }
 
         _preparedGeneration.Sort(static (a, b) => a.Score.CompareTo(b.Score));
-
     }
 
     private static PreparedTerrainWork? FindPrepared(PreparedTerrainWork[] items, OctreeChunkCoord coord, bool generation)
@@ -1124,5 +1147,4 @@ public sealed partial class OctreeChunkStreamer : Node
     private bool IsDemandRetained(OctreeChunkCoord coord)
         => _pinnedChunks.Contains(coord)
         || (_chunkDemand.TryGetValue(coord, out var demand) && (demand.WorldDemand || demand.WorldRetention));
-
 }

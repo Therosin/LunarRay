@@ -200,8 +200,8 @@ Emits `game.container.changed` and `game.container.transferred`.
 | Call | Notes |
 |---|---|
 | `RegisterTable(id, spec)` / `GetTable(id)` | Table definitions |
-| `Roll(tableId, ctx?, rng?)` | Roll entries; emits `game.loot.granted` |
-| `GrantToContainer(containerId, tableId, ctx?, rng?)` | Roll straight into a container |
+| `Roll(tableId, ctx?, rng?)` | Compute-only roll: returns drops sorted by id as `{ id, count }`; deposits nothing and emits no event |
+| `GrantToContainer(containerId, tableId, ctx?, rng?)` | Authority-only: rolls, then deposits each drop via `Containers.Add`. Returns one `{ id, count = added, overflow }` entry per drop — insertion may be partial, so `count` can be less than rolled and the uninserted remainder is reported as `overflow` (not deposited, not retried). Emits `game.loot.granted` (`containerId`, `tableId`, `actorId` from `ctx`, `drops` = the returned entries) when the roll produced at least one drop. Non-authoritative calls return `{}, "not authoritative"` without rolling, depositing or emitting |
 
 ### Core.Items — item definitions
 
@@ -263,7 +263,7 @@ handler to veto.
 | Harvesting | `game.harvest.before`, `game.harvest.completed` |
 | Interaction | `game.interaction.before`, `game.interaction.completed` |
 | Inventory | `game.inventory.equipment_changed`, `game.inventory.item_used`, `game.inventory.use_failed` |
-| Loot | `game.loot.granted` |
+| Loot | `game.loot.granted` (emitted by `Loot.GrantToContainer`, not `Loot.Roll`) |
 | Progression | `game.progression.level_up` |
 | Session | `game.session.ready`, `game.session.client_sync` |
 | Stats | `game.stats.changed` |

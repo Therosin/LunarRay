@@ -292,13 +292,14 @@ public sealed class EntityAnimationTarget : IAnimationTarget
         bool matches = anim.Revision == expectedRevision;
         float baseDur = 0f;
         bool resolved = matches && anim.TryGetActiveClipBaseDurationSeconds(_entity.VisualModel, out baseDur);
-        status = new ActiveClipStatus(anim.IsPlaying, matches, anim.Time, resolved ? baseDur : 0f, anim.Speed, resolved);
+        // Status.IsPlaying reports clip presence; ClipRuntime separately detects completion via Time >= duration.
+        status = new ActiveClipStatus(anim.HasActiveClip, matches, anim.Time, resolved ? baseDur : 0f, anim.Speed, resolved);
         return true;
     }
 
     public void AdvanceActiveClipForCurrentFrame(int expectedRevision, float wallDt)
     {
-        if (_entity.SkeletalAnimation is { IsPlaying: true } anim
+        if (_entity.SkeletalAnimation is { HasActiveClip: true } anim
             && anim.Revision == expectedRevision
             && float.IsFinite(wallDt)
             && wallDt > 0f)
@@ -309,7 +310,7 @@ public sealed class EntityAnimationTarget : IAnimationTarget
 
     public void SyncActiveClipTime(int expectedRevision, float clipTimeSeconds)
     {
-        if (_entity.SkeletalAnimation is { IsPlaying: true } anim
+        if (_entity.SkeletalAnimation is { HasActiveClip: true } anim
             && anim.Revision == expectedRevision)
         {
             anim.SetTime(clipTimeSeconds);

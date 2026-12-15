@@ -342,7 +342,7 @@ public sealed record ReplicatedAnimationState(
         anim.Speed,
         anim.BlendDuration,
         anim.Revision,
-        anim.IsPlaying,
+        anim.HasActiveClip,
         anim.Time);
 
     // Exclude Time from equality so ticking clips do not trigger per-tick snapshot diffs,
