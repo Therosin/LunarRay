@@ -107,6 +107,8 @@ public sealed class EntityNode : Node3D
     public NpcAgentComponent? Ai { get; internal set; }
     public SkeletalAnimationState? SkeletalAnimation { get; internal set; }
     public SkeletalAnimationState EnsureSkeletalAnimation() => SkeletalAnimation ??= new SkeletalAnimationState();
+    public EntityEquipmentComponent? Equipment { get; internal set; }
+    public EntityEquipmentComponent EnsureEquipment() => Equipment ??= new EntityEquipmentComponent();
     public EntityAffordances? CustomAffordances { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
@@ -230,6 +232,11 @@ public sealed class EntityNode : Node3D
         return Position + Vector3.Transform(scaled, CreateEulerRotationMatrix(RotationEulerDeg));
     }
 
+    internal Vector3 ComputeDrawLocalCenter() => new Vector3(
+        _localOffset.X * Scale.X,
+        _localOffset.Y * Scale.Y,
+        _localOffset.Z * Scale.Z) + VisualOffset;
+
     public void RecalculateWorldBounds()
     {
         var rot = CreateEulerRotationMatrix(RotationEulerDeg);
@@ -348,6 +355,9 @@ public sealed class EntityNode : Node3D
                     DrawModelWithOptionalOverride(modelAsset, worldTransform, litMat);
                 }
 
+                if (Equipment is { HasAny: true })
+                    Equipment.DrawAttachments(modelAsset, worldTransform, SkeletalAnimation, litMat, GetDrawTint());
+
                 if (DrawWireframeBorder)
                 {
                     var borderSize = new Vector3(
@@ -362,7 +372,7 @@ public sealed class EntityNode : Node3D
                         Rlgl.Rotatef(RotationEulerDeg.Y, 0f, 1f, 0f);
                     if (MathF.Abs(RotationEulerDeg.X) > 0.001f)
                         Rlgl.Rotatef(RotationEulerDeg.X, 1f, 0f, 0f);
-                    Raylib.DrawCubeWires(_localOffset + VisualOffset, borderSize.X, borderSize.Y, borderSize.Z, new Color(24, 28, 36, 210));
+                    Raylib.DrawCubeWires(ComputeDrawLocalCenter(), borderSize.X, borderSize.Y, borderSize.Z, new Color(24, 28, 36, 210));
                     Rlgl.PopMatrix();
                 }
                 return;
@@ -374,7 +384,7 @@ public sealed class EntityNode : Node3D
             MathF.Max(0.02f, _localSize.Y * VisualScale.Y * Scale.Y),
             MathF.Max(0.02f, _localSize.Z * VisualScale.Z * Scale.Z));
 
-        var localCenter = _localOffset + VisualOffset;
+        var localCenter = ComputeDrawLocalCenter();
         var fillColor = GetDrawTint();
         var borderColor = IsEmissive
             ? new Color(255, 250, 210, 240)
@@ -1071,6 +1081,8 @@ public sealed class EntityNode : Node3D
             {
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : baseMat;
+                if (litMat is { Shader.Id: > 0 } lit)
+                    mat.Shader = lit.Shader;
                 Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
                 if (_compositesByTextureId.TryGetValue((int)tex.Id, out var overrideMaterial))
                     overrideMaterial.ApplyTo(ref mat);

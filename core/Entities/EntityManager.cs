@@ -490,23 +490,25 @@ public sealed class EntityManager
             _contentRegistry.TryGetPrefab(prefabId, out prefab);
         }
 
+        string? resolvedModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model)
+            ? prefab!.Visual!.Model!.Trim()
+            : (!string.IsNullOrWhiteSpace(prefab?.Animation?.Model) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation.Model)
+                ? prefab!.Animation!.Model!.Trim()
+                : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null));
+
         var entity = new EntityNode(id, string.IsNullOrWhiteSpace(prefabId) ? "__entity" : prefabId.Trim(), displayName)
         {
             IsSolid = isSolid,
             IsReplica = replica,
             Color = color,
             IsEmissive = isEmissive,
-            DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(prefab?.Visual?.Model ?? (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model : null)),
+            DrawWireframeBorder = prefab?.Visual?.WireframeBorder ?? string.IsNullOrWhiteSpace(resolvedModel),
             VisualShape = string.IsNullOrWhiteSpace(visualShape) ? "box" : visualShape,
             VisualTexture = prefab?.Visual?.ResolveTextureSpec(),
             VisualActiveTexture = prefab?.Visual?.ResolveActiveTextureSpec(),
             VisualEmissiveTexture = prefab?.Visual?.EmissiveTexture,
             VisualLabel = string.IsNullOrWhiteSpace(prefab?.Visual?.Label) ? null : prefab!.Visual!.Label!.Trim(),
-            VisualModel = !string.IsNullOrWhiteSpace(prefab?.Visual?.Model)
-                ? prefab!.Visual!.Model!.Trim()
-                : (!string.IsNullOrWhiteSpace(prefab?.Animation?.Model) && ModelAssetCache.IsSupportedModelExtension(prefab.Animation.Model)
-                    ? prefab!.Animation!.Model!.Trim()
-                    : (prefab is not null && ModelAssetCache.IsSupportedModelExtension(prefab.Model) ? prefab.Model!.Trim() : null)),
+            VisualModel = resolvedModel,
             VisualMtlOverride = string.IsNullOrWhiteSpace(prefab?.Visual?.Mtl) ? null : prefab!.Visual!.Mtl!.Trim(),
             VisualScale = visualScale,
             VisualOffset = visualOffset,
@@ -528,8 +530,14 @@ public sealed class EntityManager
         if (voxelGrid is not null)
             entity.SyncBoundsFromVoxelGrid();
 
-        if (prefab?.Animation is not null)
-            entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
+        if (prefab is not null)
+        {
+            if (prefab.Animation is not null)
+                entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
+
+            if (!replica && (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 }))
+                entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
+        }
 
         if (tags is not null)
         {
@@ -927,7 +935,7 @@ public sealed class EntityManager
 
     public void Tick(float dt)
     {
-        if (dt <= 0f)
+        if (!float.IsFinite(dt) || dt <= 0f)
             return;
 
         // Next-tick structural connectivity prune for buildable grids whose cells were removed
@@ -1487,6 +1495,9 @@ public sealed class EntityManager
 
         if (prefab.Animation is not null)
             entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
+
+        if (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 })
+            entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
 
         if (prefab.Bounds is not null)
         {

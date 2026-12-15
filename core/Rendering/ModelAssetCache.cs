@@ -13,6 +13,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using LunarRay.Assets;
 using LunarRay.Core.Renderer;
 using Raylib_cs;
@@ -74,6 +75,13 @@ public sealed unsafe class LoadedAnimationBank : IDisposable
                 return true;
             }
         }
+
+        if (int.TryParse(trimmed, out int parsedIdx) && parsedIdx >= 0 && parsedIdx < _animations.Count)
+        {
+            info = _animations[parsedIdx];
+            return true;
+        }
+
         return false;
     }
 
@@ -107,15 +115,22 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     internal ParsedObjModel? CpuObj { get; init; }
     internal List<ObjGpuSubMesh> ObjSubMeshes { get; } = [];
     internal bool GpuReady { get; set; }
+    internal bool GpuUploadFailed { get; set; }
 
     internal Model RaylibModel;
     internal bool HasRaylibModel { get; set; }
+    internal bool UsesSharedMaterials { get; set; }
     internal ModelAnimation* RawAnimations { get; set; }
     internal int RawAnimationCount { get; set; }
     private readonly List<ModelAnimationInfo> _animations = [];
     private Transform[]? _blendPoseScratch;
+    private bool _hasLastAppliedPose;
     private readonly Dictionary<(nint AnimBones, IReadOnlyDictionary<string, string>? BoneMap), int[]> _boneRemapCache = [];
+    private readonly Dictionary<nint, int[]> _baseModelRemapCache = [];
+    private Dictionary<string, int>? _boneNameIndex;
     public bool HasAppliedNonBindPose { get; private set; }
+    public bool HasSkeleton => HasRaylibModel && RaylibModel.BoneCount > 0 && RaylibModel.Bones is not null && RaylibModel.BindPose is not null;
+    public bool HasLastAppliedPose => _hasLastAppliedPose;
     public IReadOnlyList<ModelAnimationInfo> Animations => _animations;
     public int AnimationCount => _animations.Count;
 
@@ -389,6 +404,161 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             _blendPoseScratch = new Transform[boneCount];
     }
 
+    private Dictionary<string, int> GetOrBuildBoneNameIndex()
+    {
+        if (_boneNameIndex is not null)
+            return _boneNameIndex;
+
+        int count = HasRaylibModel && RaylibModel.Bones is not null ? Math.Max(0, RaylibModel.BoneCount) : 0;
+        var index = new Dictionary<string, int>(count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < count; i++)
+        {
+            string name = ExtractBoneName(RaylibModel.Bones[i]);
+            if (!string.IsNullOrEmpty(name))
+                index.TryAdd(name, i);
+        }
+        _boneNameIndex = index;
+        return index;
+    }
+
+    /// <summary>
+    /// Computes a model-space pose transform for a clothing/attachment bone so Raylib applies
+    /// the exact same skinning delta as <paramref name="baseBind"/> -> <paramref name="basePose"/>
+    /// even when the attachment's rest skeleton differs slightly from the base character.
+    /// </summary>
+    internal static Transform ComputeRetargetedBoneTransform(
+        in Transform baseBind,
+        in Transform basePose,
+        in Transform partBind)
+    {
+        Quaternion qBaseBind = NormalizeOrIdentity(baseBind.Rotation);
+        Quaternion qBasePose = NormalizeOrIdentity(basePose.Rotation);
+        Quaternion qPartBind = NormalizeOrIdentity(partBind.Rotation);
+
+        // Matches Raylib UpdateModelAnimation CPU skinning delta:
+        //   v' = Rotate((v - bind.T) * deltaScale, deltaRot) + pose.T
+        // Solve partPose so part receives the exact same skinning delta as base.
+        Quaternion deltaRot = Quaternion.Normalize(Quaternion.Multiply(qBasePose, Quaternion.Conjugate(qBaseBind)));
+        Quaternion partPoseRot = Quaternion.Normalize(Quaternion.Multiply(deltaRot, qPartBind));
+
+        Vector3 deltaScale = new(
+            SafeScaleRatio(basePose.Scale.X, baseBind.Scale.X),
+            SafeScaleRatio(basePose.Scale.Y, baseBind.Scale.Y),
+            SafeScaleRatio(basePose.Scale.Z, baseBind.Scale.Z));
+
+        Vector3 partPoseScale = partBind.Scale * deltaScale;
+        // Matches Raylib 5.5 UpdateModelAnimation bone matrix translation:
+        //   boneTranslation = pose.T + Rotate(pose.S * Rotate(-bind.T, bind.R^-1), pose.R)
+        // Solve partPose.T so the part's bone matrix produces the exact same translation term as base.
+        Vector3 baseTargetTrans = basePose.Translation
+            + Vector3.Transform(basePose.Scale * Vector3.Transform(-baseBind.Translation, Quaternion.Conjugate(qBaseBind)), qBasePose);
+        Vector3 partPoseTrans = baseTargetTrans
+            + Vector3.Transform(partPoseScale * Vector3.Transform(partBind.Translation, Quaternion.Conjugate(qPartBind)), partPoseRot);
+
+        return new Transform
+        {
+            Translation = partPoseTrans,
+            Rotation = partPoseRot,
+            Scale = partPoseScale,
+        };
+    }
+
+    private static Quaternion NormalizeOrIdentity(Quaternion q)
+    {
+        float lenSq = q.LengthSquared();
+        return float.IsFinite(lenSq) && lenSq > 1e-12f ? Quaternion.Normalize(q) : Quaternion.Identity;
+    }
+
+    private static float SafeScaleRatio(float num, float den)
+    {
+        if (!float.IsFinite(num) || !float.IsFinite(den) || MathF.Abs(den) < 1e-6f)
+            return 1f;
+        float ratio = num / den;
+        return float.IsFinite(ratio) ? ratio : 1f;
+    }
+
+    /// <summary>
+    /// Transfers the pose most recently applied to <paramref name="baseAsset"/> onto this skinned
+    /// attachment model, retargeting each matching bone from the base bind frame to this model's bind frame.
+    /// </summary>
+    public bool TryApplyPoseFromBase(LoadedModelAsset baseAsset)
+    {
+        if (!HasSkeleton || !Raylib.IsWindowReady() || baseAsset is null || !baseAsset.HasSkeleton || !baseAsset._hasLastAppliedPose || baseAsset._blendPoseScratch is null)
+            return false;
+
+        if (ReferenceEquals(this, baseAsset))
+            return true;
+
+        int modelBoneCount = RaylibModel.BoneCount;
+        nint baseKey = (nint)baseAsset.RaylibModel.Bones;
+        if (baseKey == 0 || !_baseModelRemapCache.TryGetValue(baseKey, out int[]? remap) || remap.Length != modelBoneCount)
+        {
+            var baseIndex = baseAsset.GetOrBuildBoneNameIndex();
+            remap = new int[modelBoneCount];
+            for (int i = 0; i < modelBoneCount; i++)
+            {
+                string boneName = ExtractBoneName(RaylibModel.Bones[i]);
+                remap[i] = !string.IsNullOrEmpty(boneName) && baseIndex.TryGetValue(boneName, out int src)
+                    ? src
+                    : -1;
+            }
+            if (baseKey != 0)
+                _baseModelRemapCache[baseKey] = remap;
+        }
+
+        EnsureBlendScratch(modelBoneCount);
+        int matchedBones = 0;
+        for (int b = 0; b < modelBoneCount; b++)
+        {
+            int src = remap[b];
+            if (src >= 0 && src < baseAsset.RaylibModel.BoneCount && src < baseAsset._blendPoseScratch.Length)
+            {
+                _blendPoseScratch![b] = ComputeRetargetedBoneTransform(
+                    baseAsset.RaylibModel.BindPose[src],
+                    baseAsset._blendPoseScratch[src],
+                    RaylibModel.BindPose[b]);
+                matchedBones++;
+            }
+            else
+            {
+                _blendPoseScratch![b] = RaylibModel.BindPose[b];
+            }
+        }
+
+        if (matchedBones == 0)
+            return false;
+
+        return ApplyScratchPose(default);
+    }
+
+    /// <summary>
+    /// Returns the model-space transform matrix for a named bone using the most recently applied
+    /// animation pose (or the model's bind pose when no animation has been applied yet).
+    /// </summary>
+    public bool TryGetBoneTransform(string boneName, out Matrix4x4 boneModelMatrix)
+    {
+        boneModelMatrix = Matrix4x4.Identity;
+        if (!HasRaylibModel || RaylibModel.BoneCount <= 0 || RaylibModel.Bones is null || string.IsNullOrWhiteSpace(boneName))
+            return false;
+
+        var boneIndex = GetOrBuildBoneNameIndex();
+        if (!boneIndex.TryGetValue(boneName.Trim(), out int idx) || idx < 0 || idx >= RaylibModel.BoneCount)
+            return false;
+
+        Transform t;
+        if (_hasLastAppliedPose && _blendPoseScratch is not null && idx < _blendPoseScratch.Length)
+            t = _blendPoseScratch[idx];
+        else if (RaylibModel.BindPose is not null)
+            t = RaylibModel.BindPose[idx];
+        else
+            return false;
+
+        boneModelMatrix = Matrix4x4.CreateScale(t.Scale)
+                        * Matrix4x4.CreateFromQuaternion(t.Rotation)
+                        * Matrix4x4.CreateTranslation(t.Translation);
+        return true;
+    }
+
     /// <summary>
     /// Resets the shared model's skinned vertices back to its bind pose so entities without an
     /// active animation do not inherit another entity's last applied pose.
@@ -415,6 +585,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             *(Transform***)((byte*)&bindAnim + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
             Raylib.UpdateModelAnimation(RaylibModel, bindAnim, 0);
             HasAppliedNonBindPose = false;
+            _hasLastAppliedPose = false;
             return true;
         }
     }
@@ -430,6 +601,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
             *(BoneInfo**)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.Bones))) = RaylibModel.Bones;
             *(Transform***)((byte*)&blended + (int)Marshal.OffsetOf<ModelAnimation>(nameof(ModelAnimation.FramePoses))) = &singleFrame;
             Raylib.UpdateModelAnimation(RaylibModel, blended, 0);
+            _hasLastAppliedPose = true;
             HasAppliedNonBindPose = true;
             return true;
         }
@@ -519,17 +691,36 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         }
         _animations.Clear();
         _boneRemapCache.Clear();
+        _baseModelRemapCache.Clear();
+        _boneNameIndex = null;
+        _hasLastAppliedPose = false;
         HasAppliedNonBindPose = false;
 
         if (HasRaylibModel)
         {
             if (windowReady)
+            {
+                if (UsesSharedMaterials && RaylibModel.Materials is not null)
+                {
+                    for (int m = 0; m < RaylibModel.MaterialCount; m++)
+                    {
+                        var maps = RaylibModel.Materials[m].Maps;
+                        if (maps is null) continue;
+                        maps[(int)MaterialMapIndex.Albedo].Texture = default;
+                        maps[(int)MaterialMapIndex.Normal].Texture = default;
+                        maps[(int)MaterialMapIndex.Metalness].Texture = default;
+                        maps[(int)MaterialMapIndex.Roughness].Texture = default;
+                    }
+                }
                 Raylib.UnloadModel(RaylibModel);
+            }
             RaylibModel = default;
             HasRaylibModel = false;
+            UsesSharedMaterials = false;
         }
 
         GpuReady = false;
+        GpuUploadFailed = false;
     }
 
     public void Dispose() => UnloadGpu();
@@ -553,9 +744,14 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LoadedAnimationBank> _animationBanks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _loadingBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ClipTimingTable?> _clipTimingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failedBanks = new(StringComparer.OrdinalIgnoreCase);
+    private int _cacheGeneration;
+    private long _nextBankLoadToken;
+    private int _frameAttachmentUploads;
+    private const int MaxAttachmentUploadsPerFrame = 1;
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, CompositeMaterial> _compositesByTextureId = new();
     private readonly MaterialChannelCache _channelCache = new();
@@ -593,10 +789,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
     public bool TryGetClipDurationSeconds(string? assetPath, string clipName, out float durationSeconds)
     {
         durationSeconds = 0f;
-        if (string.IsNullOrWhiteSpace(assetPath) || string.IsNullOrWhiteSpace(clipName))
+        if (string.IsNullOrWhiteSpace(clipName) || !TryValidateAssetPath(assetPath, out string normPath))
             return false;
 
-        string normPath = ObjModelLoader.NormalizePath(assetPath);
         string ext = Path.GetExtension(normPath);
         if (!ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
             && !ext.Equals(".gltf", StringComparison.OrdinalIgnoreCase))
@@ -628,58 +823,399 @@ public sealed unsafe class ModelAssetCache : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// Loads and caches an external animation clip bank (.glb/.gltf/.iqm/.m3d) shared across
-    /// multiple character models using the same skeleton (e.g. KayKit Rig_Medium_* packs).
-    /// Returns null when headless (no OpenGL context) or when the file cannot be loaded.
-    /// </summary>
-    public LoadedAnimationBank? GetOrLoadAnimationBank(string animationPath)
+    private static bool TryBuildVariantCacheKey(
+        string? modelPath,
+        string? mtlOverridePath,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides,
+        out string normPath,
+        out string normMtl,
+        out string cacheKey)
     {
-        if (string.IsNullOrWhiteSpace(animationPath) || !SupportsAnimations(animationPath) || !Raylib.IsWindowReady())
+        normMtl = string.Empty;
+        cacheKey = string.Empty;
+        if (!TryValidateAssetPath(modelPath, out normPath, requireSupportedModelExtension: true))
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(mtlOverridePath))
+        {
+            if (!TryValidateAssetPath(mtlOverridePath, out normMtl)
+                && !TryResolveRelativeAssetPath(ObjModelLoader.GetParentAssetDir(normPath), mtlOverridePath, out normMtl))
+            {
+                return false;
+            }
+        }
+
+        cacheKey = BuildCacheKey(normPath, normMtl, materialColorOverrides);
+        return true;
+    }
+
+    /// <summary>
+    /// Returns true if the given model variant is already GPU-uploaded in the cache (0ms draw cost).
+    /// </summary>
+    public bool IsGpuCached(
+        string modelPath,
+        string? mtlOverridePath = null,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides = null)
+    {
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out _, out _, out string cacheKey))
+            return false;
+        lock (_lock)
+        {
+            return _assets.TryGetValue(cacheKey, out var existing) && existing.GpuReady;
+        }
+    }
+
+    internal bool IsGpuWarmupSettled(
+        string modelPath,
+        string? mtlOverridePath = null,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides = null)
+    {
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out _, out _, out string cacheKey))
+            return true;
+        lock (_lock)
+        {
+            if (_failed.Contains(cacheKey))
+                return true;
+            return _assets.TryGetValue(cacheKey, out var existing) && (existing.GpuReady || existing.GpuUploadFailed);
+        }
+    }
+
+    /// <summary>
+    /// Resets per-frame attachment upload budget at an explicit frame boundary.
+    /// </summary>
+    public void BeginFrame() => _frameAttachmentUploads = 0;
+
+    /// <summary>
+    /// Frame-budget gate for lazy GPU uploads of modular clothing/equipment attachments so
+    /// spawning a character with many uncached parts spreads uploads across a few frames instead of hitching.
+    /// </summary>
+    public bool TryConsumeAttachmentUploadBudget()
+    {
+        if (_frameAttachmentUploads >= MaxAttachmentUploadsPerFrame)
+            return false;
+
+        _frameAttachmentUploads++;
+        return true;
+    }
+
+    /// <summary>
+    /// Marks this frame's model upload budget as spent when a base model uploads synchronously,
+    /// so modular clothing/equipment attachments defer to the next frame instead of stacking on frame 1.
+    /// </summary>
+    internal void MarkBaseModelUploadedThisFrame()
+        => _frameAttachmentUploads = MaxAttachmentUploadsPerFrame;
+
+    /// <summary>
+    /// Incrementally warms up uncached models/clothing/equipment referenced by live entities
+    /// (ideal to call once per frame during the Loading screen). Returns true if more remain.
+    /// </summary>
+    public bool WarmupEntityModelsStep(LunarRay.Core.Entities.EntityManager? entities, Shader? litShader = null, int maxUploads = 2)
+    {
+        if (entities is null || !Raylib.IsWindowReady() || maxUploads <= 0)
+            return false;
+
+        int uploaded = 0;
+        foreach (var ent in entities.GetAll())
+        {
+            if (!ent.IsAlive) continue;
+
+            if (!string.IsNullOrWhiteSpace(ent.VisualModel)
+                && !IsGpuWarmupSettled(ent.VisualModel, ent.VisualMtlOverride, ent.VisualMaterialColors))
+            {
+                GetOrLoad(ent.VisualModel, ensureGpu: true, ent.VisualMtlOverride, ent.VisualMaterialColors, litShader: null);
+                if (++uploaded >= maxUploads)
+                    return true;
+            }
+
+            if (ent.Equipment is { HasAny: true } eq)
+            {
+                foreach (var part in eq.Clothing.Values)
+                {
+                    if (part.Visible && !string.IsNullOrWhiteSpace(part.ModelPath) && !IsGpuWarmupSettled(part.ModelPath))
+                    {
+                        GetOrLoad(part.ModelPath, ensureGpu: true, litShader: null);
+                        if (++uploaded >= maxUploads)
+                            return true;
+                    }
+                }
+                foreach (var item in eq.Equipment.Values)
+                {
+                    if (item.Visible && !string.IsNullOrWhiteSpace(item.ModelPath) && !IsGpuWarmupSettled(item.ModelPath))
+                    {
+                        GetOrLoad(item.ModelPath, ensureGpu: true, litShader: null);
+                        if (++uploaded >= maxUploads)
+                            return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Starts background CPU parsing of all external animation banks referenced by registered prefabs.
+    /// Safe to call during world startup/loading so skeletal clips are ready without stalling the render thread.
+    /// </summary>
+    public void WarmupPrefabAnimationBanks(LunarRay.Core.World.Content.WorldContentRegistry registry)
+    {
+        if (registry is null || !Raylib.IsWindowReady())
+            return;
+
+        foreach (var prefab in registry.Prefabs.Values)
+        {
+            if (prefab.Animation?.Sources is not { Count: > 0 } sources)
+                continue;
+            for (int i = 0; i < sources.Count; i++)
+                PreloadAnimationBankAsync(sources[i]);
+        }
+    }
+
+    /// <summary>
+    /// Non-blocking lookup for a cached external animation bank. If not yet loaded, kicks off
+    /// background CPU parsing via <see cref="PreloadAnimationBankAsync"/> and returns null until ready.
+    /// </summary>
+    public LoadedAnimationBank? TryGetOrBeginLoadAnimationBank(string animationPath)
+        => TryGetOrBeginLoadAnimationBank(animationPath, out _);
+
+    internal LoadedAnimationBank? TryGetOrBeginLoadAnimationBank(string animationPath, out bool isPending)
+    {
+        isPending = false;
+        if (!TryValidateAssetPath(animationPath, out string normPath) || !SupportsAnimations(normPath) || !Raylib.IsWindowReady())
             return null;
 
-        string normPath = ObjModelLoader.NormalizePath(animationPath);
         lock (_lock)
         {
             if (_animationBanks.TryGetValue(normPath, out var existing))
                 return existing;
             if (_failedBanks.Contains(normPath))
                 return null;
-
-            string? fullPath = ResolveModelFileOnDisk(normPath);
-            if (string.IsNullOrEmpty(fullPath))
+            if (_loadingBanks.ContainsKey(normPath))
             {
-                _failedBanks.Add(normPath);
+                isPending = true;
                 return null;
             }
+        }
 
-            int animCount = 0;
-            ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
-            if (rawAnims is null || animCount <= 0)
+        PreloadAnimationBankAsync(normPath);
+
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var loaded))
+                return loaded;
+            isPending = _loadingBanks.ContainsKey(normPath);
+            return null;
+        }
+    }
+
+    internal bool MayPendingSourceContainClip(string? assetPath, string clipName)
+    {
+        if (string.IsNullOrWhiteSpace(clipName) || !TryValidateAssetPath(assetPath, out string normPath))
+            return false;
+
+        string ext = Path.GetExtension(normPath);
+        if (!ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".gltf", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        ClipTimingTable? table;
+        lock (_lock)
+        {
+            if (!_clipTimingCache.TryGetValue(normPath, out table))
             {
-                if (rawAnims is not null)
-                    Raylib.UnloadModelAnimations(rawAnims, animCount);
-                _failedBanks.Add(normPath);
+                table = LoadGltfClipTimingTable(normPath);
+                _clipTimingCache[normPath] = table;
+            }
+        }
+
+        if (table is null)
+            return true;
+
+        string trimmed = clipName.Trim();
+        if (table.ByName.ContainsKey(trimmed))
+            return true;
+
+        return int.TryParse(trimmed, out int idx) && idx >= 0 && idx < table.ByIndex.Count;
+    }
+
+    /// <summary>
+    /// Parses an external skeletal animation bank (.glb/.gltf/.iqm) on a background thread.
+    /// Raylib's LoadModelAnimations performs pure CPU parsing (no OpenGL calls), avoiding main-thread stalls.
+    /// </summary>
+    public void PreloadAnimationBankAsync(string animationPath)
+    {
+        if (!TryValidateAssetPath(animationPath, out string normPath) || !SupportsAnimations(normPath) || !Raylib.IsWindowReady())
+            return;
+
+        int generation;
+        long loadToken;
+        lock (_lock)
+        {
+            if (_animationBanks.ContainsKey(normPath) || _failedBanks.Contains(normPath) || _loadingBanks.ContainsKey(normPath))
+                return;
+            generation = _cacheGeneration;
+            loadToken = ++_nextBankLoadToken;
+            _loadingBanks[normPath] = loadToken;
+        }
+
+        string? fullPath;
+        try
+        {
+            fullPath = ResolveModelFileOnDisk(normPath);
+        }
+        catch
+        {
+            lock (_lock)
+            {
+                if (generation == _cacheGeneration
+                    && _loadingBanks.TryGetValue(normPath, out long activeToken)
+                    && activeToken == loadToken)
+                {
+                    _loadingBanks.Remove(normPath);
+                }
+            }
+            return;
+        }
+
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            lock (_lock)
+            {
+                if (generation == _cacheGeneration
+                    && _loadingBanks.TryGetValue(normPath, out long activeToken)
+                    && activeToken == loadToken)
+                {
+                    _loadingBanks.Remove(normPath);
+                    if (!_animationBanks.ContainsKey(normPath))
+                        _failedBanks.Add(normPath);
+                }
+            }
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            LoadedAnimationBank? loaded = null;
+            try
+            {
+                loaded = LoadAnimationBankFromDisk(normPath, fullPath);
+            }
+            catch
+            {
+                loaded = null;
+            }
+
+            lock (_lock)
+            {
+                if (generation != _cacheGeneration)
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+
+                if (_loadingBanks.TryGetValue(normPath, out long activeToken) && activeToken == loadToken)
+                    _loadingBanks.Remove(normPath);
+
+                if (_animationBanks.ContainsKey(normPath))
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+
+                if (loaded is not null)
+                    _animationBanks[normPath] = loaded;
+                else
+                    _failedBanks.Add(normPath);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Loads and caches an external animation clip bank (.glb/.gltf/.iqm/.m3d) synchronously.
+    /// Prefer <see cref="TryGetOrBeginLoadAnimationBank"/> on the render thread to avoid frame hitches.
+    /// </summary>
+    public LoadedAnimationBank? GetOrLoadAnimationBank(string animationPath)
+    {
+        if (!TryValidateAssetPath(animationPath, out string normPath) || !SupportsAnimations(normPath) || !Raylib.IsWindowReady())
+            return null;
+
+        int generation;
+        lock (_lock)
+        {
+            if (_animationBanks.TryGetValue(normPath, out var existing))
+                return existing;
+            if (_failedBanks.Contains(normPath))
+                return null;
+            generation = _cacheGeneration;
+        }
+
+        string? fullPath;
+        try
+        {
+            fullPath = ResolveModelFileOnDisk(normPath);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            lock (_lock)
+            {
+                if (generation == _cacheGeneration && !_animationBanks.ContainsKey(normPath))
+                    _failedBanks.Add(normPath);
+            }
+            return null;
+        }
+
+        var bank = LoadAnimationBankFromDisk(normPath, fullPath);
+        lock (_lock)
+        {
+            if (generation != _cacheGeneration)
+            {
+                bank?.Dispose();
                 return null;
             }
-
-            var bank = new LoadedAnimationBank
+            if (_animationBanks.TryGetValue(normPath, out var raced))
             {
-                AssetPath = normPath,
-                RawAnimations = rawAnims,
-                RawAnimationCount = animCount,
-            };
-            var infos = new List<ModelAnimationInfo>(animCount);
-            for (int i = 0; i < animCount; i++)
-            {
-                var anim = rawAnims[i];
-                string name = ExtractAnimationName(anim, i);
-                infos.Add(new ModelAnimationInfo(i, name, anim.FrameCount, anim.BoneCount, IsValid: anim.BoneCount > 0 && anim.FrameCount > 0));
+                bank?.Dispose();
+                return raced;
             }
-            bank.SetAnimationInfos(infos);
-            _animationBanks[normPath] = bank;
+            if (bank is not null)
+                _animationBanks[normPath] = bank;
+            else
+                _failedBanks.Add(normPath);
             return bank;
         }
+    }
+
+    private static LoadedAnimationBank? LoadAnimationBankFromDisk(string normPath, string fullPath)
+    {
+        int animCount = 0;
+        ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
+        if (rawAnims is null || animCount <= 0)
+        {
+            if (rawAnims is not null)
+                Raylib.UnloadModelAnimations(rawAnims, animCount);
+            return null;
+        }
+
+        var bank = new LoadedAnimationBank
+        {
+            AssetPath = normPath,
+            RawAnimations = rawAnims,
+            RawAnimationCount = animCount,
+        };
+        var infos = new List<ModelAnimationInfo>(animCount);
+        for (int i = 0; i < animCount; i++)
+        {
+            var anim = rawAnims[i];
+            string name = ExtractAnimationName(anim, i);
+            infos.Add(new ModelAnimationInfo(i, name, anim.FrameCount, anim.BoneCount, IsValid: anim.BoneCount > 0 && anim.FrameCount > 0));
+        }
+        bank.SetAnimationInfos(infos);
+        return bank;
     }
 
     public LoadedModelAsset? GetOrLoad(
@@ -689,12 +1225,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
         IReadOnlyDictionary<string, Color>? materialColorOverrides = null,
         Shader? litShader = null)
     {
-        if (string.IsNullOrWhiteSpace(modelPath))
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out string normPath, out string normMtl, out string cacheKey))
             return null;
-
-        string normPath = ObjModelLoader.NormalizePath(modelPath);
-        string normMtl = string.IsNullOrWhiteSpace(mtlOverridePath) ? string.Empty : ObjModelLoader.NormalizePath(mtlOverridePath);
-        string cacheKey = BuildCacheKey(normPath, normMtl, materialColorOverrides);
 
         lock (_lock)
         {
@@ -776,7 +1308,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
     private void EnsureGpuUploaded(LoadedModelAsset asset, Shader? litShader)
     {
-        if (asset.GpuReady || !Raylib.IsWindowReady())
+        if (asset.GpuReady || asset.GpuUploadFailed || !Raylib.IsWindowReady())
             return;
 
         if (asset.IsObjFormat && asset.CpuObj is not null)
@@ -813,28 +1345,30 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     UsesVertexColor: sm.MaterialKey == ObjModelLoader.CollapsedVertexColorKey));
             }
             asset.GpuReady = true;
+            MarkBaseModelUploadedThisFrame();
             return;
         }
 
         string? fullPath = ResolveModelFileOnDisk(asset.AssetPath);
         if (string.IsNullOrEmpty(fullPath))
+        {
+            asset.GpuUploadFailed = true;
             return;
+        }
 
         var model = Raylib.LoadModel(fullPath);
         if (model.MeshCount <= 0)
         {
             Raylib.UnloadModel(model);
+            asset.GpuUploadFailed = true;
             return;
-        }
-
-        if (litShader is { Id: > 0 } shader && model.Materials is not null)
-        {
-            for (int i = 0; i < model.MaterialCount; i++)
-                model.Materials[i].Shader = shader;
         }
 
         asset.RaylibModel = model;
         asset.HasRaylibModel = true;
+
+        if (fullPath.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
+            DeduplicateGltfTextures(asset, fullPath);
 
         var bb = Raylib.GetModelBoundingBox(model);
         var span = bb.Max - bb.Min;
@@ -846,8 +1380,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
             -(bb.Min.Z + (span.Z * 0.5f)));
         asset.HorizontalRadius = MathF.Max(0.1f, new Vector2(span.X, span.Z).Length() * 0.5f);
 
-        // Load skeletal animation clips when present (.gltf/.glb/.iqm/.m3d)
-        if (SupportsAnimations(asset.AssetPath))
+        // Load skeletal animation clips when present (.gltf/.glb/.iqm/.m3d); skip .gltf files with no animations array.
+        if (SupportsAnimations(asset.AssetPath) && (!fullPath.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase) || GltfHasAnimations(fullPath)))
         {
             int animCount = 0;
             ModelAnimation* rawAnims = Raylib.LoadModelAnimations(fullPath, ref animCount);
@@ -872,6 +1406,18 @@ public sealed unsafe class ModelAssetCache : IDisposable
         }
 
         asset.GpuReady = true;
+        MarkBaseModelUploadedThisFrame();
+    }
+
+    internal static Color ModulateColor(Color baseColor, Color tint)
+    {
+        if (tint.R == 255 && tint.G == 255 && tint.B == 255 && tint.A == 255)
+            return baseColor;
+        return new Color(
+            (byte)((baseColor.R * tint.R + 127) / 255),
+            (byte)((baseColor.G * tint.G + 127) / 255),
+            (byte)((baseColor.B * tint.B + 127) / 255),
+            (byte)((baseColor.A * tint.A + 127) / 255));
     }
 
     public int DrawModelAsset(
@@ -911,8 +1457,22 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 {
                     CompositeMaterial.ClearOptionalChannels(ref mat);
                 }
-                MaterialChannelBinder.Bind(ref mat);
-                Raylib.DrawMesh(sm.Mesh, mat, transposed);
+
+                Color effectiveTint = tint is { } t ? ModulateColor(sm.Tint, t) : sm.Tint;
+                MaterialMap* albedo = mat.Maps is not null ? &mat.Maps[(int)MaterialMapIndex.Albedo] : null;
+                Color priorColor = albedo is not null ? albedo->Color : Color.White;
+                if (albedo is not null)
+                    albedo->Color = ModulateColor(priorColor, effectiveTint);
+                try
+                {
+                    MaterialChannelBinder.Bind(ref mat);
+                    Raylib.DrawMesh(sm.Mesh, mat, transposed);
+                }
+                finally
+                {
+                    if (albedo is not null)
+                        albedo->Color = priorColor;
+                }
                 draws++;
             }
             return draws;
@@ -925,13 +1485,135 @@ public sealed unsafe class ModelAssetCache : IDisposable
             {
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = m.MaterialCount > 0 ? m.Materials[matIdx] : baseMat;
-                MaterialChannelBinder.Bind(ref mat);
-                Raylib.DrawMesh(m.Meshes[i], mat, transposed);
+                if (litVertexColorMaterial is { Shader.Id: > 0 } lit)
+                    mat.Shader = lit.Shader;
+                MaterialMap* albedo = (tint.HasValue && mat.Maps is not null) ? &mat.Maps[(int)MaterialMapIndex.Albedo] : null;
+                Color priorColor = albedo is not null ? albedo->Color : Color.White;
+                if (albedo is not null && tint is { } t)
+                    albedo->Color = ModulateColor(priorColor, t);
+                try
+                {
+                    MaterialChannelBinder.Bind(ref mat);
+                    Raylib.DrawMesh(m.Meshes[i], mat, transposed);
+                }
+                finally
+                {
+                    if (albedo is not null)
+                        albedo->Color = priorColor;
+                }
                 draws++;
             }
         }
 
         return draws;
+    }
+
+    private static bool GltfHasAnimations(string fullPath)
+    {
+        try
+        {
+            using var fs = File.OpenRead(fullPath);
+            using var doc = JsonDocument.Parse(fs);
+            return doc.RootElement.TryGetProperty("animations", out var anims)
+                && anims.ValueKind == JsonValueKind.Array
+                && anims.GetArrayLength() > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Deduplicates GPU textures loaded by Raylib for external .gltf image URIs so modular
+    /// character/clothing parts referencing the same PNGs share a single Texture2D in VRAM.
+    /// </summary>
+    private void DeduplicateGltfTextures(LoadedModelAsset asset, string fullPath)
+    {
+        if (!asset.HasRaylibModel || asset.RaylibModel.Materials is null || asset.RaylibModel.MaterialCount <= 0)
+            return;
+
+        try
+        {
+            using var fs = File.OpenRead(fullPath);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("materials", out var mats) || mats.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("textures", out var texs) || texs.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("images", out var imgs) || imgs.ValueKind != JsonValueKind.Array)
+                return;
+
+            string dir = Path.GetDirectoryName(asset.AssetPath)?.Replace('\\', '/') ?? string.Empty;
+
+            string? ResolveImageVfsPath(JsonElement matElem, string propName, string? nestedProp = null)
+            {
+                JsonElement target = matElem;
+                if (nestedProp is not null)
+                {
+                    if (!target.TryGetProperty(nestedProp, out target) || target.ValueKind != JsonValueKind.Object)
+                        return null;
+                }
+                if (!target.TryGetProperty(propName, out var texRef) || texRef.ValueKind != JsonValueKind.Object)
+                    return null;
+                if (!texRef.TryGetProperty("index", out var idxProp) || !idxProp.TryGetInt32(out int texIdx))
+                    return null;
+                if (texIdx < 0 || texIdx >= texs.GetArrayLength())
+                    return null;
+                var texObj = texs[texIdx];
+                if (!texObj.TryGetProperty("source", out var srcProp) || !srcProp.TryGetInt32(out int imgIdx))
+                    return null;
+                if (imgIdx < 0 || imgIdx >= imgs.GetArrayLength())
+                    return null;
+                if (!imgs[imgIdx].TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String)
+                    return null;
+                string? uri = uriProp.GetString();
+                if (string.IsNullOrWhiteSpace(uri) || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    return null;
+                return ObjModelLoader.NormalizePath(string.IsNullOrEmpty(dir) ? uri : $"{dir}/{uri}");
+            }
+
+            // Raylib material[0] is the default material; glTF materials start at index 1 when MaterialCount == mats + 1.
+            int matCount = mats.GetArrayLength();
+            int offset = asset.RaylibModel.MaterialCount == matCount + 1 ? 1 : 0;
+            uint defaultTexId = Rlgl.GetTextureIdDefault();
+
+            void ShareSlot(ref Material mat, MaterialMapIndex slot, string? vfsKey)
+            {
+                if (string.IsNullOrEmpty(vfsKey) || mat.Maps is null)
+                    return;
+                var current = mat.Maps[(int)slot].Texture;
+                if (current.Id == 0 || current.Id == defaultTexId)
+                    return;
+
+                if (_textureCache.TryGetValue(vfsKey, out var cached) && cached.Id > 0 && cached.Id != defaultTexId)
+                {
+                    if (cached.Id != current.Id)
+                    {
+                        Raylib.UnloadTexture(current);
+                        mat.Maps[(int)slot].Texture = cached;
+                    }
+                    asset.UsesSharedMaterials = true;
+                }
+                else
+                {
+                    _textureCache[vfsKey] = current;
+                    asset.UsesSharedMaterials = true;
+                }
+            }
+
+            for (int i = 0; i < matCount && (i + offset) < asset.RaylibModel.MaterialCount; i++)
+            {
+                var matElem = mats[i];
+                ref var rlMat = ref asset.RaylibModel.Materials[i + offset];
+                ShareSlot(ref rlMat, MaterialMapIndex.Albedo, ResolveImageVfsPath(matElem, "baseColorTexture", "pbrMetallicRoughness"));
+                ShareSlot(ref rlMat, MaterialMapIndex.Normal, ResolveImageVfsPath(matElem, "normalTexture"));
+                ShareSlot(ref rlMat, MaterialMapIndex.Roughness, ResolveImageVfsPath(matElem, "metallicRoughnessTexture", "pbrMetallicRoughness"));
+            }
+        }
+        catch
+        {
+            // Keep Raylib's directly loaded textures if JSON inspection fails.
+        }
     }
 
     private Material GetOrCreateDefaultMaterial()
@@ -943,11 +1625,35 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private static CompositeTexture TextureOrEmpty(Texture2D texture)
         => texture.Id > 0 ? CompositeTexture.Standalone(texture) : default;
 
+    private void EnsureObjCompositeMaterial(string normPath, Texture2D tex)
+    {
+        if (tex.Id == 0 || _compositesByTextureId.ContainsKey((int)tex.Id))
+            return;
+
+        var channels = _channelCache.Resolve(normPath, generateMipmaps: true, TextureFilter.Bilinear);
+        _compositesByTextureId[(int)tex.Id] = new CompositeMaterial
+        {
+            Key = normPath,
+            Albedo = CompositeTexture.Standalone(tex),
+            Normal = TextureOrEmpty(channels.Normal),
+            Specular = TextureOrEmpty(channels.Specular),
+            Emissive = TextureOrEmpty(channels.Emissive),
+        };
+    }
+
     private Texture2D? GetOrLoadTexture(string vfsPath)
     {
-        string norm = ObjModelLoader.NormalizePath(vfsPath);
+        if (!TryValidateAssetPath(vfsPath, out string norm))
+            return null;
         if (_textureCache.TryGetValue(norm, out var existing))
-            return existing.Id > 0 ? existing : null;
+        {
+            if (existing.Id > 0)
+            {
+                EnsureObjCompositeMaterial(norm, existing);
+                return existing;
+            }
+            return null;
+        }
 
         Texture2D tex = default;
         if (AssetLoader.Exists(norm))
@@ -964,15 +1670,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
                     if (tex.Id > 0)
                     {
                         Raylib.SetTextureFilter(tex, TextureFilter.Bilinear);
-                        var channels = _channelCache.Resolve(norm, generateMipmaps: true, TextureFilter.Bilinear);
-                        _compositesByTextureId[(int)tex.Id] = new CompositeMaterial
-                        {
-                            Key = norm,
-                            Albedo = CompositeTexture.Standalone(tex),
-                            Normal = TextureOrEmpty(channels.Normal),
-                            Specular = TextureOrEmpty(channels.Specular),
-                            Emissive = TextureOrEmpty(channels.Emissive),
-                        };
+                        EnsureObjCompositeMaterial(norm, tex);
                     }
                 }
             }
@@ -982,25 +1680,141 @@ public sealed unsafe class ModelAssetCache : IDisposable
         return tex.Id > 0 ? tex : null;
     }
 
+    /// <summary>
+    /// Validates that a model, texture, or animation path is a safe relative VFS asset identifier
+    /// (rejecting rooted paths, drive prefixes, NUL bytes, and <c>.</c> / <c>..</c> traversal segments).
+    /// </summary>
+    internal static bool TryValidateAssetPath(
+        string? rawPath,
+        out string normalizedPath,
+        bool requireSupportedModelExtension = false)
+    {
+        normalizedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return false;
+
+        string trimmed = rawPath.Trim();
+        if (trimmed.IndexOf('\0') >= 0 || trimmed.IndexOf(':') >= 0)
+            return false;
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || Path.IsPathRooted(trimmed))
+            return false;
+
+        string forward = trimmed.Replace('\\', '/');
+        var segments = forward.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return false;
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (segments[i] == ".." || segments[i] == ".")
+                return false;
+        }
+
+        string normalized = string.Join('/', segments);
+        if (requireSupportedModelExtension && !IsSupportedModelExtension(normalized))
+            return false;
+
+        normalizedPath = normalized;
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves a relative asset reference (such as <c>./local.mtl</c> or <c>../Shared/paint.mtl</c>)
+    /// against <paramref name="baseAssetDir"/> while enforcing containment inside the mounted asset root.
+    /// </summary>
+    internal static bool TryResolveRelativeAssetPath(
+        string? baseAssetDir,
+        string? referencePath,
+        out string normalizedPath)
+    {
+        normalizedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(referencePath))
+            return false;
+
+        string trimmed = referencePath.Trim();
+        if (trimmed.IndexOf('\0') >= 0 || trimmed.IndexOf(':') >= 0)
+            return false;
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || Path.IsPathRooted(trimmed))
+            return false;
+
+        string forward = trimmed.Replace('\\', '/');
+        var stack = new List<string>(8);
+        bool isTopLevelPrefix = forward.StartsWith("Models/", StringComparison.OrdinalIgnoreCase)
+            || forward.StartsWith("Textures/", StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(baseAssetDir) && !isTopLevelPrefix)
+        {
+            if (!TryValidateAssetPath(baseAssetDir, out string normBase))
+                return false;
+            stack.AddRange(normBase.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        var segments = forward.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return false;
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg == ".")
+                continue;
+            if (seg == "..")
+            {
+                if (stack.Count == 0)
+                    return false;
+                stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(seg);
+        }
+
+        if (stack.Count == 0)
+            return false;
+
+        string candidate = string.Join('/', stack);
+        return TryValidateAssetPath(candidate, out normalizedPath);
+    }
+
+    /// <summary>
+    /// Returns true only when <paramref name="fullPath"/> resolves strictly inside <paramref name="rootDir"/>.
+    /// </summary>
+    internal static bool IsPathUnderRoot(string fullPath, string rootDir)
+    {
+        string fullRoot = Path.GetFullPath(rootDir);
+        string fullTarget = Path.GetFullPath(fullPath);
+        string relative = Path.GetRelativePath(fullRoot, fullTarget);
+        if (string.Equals(relative, ".", StringComparison.Ordinal)
+            || string.Equals(relative, "..", StringComparison.Ordinal))
+            return false;
+        if (relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+            return false;
+        return !Path.IsPathFullyQualified(relative);
+    }
+
     internal static string? ResolveModelFileOnDisk(string vfsPath)
         => TryFindLooseModelFileOnDisk(vfsPath) ?? ExtractModelFromVfs(vfsPath);
 
     private static string? TryFindLooseModelFileOnDisk(string vfsPath)
     {
-        string norm = ObjModelLoader.NormalizePath(vfsPath).Replace('/', Path.DirectorySeparatorChar);
-        string[] candidates =
+        if (!TryValidateAssetPath(vfsPath, out string forward))
+            return null;
+
+        string relPlatform = forward.Replace('/', Path.DirectorySeparatorChar);
+        string[] assetRoots =
         [
-            norm,
-            Path.Combine(Directory.GetCurrentDirectory(), norm),
-            Path.Combine(Directory.GetCurrentDirectory(), "Assets", norm),
-            Path.Combine(Directory.GetCurrentDirectory(), "package", "Assets", norm),
-            Path.Combine(AppContext.BaseDirectory, "Assets", norm),
+            Path.Combine(Directory.GetCurrentDirectory(), "Assets"),
+            Path.Combine(Directory.GetCurrentDirectory(), "package", "Assets"),
+            Path.Combine(AppContext.BaseDirectory, "Assets"),
+            Path.Combine(AppContext.BaseDirectory, "package", "Assets"),
         ];
 
-        for (int i = 0; i < candidates.Length; i++)
+        for (int i = 0; i < assetRoots.Length; i++)
         {
-            if (File.Exists(candidates[i]))
-                return Path.GetFullPath(candidates[i]);
+            string root = Path.GetFullPath(assetRoots[i]);
+            string candidate = Path.GetFullPath(Path.Combine(root, relPlatform));
+            if (IsPathUnderRoot(candidate, root) && File.Exists(candidate))
+                return candidate;
         }
 
         return null;
@@ -1008,8 +1822,9 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
     internal static string? ExtractModelFromVfs(string vfsPath, string? cacheRootOverride = null)
     {
-        // Fallback: extract VFS-resident .glb/.gltf (e.g., packaged inside Assets.zip) to a per-asset temp directory
-        string forward = ObjModelLoader.NormalizePath(vfsPath);
+        // Fallback: extract VFS-resident .glb/.gltf (e.g., packaged inside Assets.zip) to a deterministic directory
+        if (!TryValidateAssetPath(vfsPath, out string forward))
+            return null;
         if (!AssetLoader.Exists(forward))
             return null;
 
@@ -1017,28 +1832,68 @@ public sealed unsafe class ModelAssetCache : IDisposable
         if (bytes.Length == 0)
             return null;
 
-        string baseCacheDir = string.IsNullOrWhiteSpace(cacheRootOverride)
+        string tempRoot = string.IsNullOrWhiteSpace(cacheRootOverride)
             ? Path.Combine(Path.GetTempPath(), "LunarRay_ModelCache")
             : cacheRootOverride;
-        string assetHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(forward)))[..16];
-        string assetDir = Path.Combine(baseCacheDir, assetHash);
-        Directory.CreateDirectory(assetDir);
+        int lastSlash = forward.LastIndexOf('/');
+        string vfsDir = lastSlash >= 0 ? forward[..lastSlash] : string.Empty;
+        string dirHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(vfsDir.ToLowerInvariant())))[..12];
+        string extractDir = Path.Combine(tempRoot, dirHash);
+        Directory.CreateDirectory(extractDir);
         string fileName = Path.GetFileName(forward);
-        string dest = Path.Combine(assetDir, fileName);
-        if (!File.Exists(dest))
-            File.WriteAllBytes(dest, bytes);
+        string dest = Path.GetFullPath(Path.Combine(extractDir, fileName));
+        if (!IsPathUnderRoot(dest, extractDir))
+            return null;
+        WriteFileIfDifferent(dest, bytes);
         if (Path.GetExtension(forward).Equals(".gltf", StringComparison.OrdinalIgnoreCase))
-            ExtractGltfBufferSiblings(forward, bytes, assetDir);
+            ExtractGltfExternalDependencies(forward, bytes, extractDir);
         return dest;
     }
 
+    private static void WriteFileIfDifferent(string destPath, byte[] bytes)
+    {
+        if (File.Exists(destPath))
+        {
+            try
+            {
+                using var fs = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (fs.Length == bytes.Length)
+                {
+                    byte[] existing = new byte[bytes.Length];
+                    if (TryReadExact(fs, existing) && existing.AsSpan().SequenceEqual(bytes))
+                        return;
+                }
+            }
+            catch
+            {
+                // Fall through and refresh the file if comparison fails.
+            }
+        }
+
+        string? destDir = Path.GetDirectoryName(destPath);
+        if (destDir is not null)
+            Directory.CreateDirectory(destDir);
+
+        string tempPath = Path.Combine(destDir ?? Path.GetTempPath(), $"{Path.GetFileName(destPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllBytes(tempPath, bytes);
+            File.Move(tempPath, destPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            File.WriteAllBytes(destPath, bytes);
+        }
+    }
+
     /// <summary>
-    /// Co-extracts external buffer files referenced by a VFS-resident .gltf (e.g. the sibling
-    /// <c>.bin</c> geometry blob) next to the extracted temp file inside <paramref name="assetDir"/>,
-    /// so Raylib can resolve relative URIs without colliding across similarly named assets.
+    /// Co-extracts external buffer and image dependencies referenced by a VFS-resident .gltf
+    /// (e.g. sibling <c>.bin</c> geometry blobs and <c>.png</c> textures) beside the extracted temp
+    /// file, so Raylib can resolve relative URIs when loose files are unavailable (Assets.zip packaging).
     /// Best-effort: failures never block loading the .gltf itself.
     /// </summary>
-    private static void ExtractGltfBufferSiblings(string gltfVfsPath, byte[] gltfBytes, string assetDir)
+    private static void ExtractGltfExternalDependencies(string gltfVfsPath, byte[] gltfBytes, string extractDir)
     {
         try
         {
@@ -1054,12 +1909,15 @@ public sealed unsafe class ModelAssetCache : IDisposable
             try
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(gltfBytes);
-                if (doc.RootElement.TryGetProperty("buffers", out var buffers)
-                    && buffers.ValueKind == System.Text.Json.JsonValueKind.Array)
+                void CollectArrayUris(string arrayProp)
                 {
-                    foreach (var buffer in buffers.EnumerateArray())
+                    if (!doc.RootElement.TryGetProperty(arrayProp, out var arr)
+                        || arr.ValueKind != System.Text.Json.JsonValueKind.Array)
+                        return;
+
+                    foreach (var elem in arr.EnumerateArray())
                     {
-                        if (buffer.TryGetProperty("uri", out var uriProp)
+                        if (elem.TryGetProperty("uri", out var uriProp)
                             && uriProp.ValueKind == System.Text.Json.JsonValueKind.String
                             && !string.IsNullOrWhiteSpace(uriProp.GetString()))
                         {
@@ -1069,51 +1927,38 @@ public sealed unsafe class ModelAssetCache : IDisposable
                         }
                     }
                 }
+
+                CollectArrayUris("buffers");
+                CollectArrayUris("images");
             }
             catch
             {
                 // Tolerate malformed JSON: the same-basename .bin fallback above still applies.
             }
 
-            string assetRoot = Path.GetFullPath(assetDir);
-            if (!Path.EndsInDirectorySeparator(assetRoot))
-                assetRoot += Path.DirectorySeparatorChar;
-            var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
-
-            foreach (string uri in uris)
+            foreach (string rawUri in uris)
             {
-                string normalizedUri = uri.Replace('\\', '/');
-                if (string.IsNullOrWhiteSpace(normalizedUri)
-                    || normalizedUri.StartsWith('/')
-                    || uri.Contains("..", StringComparison.Ordinal)
-                    || uri.Contains(':', StringComparison.Ordinal)
-                    || Path.IsPathRooted(uri))
+                string decodedUri;
+                try { decodedUri = Uri.UnescapeDataString(rawUri); }
+                catch { decodedUri = rawUri; }
+
+                if (!TryValidateAssetPath(decodedUri, out string cleanRel))
                     continue;
 
-                string nativeRel = normalizedUri.Replace('/', Path.DirectorySeparatorChar);
-                if (Path.IsPathRooted(nativeRel))
-                    continue;
-
-                string dest = Path.GetFullPath(Path.Combine(assetRoot, nativeRel));
-                if (!dest.StartsWith(assetRoot, pathComparison) || dest.Length == assetRoot.Length)
-                    continue;
-
-                string vfsPath = string.IsNullOrEmpty(vfsDir) ? normalizedUri : $"{vfsDir}/{normalizedUri}";
+                string vfsPath = vfsDir is null ? cleanRel : vfsDir + "/" + cleanRel;
                 if (!AssetLoader.Exists(vfsPath))
                     continue;
-                if (File.Exists(dest))
+
+                string dest = Path.GetFullPath(Path.Combine(extractDir, cleanRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!IsPathUnderRoot(dest, extractDir))
                     continue;
-                string? destDir = Path.GetDirectoryName(dest);
-                if (destDir is not null)
-                    Directory.CreateDirectory(destDir);
-                File.WriteAllBytes(dest, AssetLoader.ReadAllBytes(vfsPath));
+
+                WriteFileIfDifferent(dest, AssetLoader.ReadAllBytes(vfsPath));
             }
         }
         catch
         {
-            // Best-effort sibling extraction; the caller still returns the .gltf path.
+            // Best-effort dependency extraction; the caller still returns the .gltf path.
         }
     }
 
@@ -1327,21 +2172,25 @@ public sealed unsafe class ModelAssetCache : IDisposable
     {
         lock (_lock)
         {
+            _cacheGeneration++;
             foreach (var asset in _assets.Values)
                 asset.Dispose();
             _assets.Clear();
             foreach (var bank in _animationBanks.Values)
                 bank.Dispose();
             _animationBanks.Clear();
+            _loadingBanks.Clear();
             _clipTimingCache.Clear();
             _failed.Clear();
             _failedBanks.Clear();
+            _frameAttachmentUploads = 0;
 
             if (Raylib.IsWindowReady())
             {
+                uint defaultTexId = Rlgl.GetTextureIdDefault();
                 foreach (var tex in _textureCache.Values)
                 {
-                    if (tex.Id > 0)
+                    if (tex.Id > 0 && tex.Id != defaultTexId)
                         Raylib.UnloadTexture(tex);
                 }
             }

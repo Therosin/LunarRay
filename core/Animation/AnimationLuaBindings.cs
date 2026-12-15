@@ -517,6 +517,8 @@ public static class AnimationLuaBindings
             UserData.RegisterType<AnimationPlayback>();
         if (!UserData.IsTypeRegistered<EntityAnimationHandle>())
             UserData.RegisterType<EntityAnimationHandle>();
+        if (!UserData.IsTypeRegistered<EntityEquipmentLuaHandle>())
+            UserData.RegisterType<EntityEquipmentLuaHandle>();
 
         globals.Set("Animation", DynValue.NewCallback((ctx, _) =>
             UserData.Create(new LuaAnimationBuilder(scheduler, entityManager, ctx.GetScript()))));

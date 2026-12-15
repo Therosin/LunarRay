@@ -1061,6 +1061,8 @@ public sealed class BiomePropManager : IDisposable
                         {
                             int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                             var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : litMat;
+                            if (litMat.Shader.Id > 0)
+                                mat.Shader = litMat.Shader;
                             proto.GpuMeshes.Add(new VoxelDrawMesh(m.Meshes[i], mat, UsesAtlas: false, VoxelOpacity.Opaque));
                         }
                     }

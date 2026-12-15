@@ -870,6 +870,7 @@ internal static class Program
                     else Raylib.EnableCursor();
                 }
 
+                ModelAssetCache.Shared.BeginFrame();
                 Raylib.BeginDrawing();
                 Raylib.ClearBackground(new Color(14, 18, 26, 255));
                 screenOverlay.RenderFrame();
@@ -881,7 +882,13 @@ internal static class Program
                 Raylib.EndDrawing();
 
                 if (gameState == GameLifecycleState.Loading)
+                {
+                    if (session is not null)
+                    {
+                        ModelAssetCache.Shared.WarmupEntityModelsStep(session.EntityManager, litShader: null, maxUploads: 2);
+                    }
                     loadingFramesRendered++;
+                }
                 continue;
             }
 
@@ -1212,6 +1219,7 @@ internal static class Program
             // --- Render ---
             long colorStart = Stopwatch.GetTimestamp();
             if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
+            ModelAssetCache.Shared.BeginFrame();
             Raylib.BeginDrawing();
             Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
 
@@ -2137,6 +2145,7 @@ internal static class Program
             brushRegistry.BindLua(lua);
             var accessManager = new AccessManager();
             var entityManager = new EntityManager(contentRegistry, accessManager, sceneTree.Objects, lua, brushRegistry, streamerNode);
+            ModelAssetCache.Shared.WarmupPrefabAnimationBanks(contentRegistry);
             remoteClient?.BindEntities(entityManager);
             if (streamerNode is not null) remoteClient?.BindTerrain(streamerNode);
             var atmosphere = new AtmosphereManager(engineSettings);

@@ -9,6 +9,29 @@ bounds:
 visual:
   model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
   wireframe_border: false
+clothing:
+  body: Clothing/Modular Parts/Male_Ranger_Body.gltf
+  belts: Clothing/Modular Parts/Male_Ranger_Body_Belts.gltf
+  arms: Clothing/Modular Parts/Male_Ranger_Arms.gltf
+  bracer: Clothing/Modular Parts/Male_Ranger_Arms_Bracer.gltf
+  legs: Clothing/Modular Parts/Male_Ranger_Legs.gltf
+  boots: Clothing/Modular Parts/Male_Ranger_Feet_Boots.gltf
+  kneepads: Clothing/Modular Parts/Male_Ranger_Feet_KneePads.gltf
+  pauldron: Clothing/Modular Parts/Male_Ranger_Acc_Pauldron.gltf
+  hood: Clothing/Modular Parts/Male_Ranger_Head_Hood.gltf
+equipment:
+  offhand:
+    bone: hand_l
+    model: Objects/Equipment/bow_withString.obj
+    offset: [0.0, 0.06, 0.03]
+    rotation: [90.0, 0.0, 0.0]
+    scale: [0.55, 0.55, 0.55]
+  back:
+    bone: spine_03
+    model: Objects/Equipment/quiver.obj
+    offset: [0.0, 0.05, -0.18]
+    rotation: [0.0, 0.0, 18.0]
+    scale: [0.55, 0.55, 0.55]
 animation:
   model: Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf
   sources:

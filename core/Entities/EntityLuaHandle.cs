@@ -37,11 +37,13 @@ public sealed class EntityLuaHandle
     private readonly EntityNode _entity;
     private readonly EntityManager _manager;
     private EntityAnimationHandle? _animationHandle;
+    private EntityEquipmentLuaHandle? _equipmentHandle;
 
     [MoonSharpHidden]
     internal EntityNode Node => _entity;
 
     public EntityAnimationHandle Animation => _animationHandle ??= new EntityAnimationHandle(_entity, _manager);
+    public EntityEquipmentLuaHandle Equipment => _equipmentHandle ??= new EntityEquipmentLuaHandle(_entity);
 
     public EntityLuaHandle(EntityNode entity, EntityManager manager)
     {

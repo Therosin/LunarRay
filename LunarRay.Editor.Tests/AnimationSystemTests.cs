@@ -1,14 +1,19 @@
+using System.IO.Compression;
 using System.Numerics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using LunarRay.Core.Access;
 using LunarRay.Core.Animation;
 using LunarRay.Core.Entities;
 using LunarRay.Core.Networking;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.Renderer;
 using LunarRay.Core.Rendering;
 using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using MoonSharp.Interpreter;
 using Raylib_cs;
 
 namespace LunarRay.Editor.Tests;
@@ -301,6 +306,70 @@ public sealed class AnimationSystemTests
     }
 
     [TestMethod]
+    public void ModularClothingAndSocketEquipment_LoadsFromYaml_MutatesFromLua_AndReplicates()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+
+        var serverEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        serverEntities.BindLua(lua);
+
+        var ranger = serverEntities.Spawn("ranger_npc", new Vector3(0f, 10f, 0f));
+        Assert.IsNotNull(ranger.Equipment);
+        Assert.AreEqual(9, ranger.Equipment!.Clothing.Count);
+        Assert.AreEqual("Clothing/Modular Parts/Male_Ranger_Body.gltf", ranger.Equipment.Clothing["body"].ModelPath);
+        Assert.AreEqual(2, ranger.Equipment.Equipment.Count);
+        Assert.AreEqual("hand_l", ranger.Equipment.Equipment["offhand"].BoneName);
+        Assert.AreEqual("Objects/Equipment/bow_withString.obj", ranger.Equipment.Equipment["offhand"].ModelPath);
+
+        // Mutate clothing & equipment from Lua
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(serverEntities.GetHandle(ranger)));
+        lua.Global.DoString("""
+            ranger.Equipment:removeClothing("hood")
+            ranger.Equipment:wear("hair", "Characters/Models/SuperheroBase/Hair_Long.gltf", { tint = { 210, 180, 140, 255 } })
+            ranger.Equipment:equip("mainhand", "hand_r", "Objects/Equipment/sword_1handed.obj", {
+                offset = { 0, 0.05, 0 },
+                rotation = { 0, 0, 90 },
+                scale = 0.6
+            })
+            """);
+
+        Assert.IsFalse(ranger.Equipment.Clothing.ContainsKey("hood"));
+        Assert.AreEqual("Characters/Models/SuperheroBase/Hair_Long.gltf", ranger.Equipment.Clothing["hair"].ModelPath);
+        Assert.AreEqual("Objects/Equipment/sword_1handed.obj", ranger.Equipment.Equipment["mainhand"].ModelPath);
+        Assert.AreEqual(0.6f, ranger.Equipment.Equipment["mainhand"].LocalScale.X, 1e-4f);
+
+        // Replicate to client EntityManager and verify clothing + socket equipment round-trip
+        var snapshot = ReplicatedEntity.Capture(ranger);
+        Assert.IsTrue(snapshot.SamePublicState(ReplicatedEntity.Capture(ranger)));
+
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = snapshot.Apply(clientEntities);
+
+        Assert.IsNotNull(replica.Equipment);
+        Assert.IsFalse(replica.Equipment!.Clothing.ContainsKey("hood"));
+        Assert.AreEqual("Characters/Models/SuperheroBase/Hair_Long.gltf", replica.Equipment.Clothing["hair"].ModelPath);
+        Assert.AreEqual(210, replica.Equipment.Clothing["hair"].Tint!.Value.R);
+        Assert.AreEqual("hand_r", replica.Equipment.Equipment["mainhand"].BoneName);
+        Assert.AreEqual("Objects/Equipment/sword_1handed.obj", replica.Equipment.Equipment["mainhand"].ModelPath);
+        Assert.AreEqual(90f, replica.Equipment.Equipment["mainhand"].LocalRotationDeg.Z, 1e-3f);
+
+        // Verify persisted RestoreEntity (world reload) hydrates animation controller + prefab clothing/equipment
+        var reloadedEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var restored = reloadedEntities.RestoreEntity(
+            "ent_reload_1", "ranger_npc", "Frontier Ranger", new Vector3(1f, 5f, 1f), 0f,
+            Vector3.One, new Vector3(0.8f, 1.8f, 0.8f), new Vector3(0f, 0.9f, 0f),
+            true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, ["npc"], null, null, null, null, null);
+        Assert.AreEqual("idle", restored.SkeletalAnimation?.ActiveState);
+        Assert.AreEqual("Idle_Loop", restored.SkeletalAnimation?.ActiveClip);
+        Assert.AreEqual(9, restored.Equipment?.Clothing.Count);
+        Assert.AreEqual(2, restored.Equipment?.Equipment.Count);
+    }
+
+    [TestMethod]
     public void TryPlayClip_ResolvesEffectiveLoopFlagForNamedStates()
     {
         var (lua, entities, _, _) = CreateTestWorld();
@@ -498,6 +567,394 @@ public sealed class AnimationSystemTests
         var snap2 = ReplicatedEntity.Capture(ent);
         Assert.IsTrue(snap1.SamePublicState(snap2), "Ticking Time alone should not trigger snapshot diffs.");
         Assert.AreEqual(3.0f, snap2.Animation!.Time, 1e-3f);
+    }
+
+    [TestMethod]
+    public void RetargetedClothingPose_MatchesBaseSkinningDeltaAcrossDifferentBindPoses()
+    {
+        // Real pelvis rest pose differences between Superhero_Male_FullBody.gltf and Male_Ranger_Body.gltf
+        var baseBind = new Transform
+        {
+            Translation = new Vector3(0f, 0.9491f, -0.0430f),
+            Rotation = Quaternion.Normalize(new Quaternion(0.8006f, 0f, 0f, 0.5992f)),
+            Scale = Vector3.One,
+        };
+        var partBind = new Transform
+        {
+            Translation = new Vector3(0f, 0.9582f, -0.0144f),
+            Rotation = Quaternion.Normalize(new Quaternion(0.7437f, 0f, 0f, 0.6686f)),
+            Scale = Vector3.One,
+        };
+        var basePose = new Transform
+        {
+            Translation = new Vector3(0.12f, 0.91f, 0.08f),
+            Rotation = Quaternion.Normalize(Quaternion.CreateFromYawPitchRoll(0.35f, -0.25f, 0.18f) * baseBind.Rotation),
+            Scale = new Vector3(1.1f, 0.95f, 1.05f),
+        };
+
+        var partPose = LoadedModelAsset.ComputeRetargetedBoneTransform(baseBind, basePose, partBind);
+
+        static Vector3 ApplySkinningDelta(in Transform bind, in Transform pose, Vector3 vertex)
+        {
+            var qBind = Quaternion.Normalize(bind.Rotation);
+            var qPose = Quaternion.Normalize(pose.Rotation);
+            var boneRot = Quaternion.Normalize(Quaternion.Multiply(qPose, Quaternion.Conjugate(qBind)));
+            var boneScale = new Vector3(pose.Scale.X / bind.Scale.X, pose.Scale.Y / bind.Scale.Y, pose.Scale.Z / bind.Scale.Z);
+            var boneTrans = pose.Translation
+                + Vector3.Transform(pose.Scale * Vector3.Transform(-bind.Translation, Quaternion.Conjugate(qBind)), qPose);
+            return boneTrans + Vector3.Transform(vertex * boneScale, boneRot);
+        }
+
+        Vector3[] sampleVertices =
+        [
+            new Vector3(0f, 0.95f, 0f),
+            new Vector3(0.18f, 1.25f, 0.14f),
+            new Vector3(-0.21f, 0.88f, -0.17f),
+        ];
+
+        foreach (var v in sampleVertices)
+        {
+            var expected = ApplySkinningDelta(baseBind, basePose, v);
+            var actual = ApplySkinningDelta(partBind, partPose, v);
+            Assert.IsTrue(Vector3.Distance(expected, actual) < 1e-4f,
+                $"Retargeted clothing vertex {actual} diverged from base vertex {expected}.");
+        }
+
+        // Rest pose returns partBind identically; matching skeletons return basePose identically
+        var restRetarget = LoadedModelAsset.ComputeRetargetedBoneTransform(baseBind, baseBind, partBind);
+        Assert.IsTrue(Vector3.Distance(partBind.Translation, restRetarget.Translation) < 1e-5f);
+        Assert.IsTrue(MathF.Abs(Quaternion.Dot(partBind.Rotation, restRetarget.Rotation)) > 0.9999f);
+
+        var sameBindRetarget = LoadedModelAsset.ComputeRetargetedBoneTransform(baseBind, basePose, baseBind);
+        Assert.IsTrue(Vector3.Distance(basePose.Translation, sameBindRetarget.Translation) < 1e-5f);
+        Assert.IsTrue(MathF.Abs(Quaternion.Dot(basePose.Rotation, sameBindRetarget.Rotation)) > 0.9999f);
+    }
+
+    [TestMethod]
+    public void WorldPersistence_SavesAndRestoresModifiedAndClearedEquipment_AndPreservesLegacyDefaults()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        string tempDir = Path.Combine(Path.GetTempPath(), "lunarray_equip_save_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            using var lua = new LuaState();
+            var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+            var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+            entities.BindLua(lua);
+
+            var rangerModified = entities.Spawn("ranger_npc", new Vector3(1f, 5f, 1f));
+            var rangerCleared = entities.Spawn("ranger_npc", new Vector3(4f, 5f, 1f));
+
+            lua.Global.Globals.Set("rangerMod", UserData.Create(entities.GetHandle(rangerModified)));
+            lua.Global.Globals.Set("rangerClr", UserData.Create(entities.GetHandle(rangerCleared)));
+            lua.Global.DoString("""
+                rangerMod.Equipment:removeClothing("hood")
+                rangerMod.Equipment:wear("hair", "Characters/Models/SuperheroBase/Hair_Long.gltf", { tint = { 210, 180, 140, 255 } })
+                rangerMod.Equipment:equip("mainhand", "hand_r", "Objects/Equipment/sword_1handed.obj", {
+                    offset = { 0, 0.05, 0 },
+                    rotation = { 0, 0, 90 },
+                    scale = 0.6
+                })
+                rangerClr.Equipment:clearClothing()
+                rangerClr.Equipment:clearEquipment()
+                """);
+
+            var saver = new WorldPersistenceService(tempDir, "equip_test");
+            saver.BindRuntime(null, entities, null, null, null, null, lua);
+            Assert.IsTrue(saver.SaveWorld(out string? saveErr), saveErr);
+
+            // 1. Reload saved world: modified gear and explicitly cleared outfits both persist accurately
+            var reloadedEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+            var loader = new WorldPersistenceService(tempDir, "equip_test");
+            loader.BindRuntime(null, reloadedEntities, null, null, null, null, lua);
+            Assert.IsTrue(loader.LoadWorld(null, out string? loadErr, reloadChunks: false), loadErr);
+
+            var modAfter = reloadedEntities.Get(rangerModified.EntityId);
+            Assert.IsNotNull(modAfter?.Equipment);
+            Assert.AreEqual(9, modAfter!.Equipment!.Clothing.Count);
+            Assert.IsFalse(modAfter.Equipment.Clothing.ContainsKey("hood"));
+            Assert.AreEqual("Characters/Models/SuperheroBase/Hair_Long.gltf", modAfter.Equipment.Clothing["hair"].ModelPath);
+            Assert.AreEqual(new Color(210, 180, 140, 255), modAfter.Equipment.Clothing["hair"].Tint);
+            Assert.AreEqual("Objects/Equipment/sword_1handed.obj", modAfter.Equipment.Equipment["mainhand"].ModelPath);
+            Assert.AreEqual(90f, modAfter.Equipment.Equipment["mainhand"].LocalRotationDeg.Z, 1e-3f);
+
+            var clrAfter = reloadedEntities.Get(rangerCleared.EntityId);
+            Assert.IsNotNull(clrAfter?.Equipment);
+            Assert.AreEqual(0, clrAfter!.Equipment!.Clothing.Count, "Explicitly cleared clothing must stay cleared across reload.");
+            Assert.AreEqual(0, clrAfter.Equipment.Equipment.Count, "Explicitly cleared equipment must stay cleared across reload.");
+
+            // 2. Simulate pre-PR legacy save by omitting clothing & equipment from rangerCleared
+            string entitiesPath = loader.GetEntitiesPath();
+            var rootNode = JsonNode.Parse(File.ReadAllText(entitiesPath))!.AsObject();
+            foreach (var node in rootNode["entities"]!.AsArray())
+            {
+                var obj = node!.AsObject();
+                if (string.Equals(obj["id"]?.GetValue<string>(), rangerCleared.EntityId, StringComparison.OrdinalIgnoreCase))
+                {
+                    obj.Remove("clothing");
+                    obj.Remove("equipment");
+                }
+            }
+            File.WriteAllText(entitiesPath, rootNode.ToJsonString());
+
+            var legacyEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+            var legacyLoader = new WorldPersistenceService(tempDir, "equip_test");
+            legacyLoader.BindRuntime(null, legacyEntities, null, null, null, null, lua);
+            Assert.IsTrue(legacyLoader.LoadWorld(null, out string? legacyErr, reloadChunks: false), legacyErr);
+
+            var legacyRanger = legacyEntities.Get(rangerCleared.EntityId);
+            Assert.AreEqual(9, legacyRanger?.Equipment?.Clothing.Count, "Legacy save without equipment fields must keep prefab defaults.");
+            Assert.AreEqual(2, legacyRanger?.Equipment?.Equipment.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Equip_RejectsNonFiniteTransformsFromCSharpAndLua_KeepingEntitySerializable()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        entities.BindLua(lua);
+
+        var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+        var initialOffhand = ranger.Equipment!.Equipment["offhand"];
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ranger.Equipment.Equip("offhand", "hand_l", "Objects/Equipment/bow_withString.obj", localOffset: new Vector3(float.NaN, 0f, 0f)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ranger.Equipment.Equip("offhand", "hand_l", "Objects/Equipment/bow_withString.obj", localRotationDeg: new Vector3(0f, float.PositiveInfinity, 0f)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ranger.Equipment.Equip("offhand", "hand_l", "Objects/Equipment/bow_withString.obj", localScale: new Vector3(1f, float.NaN, 1f)));
+
+        Assert.AreEqual(initialOffhand, ranger.Equipment.Equipment["offhand"]);
+
+        lua.Global.Globals.Set("ranger", UserData.Create(entities.GetHandle(ranger)));
+        Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""
+            ranger.Equipment:equip("offhand", "hand_l", "Objects/Equipment/sword_1handed.obj", { offset = { 0/0, 0, 0 } })
+            """));
+        Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""
+            ranger.Equipment:equip("offhand", "hand_l", "Objects/Equipment/sword_1handed.obj", { scale = math.huge })
+            """));
+        Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""
+            ranger.Equipment:equip("offhand", "hand_l", "Objects/Equipment/sword_1handed.obj", { rotation = { 1e39, 0, 0 } })
+            """));
+        Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""
+            ranger.Equipment:wear("hair", "Characters/Models/SuperheroBase/Hair_Long.gltf", { tint = { 0/0, 128, 128, 255 } })
+            """));
+
+        Assert.AreEqual(initialOffhand, ranger.Equipment.Equipment["offhand"]);
+        Assert.IsFalse(ranger.Equipment.Clothing.ContainsKey("hair"));
+
+        string json = JsonSerializer.Serialize(ReplicatedEntity.Capture(ranger));
+        Assert.IsFalse(string.IsNullOrWhiteSpace(json));
+    }
+
+    [TestMethod]
+    public void ReplicatedEntity_MalformedOrEscapingAttachmentThrowsBeforeMutatingExistingReplica()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+
+        var serverEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var ranger = serverEntities.Spawn("ranger_npc", Vector3.Zero);
+        var validSnapshot = ReplicatedEntity.Capture(ranger);
+
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = validSnapshot.Apply(clientEntities);
+        int expectedClothingCount = replica.Equipment!.Clothing.Count;
+        int expectedEquipmentCount = replica.Equipment.Equipment.Count;
+        var expectedBody = replica.Equipment.Clothing["body"];
+        var expectedOffhand = replica.Equipment.Equipment["offhand"];
+
+        ReplicatedEntity[] malformedSnapshots =
+        [
+            // Valid clothing update + non-finite socket vector
+            validSnapshot with
+            {
+                Clothing = new Dictionary<string, ReplicatedClothingPart>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["body"] = new("Characters/Models/SuperheroBase/Hair_Long.gltf", null, true),
+                },
+                Equipment = new Dictionary<string, ReplicatedSocketEquipment>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["offhand"] = new("hand_l", "Objects/Equipment/sword_1handed.obj", [float.NaN, 0f, 0f], [0f, 0f, 0f], [1f, 1f, 1f], null, true),
+                },
+            },
+            // Null socket record
+            validSnapshot with
+            {
+                Equipment = new Dictionary<string, ReplicatedSocketEquipment>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["offhand"] = null!,
+                },
+            },
+            // Malformed 3-byte tint
+            validSnapshot with
+            {
+                Clothing = new Dictionary<string, ReplicatedClothingPart>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["body"] = new("Clothing/Modular Parts/Male_Ranger_Body.gltf", [255, 0, 0], true),
+                },
+            },
+            // Traversal escape in clothing model
+            validSnapshot with
+            {
+                Clothing = new Dictionary<string, ReplicatedClothingPart>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["body"] = new("../outside.gltf", null, true),
+                },
+            },
+            // Rooted Windows path in equipment model
+            validSnapshot with
+            {
+                Equipment = new Dictionary<string, ReplicatedSocketEquipment>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["offhand"] = new("hand_l", "C:/Windows/evil.obj", [0f, 0f, 0f], [0f, 0f, 0f], [1f, 1f, 1f], null, true),
+                },
+            },
+            // Unsupported model extension
+            validSnapshot with
+            {
+                Equipment = new Dictionary<string, ReplicatedSocketEquipment>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["offhand"] = new("hand_l", "Objects/Equipment/script.lua", [0f, 0f, 0f], [0f, 0f, 0f], [1f, 1f, 1f], null, true),
+                },
+            },
+        ];
+
+        foreach (var bad in malformedSnapshots)
+        {
+            Assert.Throws<InvalidDataException>(() => bad.Validate(validSnapshot));
+            Assert.Throws<InvalidDataException>(() => bad.Apply(clientEntities, validSnapshot));
+
+            Assert.AreSame(replica, clientEntities.Get(ranger.EntityId));
+            Assert.AreEqual(expectedClothingCount, replica.Equipment.Clothing.Count);
+            Assert.AreEqual(expectedEquipmentCount, replica.Equipment.Equipment.Count);
+            Assert.AreEqual(expectedBody, replica.Equipment.Clothing["body"]);
+            Assert.AreEqual(expectedOffhand, replica.Equipment.Equipment["offhand"]);
+        }
+    }
+
+    [TestMethod]
+    public void ResolveModelFileOnDisk_ArchiveOnlyVfs_CoExtractsGltfBinAndTextures_AndBlocksEscapes()
+    {
+        LuaMainThread.MarkMainThread();
+        string tempRoot = Path.Combine(Path.GetTempPath(), "lunarray_archive_test_" + Guid.NewGuid().ToString("N"));
+        string zipPath = Path.Combine(tempRoot, "Assets.zip");
+        string missingLooseDir = Path.Combine(tempRoot, "no_loose_assets");
+        string sourceRangerDir = Path.Combine(PackageAssetsRoot, "Clothing", "Modular Parts");
+
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                string[] files =
+                [
+                    "Male_Ranger_Body.gltf",
+                    "Male_Ranger_Body.bin",
+                    "T_Ranger_BaseColor.png",
+                    "T_Ranger_Normal.png",
+                    "T_Ranger_ORM.png",
+                ];
+                foreach (string name in files)
+                {
+                    zip.CreateEntryFromFile(Path.Combine(sourceRangerDir, name), $"ArchiveOnlyTest/Ranger/{name}");
+                }
+            }
+
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", missingLooseDir, zipPath));
+
+            string? resolved = ModelAssetCache.ResolveModelFileOnDisk("ArchiveOnlyTest/Ranger/Male_Ranger_Body.gltf");
+            Assert.IsNotNull(resolved, "Archive-resident glTF must extract from Assets.zip.");
+            Assert.IsTrue(File.Exists(resolved));
+
+            string dir = Path.GetDirectoryName(resolved)!;
+            Assert.IsTrue(File.Exists(Path.Combine(dir, "Male_Ranger_Body.bin")));
+            Assert.IsTrue(File.Exists(Path.Combine(dir, "T_Ranger_BaseColor.png")));
+            Assert.IsTrue(File.Exists(Path.Combine(dir, "T_Ranger_Normal.png")));
+            Assert.IsTrue(File.Exists(Path.Combine(dir, "T_Ranger_ORM.png")));
+
+            Assert.IsNull(ModelAssetCache.ResolveModelFileOnDisk("../outside.gltf"));
+            Assert.IsNull(ModelAssetCache.ResolveModelFileOnDisk("Characters/../../outside.gltf"));
+            Assert.IsNull(ModelAssetCache.ResolveModelFileOnDisk("C:/Windows/win.ini"));
+            Assert.IsNull(ModelAssetCache.ResolveModelFileOnDisk("/etc/passwd"));
+            Assert.IsNull(ModelAssetCache.Shared.GetOrLoad("../outside.obj", ensureGpu: false));
+            Assert.Throws<FileNotFoundException>(() => ObjModelLoader.Load("../outside.obj"));
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ModulateColor_AppliesPerDrawTintAccurately()
+    {
+        var baseColor = new Color(200, 100, 50, 200);
+        Assert.AreEqual(baseColor, ModelAssetCache.ModulateColor(baseColor, Color.White));
+
+        var tinted = ModelAssetCache.ModulateColor(baseColor, new Color(128, 255, 0, 128));
+        Assert.AreEqual(100, tinted.R);
+        Assert.AreEqual(100, tinted.G);
+        Assert.AreEqual(0, tinted.B);
+        Assert.AreEqual(100, tinted.A);
+
+        var secondTint = ModelAssetCache.ModulateColor(baseColor, new Color(255, 0, 255, 255));
+        Assert.AreEqual(new Color(200, 0, 50, 200), secondTint);
+    }
+
+    [TestMethod]
+    public void ReplicatedEntity_MovementOnlyUpdateSkipsRebuildingUnchangedOutfit()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+
+        var serverEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var ranger = serverEntities.Spawn("ranger_npc", Vector3.Zero);
+        var snap1 = ReplicatedEntity.Capture(ranger);
+
+        var clientEntities = new EntityManager(registry, new AccessManager());
+        var replica = snap1.Apply(clientEntities);
+        var bodyPartBefore = replica.Equipment!.Clothing["body"];
+        var offhandBefore = replica.Equipment.Equipment["offhand"];
+
+        // 1. Movement-only update keeps the exact same clothing & equipment record instances in place
+        ranger.SetPosition(new Vector3(12f, 5f, -3f));
+        var snap2 = ReplicatedEntity.Capture(ranger);
+        snap2.Apply(clientEntities, previous: snap1);
+
+        Assert.AreEqual(new Vector3(12f, 5f, -3f), replica.Position);
+        Assert.AreSame(bodyPartBefore, replica.Equipment.Clothing["body"]);
+        Assert.AreSame(offhandBefore, replica.Equipment.Equipment["offhand"]);
+
+        // 2. Transitioning to empty sets still clears the replica's clothing and equipment
+        ranger.Equipment!.ClearAll();
+        var snap3 = ReplicatedEntity.Capture(ranger);
+        snap3.Apply(clientEntities, previous: snap2);
+
+        Assert.AreEqual(0, replica.Equipment.Clothing.Count);
+        Assert.AreEqual(0, replica.Equipment.Equipment.Count);
+
+        // 3. Replacement (null previous or prefab mismatch) still applies the full outfit
+        var replaced = snap1.Apply(clientEntities, previous: null);
+        Assert.AreEqual(9, replaced.Equipment!.Clothing.Count);
+        Assert.AreEqual(2, replaced.Equipment.Equipment.Count);
     }
 
     [TestMethod]
@@ -859,5 +1316,389 @@ public sealed class AnimationSystemTests
 
         loopPb.Seek(1.5);
         Assert.AreEqual(15f, loopEnt.Position.X, 1e-2f);
+    }
+
+    private sealed class UnresolvingDurationClipTarget : IAnimationTarget
+    {
+        private bool _dropResolutionAfterStart;
+        public float TimeSeconds { get; private set; }
+        public int CurrentClipRevision => 1;
+        public bool IsAlive => true;
+        public string TargetKey => "test:unresolving_clip";
+
+        public bool TryGetProperty(string property, out AnimationValue value)
+        {
+            value = default;
+            return false;
+        }
+
+        public bool TrySetProperty(string property, AnimationValue value) => false;
+
+        public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
+        {
+            clipDuration = 1.0f;
+            loopEffective = false;
+            TimeSeconds = 0f;
+            _dropResolutionAfterStart = false;
+            return true;
+        }
+
+        public bool TryGetActiveClipStatus(int expectedRevision, out ActiveClipStatus status)
+        {
+            bool resolved = !_dropResolutionAfterStart;
+            status = new ActiveClipStatus(
+                IsPlaying: true,
+                MatchesRevision: expectedRevision == 1,
+                TimeSeconds: TimeSeconds,
+                BaseDurationSeconds: resolved ? 1.0f : 0f,
+                Speed: 1.0f,
+                DurationResolved: resolved);
+            _dropResolutionAfterStart = true;
+            return true;
+        }
+
+        public void AdvanceActiveClipForCurrentFrame(int expectedRevision, float wallDt)
+        {
+            if (expectedRevision == 1 && wallDt > 0f)
+                TimeSeconds += wallDt;
+        }
+    }
+
+    [TestMethod]
+    public void NonFiniteTick_DoesNotPoisonSkeletalTimeOrHangWaitedClip()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        entities.BindLua(lua);
+
+        var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+        ranger.Ai = null; // Isolate clip progress from AI state transitions.
+        lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+
+        var pb = lua.Global.DoString("""
+            interactDone = false
+            return Animation()
+              :clip("interact", { wait = true })
+              :call(function() interactDone = true end)
+              :run(ranger)
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(0.5f, ranger.SkeletalAnimation!.Time, 1e-4f);
+
+        entities.Tick(float.NaN);
+        entities.Tick(float.PositiveInfinity);
+        ranger.SkeletalAnimation.Tick(float.NaN);
+        ranger.SkeletalAnimation.Tick(float.PositiveInfinity);
+
+        Assert.IsTrue(float.IsFinite(ranger.SkeletalAnimation.Time));
+        Assert.AreEqual(0.5f, ranger.SkeletalAnimation.Time, 1e-4f);
+        Assert.IsFalse(lua.Global.Globals.Get("interactDone").Boolean);
+
+        entities.Tick(2.05f);
+        Assert.IsTrue(lua.Global.Globals.Get("interactDone").Boolean);
+        Assert.IsTrue(pb.IsFinished);
+    }
+
+    [TestMethod]
+    public void ReviewRegressions_ReentrantSeek_UnresolvedMidWait_NumericBank_RestoreWireframe_DrawCenter()
+    {
+        var (lua, entities, _, registry) = CreateTestWorld();
+        using var luaCleanup = lua;
+
+        // 1. Re-entrant seek inside :call(fn) must not let the unwinding dispatch commit stale progress.
+        var reentrantPb = lua.Global.DoString("""
+            reentrant = { v = 0 }
+            reentrantPb = Animation()
+              :wait(0.1)
+              :call(function() reentrantPb:seek(0.35) end)
+              :property("v", 10, { duration = 1, easing = "linear" })
+              :run(reentrant)
+            return reentrantPb
+            """).ToObject<AnimationPlayback>();
+
+        entities.Tick(0.5f);
+        Assert.AreEqual(0.35f, reentrantPb.Elapsed, 1e-3f);
+        Assert.AreEqual(2.5, lua.Global.DoString("return reentrant.v").Number, 1e-2);
+
+        entities.Tick(0.25f);
+        Assert.AreEqual(0.60f, reentrantPb.Elapsed, 1e-3f);
+        Assert.AreEqual(5.0, lua.Global.DoString("return reentrant.v").Number, 1e-2);
+
+        // 2. ClipRuntime retains its resolved duration if BaseDurationSeconds drops to unresolved mid-wait.
+        var scheduler = new AnimationScheduler();
+        var target = new UnresolvingDurationClipTarget();
+        var clipPb = scheduler.Run(new AnimationDefinition(new ClipNode("test", loop: false, waitForCompletion: true)), target);
+        Assert.IsFalse(clipPb.IsFinished);
+
+        target.AdvanceActiveClipForCurrentFrame(1, 0.5f);
+        scheduler.Tick(0.5f);
+        Assert.IsFalse(clipPb.IsFinished);
+
+        target.AdvanceActiveClipForCurrentFrame(1, 0.5f);
+        scheduler.Tick(0.5f);
+        Assert.IsTrue(clipPb.IsFinished, "Waited clip must still finish using its previously resolved duration.");
+
+        // 3. External LoadedAnimationBank resolves numeric clip indices identically to LoadedModelAsset.
+        using var bank = new LoadedAnimationBank { AssetPath = "Animations/test.glb" };
+        bank.SetAnimationInfos([new ModelAnimationInfo(0, "Idle_Loop", 30, 10, true)]);
+        Assert.IsTrue(bank.TryFindAnimationInfo("0", out var byIndex));
+        Assert.AreEqual(0, byIndex.Index);
+        Assert.AreEqual("Idle_Loop", byIndex.Name);
+        Assert.IsTrue(bank.TryFindAnimationInfo("idle_loop", out var byName));
+        Assert.AreEqual(0, byName.Index);
+        Assert.IsFalse(bank.TryFindAnimationInfo("5", out _));
+
+        // 4. RestoreEntity disables default wireframe when animation.model supplies the visual model.
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "anim_model_default_wire",
+            Name = "Anim Default Wire",
+            Kind = "entity",
+            Animation = new PrefabAnimationSpec
+            {
+                Model = "Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf",
+            },
+        });
+        registry.RegisterPrefab(new PrefabDefinition
+        {
+            Id = "anim_model_explicit_wire",
+            Name = "Anim Explicit Wire",
+            Kind = "entity",
+            Visual = new PrefabVisualSpec
+            {
+                WireframeBorder = true,
+            },
+            Animation = new PrefabAnimationSpec
+            {
+                Model = "Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf",
+            },
+        });
+
+        var defaultRestored = entities.RestoreEntity(
+            "rest_default", "anim_model_default_wire", "Default", Vector3.Zero, 0f, Vector3.One,
+            Vector3.One, Vector3.Zero, true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+        Assert.IsFalse(defaultRestored.DrawWireframeBorder);
+        Assert.AreEqual("Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf", defaultRestored.VisualModel);
+
+        var explicitRestored = entities.RestoreEntity(
+            "rest_explicit", "anim_model_explicit_wire", "Explicit", Vector3.Zero, 0f, Vector3.One,
+            Vector3.One, Vector3.Zero, true, true, new Color(255, 255, 255, 255), false, "box",
+            Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+        Assert.IsTrue(explicitRestored.DrawWireframeBorder);
+
+        // 5. ComputeDrawLocalCenter scales local bounds offset without scaling VisualOffset.
+        var scaledEnt = SpawnTestEntity(entities, "draw_center_ent");
+        scaledEnt.SetLocalBounds(new Vector3(2f, 4f, 2f), new Vector3(0f, 2f, 0f));
+        scaledEnt.VisualOffset = new Vector3(0f, 0.5f, 0f);
+        Assert.AreEqual(new Vector3(0f, 2.5f, 0f), scaledEnt.ComputeDrawLocalCenter());
+
+        scaledEnt.SetScale(new Vector3(1f, 2f, 1f));
+        var scaledCenter = scaledEnt.ComputeDrawLocalCenter();
+        Assert.AreEqual(0f, scaledCenter.X, 1e-5f);
+        Assert.AreEqual(4.5f, scaledCenter.Y, 1e-5f);
+        Assert.AreEqual(0f, scaledCenter.Z, 1e-5f);
+    }
+
+    [TestMethod]
+    public void Equipment_RejectsInvalidPathsAndSkipsInvalidPersistedEntries()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        string tempDir = Path.Combine(Path.GetTempPath(), "lunarray_equip_path_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            using var lua = new LuaState();
+            var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+            var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+            entities.BindLua(lua);
+
+            var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+            var initialClothingCount = ranger.Equipment!.Clothing.Count;
+            var initialOffhand = ranger.Equipment.Equipment["offhand"];
+
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Wear("hair", "../outside.gltf"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Wear("hair", "Textures/not_a_model.png"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Equip("offhand", "hand_l", "/etc/passwd"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Equip("offhand", "hand_l", "C:/evil.obj"));
+
+            lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+            Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""ranger.Equipment:wear("hair", "../outside.gltf")"""));
+            Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""ranger.Equipment:equip("offhand", "hand_l", "/abs.obj")"""));
+
+            Assert.AreEqual(initialClothingCount, ranger.Equipment.Clothing.Count);
+            Assert.AreSame(initialOffhand, ranger.Equipment.Equipment["offhand"]);
+
+            var clientEntities = new EntityManager(registry, new AccessManager());
+            var replica = ReplicatedEntity.Capture(ranger).Apply(clientEntities);
+            Assert.AreEqual(initialClothingCount, replica.Equipment!.Clothing.Count);
+
+            var saver = new WorldPersistenceService(tempDir, "path_test");
+            saver.BindRuntime(null, entities, null, null, null, null, lua);
+            Assert.IsTrue(saver.SaveWorld(out string? saveErr), saveErr);
+
+            string entitiesPath = saver.GetEntitiesPath();
+            var rootNode = JsonNode.Parse(File.ReadAllText(entitiesPath))!.AsObject();
+            foreach (var node in rootNode["entities"]!.AsArray())
+            {
+                var obj = node!.AsObject();
+                if (!string.Equals(obj["id"]?.GetValue<string>(), ranger.EntityId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                obj["clothing"]!.AsObject()["bad_cloth"] = new JsonObject
+                {
+                    ["model"] = "../outside.gltf",
+                    ["visible"] = true,
+                };
+                obj["equipment"]!.AsObject()["bad_eq"] = new JsonObject
+                {
+                    ["bone"] = "hand_l",
+                    ["model"] = "/etc/passwd",
+                    ["offset"] = new JsonArray(0f, 0f, 0f),
+                    ["rotation"] = new JsonArray(0f, 0f, 0f),
+                    ["scale"] = new JsonArray(1f, 1f, 1f),
+                    ["visible"] = true,
+                };
+            }
+            File.WriteAllText(entitiesPath, rootNode.ToJsonString());
+
+            var reloadedEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+            var loader = new WorldPersistenceService(tempDir, "path_test");
+            loader.BindRuntime(null, reloadedEntities, null, null, null, null, lua);
+            Assert.IsTrue(loader.LoadWorld(null, out string? loadErr, reloadChunks: false), loadErr);
+
+            var restored = reloadedEntities.Get(ranger.EntityId)!;
+            Assert.IsFalse(restored.Equipment!.Clothing.ContainsKey("bad_cloth"));
+            Assert.IsFalse(restored.Equipment.Equipment.ContainsKey("bad_eq"));
+            Assert.AreEqual(initialClothingCount, restored.Equipment.Clothing.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ModelCache_FrameBudget_WarmupSettled_AndRelativeObjPaths()
+    {
+        ModelAssetCache.Shared.Clear();
+        try
+        {
+            // 1. Frame-explicit upload budget resets only on BeginFrame().
+            ModelAssetCache.Shared.BeginFrame();
+            Assert.IsTrue(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget());
+            Assert.IsFalse(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget(), "Budget must stay exhausted within the same frame.");
+
+            ModelAssetCache.Shared.BeginFrame();
+            ModelAssetCache.Shared.MarkBaseModelUploadedThisFrame();
+            Assert.IsFalse(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget(), "Base model upload must exhaust remaining attachment budget for the frame.");
+
+            ModelAssetCache.Shared.BeginFrame();
+            Assert.IsTrue(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget());
+
+            // 2. Warmup settling records failed loads cleanly; relative MTL overrides resolve or reject safely.
+            const string missingObj = "Objects/DoesNotExist_WarmupTest.obj";
+            Assert.IsFalse(ModelAssetCache.Shared.IsGpuWarmupSettled(missingObj));
+            Assert.IsNull(ModelAssetCache.Shared.GetOrLoad(missingObj, ensureGpu: false));
+            Assert.IsTrue(ModelAssetCache.Shared.IsGpuWarmupSettled(missingObj), "Failed load must settle warmup so later frames do not stall.");
+
+            Assert.IsTrue(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "../Shared/paint.mtl", out string relMtl));
+            Assert.AreEqual("Models/Shared/paint.mtl", relMtl);
+            Assert.IsTrue(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "./local.mtl", out string dotMtl));
+            Assert.AreEqual("Models/Ship/local.mtl", dotMtl);
+            Assert.IsFalse(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "../../../escape.mtl", out _));
+            Assert.IsFalse(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "/abs.mtl", out _));
+            Assert.IsNull(ModelAssetCache.Shared.GetOrLoad("Objects/Equipment/sword_1handed.obj", ensureGpu: false, mtlOverridePath: "../../../escape.mtl"));
+
+            // 3. Relative OBJ mtllib and map_Kd resolve inside Assets while rejecting escapes and rooted paths.
+            var fakeFs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Models/Shared/paint.mtl"] = "newmtl sharedMat\nKd 0.5 0.5 0.5\nmap_Kd ../Textures/hull.png\n",
+                ["Models/Ship/local.mtl"] = "newmtl localMat\nKd 0.5 0.5 0.5\nmap_Kd ./local.png\n",
+                ["Models/Ship/escaped_tex.mtl"] = "newmtl escMat\nKd 0.5 0.5 0.5\nmap_Kd ../../../escape.png\nmap_Kd C:/evil.png\n",
+            };
+            var requestedPaths = new List<string>();
+            string? FakeReader(string p)
+            {
+                requestedPaths.Add(p);
+                return fakeFs.TryGetValue(p, out string? txt) ? txt : null;
+            }
+
+            var sharedParsed = ObjModelLoader.ParseObj(
+                "mtllib ../Shared/paint.mtl\nusemtl sharedMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, sharedParsed.SubMeshes.Count);
+            Assert.AreEqual("Models/Textures/hull.png", sharedParsed.SubMeshes[0].DiffuseMapPath);
+
+            var localParsed = ObjModelLoader.ParseObj(
+                "mtllib ./local.mtl\nusemtl localMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, localParsed.SubMeshes.Count);
+            Assert.AreEqual("Models/Ship/local.png", localParsed.SubMeshes[0].DiffuseMapPath);
+
+            requestedPaths.Clear();
+            var badMtlParsed = ObjModelLoader.ParseObj(
+                "mtllib ../../../escape.mtl\nmtllib /abs.mtl\nmtllib ./escaped_tex.mtl\nusemtl escMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, requestedPaths.Count, "Escaping/rooted mtllib entries must be rejected before reader lookup.");
+            Assert.AreEqual("Models/Ship/escaped_tex.mtl", requestedPaths[0]);
+            Assert.IsNull(badMtlParsed.SubMeshes[0].DiffuseMapPath);
+        }
+        finally
+        {
+            ModelAssetCache.Shared.Clear();
+        }
+    }
+
+    [TestMethod]
+    public void ModelCache_PendingClipCheck_AndArchiveRefreshExtraction()
+    {
+        LuaMainThread.MarkMainThread();
+        string tempRoot = Path.Combine(Path.GetTempPath(), "lunarray_extract_refresh_" + Guid.NewGuid().ToString("N"));
+        string vfsRoot = Path.Combine(Path.GetTempPath(), "lunarray_vfs_refresh_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            ModelAssetCache.Shared.Clear();
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+
+            Assert.IsTrue(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL1_Standard.glb", "Idle_Loop"));
+            Assert.IsFalse(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL1_Standard.glb", "Yes"));
+            Assert.IsTrue(ModelAssetCache.Shared.MayPendingSourceContainClip("Animations/Characters/UAL2_Standard.glb", "Yes"));
+
+            Directory.CreateDirectory(Path.Combine(vfsRoot, "Mod"));
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Mod", "shared.bin"), [1, 2, 3, 4]);
+            File.WriteAllText(Path.Combine(vfsRoot, "Mod", "a.gltf"), """{"asset":{"version":"2.0"},"buffers":[{"uri":"shared.bin","byteLength":4}]}""");
+            File.WriteAllText(Path.Combine(vfsRoot, "Mod", "b.gltf"), """{"asset":{"version":"2.0"},"buffers":[{"uri":"shared.bin","byteLength":5}]}""");
+
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", vfsRoot));
+            string? extractedA = ModelAssetCache.ExtractModelFromVfs("Mod/a.gltf", tempRoot);
+            Assert.IsNotNull(extractedA);
+            string extractDir = Path.GetDirectoryName(extractedA)!;
+            string sharedBinPath = Path.Combine(extractDir, "shared.bin");
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 3, 4 }, File.ReadAllBytes(sharedBinPath));
+
+            // Updating shared.bin in a newer VFS revision must refresh the extracted dependency in the same directory.
+            File.WriteAllBytes(Path.Combine(vfsRoot, "Mod", "shared.bin"), [9, 8, 7, 6, 5]);
+            string? extractedB = ModelAssetCache.ExtractModelFromVfs("Mod/b.gltf", tempRoot);
+            Assert.IsNotNull(extractedB);
+            Assert.AreEqual(extractDir, Path.GetDirectoryName(extractedB)!);
+            CollectionAssert.AreEqual(new byte[] { 9, 8, 7, 6, 5 }, File.ReadAllBytes(sharedBinPath));
+        }
+        finally
+        {
+            LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+            ModelAssetCache.Shared.Clear();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            try { if (Directory.Exists(vfsRoot)) Directory.Delete(vfsRoot, true); } catch { }
+        }
     }
 }
