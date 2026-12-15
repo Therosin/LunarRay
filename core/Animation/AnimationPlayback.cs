@@ -22,6 +22,26 @@ public sealed class AnimationPlayback
 {
     private static readonly Logger _logger = new("Animation");
 
+    // Shared per-dispatch cap on instant (0-duration) work: loop iterations + fired
+    // callbacks. Bounds nested finite loops that otherwise multiply per-loop guards.
+    private const int MaxInstantWorkPerAdvance = 4096;
+
+    /// <summary>
+    /// Playback-wide work budget shared across nested runtimes for a single dispatch
+    /// (<see cref="Prime"/>, <see cref="Advance"/>, or <see cref="Seek"/>). Each instant
+    /// loop iteration and each fired callback consumes one unit; when exhausted, runtimes
+    /// return early with pending iterations/callbacks preserved for the next dispatch.
+    /// </summary>
+    private sealed class PlaybackWorkBudget(int initial)
+    {
+        public int Remaining = initial;
+        public void Consume()
+        {
+            if (Remaining > 0)
+                Remaining--;
+        }
+    }
+
     private readonly AnimationDefinition _definition;
     private readonly IAnimationTarget _target;
     private readonly object? _context;
@@ -114,9 +134,10 @@ public sealed class AnimationPlayback
         _finished = false;
         _elapsed = 0f;
         _rootRuntime.Reset(clearCaptured: false);
+        var seekBudget = new PlaybackWorkBudget(MaxInstantWorkPerAdvance);
         if (targetTime <= 0f)
         {
-            _rootRuntime.Advance(0f, _target, _context, reversed: false, fireCallbacks: false, _isCancelledCheck);
+            _rootRuntime.Advance(0f, _target, _context, reversed: false, fireCallbacks: false, _isCancelledCheck, seekBudget);
             if (_rootRuntime.IsDone)
                 _finished = true;
             else
@@ -131,7 +152,7 @@ public sealed class AnimationPlayback
         while (remaining > 1e-6f && !_finished && !_cancelled && _target.IsAlive && guard < 4096)
         {
             float step = MathF.Min(remaining, maxStep);
-            float leftover = _rootRuntime.Advance(step, _target, _context, reversed: false, fireCallbacks: false, _isCancelledCheck);
+            float leftover = _rootRuntime.Advance(step, _target, _context, reversed: false, fireCallbacks: false, _isCancelledCheck, seekBudget);
             float consumed = step - leftover;
             _elapsed += MathF.Max(0f, consumed);
             remaining -= step;
@@ -163,7 +184,7 @@ public sealed class AnimationPlayback
         if (!float.IsFinite(scaledDt) || scaledDt <= 0f)
             return;
 
-        float leftover = _rootRuntime.Advance(scaledDt, _target, _context, reversed: false, fireCallbacks: true, _isCancelledCheck);
+        float leftover = _rootRuntime.Advance(scaledDt, _target, _context, reversed: false, fireCallbacks: true, _isCancelledCheck, new PlaybackWorkBudget(MaxInstantWorkPerAdvance));
         _elapsed += MathF.Max(0f, scaledDt - leftover);
         if (_rootRuntime.IsDone && !_cancelled)
             _finished = true;
@@ -177,7 +198,8 @@ public sealed class AnimationPlayback
         if (_cancelled || _finished || !_target.IsAlive)
             return;
 
-        _rootRuntime.Advance(0f, _target, _context, reversed: false, fireCallbacks: true, _isCancelledCheck);
+        var budget = new PlaybackWorkBudget(MaxInstantWorkPerAdvance);
+        _rootRuntime.Advance(0f, _target, _context, reversed: false, fireCallbacks: true, _isCancelledCheck, budget);
         if (_rootRuntime.IsDone && !_cancelled)
             _finished = true;
     }
@@ -203,8 +225,10 @@ public sealed class AnimationPlayback
         /// <summary>
         /// Advances this node by up to <paramref name="dt"/> seconds.
         /// Returns any unconsumed time leftover after this node finishes.
+        /// When <paramref name="budget"/> is exhausted, runtimes must return early with
+        /// pending iterations or callbacks preserved (not marked done).
         /// </summary>
-        public abstract float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled);
+        public abstract float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null);
     }
 
     private sealed class SequenceRuntime : NodeRuntime
@@ -227,7 +251,7 @@ public sealed class AnimationPlayback
                 _children[i].Reset(clearCaptured);
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -242,7 +266,7 @@ public sealed class AnimationPlayback
             {
                 int childIdx = reversed ? (_children.Length - 1 - _index) : _index;
                 var child = _children[childIdx];
-                remaining = child.Advance(remaining, target, context, reversed, fireCallbacks, isCancelled);
+                remaining = child.Advance(remaining, target, context, reversed, fireCallbacks, isCancelled, budget);
                 if (isCancelled() || !child.IsDone)
                     return 0f;
 
@@ -258,7 +282,7 @@ public sealed class AnimationPlayback
                 {
                     int nextIdx = reversed ? (_children.Length - 1 - _index) : _index;
                     var next = _children[nextIdx];
-                    next.Advance(0f, target, context, reversed, fireCallbacks, isCancelled);
+                    next.Advance(0f, target, context, reversed, fireCallbacks, isCancelled, budget);
                     if (isCancelled() || !next.IsDone)
                         return 0f;
                     _index++;
@@ -289,7 +313,7 @@ public sealed class AnimationPlayback
                 _children[i].Reset(clearCaptured);
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -309,7 +333,7 @@ public sealed class AnimationPlayback
                 if (child.IsDone)
                     continue;
 
-                float childLeftover = child.Advance(dt, target, context, reversed, fireCallbacks, isCancelled);
+                float childLeftover = child.Advance(dt, target, context, reversed, fireCallbacks, isCancelled, budget);
                 if (isCancelled())
                     return 0f;
                 if (!child.IsDone)
@@ -341,7 +365,7 @@ public sealed class AnimationPlayback
             _elapsed = 0f;
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -381,7 +405,7 @@ public sealed class AnimationPlayback
             _elapsed = 0f;
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -439,7 +463,7 @@ public sealed class AnimationPlayback
             _elapsed = 0f;
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -447,8 +471,10 @@ public sealed class AnimationPlayback
             if (!_started)
             {
                 _started = true;
-                target.TryPlayClip(_node.ClipName, _node.Loop, _node.Speed, _node.Blend, out float clipDur);
-                _waitDuration = _node.WaitForCompletion && _node.Loop != true && clipDur > 0f ? clipDur : 0f;
+                target.TryPlayClip(_node.ClipName, _node.Loop, _node.Speed, _node.Blend, out float clipDur, out bool loopEffective);
+                // Wait only for resolved one-shots: a named looping state (or an explicit
+                // loop override) must not hold the timeline open for a single loop's duration.
+                _waitDuration = _node.WaitForCompletion && !loopEffective && clipDur > 0f ? clipDur : 0f;
                 if (_waitDuration <= 0f)
                 {
                     IsDone = true;
@@ -487,7 +513,7 @@ public sealed class AnimationPlayback
             _body.Reset(clearCaptured);
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
@@ -496,13 +522,16 @@ public sealed class AnimationPlayback
             int guard = 0;
             while (guard < 256 && !isCancelled())
             {
+                if (budget is not null && budget.Remaining <= 0)
+                    return 0f; // Budget exhausted: keep pending iterations for the next dispatch.
                 guard++;
                 float before = remaining;
-                remaining = _body.Advance(remaining, target, context, reversed, fireCallbacks, isCancelled);
+                remaining = _body.Advance(remaining, target, context, reversed, fireCallbacks, isCancelled, budget);
                 if (isCancelled() || !_body.IsDone)
                     return 0f;
 
                 _completedIterations++;
+                budget?.Consume();
                 if (_count > 0 && _completedIterations >= _count)
                 {
                     IsDone = true;
@@ -534,12 +563,12 @@ public sealed class AnimationPlayback
             _body.Reset(clearCaptured);
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
 
-            float leftover = _body.Advance(dt, target, context, !reversed, fireCallbacks, isCancelled);
+            float leftover = _body.Advance(dt, target, context, !reversed, fireCallbacks, isCancelled, budget);
             if (_body.IsDone && !isCancelled())
                 IsDone = true;
             return leftover;
@@ -557,14 +586,16 @@ public sealed class AnimationPlayback
             IsDone = false;
         }
 
-        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled)
+        public override float Advance(float dt, IAnimationTarget target, object? context, bool reversed, bool fireCallbacks, Func<bool> isCancelled, PlaybackWorkBudget? budget = null)
         {
             if (IsDone || isCancelled())
                 return dt;
 
-            IsDone = true;
             if (fireCallbacks)
             {
+                if (budget is not null && budget.Remaining <= 0)
+                    return 0f; // Budget exhausted: keep the callback pending for the next dispatch.
+                IsDone = true;
                 try
                 {
                     _node.Callback(context);
@@ -573,7 +604,11 @@ public sealed class AnimationPlayback
                 {
                     _logger.LogError($"Animation callback error on '{target.TargetKey}': {ex.Message}");
                 }
+                budget?.Consume();
+                return dt;
             }
+
+            IsDone = true;
             return dt;
         }
     }

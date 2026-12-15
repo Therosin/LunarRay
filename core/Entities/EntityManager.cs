@@ -804,7 +804,7 @@ public sealed class EntityManager
 
             if (entity.VoxelGrid is not null)
             {
-                if (entity.VoxelGrid.TryRaycastLocal(entity.Position, entity.GetYaw(), origin, dir, bestDist, out var vHit)
+                if (entity.VoxelGrid.TryRaycastLocal(entity.Position, entity.RotationEulerDeg, origin, dir, bestDist, out var vHit)
                     && vHit.Distance >= 0f
                     && vHit.Distance < bestDist)
                 {

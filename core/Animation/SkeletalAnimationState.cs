@@ -82,6 +82,9 @@ public sealed class SkeletalAnimationState
     /// <summary>Monotonically incremented whenever a clip/state transition occurs (used for replication).</summary>
     public int Revision { get; private set; }
 
+    /// <summary>Whether at least one authoritative snapshot has been applied (used for initial sync).</summary>
+    private bool _receivedAuthoritativeSnapshot;
+
     public float ClipFps => Controller is { Fps: > 1f } ? Controller.Fps : DefaultClipFps;
 
     public void Configure(PrefabAnimationSpec? spec)
@@ -167,6 +170,7 @@ public sealed class SkeletalAnimationState
         BlendElapsed = 0f;
         Time = 0f;
         Revision++;
+        _receivedAuthoritativeSnapshot = false;
     }
 
     public void Tick(float dt)
@@ -300,13 +304,20 @@ public sealed class SkeletalAnimationState
         {
             Loop = loop;
             Speed = safeSpeed;
+            if (!_receivedAuthoritativeSnapshot)
+            {
+                _receivedAuthoritativeSnapshot = true;
+                if (safeTime > 0f)
+                    Time = safeTime;
+            }
             return;
         }
 
-        bool isInitialSync = !IsPlaying && Revision == 0;
+        bool isInitialSync = !_receivedAuthoritativeSnapshot;
         TransitionTo(state, clip, loop, safeSpeed, isInitialSync ? 0f : safeBlend);
         if (isInitialSync && safeTime > 0f)
             Time = safeTime;
+        _receivedAuthoritativeSnapshot = true;
         Revision = revision;
     }
 

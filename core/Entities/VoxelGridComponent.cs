@@ -213,17 +213,17 @@ public sealed class VoxelGridComponent : IDisposable
         return (size, offset);
     }
 
-    internal (Vector3 Min, Vector3 Max) GetRenderBounds(Vector3 position, float yawDeg, Vector3 scale)
+    internal (Vector3 Min, Vector3 Max) GetRenderBounds(Vector3 position, Vector3 rotationEulerDeg, Vector3 scale)
     {
         float pad = _renderDeformation ??= MeasureDeformation(World.Root, RootSize);
-        var rotation = Matrix4x4.CreateRotationY(yawDeg * (MathF.PI / 180f));
+        var rotation = EntityNode.CreateEulerRotationMatrix(rotationEulerDeg);
         var center = ((ContentMinVoxel + ContentMaxVoxel) * 0.5f + ModelOriginOffset) * (scale * VoxelScale);
         var extent = ((ContentMaxVoxel - ContentMinVoxel) * 0.5f + new Vector3(pad)) * Vector3.Abs(scale * VoxelScale);
-        var worldCenter = position + Vector3.TransformNormal(center, rotation);
+        var worldCenter = position + Vector3.Transform(center, rotation);
         var worldExtent = new Vector3(
-            (extent.X * MathF.Abs(rotation.M11)) + (extent.Z * MathF.Abs(rotation.M31)),
-            extent.Y,
-            (extent.X * MathF.Abs(rotation.M13)) + (extent.Z * MathF.Abs(rotation.M33)));
+            (extent.X * MathF.Abs(rotation.M11)) + (extent.Y * MathF.Abs(rotation.M21)) + (extent.Z * MathF.Abs(rotation.M31)),
+            (extent.X * MathF.Abs(rotation.M12)) + (extent.Y * MathF.Abs(rotation.M22)) + (extent.Z * MathF.Abs(rotation.M32)),
+            (extent.X * MathF.Abs(rotation.M13)) + (extent.Y * MathF.Abs(rotation.M23)) + (extent.Z * MathF.Abs(rotation.M33)));
         return (worldCenter - worldExtent, worldCenter + worldExtent);
     }
 
@@ -402,7 +402,7 @@ public sealed class VoxelGridComponent : IDisposable
 
     public bool TryRaycastLocal(
         Vector3 entityPosition,
-        float entityYawDeg,
+        Vector3 entityRotationEulerDeg,
         Vector3 worldRayOrigin,
         Vector3 worldRayDirection,
         float maxWorldDistance,
@@ -413,22 +413,13 @@ public sealed class VoxelGridComponent : IDisposable
             return false;
 
         var worldDir = Vector3.Normalize(worldRayDirection);
-        float rad = entityYawDeg * (MathF.PI / 180f);
-        float c = MathF.Cos(rad);
-        float s = MathF.Sin(rad);
+        var rotation = EntityNode.CreateEulerRotationMatrix(entityRotationEulerDeg);
+        var inverse = Matrix4x4.Transpose(rotation);
 
         // Inverse transform from world space into octree [0..RootSize] local space.
-        // Forward Y-rotation: rx = x*c + z*s, rz = -x*s + z*c
-        // Inverse Y-rotation: lx = rx*c - rz*s, lz = rx*s + rz*c
         var relOrigin = worldRayOrigin - entityPosition;
-        var invOrigin = new Vector3(
-            (relOrigin.X * c) - (relOrigin.Z * s),
-            relOrigin.Y,
-            (relOrigin.X * s) + (relOrigin.Z * c));
-        var invDir = new Vector3(
-            (worldDir.X * c) - (worldDir.Z * s),
-            worldDir.Y,
-            (worldDir.X * s) + (worldDir.Z * c));
+        var invOrigin = Vector3.Transform(relOrigin, inverse);
+        var invDir = Vector3.TransformNormal(worldDir, inverse);
 
         var octreeOrigin = (invOrigin / VoxelScale) - ModelOriginOffset;
         float octreeMaxDist = maxWorldDistance / VoxelScale;
@@ -447,16 +438,10 @@ public sealed class VoxelGridComponent : IDisposable
         }
 
         var localNormal = OctreeRaycaster.GetFaceNormal(octHit.Face);
-        var worldNormal = new Vector3(
-            (localNormal.X * c) + (localNormal.Z * s),
-            localNormal.Y,
-            (-localNormal.X * s) + (localNormal.Z * c));
+        var worldNormal = Vector3.TransformNormal(localNormal, rotation);
 
         var shiftedHit = (octHit.HitPoint + ModelOriginOffset) * VoxelScale;
-        var worldHitPoint = new Vector3(
-            entityPosition.X + (shiftedHit.X * c) + (shiftedHit.Z * s),
-            entityPosition.Y + shiftedHit.Y,
-            entityPosition.Z + (-shiftedHit.X * s) + (shiftedHit.Z * c));
+        var worldHitPoint = entityPosition + Vector3.Transform(shiftedHit, rotation);
 
         // Derive the exact hit voxel cell from the surface hit point nudged slightly inward along the face normal,
         // clamped inside the hit leaf's nominal [LeafMin, LeafMin + LeafSize) bounds so protruding deformed
@@ -505,7 +490,7 @@ public sealed class VoxelGridComponent : IDisposable
         IsMeshDirty = false;
     }
 
-    public int Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, float yawDeg, Vector3 scale)
+    public int Draw3D(OctreeChunkStreamer? streamer, WorldContentRegistry? contentRegistry, Vector3 position, Vector3 rotationEulerDeg, Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
             return 0;
@@ -515,10 +500,9 @@ public sealed class VoxelGridComponent : IDisposable
         if (meshes.Count == 0)
             return 0;
 
-        float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
                 * Matrix4x4.CreateScale(scale * VoxelScale)
-                * Matrix4x4.CreateRotationY(rad)
+                * EntityNode.CreateEulerRotationMatrix(rotationEulerDeg)
                 * Matrix4x4.CreateTranslation(position);
         var transform = Matrix4x4.Transpose(srt);
 
@@ -595,7 +579,7 @@ public sealed class VoxelGridComponent : IDisposable
         WorldContentRegistry? contentRegistry,
         ShadowMapRenderer shadowMap,
         Vector3 position,
-        float yawDeg,
+        Vector3 rotationEulerDeg,
         Vector3 scale)
     {
         if (streamer is null || !Raylib.IsWindowReady())
@@ -606,10 +590,9 @@ public sealed class VoxelGridComponent : IDisposable
         if (meshes.Count == 0)
             return 0;
 
-        float rad = yawDeg * (MathF.PI / 180f);
         var srt = Matrix4x4.CreateTranslation(ModelOriginOffset)
                 * Matrix4x4.CreateScale(scale * VoxelScale)
-                * Matrix4x4.CreateRotationY(rad)
+                * EntityNode.CreateEulerRotationMatrix(rotationEulerDeg)
                 * Matrix4x4.CreateTranslation(position);
         var transform = Matrix4x4.Transpose(srt);
 

@@ -89,6 +89,7 @@ public sealed partial class ServerWorldHost
         var alive = entities.Select(e => e.EntityId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string id in _entityCaptures.Keys.Where(id => !alive.Contains(id)).ToArray()) _entityCaptures.Remove(id);
         var snapshots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var currentStates = new Dictionary<string, ReplicatedEntity>(StringComparer.OrdinalIgnoreCase);
         foreach (var entity in entities)
         {
             try
@@ -103,6 +104,7 @@ public sealed partial class ServerWorldHost
                     if (oversized) _logger.LogError($"Entity '{entity.EntityId}' snapshot exceeds the 24 MiB transfer cap; suppressed until its public state changes.");
                 }
                 if (previous.Json is not null) snapshots[entity.EntityId] = previous.Json;
+                currentStates[entity.EntityId] = captured;
             }
             catch (Exception ex)
             {
@@ -127,8 +129,26 @@ public sealed partial class ServerWorldHost
                 if (!ReferenceEquals(EntityManager.Get(entity.EntityId), entity)) continue;
                 visible.Add(entity.EntityId);
                 if (!snapshots.TryGetValue(entity.EntityId, out string? json)) continue;
-                if (sent.GetValueOrDefault(entity.EntityId) == json) continue;
-                if (TrySendSnapshot(player.PeerId, "entity", json, "entity:" + entity.EntityId)) sent[entity.EntityId] = json;
+                string jsonToSend = json;
+                if (!sent.ContainsKey(entity.EntityId)
+                    && currentStates.TryGetValue(entity.EntityId, out var current))
+                {
+                    // Time-only changes are suppressed from the shared snapshot cache so
+                    // existing peers are not spammed, but a peer seeing this entity for the
+                    // first time must get the current Time, not the stale cached one.
+                    try
+                    {
+                        string freshJson = JsonSerializer.Serialize(current);
+                        if (Encoding.UTF8.GetByteCount(freshJson) <= SnapshotTransfer.MaxSnapshotBytes)
+                            jsonToSend = freshJson;
+                    }
+                    catch
+                    {
+                        // Fall back to the shared cached snapshot.
+                    }
+                }
+                if (sent.GetValueOrDefault(entity.EntityId) == jsonToSend) continue;
+                if (TrySendSnapshot(player.PeerId, "entity", jsonToSend, "entity:" + entity.EntityId)) sent[entity.EntityId] = jsonToSend;
             }
             foreach (string id in sent.Keys.Where(id => !visible.Contains(id)).ToArray())
             {

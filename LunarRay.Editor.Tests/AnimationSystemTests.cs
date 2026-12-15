@@ -4,6 +4,7 @@ using LunarRay.Core.Animation;
 using LunarRay.Core.Entities;
 using LunarRay.Core.Networking;
 using LunarRay.Core.Renderer;
+using LunarRay.Core.Rendering;
 using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
@@ -361,6 +362,113 @@ public sealed class AnimationSystemTests
         Assert.AreEqual("Idle_Loop", restored.SkeletalAnimation?.ActiveClip);
         Assert.AreEqual(9, restored.Equipment?.Clothing.Count);
         Assert.AreEqual(2, restored.Equipment?.Equipment.Count);
+    }
+
+    [TestMethod]
+    public void TryPlayClip_ResolvesEffectiveLoopFlagForNamedStates()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        var ent = SpawnTestEntity(entities, "looper");
+        ent.EnsureSkeletalAnimation().Configure(new PrefabAnimationSpec
+        {
+            Default = "idle",
+            States = new Dictionary<string, PrefabAnimationStateSpec>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["idle"] = new PrefabAnimationStateSpec { Clip = "Idle_Loop", Loop = true, Blend = 0.1f },
+                ["interact"] = new PrefabAnimationStateSpec { Clip = "Yes", Loop = false, Blend = 0.1f },
+            },
+        });
+
+        var target = new EntityAnimationTarget(ent);
+
+        Assert.IsTrue(target.TryPlayClip("interact", null, null, null, out float dur1, out bool oneShotLoop));
+        Assert.IsFalse(oneShotLoop, "A named one-shot state must resolve as non-looping so wait=true waits for it.");
+
+        Assert.IsTrue(target.TryPlayClip("idle", null, null, null, out float dur2, out bool loopingLoop));
+        Assert.IsTrue(loopingLoop, "A named looping state must resolve as looping so wait=true does not hang the timeline.");
+
+        Assert.IsTrue(target.TryPlayClip("idle", false, null, null, out float dur3, out bool overriddenLoop));
+        Assert.IsFalse(overriddenLoop, "An explicit loop=false override must win over the state's configured flag.");
+    }
+
+    [TestMethod]
+    public void FullEuler_BoundsAndLocalPointMatchYawOnlyBehavior()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+
+        // Yaw-only behavior is unchanged.
+        var yawEnt = SpawnTestEntity(entities, "yaw_box");
+        yawEnt.SetLocalBounds(new Vector3(4f, 2f, 2f), Vector3.Zero);
+        yawEnt.SetRotationEuler(new Vector3(0f, 90f, 0f));
+        Assert.AreEqual(2f, yawEnt.WorldBoundsMax.X - yawEnt.WorldBoundsMin.X, 1e-3f);
+        Assert.AreEqual(4f, yawEnt.WorldBoundsMax.Z - yawEnt.WorldBoundsMin.Z, 1e-3f);
+        var yawMapped = yawEnt.TransformLocalPoint(new Vector3(1f, 0f, 0f));
+        Assert.AreEqual(0f, yawMapped.X - yawEnt.Position.X, 1e-4f);
+        Assert.AreEqual(-1f, yawMapped.Z - yawEnt.Position.Z, 1e-4f);
+
+        // Pitch 90deg rotates the tall local Y extent onto world Z.
+        var pitchEnt = SpawnTestEntity(entities, "pitch_box");
+        pitchEnt.SetLocalBounds(new Vector3(2f, 4f, 2f), new Vector3(0f, 2f, 0f));
+        pitchEnt.SetRotationEuler(new Vector3(90f, 0f, 0f));
+        Assert.AreEqual(2f, pitchEnt.WorldBoundsMax.X - pitchEnt.WorldBoundsMin.X, 1e-3f);
+        Assert.AreEqual(2f, pitchEnt.WorldBoundsMax.Y - pitchEnt.WorldBoundsMin.Y, 1e-3f);
+        Assert.AreEqual(4f, pitchEnt.WorldBoundsMax.Z - pitchEnt.WorldBoundsMin.Z, 1e-3f);
+        Assert.AreEqual(0f, pitchEnt.WorldCenter.X, 1e-3f);
+        Assert.AreEqual(0f, pitchEnt.WorldCenter.Y, 1e-3f);
+        Assert.AreEqual(2f, pitchEnt.WorldCenter.Z, 1e-3f);
+
+        // Emission tint folds numeric intensity in while 0 stays off.
+        pitchEnt.IsEmissive = true;
+        pitchEnt.EmissionIntensity = 2f;
+        var boosted = pitchEnt.GetDrawTint();
+        Assert.IsTrue(boosted.R > pitchEnt.Color.R && boosted.B > pitchEnt.Color.B);
+        pitchEnt.IsEmissive = false;
+        Assert.AreEqual(pitchEnt.Color, pitchEnt.GetDrawTint());
+    }
+
+    [TestMethod]
+    public void RestoreEntity_HydratesAnimationControllerWithoutSpawnScript()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        using var lua = new LuaState();
+        var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+        Assert.IsTrue(registry.TryGetPrefab("ranger_npc", out _));
+
+        var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+        var restored = entities.RestoreEntity(
+            "ranger_save_1", "ranger_npc", "Ranger", new Vector3(1f, 0f, 2f), 45f, Vector3.One,
+            new Vector3(0.8f, 1.8f, 0.8f), new Vector3(0f, 0.9f, 0f), true, true,
+            new Color(200, 200, 200, 255), false, "box",
+            Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+
+        Assert.IsNotNull(restored.SkeletalAnimation?.Controller, "Restore must configure the prefab animation controller.");
+        Assert.AreEqual(2, restored.SkeletalAnimation!.Controller!.Sources.Count);
+        Assert.AreEqual("idle", restored.SkeletalAnimation.ActiveState);
+        Assert.AreEqual("Idle_Loop", restored.SkeletalAnimation.ActiveClip);
+    }
+
+    [TestMethod]
+    public void ResolveModelFileOnDisk_CoExtractsGltfBinSibling()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+
+        const string gltf = "Characters/Models/SuperheroBase/Superhero_Male_FullBody.gltf";
+        string? resolved = ModelAssetCache.ResolveModelFileOnDisk(gltf);
+        Assert.IsNotNull(resolved, "The ranger glTF must resolve (loose file or VFS extraction).");
+        Assert.IsTrue(File.Exists(resolved));
+
+        // When served from the VFS fallback (no loose file), the sibling .bin must sit
+        // next to the extracted temp file or Raylib cannot load the model's geometry.
+        if (!File.Exists(Path.Combine(RepoRoot, "package", "Assets", gltf.Replace('/', Path.DirectorySeparatorChar))))
+        {
+            string? binPath = Path.Combine(Path.GetDirectoryName(resolved)!, "Superhero_Male_FullBody.bin");
+            Assert.IsTrue(File.Exists(binPath), $"Expected co-extracted buffer at {binPath}.");
+        }
     }
 
     [TestMethod]

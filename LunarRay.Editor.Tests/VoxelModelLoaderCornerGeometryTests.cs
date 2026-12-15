@@ -609,7 +609,7 @@ public sealed class VoxelModelLoaderCornerGeometryTests
         // Model origin offset is (-0.5, 0, -0.5), so octree x=0.2 maps to world x=-0.3.
         bool hitSide = grid.TryRaycastLocal(
             Vector3.Zero,
-            0f,
+            Vector3.Zero,
             new Vector3(-5f, 0.25f, 0f),
             Vector3.UnitX,
             20f,
@@ -620,7 +620,7 @@ public sealed class VoxelModelLoaderCornerGeometryTests
 
         bool hitTop = grid.TryRaycastLocal(
             Vector3.Zero,
-            0f,
+            Vector3.Zero,
             new Vector3(-0.3f, 5f, 0f),
             -Vector3.UnitY,
             20f,
