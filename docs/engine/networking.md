@@ -115,9 +115,11 @@ momentum, diagonal air-strafe, configured movement settings, per-player controll
 held-vs-edge input, replacement controllers, binary sync fields, replay momentum, simulation
 advancing without fresh commands, and client/server step equivalence.
 
-The legacy `LunarRay.Tests` project (not registered in `LunarRay.sln`) also contains networking
-scenarios such as `ServerWorldHostTests.cs` and `NetworkingAndRpcTests.cs`; they are not part
-of CI while that suite is retired. They cover:
+The retired legacy suite is not part of the repo or CI: the tracked
+`LunarRay.Tests/` directory is empty (build residue only), and the historic test
+files live in the gitignored `.local/LunarRay.Tests/` folder, which is not in
+`LunarRay.sln`. Where those local files exist, they contain networking scenarios
+such as `ServerWorldHostTests.cs` and `NetworkingAndRpcTests.cs` covering:
 
 - Keypair persistence across reloads and challenge verification (`PlayerIdentity`), plus rejection of forged signatures, missing challenges, and duplicate active keys.
 - Two-client loopback join, server-clock-bounded movement, periodic full snapshots, multi-player distant chunk retention, disconnect save, and reconnect position restoration by keypair `PlayerId`.

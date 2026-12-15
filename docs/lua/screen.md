@@ -97,6 +97,55 @@ Screen.PushDismissCapture(fn, owner?) -- claim dismiss presses; returns an unsub
 Roots are Lua tables (`LunarUIPanel`). The host validates them but does not own their
 lifetime — call `root:Destroy()` when you are done.
 
+### Minimal runnable root
+
+In the sample game, `Scripts/main.lua` defines `OnInitAllLoaded()` — invoked once
+the world, entities and IO are ready — and `OnWorldUnloading()` on teardown.
+That is where screens are initialised, matching the bundled `GUI/Console`
+pattern (`Screen.AddRoot(win)` in its `Init`, `Screen.RemoveRoot` + `Destroy` in
+its `Destroy`):
+
+```lua
+local UI = require("lib.LunarUI")
+
+local root, window
+
+local function initHud()
+    window = UI.Window({ name = "my_window", title = "My Window", visible = false })
+    root = window
+    window:Add(UI.Label({ text = "Hello" }))
+    Screen.AddRoot(root)   -- idempotent
+end
+
+function OnInitAllLoaded()
+    initHud()
+end
+
+function OnWorldUnloading()
+    if root then
+        Screen.RemoveRoot(root)
+        root:Destroy()
+        root, window = nil, nil
+    end
+end
+```
+
+Add the root once per session/world load; do not call `Screen.AddRoot` every
+frame (`AddRoot` itself is idempotent, but destroying and recreating roots per
+frame thrashes layout). If you write a standalone script outside `main.lua`,
+call your init from `OnInitAllLoaded` (or an equivalent post-load hook) rather
+than at file top level, so `Screen` and the world runtime exist.
+
+### Shared components: `GUI.Components`
+
+Beyond raw LunarUI widgets, the bundled game ships reusable application
+components under `Scripts/GUI/Components/` — `Theme`, `Badge`, `ActionBar`,
+`SelectableCard`, `SlotGrid`, `ItemSlot`, `ItemIcon`, `StatBar`, `Modal`,
+`TabBar`, `SearchList`, `ToastFeed`, `Tooltip`, `InteractPrompt`. Compose
+windows and HUDs from these instead of restyling primitives by hand; see
+[UI components](/lua/ui-components) for each constructor, options and methods,
+and `GUI/Inventory` / `GUI/WorldEditor` for shipped compositions.
+
 ### Contextual dismissal
 
 `ui_dismiss` (Escape by default) is a single rebindable intent. The engine passes it to

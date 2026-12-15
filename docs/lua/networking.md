@@ -172,26 +172,52 @@ Game.ConnectServer({
 
 During remote play, `Game.GetLoadProgress()` reports `"connecting"` and `"joining"` stages prior to `"loading_world"` and terrain streaming. `Game.SaveWorld()` returns `false` on remote clients because persistence stays authoritative on the server.
 
-### Dedicated server Lua hooks (`Scripts/Server/main.lua`)
+### Dedicated-server bootstrap (`Scripts/Server/main.lua`)
 
-If `package/Scripts/Server/main.lua` exists when `LunarRay.Server` boots a world, it runs in the server Lua VM (non-UI namespaces only) and receives these global callbacks:
+If `package/Scripts/Server/main.lua` exists when `LunarRay.Server` boots a world, it runs
+in the server Lua VM (non-UI namespaces only). The bundled file is the canonical bootstrap:
+it clears its own previous handlers, then subscribes with `Server.On` and initialises the
+same `Core.*` modules singleplayer uses, so authority and gameplay share one implementation:
 
 ```lua
--- Called after ServerWorldHost finishes loading/generating the world
-function OnServerWorldReady(worldId)
-    print("Dedicated server ready for world:", worldId)
-end
+-- Scripts/Server/main.lua (condensed from the bundled file)
+local Session = require("Core.Session")
+local Stats = require("Core.Stats")
+local Inventory = require("Core.Inventory")
+local Fieldwork = require("Core.Fieldwork")
 
--- Called when a client finishes the join handshake
-function OnPlayerJoined(peerId, actorId, netId)
-    print(string.format("Joined peer=%d actor=%s netId=%d", peerId, actorId, netId))
-end
+Server.ClearOwner("server_main")
 
--- Called after a disconnecting client's transform is captured and session is removed
-function OnPlayerLeft(peerId, actorId, netId)
-    print(string.format("Left peer=%d actor=%s netId=%d", peerId, actorId, netId))
-end
+Server.On("world.ready", function(event)
+    Session.Init()
+    Stats.Init()
+    Inventory.Init({ starterGear = false })
+    print("Lua server ready: " .. tostring(event.worldId))
+end, "server_main")
+
+Server.On("player.joined", function(event)
+    local actorId = event.actorId
+    if actorId then
+        Inventory.EnsureActor(actorId)
+        Inventory.GrantStarterGear(actorId)
+        Fieldwork.GrantKit(actorId)
+        Stats.EnsureDefaults(actorId)
+    end
+    print("Joined: " .. event.player:GetName() .. " (" .. tostring(actorId) .. ")")
+end, "server_main")
+
+Server.On("shutdown", function(event)
+    local shutdowns = { Inventory.Shutdown, Stats.Shutdown, Session.Shutdown }
+    for i = 1, #shutdowns do
+        if type(shutdowns[i]) == "function" then pcall(shutdowns[i]) end
+    end
+    print("Lua server stopping: " .. tostring(event.worldId))
+end, "server_main")
 ```
+
+The legacy globals `OnServerWorldReady(worldId)`, `OnPlayerJoined(peerId, actorId, netId)`
+and `OnPlayerLeft(peerId, actorId, netId)` are still invoked by the host for compatibility,
+but new server code should use `Server.On` (see [Server event subscriptions](#server-event-subscriptions)).
 
 Next: [Multiplayer & dedicated server guide](/guide/multiplayer) · [Networking architecture](/engine/networking).
 
@@ -265,6 +291,19 @@ and `GetInput()` (`forward`, `right`, `jump`, `sprint`, `crouch`) from the last 
 command. Input axes are clamped and stale input becomes neutral, including when a custom
 velocity controller is active.
 
+Handles mirror the gameplay resources the controller simulates (see
+[Core gameplay modules](/lua/gameplay-systems)): `GetStamina()` / `GetMaxStamina()` read
+the current values, `RefillStamina()` restores stamina to its cap (respawn), and
+`ConfigureResources(maxStamina, staminaRegen, moveSpeedScale, jumpHeightScale)` sets the
+caps/scales (finite values required; each is clamped — max stamina 1..10000, regen
+0..1000, scales 0.1..10). The bundled `Core.Stamina` calls `ConfigureResources` from
+`Core.Stats`, so stat-driven bonuses reach the authority.
+
+For the authoritative/standalone check and actor identity helpers (`Session.IsAuthoritative()`,
+`Session.GetLocalActorId()`, `Session.NormalizeActorId(...)`, scoped channels), see
+[Core gameplay modules](/lua/gameplay-systems). Game-defined `game.*` events are described
+under [Game-defined rules](#game-defined-rules-and-persistent-mechanics) below.
+
 The dedicated server also binds `FS`, persistent `GameKeys`, and `Tasks` before `init.lua`.
 Scheduler timers use wall time; callbacks run during the main-thread queue drain.
 They are cancelled with their VM, including callbacks already queued. `Tasks.cancel` only
@@ -311,8 +350,7 @@ updates can recover. Malformed incoming snapshots are rejected without stopping 
 Chunk snapshot caches are released when chunks leave server interest.
 
 The C# client session binds these consumers through `BindEntities` and `BindTerrain`; the
-graphical remote-world startup does both automatically. Additional server services and
-expanded acceptance coverage remain in progress; consult the implementation plan.
+graphical remote-world startup does both automatically.
 
 ## Requesting authoritative actions from client Lua
 
@@ -378,19 +416,20 @@ blocked on remote clients; use this endpoint so authority and permission hooks r
 ordered event system. Names must start with `game.`. Decision dispatch returns false on
 cancellation or a handler error; notification dispatch logs errors and continues.
 
-The optional `Server.Examples.Gameplay` module demonstrates damage/death, inventory transfers,
-and quest progression. It is not loaded automatically and does not expose network handlers:
+There is no bundled gameplay-rules module to load — build rules directly on `Server.On` /
+`Server.Dispatch` plus the `Core.*` modules ([Core gameplay modules](/lua/gameplay-systems)
+documents `Core.Session`, `Core.Stats`, `Core.Inventory`, `Core.Stamina`, `Core.Vitals`,
+`Core.Progression`, and friends, all actor-scoped). For example, a damage-resistance rule
+is just a `game.*` handler — no server-side example module is required:
 
 ```lua
-local gameplay = require("Server.Examples.Gameplay")
 Server.On("game.before_damage", function(event)
     if event.source == "fire" then event.amount = event.amount * 0.5 end
 end, "resistance_rules")
--- Use authenticated player IDs resolved by your server action/RPC handlers.
--- gameplay.Damage(actorId, 10, "fire")
--- gameplay.Transfer(fromActor, toActor, "wood", 2)
--- gameplay.SetQuestPhase(actorId, "first_house", "completed")
 ```
+
+Resolve authenticated actor IDs with `Server.GetPlayerByPeer(Net.GetSender())` inside your
+RPC/channel handlers before touching actor-scoped modules.
 
 `PlayerData.Transfer(fromActor,toActor,section,resource,amount)` atomically moves a positive
 finite numeric balance between table sections. It rejects insufficient funds, malformed

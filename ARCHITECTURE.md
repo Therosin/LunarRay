@@ -27,6 +27,24 @@ Before reading this, understand the following:
 
     Rendering LOD does not require changes to authoritative world data.
 
+---
+
+**Status marking (added during documentation audit).** This document is the
+design specification. Where a section describes behaviour that the engine does
+not yet implement, it is labelled **Aspirational — not implemented**; behaviour
+verified against the current source is labelled **Implemented**. Aspirational
+material is kept deliberately: it records intent, not current behaviour. Do not
+read an unlabelled normative "must/should" below as a claim about the shipped
+engine — check its label.
+
+Implemented here, in brief: adaptive octree with deformation; subdivision and
+uniform/deformation-compatible collapse (but **not** mixed-occupancy collapse);
+layered Block/Resource/Cover/Effect content; material channels
+(Albedo/Emissive/Normal/Specular) with per-channel atlases; the derived
+render-quality/LOD pipeline (§1, "Implemented render-quality pipeline");
+generation-time terrain quantization; demand-as-union-of-interests streaming;
+scripted movement authority (§4). Model/animation/clothing systems are
+specified separately (see §2 note and `/engine/animation-clothing`).
 
 ## 1. Adaptive Octree
 
@@ -124,9 +142,21 @@ but not the only valid case.
 
 Compatible deformed geometry should also be collapsible.
 
-Where the existing deformation model can faithfully represent a
-boundary between occupied and empty space, mixed occupancy should
-not automatically disqualify a candidate from collapse.
+**Implemented:** deformation-compatible collapse. `TryMergeUniformChildren`
+(`EditableOctreeWorld.cs:274-389`) collapses eight leaf children only when they
+share `LeafState` and layered payload **and** their deformation matches the
+parent-space trilinear field within `0.001` (0.1% of child size); the parent's
+face offsets/corner displacements are reconstructed from the children.
+
+**Aspirational — not implemented:** mixed-occupancy collapse. Where the
+existing deformation model can faithfully represent a boundary between
+occupied and empty space, mixed occupancy should not automatically
+disqualify a candidate from collapse. Today `TryMergeUniformChildren` rejects
+any subtree whose children differ in `LeafState` or payload, so a
+solid+empty (or solid+differently-layered) subtree never collapses to one
+leaf, however faithfully a deformed parent could represent it. The following
+requirements are therefore the target for that future case, not current
+behaviour:
 
 The resulting parent must preserve:
 
@@ -263,7 +293,10 @@ Camera position, view distance and rendering LOD must not alter
 authoritative octree geometry, content or simulation state.
 
 Distant visual terrain may exist independently of authoritative
-chunk residency.
+chunk residency. **Aspirational — not implemented:** today distant visual
+terrain does not yet exist independently of authoritative residency; render
+LOD derives snapshots only from resident chunks (see the implemented
+pipeline below).
 
 ### Implemented render-quality pipeline
 
@@ -467,18 +500,36 @@ Missing channels must preserve appropriate default behaviour:
 Supporting these channels does not require replacing the engine's
 material system with an unrelated PBR workflow.
 
+**Implemented:** `MaterialTextureChannel` (`Albedo`, `Emissive`, `Normal`,
+`Specular`) with `_EM`/`_NRM`/`_SPC` companion suffixes
+(`MaterialChannels.cs:12-53`), a shared `MaterialChannelCache` for authored
+materials (`MaterialChannels.cs:56-93`), per-channel runtime atlas pages
+(`TerrainTextureAtlas`), channel-aware layered composition
+(`LayeredTextureCompositor`), and normal/specular/emissive shader uniforms
+with none/atlas/standalone modes (`TerrainLightingShader.cs:142-153`). Missing
+companions fall back as described above. See
+`/engine/rendering` § "Material channels".
+
 
 ### Authored textures and atlas sets
 
 The engine must support externally authored textures and
 pre-authored texture atlases.
 
-An example existing atlas asset set:
+Example existing atlas asset sets (verified in `package/Assets/Textures/Atlas/`):
 
-    t000.webp
-    t000_EM.webp
-    t000_NRM.webp
-    t000_SPC.webp
+    DirtySpaceRedux/t000.png
+    DirtySpaceRedux/t000_NRM.png
+
+    LunarRay/*_EM.png        (e.g. automation_EM.png, indicator-lamps_EM.png)
+    LunarRay/*_NRM.png       (e.g. alpine_NRM.png, automation_NRM.png)
+
+    SM0201/t000_SPC.png      (also t001_SPC.png, t002_SPC.png)
+
+Not every set ships every channel; all supplementary channels are optional.
+There is no `*.webp` atlas set in the shipped assets — the companion
+convention is suffix-plus-same-extension (`_EM`/`_NRM`/`_SPC` before the
+extension), per `MaterialChannelPaths`.
 
 These textures share an authored spatial layout.
 
@@ -501,6 +552,13 @@ also remain supported.
 
 
 ### Runtime-generated textures and atlases
+
+**Implemented** (albedo and available companion channels): the runtime
+compositor builds each layered tile at `TerrainTextureAtlas.TileSize`
+(64×64 by default) and the atlas packs it with per-channel companion pages.
+The normative requirements below describe the semantics that composition
+follows; treat any mechanism not exercised by the compositor/shader as
+aspirational.
 
 The engine additionally supports runtime composition of layered
 materials.
@@ -591,6 +649,17 @@ layered composition and texture-source semantics.
 
 The rendering backend owns GPU resource management, texture
 bindings, shader execution, batching and drawing.
+
+**Status:** terrain materials fully consume this model (layered registry →
+compositor → per-channel atlas → lighting shader). Entity/prefab models,
+animation banks and clothing/equipment are implemented as separate systems
+that reference the same material/channel conventions where applicable —
+`AnimationLuaBindings` (`core/Animation/AnimationLuaBindings.cs:507`) and
+`EntityEquipmentComponent`
+(`core/Animation/EntityEquipmentComponent.cs:60`) — and are specified in
+`/engine/animation-clothing`. Unifying every renderable type behind one
+material subsystem (§2, "should consume a common material subsystem wherever
+applicable") is the direction of travel, not a completed refactor.
 
 
 ## 3. Fundamental Architectural Principles

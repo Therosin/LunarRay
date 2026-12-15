@@ -48,6 +48,8 @@ All actions live in `[keybindings]`. Defaults:
 | Action | Default | Function |
 |---|---|---|
 | `toggle_inventory` | `I` | Open/close inventory and character window |
+| `toggle_crafting` | `K` | Open/close Crafting window (bundled game, `Scripts/main.lua`) |
+| `toggle_progression` | `P` | Open/close Progression window (bundled game, `Scripts/main.lua`) |
 | `toggle_build` | `B` | Open/close Build Library |
 | `build_rotate` | `Q` | Rotate active build preview 90° |
 | `build_place` | `MouseLeft` | Place active hotbar buildable or use an inventory item |
@@ -138,9 +140,11 @@ end, 50, { suppressible = false })
 ```
 
 The bundled window toggles all opt out (`toggle_build`, `toggle_inventory`,
-`toggle_console`): the Build Library and Inventory claim the suppress gate while they are
-open, so their own toggles must stay live to close them, and the console opts out so it
-still toggles while another window holds the gate.
+`toggle_crafting`, `toggle_progression`, `toggle_console`): the Build Library and
+Inventory claim the suppress gate while they are open, so their own toggles must
+stay live to close them, and the console opts out so it still toggles while
+another window holds the gate. Their handlers still decline while paused or while
+a text field is focused (`Screen.IsTextInputActive()` in `Scripts/main.lua`).
 
 ## Contextual dismissal
 
@@ -181,8 +185,10 @@ last for the session.
 
 - The optional Lua editor polls wheel/clicks only while edit mode is active, the cursor
   is locked, and the pointer is not over UI (`Screen.IsPointerOverUI()`). It registers no
-  permanent key handlers, and its panel hints use `Input.GetBinding(...)`. Its `F2` toggle is
-  gated by pause and `Input.Suppress`, not by the cursor lock, so holding `Alt` or latching
+  permanent key handlers, and its panel hints use `Input.GetBinding(...)`. Its `F2` (`toggle_edit`) toggle is
+  gated by pause, `Input.Suppress` **and an active text input** (`isTextInputActive()`
+  / `Screen.IsTextInputActive()` in `Core/WorldEditor/init.lua` — typing in a field
+  must not toggle edit mode), not by the cursor lock, so holding `Alt` or latching
   `Tab` no longer blocks entering or leaving edit mode.
 - `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
 - Focusing a LunarUI text field claims `ui_text_input`, which is bound to both the cursor and

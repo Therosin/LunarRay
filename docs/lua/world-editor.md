@@ -48,9 +48,21 @@ end
 To omit the editor, remove the `require`/`Init` and `Shutdown` calls. No engine binding
 changes are needed. To ship a different editor, keep `World.Edit.*` and skip this module.
 
-`Init` and `Shutdown` are idempotent. `Shutdown` cancels the frame task, clears the
+`Init` and `Shutdown` are idempotent. **Warning:** `Init` is a no-op once
+initialised (`Core/WorldEditor/init.lua:209-214` — it returns the module
+immediately if `_initialized` is set). Because the bundled `main.lua:91`
+already calls `WorldEditor.Init()` during load, a second `Init({...})` call
+from your own code (custom tool/depth/brush) will silently **ignore your
+options**. Pass options in the first call, or `Shutdown()` then `Init(...)`
+to reconfigure (verify with `WorldEditor.GetState()`).
+
+`Shutdown` cancels the frame task, clears the
 selection preview, disables edit mode and destroys the UI root. Always call it from
 `OnWorldUnloading` so a reload does not retain stale tasks or state.
+
+**Verify:** open the editor (F2 by default), confirm `WorldEditor.IsActive()`
+via a console/script check, and use the panel status line (`SetStatus`) —
+rejections from the authority appear there.
 
 ## Module API
 

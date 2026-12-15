@@ -43,7 +43,8 @@ Input.UnregisterBinding("dash")
 | `Input.RegisterBinding(action, chord)` | bool | Add/replace a binding |
 | `Input.UnregisterBinding(action)` | bool | Remove a binding |
 | `Input.IsDown(actionOrChord)` | bool | Currently held |
-| `Input.WasPressed(actionOrChord)` | bool | Pressed this frame (alias `IsPressed`) |
+| `Input.WasPressed(actionOrChord)` | bool | Pressed this frame |
+| `Input.IsPressed(actionOrChord)` | bool | Alias of `WasPressed` (LostMoon parity; `KeyBindingManager.cs:424,532,986`) |
 | `Input.WasReleased(actionOrChord)` | bool | Released this frame |
 | `Input.GetMouseWheel()` | number | Wheel delta |
 | `Input.GetBinding(actionOrChord)` | string? | Configured display text (for hints) |
@@ -77,6 +78,7 @@ unsubscribe()
 | `Input.UnregisterPressAction(action)` | Remove all press handlers for the action |
 | `Input.UnregisterHoldAction(action)` | Remove all hold handlers |
 | `Input.UnregisterReleaseAction(action)` | Remove all release handlers |
+| `Input.UnregisterAction(action)` | Remove press, hold **and** release handlers for the action (`KeyBindingManager.cs:239-246,436,541`) |
 | `Input.UnregisterAll()` | Clear everything |
 
 Handler return values:

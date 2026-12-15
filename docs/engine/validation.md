@@ -11,17 +11,27 @@ way to prove a world-pipeline change did not break determinism.
 
 ## Running
 
+Prerequisites: .NET 10 SDK, and Lua 5.1 on `PATH` for the `tests/lua/` suites
+(CI installs it with `leafo/gh-actions-lua`). Build once in Release, then reuse
+`--no-build` — a Debug build followed by a Release test would fail because there
+are no Release outputs to reuse:
+
 ```sh
-dotnet test LunarRay.sln --configuration Release
+dotnet restore LunarRay.sln
+dotnet build LunarRay.sln -c Release --no-restore
+dotnet test LunarRay.sln -c Release --no-build --no-restore
 
 (for suite in tests/lua/*.lua; do lua "$suite" || exit; done)
 
-dotnet run --project LunarRay.csproj -- --phase1-validate
-dotnet run --project LunarRay.csproj -- --phase2-validate
-dotnet run --project LunarRay.csproj -- --phase3-validate
-dotnet run --project LunarRay.csproj -- --phase4-validate
-dotnet run --project LunarRay.csproj -- --phase5-validate
+dotnet run --project LunarRay.csproj -c Release --no-build -- --phase1-validate
+dotnet run --project LunarRay.csproj -c Release --no-build -- --phase2-validate
+dotnet run --project LunarRay.csproj -c Release --no-build -- --phase3-validate
+dotnet run --project LunarRay.csproj -c Release --no-build -- --phase4-validate
+dotnet run --project LunarRay.csproj -c Release --no-build -- --phase5-validate
 ```
+
+Expected result: the build succeeds, all solution tests pass, every Lua suite
+exits 0, and each phase prints `PhaseNValidation.Success=True` with exit code 0.
 
 The Lua suites are plain Lua 5.1 scripts that stub the engine surface and assert the contracts
 of the optional inventory/build systems; run them from the repository root. CI runs the same
@@ -37,7 +47,11 @@ Each scenario also runs when its environment variable is `1`
 | 3 | 4 |
 | 4 | 5 |
 | 5 | 6 |
+| preview CLI failure (`TerrainPreview.Success=False`) | 7 |
 | success | 0 |
+
+The preview codes above are set by `TryHandlePreviewCli` in `Program.cs`
+(`Environment.ExitCode = 7` on failure, `0` on success).
 
 ## Phase 1 — determinism round-trip
 
@@ -154,31 +168,44 @@ dotnet run --project LunarRay.csproj -- --preview-stamp "Alpine Peak" --size 512
 | `--world-height N` | Override world height |
 | `--sea-level N` | Override sea level |
 | `--slice-z N` | Slice at a Z coordinate |
-| `--out DIR` | Output directory (default `previews/`) |
+| `--out DIR` | Output directory (default `previews/` under the working directory) |
+
+Each run writes two PNGs into the output directory — `<prefix>_heightmap.png`
+(top-down heightmap) and `<prefix>_slice.png` (vertical cross-section) — where
+the prefix is `world_s<seed>`, `biome_<name>_s<seed>`, `template_<name>` or
+`stamp_<name>_s<seed>`. The console report prints the full paths as
+`TerrainPreview.Heightmap=…` and `TerrainPreview.Slice=…`; on failure it prints
+`TerrainPreview.FailureReason=…` and exits **7**.
 
 These use the same catalogs and providers as the game, so a preview is a faithful
 sample of the pipeline.
 
 ## What the tests cover
 
-The active test projects and script suites are:
+The active test projects (the five registered in `LunarRay.sln`) and script suites are:
 
 - `LunarRay.Settings.Tests` — defaults, legacy migration, precedence, user overlays,
   performance profiles, LOD bands, generation quantization and engine.toml values.
 - `LunarRay.Meshing.Tests` — octree data/quantization, adaptive meshing, render quality,
   derived-snapshot cache, LOD policy, mixed-LOD seams, render-work scheduling and foliage
   billboard generation.
-- `tests/lua/*.lua` — Lua-level contracts for the optional systems: inventory/build
-  independence, shared hotbar ownership, window leases and suppression, console input and the
-  legacy catalog-gear bridge.
+- `LunarRay.Editor.Tests` — editor bindings/module/UI, server movement/networking,
+  animation, input bindings and regression suites (the largest project; just run
+  the project rather than quoting a case count).
+- `Persistence.Tests` (`LunarRay.Meshing.Tests/Persistence/`) — persistence codec
+  and world save/load coverage.
+- `QuantizedPersistence.Tests` — quantized persistence identity/codec coverage.
+- `tests/lua/*.lua` — Lua-level contract suites (glob the folder; do not hardcode a
+  count): inventory/build independence, shared hotbar ownership, window leases and
+  suppression, console input, progression, stats and UI dismiss contracts, among others.
 
 When changing public behaviour, prefer adding a focused test to the relevant project over
 expanding a scenario. New test projects referenced by `LunarRay.sln` join CI automatically.
 
 ## A practical change checklist
 
-1. `dotnet build LunarRay.sln`
-2. `dotnet test LunarRay.sln --configuration Release --no-build`
+1. `dotnet restore LunarRay.sln && dotnet build LunarRay.sln -c Release --no-restore`
+2. `dotnet test LunarRay.sln -c Release --no-build --no-restore` (same configuration as the build)
 3. The phase(s) touching your change.
 4. For content: a preview render + a short in-game check.
-5. For docs: `cd docs && bun run build`.
+5. For docs: `cd docs && bun install && bun run build`.

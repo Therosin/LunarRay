@@ -22,6 +22,8 @@ restored on `Save.LoadWorld()` or materialized from `Assets/InitialData/`.
 | `PlayerData.ListActors()` | `string[]` | All actor IDs with stored data |
 | `PlayerData.ListSections(actorId)` | `string[]` | All section names stored for `actorId` |
 | `PlayerData.OnChanged(fn(actor, sec, new, old))` | `unsubscribe` | Subscribe to section mutations |
+| `PlayerData.Transfer(fromActor, toActor, section, resource, amount)` | `bool` | Atomically moves a positive numeric balance of `resource` between two actors' sections; notifies after both writes and rejects insufficient/malformed balances, same-actor transfers, and inexact arithmetic (failed validation changes neither side) |
+| `PlayerData.NormalizeActorId(actorId)` | `string` | Canonical actor key (trimmed, upper-cased) for script-side guards so whitespace/case aliases share one entry |
 
 ```lua
 PlayerData.Set("player:Player01", "stats", { hp = 100, armor = 10 })
@@ -49,10 +51,13 @@ The preview renderer has a single shared slot; only the active mode should write
 
 ## Bundled Lua modules built on `PlayerData`
 
-- `require("Core.Inventory")` — stackable items (`Add`, `Remove`, `Count`, `HasAll`, `ConsumeAll`) and equipment slots (`Equip`, `Unequip`, `GetEquipment`).
-- `require("Core.Stats")` — base numeric stats + named additive modifiers (`SetBase`, `SetModifier`, `RemoveSource`, `Get`, `GetAll`).
-- `require("Core.Hotbar")` — 9-slot quickbar (`SetSlot`, `GetSlot`, `Select`, `Cycle`, `GetActiveItemId`).
-- `require("Core.Inventory")` — optional inventory/equipment module (register items with `Core.Items.Register`) that opens the character window and owns item ids on the shared hotbar.
+All of these are **actor-scoped**: every call takes `actorId` first (the bundled main/server
+entry points resolve the local/joined actor for you). Full reference:
+[Core gameplay modules](/lua/gameplay-systems).
+
+- `require("Core.Inventory")` — stackable items and equipment: `Add(actorId, itemId, amount, opts?)`, `Remove(actorId, itemId, amount)`, `Count(actorId, itemId)`, `Has(actorId, itemId, amount)`, `HasAll(actorId, costMap)`, `ConsumeAll(actorId, costMap)`, `GetAll(actorId)`, `Transfer(fromActor, toActor, itemId, amount)`, and equipment slots `Equip(actorId, slot, itemId)`, `Unequip(actorId, slot)`, `GetEquipment(actorId)`, `GetEquipped(actorId, slot)`. Register item specs with `require("Core.Items").Register(spec)`; the module opens the character window and shares item ids with the hotbar.
+- `require("Core.Stats")` — base numeric stats + named modifiers, all actor-first: `GetBase(actorId, statName)`, `SetBase(actorId, statName, value)`, `AddBase(actorId, statName, delta)`, `SetModifier(actorId, sourceId, statName, delta)`, `RemoveSource(actorId, sourceId)`, `Get(actorId, statName)`, `GetAll(actorId)`. Mutations only apply on the authority (`Session.IsAuthoritative()`); elsewhere reads return the cached snapshot.
+- `require("Core.Hotbar")` — quickbar slots, actor-first: `GetSlots(actorId)`, `GetSlot(actorId, index)`, `SetSlot(actorId, index, itemId)`, `ClearSlot(actorId, index)`, `GetActiveIndex(actorId)`, `GetActiveItemId(actorId)`, `Select(actorId, index)`, `Cycle(actorId, delta)`.
 - `require("Core.Build.Catalog")` — placeable buildables registry (`Register`, `Get`, `List`, `Categories`, `RegisterDefaultPack`); item specs registered here are forwarded to the inventory for compatibility.
 - `require("Core.Build.GridBuilder")` — interactive grid/entity placer & preview controller.
 

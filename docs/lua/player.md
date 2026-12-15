@@ -5,9 +5,9 @@ description: The Lua-facing player handle and input snapshot used by the control
 
 # Player API
 
-`Player` is a global handle to the local player. It is bound before `on_world_ready`
-and reflects the simulation state; movement advances in fixed steps rather than once per
-render frame.
+`Player` is a global handle to the local player. It is bound before `OnWorldReady`
+(available from `OnInitAllLoaded` onward) and reflects the simulation state; movement
+advances in fixed steps rather than once per render frame.
 
 ```lua
 print(Player.x, Player.y, Player.z)
@@ -66,8 +66,34 @@ Values are clamped on write.
 | `is_flying` | bool | Flight state |
 | `is_crouching` | bool | Crouch state |
 | `is_sprinting` | bool | Sprint state |
-| `mode_label` | string | HUD label (never empty; defaults to `Explore`) |
+| `mode_label` | string | HUD label (never empty — assigning blank falls back to `Explore`; the bundled `Core/Player.lua` controller overwrites it every step, e.g. `Walking`, `Standing`) |
 | `id` | string | Player id (`Player01`) |
+
+## Stamina & resource scales
+
+Controller-owned gameplay resources, mirrored by `Core.Stamina` from `Core.Stats` (the
+bundled module calls `ConfigureResources` so stat bonuses reach the controller — and, on a
+dedicated server, the authoritative player handle):
+
+| Property | Range (clamped on write) | Meaning |
+|---|---|---|
+| `stamina` | 0..`stamina_max` | Current stamina |
+| `stamina_max` | 1–10000 | Stamina cap (lowering it clamps current stamina) |
+| `stamina_regen` | 0–1000 | Stamina regenerated per second |
+| `move_speed_scale` | 0.1–10 | Multiplier on move speed |
+| `jump_height_scale` | 0.1–10 | Multiplier on jump height |
+
+```lua
+player:GetStamina()                 -- -> number, current stamina (same as player.stamina)
+player:RefillStamina()              -- restore stamina to its cap (respawn)
+player:ConfigureResources(maxStamina, staminaRegen, moveSpeedScale, jumpHeightScale)
+```
+
+Non-finite values are ignored (properties) or throw (`ConfigureResources`). The default
+`Scripts/Core/Player.lua` controller is the reference consumer: hold sprint to run (draining
+stamina), tap-and-release sprint within the tap window to lunge. Your own subclass of
+behaviour should read/write these properties rather than inventing parallel counters, so
+client prediction and server authority stay in sync.
 
 ## Methods
 

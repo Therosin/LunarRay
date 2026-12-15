@@ -33,7 +33,7 @@ For non-portable / installed builds, set `data_dir = "{AppData}/MyLunarGame"` (o
 ```text
 data/
 ├── user.toml                       # Layered user overrides on top of engine.toml (via Settings.Save())
-├── game_keys.json                  # Persistent GameKeys (Normal / Burned / Consumed)
+├── game_keys.json                  # Persistent GameKeys (Normal / Burned / Consumed) — shared location; see "GameKeys scoping" below
 └── worlds/
     └── default/
         ├── world.json              # Seed, world height, sea level, chunk depth, player transform
@@ -71,11 +71,40 @@ Because `Assets/` is mounted through the read-only VFS (supporting both loose fo
 - **Subsequent launches:** Once `world.json` exists in `data/`, ordinary launches **never**
   overwrite player progress from `InitialData`.
 - **New Game (`Save.NewGame` / `newgame`):** Deletes the target world directory and the
-  shared `data/game_keys.json`, then re-materializes initial data for the target world.
-  Other world directories are not deleted and their existing files are not overwritten,
-  but GameKeys are shared across worlds and are reset. InitialData can also overwrite
-  matching files outside `worlds/`, including custom `FS` data. Back up the data
-  directory before resetting if you need to keep it.
+  GameKeys file *at its scoped location* (see below), then re-materializes initial
+  data for the target world. Other world directories are not deleted and their
+  existing files are not overwritten. Whether GameKeys reset per-world or globally
+  depends on scoping: a client/singleplayer run shares one `data/game_keys.json`
+  across worlds (so New Game resets keys for every world), while a dedicated server
+  scopes keys per world (so only that world's `game_keys.json` is deleted, and an
+  authored `Assets/InitialData/game_keys.json` seeds the fresh world when present).
+  InitialData can also overwrite matching files outside `worlds/`, including custom
+  `FS` data. Back up the data directory before resetting if you need to keep it.
+
+## GameKeys scoping (client vs dedicated server)
+
+`GameKeys` (`game_keys.json`) are persistent story/quest flags, and their location
+depends on how the process runs:
+
+| Run as | GameKeys live at | Scope |
+|---|---|---|
+| Graphical client / singleplayer (default, `ScopeGameKeysToWorld = false`) | `data/game_keys.json` | **Shared** across all worlds — one key set for every world the client opens |
+| Dedicated server (`LunarRay.Server`, which sets `ScopeGameKeysToWorld = true`) | `data/worlds/<worldId>/game_keys.json` | **Per world** — each world has its own independent key set |
+
+Two consequences worth knowing:
+
+- **Migration:** when a dedicated server first opens an *existing* world that has no
+  scoped keys file yet, it imports the legacy shared `data/game_keys.json` into
+  `data/worlds/<worldId>/game_keys.json` (once), so authored/shared keys are not lost.
+- **Shipping keys:** to ship authored GameKeys with a world, place
+  `Assets/InitialData/game_keys.json`. On a client that file materializes to the
+  shared `data/game_keys.json`; on a dedicated server it seeds each new world's
+  `data/worlds/<worldId>/game_keys.json` (see New Game above). Test on the same
+  binary you ship — a key set authored against one scope is not automatically
+  visible in the other.
+
+How to verify: create a key in-game, save, then look for `game_keys.json` under
+`data/` (client) or `data/worlds/<worldId>/` (dedicated server).
 
 ## Custom entity persistence (`on_save` / `on_load`)
 

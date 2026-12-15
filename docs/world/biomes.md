@@ -82,7 +82,7 @@ surfaceLayers:
 |---|---|
 | `name` | Unique biome id; referenced by `init.lua` and the provider |
 | `category` | Template filter group (matched by `templateCategories`) |
-| `material` | Default render material: a folder under `Assets/Materials/` |
+| `material` | Default material **id** (texture/atlas resolution key, e.g. `grass`, `stone`, `sand`) — not a folder; there is no `Assets/Materials/`. Blank/absent falls back to `grass` (`BiomeAssetCatalog`) |
 | `relativeToSeaLevel` | `true` adds sea level to all authored heights |
 | `macroGridSize` | Symbol grid cells per region (power of two, 32–512) |
 | `biomeRegionWorldSize` | World units covered by one macro region |
@@ -252,6 +252,62 @@ Slope is measured from the terrain derivative. As a rough guide:
 Stone/snow layers are usually gated on high slope, sand on low elevation, and grass on
 the middle band.
 
+## Caves and aquifers
+
+An optional top-level `caves:` block opts a biome into underground generation.
+It is **off by default** (`enabled: false` in `BiomeCaveSettings`); when disabled,
+no caves are seeded or carved in that biome. Example (`Canyonlands.yml`):
+
+```yaml
+caves:
+  enabled: true
+  density: 0.62
+  minY: 4
+  minDepthBelowSurface: 4
+  surfaceOpeningChance: 0.38
+  cheeseStrength: 0.58
+  spaghettiStrength: 0.74
+  noodleStrength: 0.48
+  aquiferChance: 0.14
+  allowLava: true
+  lavaMaxY: 14
+```
+
+| Field | Default | Clamped to | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | — | Master switch; biome opts in explicitly |
+| `density` | `0.55` | 0–2 | Overall cave density: carve strength and seed-spawn chance scale with it |
+| `minY` | `4` | ≥ 1 | Lowest Y caves/floors may reach (bedrock floor) |
+| `minDepthBelowSurface` | `4` | ≥ 0 | Keep 3D-noise caves this far below the surface (surface openings fade in over it) |
+| `surfaceOpeningChance` | `0.25` | 0–1 | Chance a seeded cave starts as a surface opening instead of a buried seed |
+| `cheeseStrength` | `0.55` | 0–1.5 | Large irregular chambers from thresholded 3D noise |
+| `spaghettiStrength` | `0.70` | 0–1.5 | Intersecting near-zero noise bands — long winding passages |
+| `noodleStrength` | `0.45` | 0–1.5 | Narrower, higher-frequency passages |
+| `aquiferChance` | `0.22` | 0–1 | Chance a deep cave region floors with a flat aquifer basin (fluid pools settled on the bedrock floor) |
+| `allowLava` | `false` | — | Let aquifer basins fill with lava instead of water |
+| `lavaMaxY` | `18` | ≥ 1 | Lava only where the basin top is at or below this Y |
+
+How it plays out (`CaveMacroWorld`):
+
+1. **Seeds** — per-region rolls place cave seeds (chance scales with `density` and
+   the placing template's seed weight); a seed may prefer a surface opening.
+2. **Carving** — below the surface, cheese chambers are carved first, then
+   spaghetti and noodle bands where not already carved, all faded by depth,
+   `minY` floor and `density`.
+3. **Aquifers** — deep enough regions (`depthBelowSurface > 8`) may floor with a
+   flat basin at `minY + 3.5` that fills with water, or lava when `allowLava`
+   and the basin is at/below `lavaMaxY`.
+
+Templates can veto this locally with their top-level `caves:` hint
+(`suppress_caves`, `allow_seeds`, …) — see [Templates](/world/templates#cave-hints).
+
+::: tip Tuning
+Too many surface holes? Lower `surfaceOpeningChance` or raise
+`minDepthBelowSurface`. Want lava lakes? `allowLava: true` with a low
+`lavaMaxY` keeps lava deep. No caves at all? Check `enabled: true` first — it
+defaults off.
+:::
+
 ## Props
 
 Optional `props:` rules scatter deterministic, chunk-seeded voxel models (trees, boulders,
@@ -312,6 +368,8 @@ Categories are arbitrary strings, but the bundled content uses:
 | `Canyon` | Canyonlands |
 | `Alpine` | Mountains, alpine stamps |
 | `Coastal` | Islands-related templates |
+| `Volcanic` | Volcanic biome, `VolcanicCalderaField` template, lava/caldera stamps |
+| `Wetlands` | Wetlands biome, `MarshIslands` template, marsh/floodplain stamps |
 
 `templateCategories` and `stampCategories` must match the `category` in those files.
 

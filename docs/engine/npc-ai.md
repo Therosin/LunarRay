@@ -82,3 +82,9 @@ ai:
 ## Persistence
 
 `WorldPersistenceService` serializes `EntityNode.CustomAffordances` and `SavedNpcAiMeta` (`Spec`, `Traits`, `HpRatio`, `UseBuiltInLocomotion`, and `NpcMindSnapshot`) inside `entities.json`, restoring NPC memories, emotions, and traits across save/load.
+
+## Related
+
+- [NPCs & AI (guide)](/guide/npcs) — authoring NPCs from Lua/YAML.
+- [Animation, clothing & equipment](/engine/animation-clothing) — the skeletal
+  animation, modular clothing and bone-socket equipment NPC prefabs can use.

@@ -115,7 +115,9 @@ in the join response.
 | `fluid_damage` | read | Damage/sec of current fluid |
 | `hit_wall`, `hit_ceiling` | read | Last collision sweep results |
 | `is_flying`, `is_crouching`, `is_sprinting` | read/write | State flags |
-| `mode_label` | read/write | HUD text |
+| `mode_label` | read/write | HUD text (assigning empty/whitespace falls back to `"Explore"` in the C# host; the bundled controller sets `"Walking"` in `on_init`, so that is what the HUD normally shows) |
+| `stamina`, `stamina_max`, `stamina_regen` | read/write | Current stamina, its cap, and regen per second — the controller owns drain/regen; `Core.Stamina` only configures and mirrors it (see below) |
+| `move_speed_scale`, `jump_height_scale` | read/write | Multiplicative speed/jump-height bonuses pushed from stats (see below) |
 
 Methods:
 
@@ -126,6 +128,45 @@ Methods:
 | `player:sample_ground_y(x, z)` | Terrain surface height at a point |
 | `player:snap_to_ground()` | Teleport onto the surface |
 | `player:log(message)` | Write to the engine log / console |
+| `player:GetStamina()` | Current stamina as simulated by this controller |
+| `player:RefillStamina()` | Restore stamina to the current cap (e.g. on respawn) |
+| `player:ConfigureResources(maxStamina, staminaRegen, moveSpeedScale, jumpHeightScale)` | Apply stat-driven resource configuration (called by `Core.Stamina`; throws on non-finite args) |
+
+## Stamina & stat bonuses (`Core.Stamina` bridge)
+
+The controller simulates stamina (drain, regen, exhaustion gating) because it must
+replay identically during multiplayer reconciliation. The values it runs with come
+from stats, bridged by `Scripts/Core/Stamina.lua`:
+
+```text
+Core.Stats  max_stamina, stamina_regen, move_speed, jump_height
+    ──►  player:ConfigureResources(max, regen, moveScale, jumpScale)
+    ──►  controller node (stamina / stamina_max / …_scale)
+    ──►  authoritative mirror into Core.Vitals pool (HUD, sync, persistence)
+```
+
+- `max_stamina` ≤ 0 (or unregistered) falls back to **100**; `move_speed` and
+  `jump_height` are percentages, divided by 100 (`150` → `1.5`×).
+- `Core.Stamina.Sync()` re-pushes configuration to every local controller on a
+  200 ms tick, and `Stamina.Refill(actor)` calls `RefillStamina()` on respawn.
+- The mirror into `Core.Vitals` is **authority-only**: clients run the same
+  controller locally for prediction and receive the synced pool for display.
+
+::: warning Custom controllers must apply the scales themselves
+The engine only *publishes* `move_speed_scale` / `jump_height_scale` on the player
+object — it does not scale your movement math for you. If your controller never
+reads them, speed/jump bonuses from equipment and progression silently have no
+effect. The bundled controller multiplies its walk/swim speed by
+`move_speed_scale`; for jumps, apply the scale in your takeoff speed, e.g.
+`vy = sqrt(2 * gravity * jump_height * (player.jump_height_scale or 1.0))`.
+Likewise, implement drain/regen against `player.stamina`, `player.stamina_max`,
+and `player.stamina_regen` if you want the `Core.Stamina` bridge (and its Vitals
+mirror) to work with your controller.
+:::
+
+How to verify: equip an item that raises `move_speed` in `Core.Stats`, wait a tick
+for `Sync()`, and confirm `player.move_speed_scale` changed — then check your
+controller actually multiplies its speed by it.
 
 ## The input snapshot
 
@@ -231,6 +272,17 @@ function on_update(player, input, dt)
   player.mode_label = player.is_grounded and "Walking" or "Falling"
 end
 ```
+
+::: warning The minimal controller above omits the state-replay hooks
+It keeps no timers between steps, so there is nothing to snapshot — but in
+multiplayer, reconciliation then snaps to the authoritative state **without
+replaying unacknowledged inputs** (the engine logs this limitation once; see
+[Controller state hooks](#controller-state-hooks)). As soon as your controller
+keeps state between steps — coyote/jump-buffer timers, a fly toggle, stamina
+bookkeeping — add `on_capture_state` / `on_restore_state` returning a fresh table
+of plain values, exactly as shown in that section, or prediction will visibly
+stutter after every correction.
+:::
 
 ## Fluids
 

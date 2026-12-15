@@ -8,16 +8,32 @@ description: Reference for the current engine.toml hierarchy, defaults, clamps, 
 `engine.toml` supplies startup defaults. `Scripts/init.lua` can override the world/game
 subset (see [Your first game](/guide/first-game)).
 
-The engine looks for the file in:
+This page is the **canonical key specification** for `engine.toml`: every key, its
+built-in default (the `EngineSettings.Parse` fallback in `core/EngineSettings.cs`), its
+clamp range, and its meaning. [Engine settings](/engine-settings) covers behaviour and
+design only and intentionally does not repeat key tables.
 
-1. the executable directory,
-2. the current directory,
-3. `./package/engine.toml`.
+## Config file search
 
-Missing keys use the built-in defaults. Sections are grouped by responsibility; legacy
-`[graphics]`, `[world]`, `[performance]` and `[atmosphere]` keys are still accepted. The
-values below match the shipped `engine.toml`; a few built-in fallbacks differ when the file
-is absent (for example `render_distance` falls back to `10`).
+The first existing candidate wins (`EngineSettings.EnumerateConfigCandidates`,
+`EngineSettings.cs:635-675`). Candidates are generated in this order, deduplicated:
+
+1. `<exe dir>/engine.toml`, then `<exe dir>/package/engine.toml`;
+2. `<cwd>/engine.toml`, then `<cwd>/package/engine.toml`;
+3. for **each ancestor** of the exe dir (parent, grandparent, … to the root):
+   `<ancestor>/engine.toml`, then `<ancestor>/package/engine.toml`;
+4. for **each ancestor** of the cwd: the same pair.
+
+So an explicit exe-dir or cwd file is never shadowed by an ancestor of the other root,
+and a repo-root `package/engine.toml` is found from a binary nested under `package/`.
+If no candidate exists, built-in defaults are used (with a warning).
+
+Missing keys use the built-in defaults below. Sections are grouped by responsibility;
+legacy `[graphics]`, `[world]`, `[performance]` and `[atmosphere]` keys are still
+accepted (see [Precedence and migration](#precedence-and-migration)). Where the shipped
+`engine.toml` / `package/engine.toml` value differs from the built-in fallback, the table
+notes it (the shipped file sets `rendering.render_distance = 20`; the built-in fallback
+when no file is found is `10`).
 
 ## Settings hierarchy
 
@@ -37,7 +53,8 @@ is absent (for example `render_distance` falls back to `10`).
 ```
 
 The flat `EngineSettings` properties remain the single source of truth; the typed sections
-are projections. See [Engine settings](/engine-settings) for migration and precedence.
+are projections. See [Engine settings](/engine-settings) for how profiles, LOD policy and
+the terrain caches behave; precedence/migration are specified at the end of this page.
 
 ## `[engine]`
 
@@ -88,6 +105,13 @@ are projections. See [Engine settings](/engine-settings) for migration and prece
 | `chunk_gpu_unloads_per_tick` | `12` | 1–64 | GPU buffers freed per frame |
 | `chunk_background_schedules_per_tick` | `16` | 1–64 | Generation jobs scheduled per frame |
 | `max_dirty_remeshes_per_frame` | `4` | 1–16 | Edited chunks remeshed per frame |
+| `terrain_cache_cpu_mb` | `192` | 16–4096 | Retained CPU budget (MB) for inactive terrain representations; LRU-evicted by `TerrainRenderWork` |
+| `terrain_cache_gpu_mb` | `192` | 16–4096 | Retained GPU budget (MB) for inactive terrain representations; independent GPU-byte accounting |
+| `terrain_persistent_cache_mb` | `1024` | 0–4096 | Persistent (on-disk) terrain product-cache budget for local worlds, MB; `0` disables |
+| `terrain_quantized_cache_mb` | `96` | 8–2048 | Retained-byte budget (MB) for the shared `QuantizedSurfaceCache` of derived snapshots |
+| `terrain_max_representations_per_chunk` | `4` | 1–16 | Cached LOD/seam representation variants kept per chunk |
+| `foliage_builds_per_tick` | `2` | 0–16 | Foliage products composed per tick; `0` disables foliage building |
+| `terrain_demand_refresh_ticks` | `60` | 1–600 | Backstop cadence (ticks) for a full demand/rank refresh when nothing else triggers one |
 
 The preset resolves once into `PerformanceProfile`:
 
@@ -118,6 +142,8 @@ generation, collision, persistence or simulation accuracy. `adaptive` has no con
 | `biome_region_size` | `256` | 64–1024 | Macro biome scale, world units |
 | `organic_biome_blending` | `true` | bool | Domain-warped borders vs. square grid |
 | `terrain_quantization_level` | `0.5` | 0–16 | Vertical terrain quantum applied before octree construction/collapse |
+| `geometry_cleanup` | `true` | bool | Bounded heightfield cleanup before octree construction |
+| `geometry_cleanup_strength` | `1.0` | 0–4 | Cleanup tolerance multiplier; `0` disables cleanup |
 
 `terrain_quantization_level` is **generation-time terrain simplification**, not render
 quantization:
@@ -131,14 +157,16 @@ quantization:
 
 Do not confuse it with `[rendering.terrain] minimum_quantization_level` or the LOD bands.
 
-Legacy `[world] biome_region_size`, `[world] organic_biome_blending` and
-`[world] terrain_quantization_level` are still accepted; `[generation]` wins.
+Legacy `[world] biome_region_size`, `[world] organic_biome_blending`,
+`[world] terrain_quantization_level`, `[world] geometry_cleanup` and
+`[world] geometry_cleanup_strength` are still accepted; `[generation]` wins
+(`Read*Precedence(..., generation, world)`, `EngineSettings.cs:824-833`).
 
 ## `[rendering]`
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `render_distance` | `20` | 2–24 | Horizontal chunk radius (20 ≈ 320 units) |
+| `render_distance` | `10` (shipped file: `20`) | 2–24 | Horizontal chunk radius (20 ≈ 320 units). Legacy `[world] render_distance` and `[graphics] render_distance` are accepted; `[rendering]` wins (`EngineSettings.cs:517,727-728`) |
 | `fov` | `65.0` | 40–110 | Vertical FOV, degrees |
 | `frustum_culling` | `true` | bool | Skip chunks outside the view frustum |
 | `texture_filter` | `"anisotropic_4x"` | `point`, `bilinear`, `trilinear`, `anisotropic_4x`, `anisotropic_8x`, `anisotropic_16x` | Texture sampling |
@@ -158,8 +186,11 @@ Legacy `[graphics]` keys (`render_distance`, `fov`, `fog_*`, `texture_filter`, `
 | `terrain_macro_variation` | `true` | bool | Procedural terrain color and biome blend detail |
 
 The base tessellation scale and the performance-profile multiplier are composed exactly once
-by `LodManager`; the mesher never re-applies them. `tessellation_scale` is accepted as an
-alias for `base_tessellation_scale`.
+by `LodManager`; the mesher never re-applies them. `tessellation_scale` in this section is
+accepted as an **alias** for `base_tessellation_scale` (with `base_tessellation_scale`
+taking precedence when both are present; the legacy
+`[graphics] terrain_tessellation_scale` is the further fallback). The alias is
+defaults-only documentation: it is not present in the shipped `engine.toml`.
 
 ## `[rendering.foliage]` / `[rendering.props]`
 
@@ -168,18 +199,18 @@ alias for `base_tessellation_scale`.
 | `foliage.enabled` | `true` | bool | Wind-swaying grass/flower billboards |
 | `foliage.distance` | `5` | 1–12 | Foliage chunk radius |
 | `foliage.density` | `1.0` | 0.1–2.5 | Billboard density multiplier |
+| `props.enabled` | `true` | bool | Deterministic biome prop scatter (trees, boulders, cairns) |
+| `props.distance` | `96.0` | 24–320 | Prop render radius, world units |
 
 Foliage is built from the mesher's exposed top surfaces and drawn in the cutout pass when
 enabled and within distance.
-| `props.enabled` | `true` | bool | Deterministic biome prop scatter (trees, boulders, cairns) |
-| `props.distance` | `96.0` | 24–320 | Prop render radius, world units |
 
 ## `[rendering.shadows]`
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | bool | Directional sun shadow map pass |
-| `map_size` | `2048` | 512–4096 | Shadow depth texture resolution (power of two) |
+| `map_size` | `2048` | 512–4096 | Shadow depth texture resolution; clamped to 512..4096 only — no power-of-two snap (`EngineSettings.cs:852-853`) |
 | `distance` | `110.0` | 24–320 | Shadow radius in world units, independent of render distance |
 | `strength` | `0.65` | 0–1 | Shadow darkening |
 | `terrain_taps` | `4` | 4 or 9 | Lower pixel cost vs. softer terrain shadows |
@@ -271,7 +302,7 @@ and Lua-scripted block/cover/resource/effect updates.
 | `radius` | `64.0` | 16–256 | Active simulation radius around each focus, world units |
 | `max_updates_per_tick` | `64` | 1–512 | Max queued cell updates dispatched per tick |
 | `budget_ms` | `2.0` | 0.25–16 | Frame-time budget for cellular steps |
-| `offline_catchup_max_seconds` | `86400.0` | `-1`, `0`, `0–31536000` | Max shutdown seconds added on load |
+| `offline_catchup_max_seconds` | `86400.0` | any negative → `-1`; else clamped to `0–31536000` (365 days) | Max shutdown seconds added on load (`ReadOfflineCatchupSeconds`, `EngineSettings.cs:1088-1098`). **Defaults-only:** parsed and used, but not present in the shipped `engine.toml` |
 
 ## `[controls]`
 
@@ -304,7 +335,7 @@ and Lua-scripted block/cover/resource/effect updates.
 | `world_id` | `"default"` | Active world folder under `<data_dir>/worlds/<world_id>` |
 | `initial_data_prefix` | `"InitialData"` | Assets VFS prefix materialized on first boot / New Game |
 | `save_on_exit` | `true` | Save the active world on clean shutdown |
-| `autosave_interval_seconds` | `120` | Periodic autosave interval (`0` disables) |
+| `autosave_interval_seconds` | `120` | 0–86400 | Periodic autosave interval (`0` disables) |
 
 ## `[diagnostics]`
 
@@ -332,20 +363,45 @@ lod_toggle = "F8"
 my_action = "Ctrl+Shift+M"
 ```
 
-Invalid chords are logged and ignored.
+Invalid chords are logged and ignored. The shipped `engine.toml` binds these actions
+(built-in defaults in `EngineSettings.DefaultKeyBindings` are the same set):
+`cursor_unlock`, `cursor_toggle`, `ui_dismiss`, `toggle_console`, `interact`,
+`wire_toggle`, `wire_select`, `wire_connect`, `toggle_inventory`, `toggle_crafting`,
+`toggle_progression`, `toggle_build`, `build_rotate`, `build_place`, `build_remove`,
+`move_forward`, `move_backward`, `move_left`, `move_right`, `jump`, `crouch`, `sprint`,
+`toggle_fly`, `toggle_edit`, `toggle_hud`, `toggle_debug_renderer`, `lod_override`,
+`lod_toggle`, `view_dist_down`, `view_dist_up`, `edit_undo`, `edit_redo`,
+`edit_subdivide`, `edit_paint`, `edit_face_mode`, `edit_corner_mode`, and
+`palette_1`, `palette_2`, `palette_3`, `palette_4`, `palette_5`, `palette_6`,
+`palette_7`, `palette_8`, `palette_9`.
 
 ## `[brushes]`
 
-Defines composite editor/construction brushes (`block[+resource][+cover][+effect]`). The
-`palette` array sets the ordered palette; the first eight entries are selectable with
-<kbd>1</kbd>–<kbd>8</kbd>. Named keys define aliases usable in Lua, buildable grids and
-AssetStudio palettes.
+Defines composite editor/construction brushes (`block[+resource][+cover][+effect]`). Three
+entry forms are parsed (`EngineSettings.cs:894-933`):
+
+| Form | Example | Effect |
+|---|---|---|
+| `palette` array | `palette = ["dirt+grass", "dirt", …]` | Sets the ordered palette. The first eight entries are selectable with <kbd>1</kbd>–<kbd>8</kbd> |
+| Numbered entries | `1 = "dirt+grass"`, `2 = "dirt"` | Appended to the palette in numeric (sorted) order after any `palette` array (`slotNum > 0`) |
+| Named aliases | `snowy_stone = "stone+snow"` | Alias usable in Lua, buildable grids and AssetStudio palettes. If there is no `palette` array, alias keys also seed the palette list in file order |
 
 ```toml
 [brushes]
 palette = ["dirt+grass", "dirt", "stone", "stone+copper", "sand", "wood", "water", "lava"]
 snowy_stone = "stone+snow"
 ```
+
+Numbered form:
+
+```toml
+[brushes]
+1 = "dirt+grass"
+2 = "dirt"
+```
+
+With no `[brushes]` section (or an empty one), the built-in defaults apply
+(18-entry palette, `EngineSettings.DefaultBrushes`; no aliases).
 
 ## Environment variables
 
@@ -359,19 +415,96 @@ snowy_stone = "stone+snow"
 | `LUNARRAY_LOD_QUANT_LEVEL` | Fixed render quantization level |
 | `LUNARRAY_LOD_TESS` | Fixed tessellation scale |
 | `LUNARRAY_DISABLE_TERRAIN_ATLAS` | `1` disables the runtime terrain atlas |
-| `LUNARRAY_TERRAIN_TILE_SIZE` | Terrain face resolution in pixels. Accepts `32`, `64` (default) or `128` at startup. |
-| `LUNARRAY_STREAM_DIAG` | Enables streaming diagnostics |
+| `LUNARRAY_TERRAIN_TILE_SIZE` | Terrain face resolution in pixels. Accepts `32`, `64` (default) or `128` at startup |
+| `LUNARRAY_STREAM_DIAG` | `1` enables periodic streaming diagnostics logging (`Program.cs:590`) |
+| `LUNARRAY_MESH_DIAG` | `1` enables mesh-build diagnostics metrics (`MeshDiagnostics.cs:26`; also requires a `LUNARRAY_DIAGNOSTICS` build for the compile-time instrumentation) |
+| `LUNARRAY_AUTOPLAY` | `1` loads the boot-configured world immediately, ignoring `DeferWorldLoad` (`Program.cs:578-582`) |
+| `LUNARRAY_CAPTURE_FRAMES` | Directory path; captures diagnostic frames (loading + world) into it (`Program.cs:592,597-606`) |
 | `DOCS_BASE` | Documentation build base path |
 
-## Precedence
+Test-only variables (not player-facing; recognised by test projects):
+
+| Variable | Effect |
+|---|---|
+| `LUNARRAY_TEST_NATIVE_GPU` | `1` runs native-GPU upload tests; otherwise they are inconclusive/skipped |
+| `LUNARRAY_TEST_SCREENSHOTS` | Directory for editor test screenshots |
+
+## Legacy-only LOD keys
+
+Four legacy `[graphics]` keys are still parsed into the `LodSettings` compat fields
+(`EngineSettings.cs:759-763`) but are **not** the authoritative LOD policy — the
+`[rendering.lod]` bands are:
+
+| Legacy key | Default | Range | Note |
+|---|---|---|---|
+| `[graphics] terrain_lod_start` | `6` | 1–24 | Legacy start chunk |
+| `[graphics] terrain_lod_step` | `5` | 1–12 | Legacy step chunks |
+| `[graphics] terrain_lod_max_level` | `3` | 0–5 | Legacy max level |
+| `[graphics] terrain_lod_hysteresis` | `1.0` | 0–3 | In **chunks**; `rendering.lod.hysteresis` is in world units |
+
+## Precedence and migration
+
+### Across files
 
 ```text
 built-in defaults  <  engine.toml  <  <data_dir>/user.toml (Settings.*)  <  init.lua world/game overrides
 ```
 
 `user.toml` always wins over `engine.toml`. Legacy user keys are normalized to canonical
-paths before merging, so older configs keep overriding newer base files. `Settings.Set` /
-`Settings.Save()` (or the in-game **Settings** menu) write only explicit overrides.
+paths before merging (`NormalizeLegacyOverlay`, `EngineSettings.cs:445-458`), so older
+configs keep overriding newer base files. Within the overlay itself, a new key beats a
+legacy key for the same setting. `Settings.Set` / `Settings.Save()` (or the in-game
+**Settings** menu) write only explicit overrides, under canonical paths; the user file is
+not rewritten or discarded on load, and unknown keys remain in it.
 
 `init.lua` cannot override window, rendering/performance, diagnostics or keybindings; those
 are `engine.toml`/`user.toml` only.
+
+### Within a single file
+
+```text
+new section key  >  legacy section key  >  root key  >  built-in default
+```
+
+Examples:
+
+- `[rendering] render_distance` beats `[graphics] render_distance` and
+  `[world] render_distance` (`EngineSettings.cs:517,727-728`).
+- `[rendering.terrain] base_tessellation_scale` beats `[rendering.terrain]
+  tessellation_scale` (alias) and legacy `[graphics] terrain_tessellation_scale`.
+- `[world] unload_hysteresis_chunks` beats `[performance] unload_hysteresis_chunks`.
+- `[generation] biome_region_size` / `organic_biome_blending` /
+  `terrain_quantization_level` / `geometry_cleanup` / `geometry_cleanup_strength` beat
+  the corresponding `[world]` keys.
+- `[simulation] enabled` inherits legacy `[performance] fluid_simulation` when omitted.
+
+Legacy keys are still accepted indefinitely during migration:
+
+| Legacy | Canonical |
+|---|---|
+| `[graphics] render_distance` | `[rendering] render_distance` |
+| `[world] render_distance` | `[rendering] render_distance` |
+| `[graphics] fov` | `[rendering] fov` |
+| `[graphics] fog_enabled/start_ratio/end_ratio` | `[rendering.fog] enabled/start_ratio/end_ratio` |
+| `[graphics] smooth_terrain_normals` | `[rendering.terrain] smooth_terrain_normals` |
+| `[graphics] terrain_macro_variation` | `[rendering.terrain] terrain_macro_variation` |
+| `[graphics] terrain_tessellation_scale` | `[rendering.terrain] base_tessellation_scale` |
+| `[graphics] texture_filter/mipmaps/show_water` | `[rendering] texture_filter/mipmaps/show_water` |
+| `[graphics] lighting_shader` | `[rendering.lighting] lighting_shader` |
+| `[graphics] foliage_enabled/foliage_distance/foliage_density` | `[rendering.foliage] enabled/distance/density` |
+| `[graphics] props_enabled/prop_distance` | `[rendering.props] enabled/distance` |
+| `[graphics] terrain_lod_enabled` | `[rendering.lod] enabled` |
+| `[graphics] player_residency_radius` | `[world] player_residency_radius` |
+| `[performance] frustum_culling` | `[rendering] frustum_culling` |
+| `[performance] unload_hysteresis_chunks` | `[world] unload_hysteresis_chunks` |
+| `[performance] fluid_simulation` | `[simulation] enabled` |
+| `[atmosphere] shadows_enabled` | `[rendering.shadows] enabled` |
+| `[atmosphere] shadow_map_size/shadow_distance/shadow_strength` | `[rendering.shadows] map_size/distance/strength` |
+| `[atmosphere] terrain_shadow_taps` | `[rendering.shadows] terrain_taps` |
+| `[atmosphere] max_point_lights/point_light_distance` | `[rendering.lighting] max_point_lights/point_light_distance` |
+| `[world] biome_region_size/organic_biome_blending/terrain_quantization_level/geometry_cleanup/geometry_cleanup_strength` | `[generation] …` |
+
+All of the above except the `[world] geometry_cleanup*` pair are also in
+`LegacyOverlayMap` (`EngineSettings.cs:514-549`), so they normalize in `user.toml`
+overlays too; the `geometry_cleanup*` pair is honoured by the single-file parser
+precedence above.

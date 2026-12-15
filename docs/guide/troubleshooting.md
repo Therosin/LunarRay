@@ -7,14 +7,19 @@ description: Common startup, scripting, content and performance problems — and
 
 ## The window opens but the world is empty
 
-1. Watch the log for asset errors. A missing or malformed biome YAML can leave the
+1. **Are you still on the Main Menu?** The shipped `Scripts/init.lua` sets
+   `defer_world_load = true`, so first launch shows the Main Menu (Play / Continue,
+   New World, Settings, Quit, multiplayer) and **no terrain streams until you pick a
+   world**. Enter a world name/seed and press Play / Continue World (or New World) —
+   an un-entered menu is the normal boot state, not an empty world.
+2. Watch the log for asset errors. A missing or malformed biome YAML can leave the
    world ungenerated.
-2. Confirm `Assets/World/Biomes/` contains at least one valid biome with
+3. Confirm `Assets/World/Biomes/` contains at least one valid biome with
    `surfaceLayers`.
-3. Press <kbd>[</kbd> / <kbd>]</kbd> to change render distance and force streaming.
-4. Give chunk generation a few seconds; `chunk_loads_per_tick` and
+4. Press <kbd>[</kbd> / <kbd>]</kbd> to change render distance and force streaming.
+5. Give chunk generation a few seconds; `chunk_loads_per_tick` and
    `chunk_background_schedules_per_tick` throttle it deliberately.
-5. If you built from source, check the working copy's `package/Assets` — the engine
+6. If you built from source, check the working copy's `package/Assets` — the engine
    searches upward for `package/Assets`, then `Assets`.
 
 ## `module 'x' not found`
@@ -29,23 +34,34 @@ description: Common startup, scripting, content and performance problems — and
 ## My Lua changes do nothing
 
 - `init.lua` supplies boot settings and runs once at startup. Restart after changing
-  it. For other modules, `reload MyGame/rules.lua` re-runs the file, but code holding
+  it. `Scripts/main.lua` likewise runs when a world loads (its `OnInitAllLoaded()`),
+  so restart — or return to the Main Menu and re-enter the world — after editing it.
+  For other modules, `reload MyGame/rules.lua` re-runs the file, but code holding
   an older module value may need to require it again or restart.
 - Block/cover/resource scripts are compiled at startup; restart after editing them.
 - `require` caches modules. `Script.ReloadScript(path)` clears the matching cache entry.
-- Check the console/log for `[ERR]` lines. MoonSharp errors are reported with the file.
+- Check the console/log for error lines — `[ERROR]` in the log file/terminal output,
+  rendered as `[ERR]` in the in-game console. MoonSharp errors are reported with the file.
 
 ## The console does not open
 
-The console is optional and must be initialised:
+The console is optional and must be initialised. In the shipped game that happens in
+`Scripts/main.lua`, inside `OnInitAllLoaded()` — the same hook that loads Commands and
+the Core systems:
 
 ```lua
-on_world_ready = function()
+-- Scripts/main.lua
+function OnInitAllLoaded()
+  Script.LoadScriptFolder("Commands")
   require("GUI.Console").Init({ visible = false })
-end,
+end
 ```
 
-If you replaced `init.lua` and removed that line, the <kbd>&#96;</kbd> key does nothing.
+If you replaced `main.lua` (or removed that `Console.Init` line from
+`OnInitAllLoaded`), the <kbd>&#96;</kbd> key does nothing. Restoring the shipped
+`Scripts/main.lua` brings the console back. (There is no `on_world_ready` boot-table
+field — `init.lua` only returns settings and defines the menu/loading globals; see
+[Your first game](/guide/first-game).)
 
 ## The console opens but typing moves the player
 
@@ -58,7 +74,8 @@ For your own windows, follow [Cursor and focus](/guide/interface#cursor-and-focu
 ## A YAML file is ignored
 
 - It must be in the correct folder: `Blocks`, `Covers`, `Resources`, `Effects`,
-  `Prefabs`, `World/Biomes`, `World/Templates`, `World/Stamps`.
+  `Prefabs`, `Characters/Prefabs` (character/NPC prefabs), `World/Biomes`,
+  `World/Templates`, `World/Stamps`, `AI/Situations`, `AI/Dialogue`.
 - The extension must be `.yml` or `.yaml`.
 - The `id` field must be present and unique.
 - Templates must have `options.size` × `options.size` symbols in `template_grid`.
@@ -68,9 +85,15 @@ YAML parse errors are logged at startup, usually naming the file.
 
 ## A block is invisible or white
 
-- `textures` paths are relative to `Assets/`. Check the file exists.
-- `baseMaterial` should name a folder under `Assets/Materials/` (reuse `stone` while
-  testing).
+- `textures` paths are relative to `Assets/`. Check the file exists (e.g.
+  `Textures/Blocks/default_stone.png`, or an atlas tile like
+  `Textures/Atlas/LunarRay/earth.png#0,1@2x2` as in `Assets/Blocks/stone.yml`).
+- Current block rendering is driven by the block's `textures` plus resource/cover/
+  effect overlays, composed by the terrain material cache / layered texture compositor.
+  `baseMaterial` names the material key used for tint fallback and legacy material
+  manifests — it does not drive the current texture pipeline, and there is no shipped
+  `Assets/Materials/` folder to point it at (only an optional legacy fallback manifest
+  at `Materials/<id>/material.yml` is consulted if present).
 - Textures are composited into an atlas; a missing image logs a warning and the block
   falls back to a flat colour.
 
@@ -93,15 +116,16 @@ Try, in order:
 3. Lower `[rendering.foliage] distance` / `density`.
 4. Increase `chunk_loads_per_tick` only if you have CPU headroom; chunk generation is
    the usual cost.
-5. Reduce very fine edits (`edit_grid_depth` 6–7) over large areas.
-6. Turn off `fluid_simulation` if you are not using fluids.
+5. Reduce very fine edits (`default_edit_grid_depth` 6–7) over large areas.
+6. Turn off simulation with `[simulation] enabled = false` if you are not using
+   fluids/cellular updates (legacy `[performance] fluid_simulation` still maps here).
 7. Disable `lighting_shader` or `smooth_terrain_normals` to compare.
 
 ## Lua runs but nothing happens on the first frame
 
-`on_world_ready` runs after content and the player exist, but chunk streaming is still
-warming up. If you need loaded chunk counts or geometry right after boot, defer with
-`Tasks.set_timeout(fn, 1500)`.
+`OnWorldReady(worldId)` (and `main.lua`'s `OnInitAllLoaded()`) run after content and
+the player exist, but chunk streaming is still warming up. If you need loaded chunk
+counts or geometry right after boot, defer work with `Tasks.set_timeout(fn, 1500)`.
 
 ## A GameKey cannot be set
 

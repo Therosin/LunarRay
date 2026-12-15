@@ -71,7 +71,7 @@ end
 | `World.Edit.GetSculptStep()` | number | Face/corner sculpt step |
 | `World.Edit.GetHistory()` | table | `{ undo, redo }` counts |
 | `World.Edit.Select(hit, depth)` | table? | Grid selection at `depth` |
-| `World.Edit.Inspect(hitOrSelection)` | table? | `{ block, resource?, cover?, effect? }` |
+| `World.Edit.Inspect(hit)` | table? | `{ block, resource?, cover?, effect? }` — takes a terrain **hit** table only (not a selection); returns `nil` when the hit does not resolve (`WorldEditLuaBindings.cs:74,120`) |
 | `World.Edit.Carve(hit, depth)` | bool | Remove the targeted cell |
 | `World.Edit.Place(hit, depth, block, resource?, cover?, effect?)` | bool | Place in the adjacent cell |
 | `World.Edit.Paint(hit, depth, block, singleFace, resource?, cover?)` | bool | Paint one face or the whole block |
@@ -222,3 +222,10 @@ end, 5000)
 
 Statistics are cheap reads; use them for HUDs and performance overlays. They change as
 chunks stream, so a single reading is a snapshot, not an average.
+
+## Related pages
+
+- [Animation](/lua/animation) — timeline tweens and skeletal clips on entities.
+- [Equipment & modular clothing](/lua/equipment) — bone-socket gear and skinned clothing.
+- [Gameplay systems](/lua/gameplay-systems) — bundled `Core.*` modules (building, harvesting, crafting).
+- [Materials](/lua/materials) — composite block/entity materials and `Materials.LayeredKey`.

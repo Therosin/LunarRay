@@ -6,7 +6,23 @@ description: Small, complete examples that combine the engine's Lua APIs.
 # Recipes
 
 Each recipe is self-contained. Put it in a file under `Scripts/` and `require` it from
-`on_world_ready`, or paste it into `init.lua`.
+`main.lua`'s `OnInitAllLoaded()` (where the shipped game loads Commands, Core systems
+and HUDs), or paste the logic into that function. A module you `require` there runs once
+per world load — its top-level code (timers, observers, `Screen.OnDraw` hooks) starts
+working right away, in the loaded world.
+
+```lua
+-- Scripts/main.lua — inside OnInitAllLoaded() (shipped: loads Commands/Core/HUDs)
+local Night = require("MyGame.night")      -- e.g. the day/night tint below
+```
+
+::: tip Why not `init.lua`?
+`init.lua` runs **before** any world exists (its job is the boot table and the
+Main Menu/loading globals), so world-dependent recipe code placed there can't see the
+player/world yet. Some recipes below (the double jump) belong in the player controller
+instead — each recipe says where it goes. See [Your first game](/guide/first-game) for
+the two-file boot model.
+:::
 
 ## A day/night tint
 
@@ -193,6 +209,13 @@ end
 ```
 
 The engine's collision sweep is unchanged; only the launch decision is new.
+
+::: warning Multiplayer replay limitation
+This snippet defines `on_init`/`on_update` only. It deliberately omits
+`on_capture_state` / `on_restore_state`, so it does **not** replay correctly for remote
+players in multiplayer — see [Your player controller](/guide/player) for adding those
+hooks if your game needs MP-correct double jumps. Single-player is unaffected.
+:::
 
 ## A HUD that only appears in edit mode
 

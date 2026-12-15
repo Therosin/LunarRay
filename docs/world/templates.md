@@ -30,6 +30,10 @@ options:
   size: 32
   weight: 1.0
 
+caves:
+  # Top-level cave hint (not under generator:) — see Cave hints below.
+  suppress_caves: false
+
 generator:
   # Keep '.' (ocean) cells exactly where they are.
   # When false, they are treated as unfilled and may become land.
@@ -78,7 +82,37 @@ same `0..4` fragment can be gentle plains in one biome and a plateau in another 
 | `options.weight` | Selection weight when a biome has several templates |
 | `generator.force_ocean_generation` | Fix `.` cells so WFC/fill cannot claim them |
 | `generator.overrides` | Local shaping hints applied inside the placed fragment |
+| `caves.*` | Top-level cave hint for cells this template occupies — see [Cave hints](#cave-hints) |
 | `template_grid` | The symbol map |
+
+## Cave hints
+
+Templates carry an optional **top-level** `caves:` hint (sibling of `generator:`,
+snake_case keys; `TemplateCaveHint` in `BiomeGenerationDefinitions.cs`, parsed in
+`TemplateAssetCatalog.cs`). It lets a fragment veto or invite the host biome's
+cave generation where it is placed — see the biome acts on `caves:` in
+[Biomes](/world/biomes#caves-and-aquifers).
+
+```yaml
+caves:
+  allow_seeds: false
+  suppress_caves: true
+# (package/Assets/World/Templates/MarshIslands.yaml)
+```
+
+| Key | Default | Effect where this template is placed |
+|---|---|---|
+| `suppress_caves` | `false` | No cave carving at all in those cells, and no cave seeds spawn there |
+| `allow_seeds` | `true` | `false`: cave seeds do not spawn inside the fragment (existing noise carving is unaffected unless `suppress_caves` is also set) |
+| `seed_weight` | `1.0` | Scales this fragment's cave seed-spawn chance |
+| `prefer_surface_opening` | `false` | Seeds placed here prefer starting as surface openings |
+
+Aggregation (`BiomeMacroWorld.SampleTemplateCaveHint`): when several placements
+overlap a cell, `suppress_caves` wins if **any** placed fragment sets it,
+`allow_seeds` is dropped if any fragment disallows seeds, `prefer_surface_opening`
+wins if any sets it, and the seed weight is the maximum. Cave carving itself
+checks the aggregated hint per cell (`CaveMacroWorld`), so suppression is exact,
+not sampled.
 
 ## Placement behaviour
 
@@ -134,7 +168,9 @@ currently work.
 3. Paste it under `template_grid: |`, rows separated by newlines.
 4. Give it a `category` your biome selects.
 5. Add the name or category to the biome.
-6. Restart, or preview it headlessly:
+6. Optionally add a top-level `caves:` hint (e.g. `suppress_caves: true` for
+   marsh/water fragments that must stay cave-free — see [Cave hints](#cave-hints)).
+7. Restart, or preview it headlessly:
 
 ```sh
 dotnet run --project LunarRay.csproj -- --preview-template "Highland Strip" --seed 1337 --size 512

@@ -33,7 +33,9 @@ optional in-process Lua editor and authoritative multiplayer/dedicated-server su
 | MoonSharp | 2.0.0 | Lua 5.2 VM |
 | YamlDotNet | 15.1.2 | Content and biome YAML |
 | Tomlyn | 0.15.0 | `engine.toml` |
-| MSTest | 4.5.3 | `LunarRay.Settings.Tests`, `LunarRay.Meshing.Tests`, `LunarRay.Editor.Tests` |
+| LiteNetLib | 1.3.1 | UDP transport for multiplayer / dedicated server (`LunarRay.csproj`) |
+| LibTessDotNet | 1.1.15 | Polygon tessellation for meshing/view-model shapes (`LunarRay.csproj`) |
+| MSTest | 4.5.3 | The five solution test projects (below) |
 
 Target: `net10.0`, nullable enabled, unsafe allowed (Raylib interop).
 
@@ -58,13 +60,24 @@ core/
   World/              octree, generation, streaming, collision, edit capability + bindings
   Mesher/              SurfaceOctree, adaptive mesher, clipping, seam assembly, RenderQuality
   Renderer/            terrain renderer, LOD policy/cache, atlas, shaders, shadows
+  Rendering/           3D model cache/loader, remote-player avatars, scissor stack
+  Materials/           material channels (albedo/emissive/normal/specular), composite materials
+  Animation/           timeline DSL, skeletal blending, clothing/equipment components
+  Audio/               audio subsystem
+  Entities/            entity manager/nodes, voxel grids, equipment/animation handles
+  Networking/          LiteNetLib transports, sync streams, server host
+  Persistence/         .lrch codec, world save/load, InitialData
   Settings/            typed settings sections/profile/LOD bands
   AI/                 NPC mind, emotion, perception, utility AI, locomotion, dialogue
 Lua/                  LuaState, namespaces, main-thread queue
 FileSystem/           VFS + FS bindings
 Assets/               asset loading + bindings
+LunarRay.Server/      dedicated-server entry point (shares core/)
 LunarRay.Settings.Tests/  engine.toml, migration, profiles, LOD bands
 LunarRay.Meshing.Tests/   mesher, quantization, render-quality, LOD/seam/cache tests
+LunarRay.Editor.Tests/    editor bindings, server/networking, animation, UI regressions
+Persistence.Tests/ (under LunarRay.Meshing.Tests/Persistence/)  persistence codec/save-load
+QuantizedPersistence.Tests/  quantized persistence identity/codec
 ```
 
 ## Design contracts
@@ -89,6 +102,7 @@ LunarRay.Meshing.Tests/   mesher, quantization, render-quality, LOD/seam/cache t
 - [Meshing & rendering](/engine/rendering) — snapshots, LOD, passes, atlas, seams.
 - [Engine settings](/engine-settings) — hierarchy, migration, profiles, LOD bands.
 - [Octree quantization](/octree-quantization) — the derived-snapshot primitive.
-- [CI & rolling releases](/engine/ci) — one build/test/package pipeline.
+- [Animation, clothing & equipment](/engine/animation-clothing) — timeline DSL, skeletal blending, bone-socket equipment.
+- [CI & rolling releases](/engine/ci) — build/test/package pipeline, docs deployment and rolling releases.
 - [Lua runtime](/engine/lua-runtime) — namespaces, isolation, node scripts.
 - [Validation](/engine/validation) — the five deterministic scenarios.

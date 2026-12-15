@@ -14,12 +14,36 @@ All of these are defaults from `engine.toml`. Any action can be rebound in the
 |---|---|
 | <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> | Move |
 | Mouse | Look |
-| <kbd>Space</kbd> | Jump / swim up |
+| <kbd>Space</kbd> | Jump / swim up (variable height: release early to jump lower) |
 | <kbd>C</kbd> or <kbd>Ctrl</kbd> | Crouch / dive |
-| <kbd>Shift</kbd> | Sprint |
+| <kbd>Shift</kbd> (hold) | Sprint — drains stamina |
+| <kbd>Shift</kbd> (tap) | Lunge forward in your movement/facing direction (small hop on the ground) |
 | <kbd>V</kbd> | Toggle fly mode |
+| <kbd>I</kbd> | Open/close Inventory (`toggle_inventory`) |
+| <kbd>K</kbd> | Open/close Crafting (`toggle_crafting`) |
+| <kbd>P</kbd> | Open/close Progression (`toggle_progression`) |
 | <kbd>[</kbd> / <kbd>]</kbd> | Decrease / increase render distance |
 | <kbd>&#96;</kbd> (grave) | Open / close the console |
+
+Stamina and the <kbd>Shift</kbd> tap, in the bundled controller (`Scripts/Core/Player.lua`):
+
+- **Sprinting drains stamina** (10/s in the bundled tuning); when the bar empties you
+  become *exhausted* and cannot sprint (or lunge) again until it recovers to 25%.
+  Sprinting only counts while actually moving forward. Stamina regenerates after a
+  short idle delay.
+- **Jumps cost stamina too:** an *affordable* jump (enough stamina, not exhausted)
+  pays a takeoff fee and is the only kind that builds bunny-hop momentum; a jump you
+  cannot afford still fires, it just builds no momentum.
+- **Tap <kbd>Shift</kbd> to lunge:** press and release within ~0.22 s (holding longer
+  disarms it, so holding to sprint never lunges). A lunge costs a little stamina,
+  has a short cooldown, and needs a non-exhausted player.
+- **Variable jump:** releasing <kbd>Space</kbd> while still rising fast cuts the
+  upward velocity, so a tapped jump is lower than a held one.
+
+The `K`/`P` windows are bound in the sample game (`Scripts/main.lua` registers
+`toggle_crafting`/`toggle_progression` against the Crafting and Progression UIs).
+Rebind any of these in `[keybindings]` (`engine.toml`) or Settings → Controls — see
+[Keybindings](/reference/keybindings).
 
 Movement is a **Lua script**. The engine supplies collision sweeps and fluid sensors, and
 the same controller runs on the authoritative server at a fixed step. That means the "feel"
@@ -67,7 +91,7 @@ crosshair turns cyan; a grid selection is drawn in the world. Full walkthrough:
 
 ## Devices & wiring
 
-When the optional bundled devices pack (`require("Devices").Init()`) is enabled:
+When the optional bundled devices pack (`require("Core.Devices").Init()`) is enabled:
 
 | Input | Action |
 |---|---|
@@ -83,6 +107,8 @@ See [Devices, wiring & programmable blocks](/guide/devices).
 | Input | Action |
 |---|---|
 | <kbd>F1</kbd> | Toggle the developer HUD |
+| <kbd>F7</kbd> | `lod_override` — cycle fixed render-quality presets (raw / Q1 / Q2 / Q4 / tessellated / combined) |
+| <kbd>F8</kbd> | `lod_toggle` — toggle distance-based render LOD on/off (off by default in `engine.toml`) |
 | <kbd>F10</kbd> | Cycle the debug renderer: wireframe, leaf depth, leaf boundaries, region boundaries, chunk boundaries, all |
 
 ## Console essentials

@@ -60,12 +60,12 @@ script:
 |---|---|
 | `CellX`, `CellY`, `CellZ` | Current world voxel coordinates |
 | `FluidLevel`, `SubmergedFluidId` | Fluid depth (`0` = source) and occupying fluid ID |
-| `ctx:GetNeighbor(dx, dy, dz)` | Returns `{ blockId, resourceId, coverId, effectId, fluidLevel, submergedFluidId, isSolid, isFluid }` |
-| `ctx:SetBlock(dx, dy, dz, blockId, fluidLevel?)` | Sets block/fluid at relative cell |
-| `ctx:Clear(dx, dy, dz)` | Clears voxel at relative cell |
-| `ctx:SetCover(dx, dy, dz, coverId?)` / `ctx:SetEffect(dx, dy, dz, effectId?)` | Mutates overlay layer |
-| `ctx:Schedule(dx, dy, dz, delaySeconds)` / `ctx:ScheduleSelf(delaySeconds)` | Queues delayed `on_update` |
-| `ctx:StepFluid(maxSpreadDist?, minFalloff?)` | Invokes engine fluid step from Lua |
+| `ctx:GetNeighbor(dx, dy, dz)` | Returns `{ x, y, z, solid, block, resource, cover, effect, fluidLevel, submergedFluid }` for the cell at `(CellX+dx, CellY+dy, CellZ+dz)` (`block`/`resource`/`cover`/`effect`/`submergedFluid` are `nil` when absent), or **`nil`** if that chunk is unloaded (or no streamer is bound) |
+| `ctx:SetBlock(x, y, z, blockId, fluidLevel?)` | Sets block/fluid at the **absolute** world cell `(x, y, z)` — pass `ctx.CellX + dx` etc. for a relative cell; returns `bool` |
+| `ctx:Clear(x, y, z)` | Clears voxel at absolute cell `(x, y, z)`; returns `bool` |
+| `ctx:SetCover(x, y, z, coverId?)` / `ctx:SetEffect(x, y, z, effectId?)` | Mutates overlay layer at absolute cell; returns `bool` |
+| `ctx:Schedule(x, y, z, delaySeconds?)` / `ctx:ScheduleSelf(delaySeconds?)` | Queues delayed `on_update` (absolute cell; delay optional) |
+| `ctx:StepFluid()` | Runs one native fluid step for this cell (gravity, downhill spread, drainage, reactions); takes **no arguments**, returns `int` (cells mutated) |
 
 ## Dispatch order
 
@@ -73,8 +73,8 @@ script:
 block → resource → cover → effect
 ```
 
-Each owner's compiled script is checked for the event in its `events` map. The first
-`ctx.Cancel = true` stops the chain.
+Each owner's compiled script is checked for the event (via its `events` map, or
+auto-discovery for the callbacks listed below). The first `ctx.Cancel = true` stops the chain.
 
 ## The context
 
@@ -113,10 +113,10 @@ end
 - Errors are caught and logged; the edit continues unless a handler explicitly cancels.
 - Handler lookup is cached after startup — editing a script requires a restart.
 
-## The `events` map is not optional
+## The `events` map (required for place/destroy, optional for auto-discovered hooks)
 
-Compilation only creates the namespace. Dispatch resolves the event to a function name
-through `events`:
+For the edit events — `on_place`, `on_destroy`, `on_before_place`, `on_before_destroy` —
+dispatch resolves the event to a function name **only** through `events`:
 
 ```yaml
 script:
@@ -126,8 +126,19 @@ script:
     on_place: announce
 ```
 
-A function named `on_place` is **not** called unless the map says so. This lets you have
-helper functions with any names, and map several events to one handler.
+A function named `on_place` is **not** called unless the map says so. The map also lets
+you have helper functions with any names, and map several events to one handler. (An
+`events` entry naming a missing function is logged and ignored.)
+
+No map entry is needed for these callbacks — if a function with the same name exists in
+the script, it is auto-discovered at compile time:
+
+- `on_update` (cellular simulation)
+- `on_save`, `on_load` (persistence)
+- `on_ai_candidates`, `on_ai_decision` (Utility AI)
+- `on_situation_entered`, `on_npc_speak` (NPC dialogue/situations)
+
+An explicit `events` entry for one of these still wins over the auto-discovered name.
 
 ## Prefabs and scripts
 

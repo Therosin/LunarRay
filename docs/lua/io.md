@@ -20,6 +20,17 @@ runtime with `IO.AddPort`:
 - **Values (`IOValue`):** Immutable, cycle-free values supporting `nil`, `boolean`,
   `number`, `string`, and nested tables (preserving string, number, and boolean keys
   losslessly across VM boundaries).
+- **Logic tick rate:** signal propagation runs on a fixed tick — `[runtime] logic_tick_hz`
+  in `engine.toml` (default **20 Hz**, range 1–240). Wire/port changes commit on these
+  ticks, not instantly.
+
+Minimal runtime port setup (prefab YAML `io.inputs`/`io.outputs` is the usual alternative):
+
+```lua
+IO.AddPort(ent, "output", { name = "out", type = "boolean" })
+IO.AddPort(ent, "input", { name = "in", type = "boolean", mode = "single" })
+local wireId, err = IO.Connect(ent, "in", otherEnt, "out") -- src, srcPort, dst, dstPort
+```
 
 ## Wiring & inspection (`IO.*`)
 
@@ -41,7 +52,7 @@ runtime with `IO.AddPort`:
 ## 3D wire overlay (`IO.WireOverlay.*`)
 
 Renders color-coded 3D wires and port beacons in world space for the selected subset of
-entities (typically driven by Lua such as `Devices/WiringTool.lua`):
+entities (typically driven by Lua such as `Scripts/Core/Devices/WiringTool.lua`):
 
 | Call | Effect |
 |---|---|

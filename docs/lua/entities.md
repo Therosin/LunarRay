@@ -5,8 +5,8 @@ description: Spawn and query entities, manipulate voxel grids, register brushes,
 
 # Entities, Brushes & Access
 
-`Entities`, `Brushes`, and `Access` are bound when the world runtime starts (available in
-`on_world_ready` and later).
+`Entities`, `Brushes`, and `Access` are bound when the world runtime starts (available from
+`OnInitAllLoaded` / `OnWorldReady` onward).
 
 ## `Entities`
 
@@ -98,6 +98,14 @@ ent:EmitStimulus(kind, opts?)       -- opts?: { radius?, intensity?, loud?, tags
 ent:Destroy() -> bool
 ```
 
+Notes:
+
+- `GetName()` returns the entity's **display name** (`DisplayName`); `SetName(name)` sets it
+  (blank falls back to the prefab id). The entity *type* is `GetPrefabId()` — there is no
+  separate `GetType()` on the handle.
+- `ent.Animation` and `ent.Equipment` expose the entity's animation controller and worn-item
+  equipment handles — see [Animation](/lua/animation) and [Equipment](/lua/equipment).
+
 ## Flyweight prefab script callbacks
 
 Scripts referenced by `script:` in a `kind: entity` prefab YAML are compiled once per
@@ -109,17 +117,26 @@ prefab. Each callback receives a context table `ctx`:
 | `on_update(ctx)` | `ctx.dt` | Each frame (only invoked if defined) |
 | `on_interact(ctx)` | `ctx.actor` | `Entities.Interact(...)` passes `operate` check |
 | `on_input_changed(ctx)` | `ctx.port`, `ctx.value`, `ctx.oldValue` | Committed IO port input changes on a logic tick |
-| `on_message(ctx)` | `ctx.channel`, `ctx.payload`, `ctx.sender` | Channel pub/sub message delivered to entity |
+| `on_message(ctx)` | `ctx.channel`, `ctx.payload`, `ctx.senderId` | Channel pub/sub message delivered to entity |
 | `on_ai_candidates(ctx)` | `ctx:AddCandidate(task, label, score, opts?)` | Inject custom Utility AI action candidates |
-| `on_ai_decision(ctx)` | `ctx.action`, `ctx.cancel`, `ctx:OverrideAction(...)` | Inspect, cancel, or override Utility AI decision |
+| `on_ai_decision(ctx)` | `ctx.action`, `ctx.cancel`, `ctx:OverrideAction(task, label, opts?)` | Inspect, cancel, or override Utility AI decision |
 | `on_situation_entered(ctx)` | `ctx.situationId` | NPC entered a YAML situation |
 | `on_npc_speak(ctx)` | `ctx.text`, `ctx.tone`, `ctx.poolId` | DialogueDirector selected a spoken line |
 | `on_save(ctx)` | — | Optional: return a plain serializable Lua table to persist custom state |
 | `on_load(ctx, data)` | — | Optional: invoked after restore with entities, IO, and sandboxes live |
 | `on_destroy(ctx)` | — | Just before entity teardown |
 
-Every callback receives `ctx.entity` (`EntityHandle`) and `ctx.state` (that entity's
-persistent Lua table).
+Every callback receives `ctx.entity` (`EntityHandle`), `ctx.eventName`, and `ctx.state`
+(that entity's persistent Lua table). Lua-visible field names are the lowercase-first forms
+used by the bundled scripts (`ctx.entity`, `ctx.state`, `ctx.dt`, `ctx.port`, `ctx.value`,
+`ctx.actor`, `ctx.oldValue`, `ctx.channel`, `ctx.payload`, `ctx.senderId`, `ctx.action`,
+`ctx.situationId`, `ctx.text`, `ctx.tone`, `ctx.poolId`, `ctx.cancel`); MoonSharp also
+resolves the C# PascalCase spellings (`ctx.SenderId`, `ctx.OldValue`, …). Methods keep their
+PascalCase names (`ctx:AddCandidate(...)`, `ctx:OverrideAction(...)`, `ctx:Log(msg)`).
+
+`ctx.action` (in `on_ai_decision`) is an `AiActionView` with read-only fields `Task`, `Label`,
+`Score`, `TargetId`, `TargetX`, `TargetY`, `TargetZ`, `Duration`. `AddCandidate`/`OverrideAction`
+`opts` may carry `{ targetId?, duration?, x?, y?, z? }`.
 
 ## Unified raycasting (`World.Raycast`)
 
@@ -146,7 +163,8 @@ Dynamic brush palette loaded from `[brushes]` in `engine.toml` and extensible fr
 | Call | Returns | Notes |
 |---|---|---|
 | `Brushes.Count()` | `int` | Total registered brushes |
-| `Brushes.GetAll()` | `table[]` | `{ index, name, spec, blockId, resourceId, coverId }` |
+| `Brushes.GetRevision()` | `int` | Revision counter that changes whenever the palette changes (cache key for UI/binding lists) |
+| `Brushes.GetAll()` | `table[]` | Each entry: `{ slot, label, block, resource?, cover?, effect?, name?, icon?, iconOverlays? }` — `resource`/`cover`/`effect` are present only when set; `name`/`icon` only when the block resolves them; `iconOverlays` is a 1-based array of layer textures |
 | `Brushes.GetQuickSlots()` | `table[]` | Brushes mapped to quick keys `1`–`8` |
 | `Brushes.Resolve(spec)` | `table` | Parses `"stone+copper+grass"` or an alias |
 | `Brushes.Register(label, spec?)` | `table` | Registers or updates a brush at runtime |
@@ -170,4 +188,5 @@ Permission queries and custom Lua access policies:
 | `Access.SetPolicy(fn(actorId, entity, perm))` | Return `true` to allow, `false` to deny, `nil` to fall through |
 | `Access.ClearPolicy()` | Remove custom policy hook |
 
-Next: [IO Network & Messaging](/lua/io) · [Sandbox API](/lua/sandbox).
+Next: [IO Network & Messaging](/lua/io) · [Sandbox API](/lua/sandbox) ·
+[Animation](/lua/animation) · [Equipment](/lua/equipment) · [Materials](/lua/materials).

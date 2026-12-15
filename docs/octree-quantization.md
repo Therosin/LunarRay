@@ -8,7 +8,14 @@ authoritative tree.
 
 - Code: `core/World/OctreeQuantizer.cs`, `core/World/OctreeQuantizationTypes.cs`
 - Tests: `LunarRay.Meshing.Tests/OctreeQuantizationTests.cs`
-- Benchmark: `tools/QuantBench`
+- Benchmark: `tools/QuantBench` (`--grid`, `--depth`, `--levels`, `--spacing`)
+
+This is the deep spec for the quantizer itself and the single owner of QuantBench
+measurements; [Engine settings](/engine-settings) links here instead of repeating them.
+For the octree data model and merge invariants see [Octree world](/engine/octree);
+for how derived snapshots are meshed, seamed and published see
+[Meshing & rendering](/engine/rendering). (This page keeps its URL; it is a candidate
+to move under `/engine/` in a future docs reorganisation.)
 
 ## Contract
 
@@ -231,8 +238,7 @@ heightfield, a **steep single-valued heightfield that must still coarsen** (guar
 X/Z vertical walls and a Y cave ceiling mapping correctly, fluid retention, material
 preservation at level 1 and dominant selection at level 2, meshing a quantized snapshot,
 bounded work (no descendant rescans), boundary enumeration, and level-0 mesh equality.
-The suite is **60 passed / 1 skipped**, and the pre-existing mesher/octree tests continue
-to pass.
+See `LunarRay.Meshing.Tests/OctreeQuantizationTests.cs` for the current test list.
 
 ## Known limitations (v1)
 
@@ -250,7 +256,9 @@ to pass.
   cave-heavy biomes. They are measured and reported (`topoChange`) as failures, not
   silently counted as success.
 - Independent chunks quantized at different levels can differ at their shared boundary;
-  `Boundary` is advisory and no stitching is implemented yet.
+  the quantizer's `Boundary` report is advisory only — shared-boundary continuity is
+  handled downstream by the mesher's seam machinery, not by stitching in the quantizer
+  (see [Seam continuity](/engine/rendering#seam-continuity)).
 - Quantizing an already-quantized tree compounds error; always quantize from the original.
 - Error is a conservative, original-geometry measurement; it is not a two-sided Hausdorff
   certificate. Along-axis extrema plus the per-lateral-cell multi-interval/partial flags are

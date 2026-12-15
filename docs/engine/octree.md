@@ -140,7 +140,14 @@ See [Editor internals](/engine/editor) and the
 
 - A solid leaf's layer ids are nullable, but an opaque renderer expects a block id.
 - Face offsets and corner displacements belong to leaves, not internal nodes.
-- Merging is only legal when all eight children are leaves with equal payloads.
+- Merging is only legal when all eight children are leaves with equal `LeafState` and
+  equal layered payloads — **and** their deformation is trilinear-compatible within
+  `0.001` (0.1% of child size): `TryMergeUniformChildren` rejects differing
+  `LeafState`/payloads, then `TryReconstructMergedDeformation` requires every child's
+  face offsets and corner displacements to match the parent-space trilinear field
+  reconstructed from the children (`EditableOctreeWorld.cs:274-389`). Mixed
+  occupancy (solid+empty siblings) therefore never collapses, while uniformly-owned
+  deformed children collapse only when that field matches.
 - Paths address logical positions; a command must subdivide down to the target before
   mutating.
 - Chunk-local paths are relative to the chunk; the chunk streamer translates them.

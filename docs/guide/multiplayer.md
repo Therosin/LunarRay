@@ -103,6 +103,19 @@ The current multiplayer foundation includes:
 - **Display-name roster sync:** joined players receive `"player_joined"` notifications (including existing connected peers on join) and remove departed players on `"player_left"`.
 - **Remote player avatars & nametags:** other players render in 3D as articulated blocky humanoid avatars (with walk-cycle limb swing and smooth interpolation) plus distance-culled 2D overhead nametags.
 - **Lua RPC & channel runtime:** `Net.Expose` (`ServerMethods`, `ClientMethods`, `ServerProperties`) and `Net.Channel` work identically across UDP sessions and local tests.
+- **Replicated animation state:** entities with skeletal animation replicate their
+  current animation (active state name, clip, loop flag, speed, blend duration,
+  revision counter, playing flag) so remote clients play the same clip. The clip's
+  local time is excluded from snapshot equality — ticking clips do not trigger a
+  re-send every tick — but late joiners still receive the server's current time on
+  initial sync.
+- **Replicated clothing & socketed equipment:** worn clothing parts (model, tint,
+  visibility per slot) and bone-socketed equipment (bone, model, local
+  offset/rotation/scale, tint, visibility) replicate with the entity and are
+  re-applied on the client. Both are also persisted server-side in the entity save
+  records (`entities.json`) and restored on world load — a character's outfit
+  survives a server restart. See [Animation](/lua/animation) and
+  [Equipment](/lua/equipment).
 
 ---
 

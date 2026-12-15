@@ -119,6 +119,19 @@ menu:Row({
 Screen.AddRoot(menu)
 ```
 
+::: warning Window size comes from `style` only
+`UI.Window({ width = 300, height = 190 })` **silently ignores** top-level `width`/
+`height` — they are not window options. A window's size is read exclusively from
+`style` (default `320×240` when omitted), as in `style = { width = 300, height = 190 }`
+above (`Scripts/lib/LunarUI.lua`, `Window:Init`). The same applies to every LunarUI
+widget: layout keys (`width`, `height`, `left`, `gap`, …) belong in `style`, not at
+the top level of the options table.
+:::
+
+Verify it took effect: add the root, open the window, and check the rendered size
+matches your `style` — if you passed top-level `width`/`height` you will instead get
+the `320×240` default.
+
 ### Widget constructors
 
 | Constructor | Notable options |
@@ -140,8 +153,22 @@ Panels also have convenience methods: `:Row{}`, `:Column{}`, `:Panel{}`, `:Label
 `:TextArea{}`, `:ScrollView{}`, `:Window{}`.
 
 Roots also support viewport alignment (`alignX = "center"|"right"`, `alignY = "center"|"bottom"`)
-and receive `ViewportResize` (`{ width, height }`) whenever the OS window resizes. Bundled
-reference screens under `Scripts/GUI/` include `MainMenu/`, `LoadingScreen/`, `PauseMenu/`, `SettingsMenu/`, `Hotbar/`, `BuildCatalog/`, `TextureModeHud/`, `WorldEditor/` and `DeviceEditor/`. Each screen has an `init.lua` entry point. Shared controls live in `GUI/Components/`.
+and receive `ViewportResize` (`{ width, height }`) whenever the OS window resizes.
+
+Bundled reference screens live under `Scripts/GUI/`, each with an `init.lua` entry
+point — copy these when you need a working screen, rather than starting from an empty
+window:
+
+| Screen folder | What it is |
+|---|---|
+| `MainMenu/`, `LoadingScreen/`, `PauseMenu/`, `SettingsMenu/` | Shell flow: title, loading, pause, settings |
+| `Console/`, `DeviceEditor/`, `WorldEditor/`, `TextureModeHud/` | Developer/tooling overlays |
+| `Hotbar/`, `BuildCatalog/` | Build placement and the hotbar strip |
+| `Inventory/`, `Crafting/`, `Progression/`, `Container/` | Backpack/equipment, recipes, unlocks, open containers |
+| `InteractionHud/`, `StatusHud/`, `VitalsHud/` | Context prompt, status effects, health/stamina bars |
+| `RespawnModal/`, `Notifications/` | Death/respawn dialog, toast feed |
+
+Shared controls live in `Scripts/GUI/Components/` — see the next subsection.
 
 ### Layout
 
@@ -188,6 +215,101 @@ Add runtime listeners with `element:On("Click", fn)` and remove them with
 menu:On("Click", function(self, e) print("clicked inside menu") end)
 ```
 
+### Shared components (`GUI/Components/`)
+
+Game screens should compose these instead of re-drawing one-off panels. Each is a
+LunarUI panel class you construct and `parent:Add(...)` (except `ActionBar`, which is
+a factory). Full signatures and more patterns are on the
+[UI components API](/lua/ui-components) page.
+
+**Theme & Badge** — shared colours/tones, and a compact status pill:
+
+```lua
+local Theme = require("GUI.Components.Theme")
+local Badge = require("GUI.Components.Badge")
+
+local badge = Badge({ text = "LOCAL", tone = "success" }) -- tones: neutral|accent|success|warning|danger|info
+badge:SetText("REMOTE"); badge:SetTone("info")
+local panelColour = Theme.Colors.panel -- Theme.ResolveTone(tone) -> { bg, border, text }
+```
+
+**SelectableCard, TabBar, SearchList** — interactive list/card building blocks:
+
+```lua
+local SelectableCard = require("GUI.Components.SelectableCard")
+local card = SelectableCard({
+  title = "Copper Pick", subtitle = "Tool", selected = false,
+  onClick = function() card:SetSelected(true) end,
+})
+card:SetBadge("2", "accent") -- SetActive(bool) marks the currently-effective entry
+
+local TabBar = require("GUI.Components.TabBar")
+local tabs = TabBar({
+  tabs = { { id = "gear", label = "Gear" }, { id = "bag", label = "Bag" } },
+  activeId = "gear",
+  onSelect = function(id) print("tab", id) end,
+})
+tabs:SetActive("bag", true) -- second arg true = notify onSelect on change
+
+local SearchList = require("GUI.Components.SearchList")
+local list = SearchList({ items = recipes, placeholder = "Search recipes..." })
+list:SetQuery("copper") -- filters by name/title/id (or your filterFn)
+```
+
+**ItemSlot, SlotGrid, ItemIcon** — inventory-shaped widgets. Slot data is the
+`{ id?, item?, count?, durability?, maxDurability?, label?, color? }` shape used by
+`Core.Inventory`; an entry with no id/item and count ≤ 0 renders empty:
+
+```lua
+local SlotGrid = require("GUI.Components.SlotGrid")
+local grid = SlotGrid({ cols = 9, rows = 1, count = 9, showHotkeys = true })
+grid:SetSlots({ { id = "grid_stone", count = 32 }, { id = "torch", count = 1 } })
+grid:SetSelected(1)
+
+local icon = require("GUI.Components.ItemIcon")({}) -- an Image; texture comes from item.icon
+icon:SetItem({ icon = "Textures/Blocks/default_stone.png",
+               iconOverlays = { "Textures/Resources/default_mineral_copper.png" } })
+```
+
+**StatBar, Modal, ToastFeed** — bars, dialogs, and notifications:
+
+```lua
+local StatBar = require("GUI.Components.StatBar")
+local hp = StatBar({ label = "HP", value = 80, max = 100 })
+hp:SetValue(65, 100)
+
+local Modal = require("GUI.Components.Modal")
+local modal = Modal({
+  title = "Respawn?", message = "You died.",
+  actions = { { text = "Respawn", onClick = function() modal:Dismiss() end } },
+})
+modal:GetBody():Label({ text = "Extra detail goes here." }) -- body is a normal panel
+
+local ToastFeed = require("GUI.Components.ToastFeed")
+local toasts = ToastFeed({}) -- screen root, top-right by default
+toasts:Push("Picked up copper", { tone = "success", duration = 3.5 })
+```
+
+**Tooltip, InteractPrompt** — hover detail and the `[E]` world prompt:
+
+```lua
+local Tooltip = require("GUI.Components.Tooltip")
+local tip = Tooltip.Attach(Tooltip({})) -- MUST be a screen root, never window:Add(...)
+tip:Show({ title = "Copper Pick", subtitle = "Tool", body = "+12 mining" }, mouseX, mouseY)
+tip:Hide()
+
+local InteractPrompt = require("GUI.Components.InteractPrompt")
+local prompt = InteractPrompt({ keyHint = "E" })
+prompt:Show({ label = "Open Crate", progress = 0.5 }) -- omit progress to hide the bar
+prompt:Hide()
+```
+
+`ActionBar` (the button row) is covered in [A toolbar](#a-toolbar) below. Mount
+components with `parent:Add(component)` inside a window, or `Screen.AddRoot(...)`
+for full-screen ones (`Modal`, `ToastFeed`, `InteractPrompt`; `Tooltip` has its own
+`Tooltip.Attach`). All of these take the usual `style = { ... }` overrides; remember
+layout keys go in `style`, not at the top level.
+
 ## Cursor and focus
 
 Windows need the cursor unlocked, but the game re-locks it by default. Use a lease
@@ -199,7 +321,11 @@ local UI = require("lib.LunarUI")
 local token = Tokens.Create("moon_menu", { description = "Moon menu interaction" })
 Screen.Cursor.BindToken(token)
 
-local menu = UI.Window({ title = "Moon Menu", visible = false, width = 300, height = 190 })
+local menu = UI.Window({
+  title = "Moon Menu",
+  visible = false,
+  style = { width = 300, height = 190 }, -- size lives in style only; see note below
+})
 local release = nil
 
 local function open()

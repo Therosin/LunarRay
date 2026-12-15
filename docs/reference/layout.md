@@ -13,13 +13,20 @@ LunarRay/
 ├─ LunarRay.Server/           headless dedicated server target sharing core/
 ├─ LunarRay.sln
 ├─ core/                      engine gameplay/engine classes
-│  ├─ World/                  octree, streaming, generation, meshing, brushes, voxel models
+│  ├─ World/                  octree, generation, brushes, voxel models, content registry
 │  ├─ World/Editor/           edit capability (`IWorldEditHost`) + `World.Edit` bindings
+│  ├─ Mesher/                 surface octree, adaptive mesher, RenderQuality, QuantizedSurfaceCache
+│  ├─ Renderer/               chunk streamer, terrain renderer, LOD policy/cache, atlas, shaders, shadows
+│  ├─ Rendering/              ModelAssetCache/ObjModelLoader, remote player avatars, scissor stack
+│  ├─ Materials/              material channels (albedo/_EM/_NRM/_SPC), composite material bindings
+│  ├─ Animation/              timeline DSL, skeletal blending, clothing/equipment components
+│  ├─ Settings/               typed settings sections, performance profiles, LOD bands
+│  ├─ Audio/                  audio subsystem
 │  ├─ Entities/               entity manager, voxel grids, flyweight prefab scripts
+│  ├─ AI/                     NPC mind, perception, utility AI, locomotion, dialogue
 │  ├─ Access/                 permissions & Lua access policies
 │  ├─ IO/                     typed ports, 2-phase logic ticks, pub/sub, 3D wire overlay
 │  ├─ Networking/             LiteNetLib/loopback transports, NetChannelBus, BinarySyncStream, Net.Expose, ServerWorldHost
-│  ├─ Rendering/              shaders, shadows, sky, remote player blocky avatar renderer
 │  ├─ Persistence/            .lrch binary octree codec, world save/load, InitialData
 │  ├─ Sandbox/                isolated budgeted MoonSharp sandboxes
 │  ├─ Node.cs, SceneNodes.cs  scene tree
@@ -27,7 +34,7 @@ LunarRay/
 ├─ Lua/                       LuaState, namespaces, main-thread queue
 ├─ FileSystem/                VFS + FS bindings
 ├─ Assets/                    AssetLoader + YAML/JSON/TOML bindings
-├─ tools/                     standalone browser authoring tools (AssetStudio.html)
+├─ tools/                     AssetStudio.html (browser) + CLI probes (QuantBench, StreamingProbe, RenderLifecycleProbe) + gen-normals.py
 ├─ package/                   runnable build
 │  ├─ LunarRay.exe
 │  ├─ engine.toml
@@ -35,12 +42,20 @@ LunarRay/
 │  ├─ Assets/                 ← edit your content here
 │  └─ data/                   ← FS root at runtime
 ├─ docs/                      this VitePress site
-├─ .github/workflows/          CI, docs deploy and rolling releases
-├─ .github/scripts/            cross-platform release assembly
+├─ .github/workflows/          ci.yml, docs.yml (Pages), discord-issues.yml
+├─ .github/scripts/            assemble-distribution.ps1 / .sh (release assembly)
+├─ tests/lua/                  plain Lua 5.1 contract suites (glob, don't count)
 ├─ LunarRay.Settings.Tests/     settings/profile/LOD tests
 ├─ LunarRay.Meshing.Tests/      mesher/quantization/render-quality tests
-└─ LunarRay.Editor.Tests/       terrain edit bindings, server actions, Lua module/UI tests
+│  └─ Persistence/             Persistence.Tests.csproj (codec/save-load tests)
+├─ LunarRay.Editor.Tests/       terrain edit bindings, server actions, animation, Lua module/UI tests
+└─ QuantizedPersistence.Tests/  quantized persistence identity/codec tests
 ```
+
+Five test projects are registered in `LunarRay.sln`; `dotnet test LunarRay.sln`
+runs all of them. The tracked `LunarRay.Tests/` directory is empty residue — the
+retired legacy suite is not in the solution (historic files live in gitignored
+`.local/LunarRay.Tests/`).
 
 ## `package/Scripts`
 
@@ -60,6 +75,7 @@ LunarRay/
 | `Core/Build/` | Opt-in build pack (`init.lua`, `Catalog.lua`, `GridBuilder.lua`, `TextureMode.lua`) |
 | `Core/WorldEditor/` | Opt-in terrain editor (`init.lua`, `Selection.lua`, `Tools.lua`) |
 | `Core/Devices/` | Opt-in devices pack (`init.lua`, `WiringTool.lua`, `Prefabs/*.lua`) |
+| `Server/main.lua` | Dedicated-server entrypoint (server Lua lifecycle/listeners) |
 | `Content/` | Block/fluid simulation scripts (`Water.lua`, `Lava.lua`) |
 | `Commands/*.lua` | Self-registering console commands (`spawn`, `wire`, `devices`, `catalog`, `give`, …) |
 | `GUI/` | Menus, HUDs and windows in screen folders with shared controls in `Components/` |
@@ -78,12 +94,16 @@ LunarRay/
 | `Resources/*.yml` | Ore/resource overlays |
 | `Effects/*.yml` | Surface effects |
 | `Prefabs/*.yml` | Authored voxel structures, entities, devices & 3D model prefabs |
-| `Materials/<id>/material.yml` | Render material manifests |
-| `Models/` | `.obj` / `.mtl`, `.glb`, `.gltf`, `.iqm`, `.m3d` 3D meshes |
+| `AI/` | NPC situations & dialogue pools consumed by `core/AI/` |
+| `Animations/Characters/` | Shared skeletal clip banks (`UAL1_Standard.glb`, `UAL2_Standard.glb`) |
+| `Characters/Models/`, `Characters/Prefabs/` | Rigged base bodies (`SuperheroBase/*.gltf`) and character prefabs (`ranger.yml`) |
+| `Clothing/Modular Parts/`, `Clothing/Outfits/` | Skinned clothing pieces & whole outfits |
+| `Objects/Equipment/` (+ other `Objects/` kits) | Bone-socket props (`.obj`) and 3D prop kits — there is no top-level `Assets/Models/` folder |
+| `Audio/` | Audio assets |
 | `World/Biomes/*.yml` | Biome rules |
 | `World/Templates/*.yaml` | 32×32 symbol fragments |
 | `World/Stamps/*.yml` + PNGs | Heightfield features |
-| `Textures/` | Block/device textures & sprite sheets |
+| `Textures/` (`Atlas/`, `Blocks/`, `Covers/`, `Effects/`, `Fluids/`, `Foliage/`, `Objects/`, `Resources/`, `UI/`) | Block/device textures, atlases (with `_EM`/`_NRM`/`_SPC` companions) & sprite sheets — there is no `Assets/Materials/` folder; a *material* is an id resolved against these textures |
 
 ## `package/data`
 

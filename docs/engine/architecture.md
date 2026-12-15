@@ -7,44 +7,107 @@ description: Startup sequence, main loop, scene tree, threading model and the Lu
 
 ## Startup
 
-`Program.Main` does, in order:
+Startup is four distinct phases. No world exists until phase 3, and no gameplay
+frame runs until phase 4 completes.
 
-1. Load `engine.toml` → `EngineSettings`.
-2. Handle validation/preview CLI flags and exit if one matched.
-3. Mark the main thread (`LuaMainThread.MarkMainThread`).
-4. Create `LuaState`; clear `Tokens`, `GameKeys`, `Container`.
-5. Create and bind subsystems: `LuaFSBinder`, `AssetLoader`, `TaskManager`, `Tokens`,
-   `GameKeys`, `ConditionObserverHost`, `KeyBindingManager`, `ScreenOverlay`.
-6. Mount `scripts` and `assets` VFS.
-7. Run `GameBootConfig.LoadAndRun` → `init.lua` returns overrides.
-8. Create the Raylib window using settings + boot title.
-9. Create the world runtime (`DefaultWorldRuntimeFactory`) → biomes, content, brushes, streamer.
-10. Build the scene tree (`GameSceneTree.Create`), apply `EngineSettings` to the streamer,
-    bind `Player`, and initialize `AccessManager`, `EntityManager`, `IONetworkManager`,
-    `WireOverlayRenderer`, and `SandboxManager`.
-11. Invoke `on_world_ready` in `init.lua`.
-12. Start `TaskManager`, enter the loop.
+### 1. Bootstrap: CLI, settings, VFS, `init.lua`
 
-Nothing in `init.lua` can query the world or player because none exists yet. That is a
-deliberate boundary; the boot script returns configuration only.
+1. Handle binding-group CLI (`Bindings.TryHandleCli`); parse `--log-level` /
+   `--log-file` (`Program.cs:52-63`).
+2. Load settings: `EngineSettings.Load()` (file search and overlay are specified in
+   [engine.toml](/reference/engine-toml)), then apply `UserSettingsService` overrides
+   (`Program.cs:65-72`).
+3. Handle validation/preview CLI flags and exit if one matched
+   (`TryHandleValidationCli`, `Program.cs:106-107`).
+4. Mark the main thread and create `LuaState`; clear `Tokens` / `GameKeys` and
+   `Container` (`Program.cs:110-114,145`).
+5. Bind subsystems to Lua, including the easy-to-miss ones:
+   `LuaFSBinder.BindLua`, `AssetLoader.BindLua`, `userSettings.BindLua`
+   (`Program.cs:117-119`), `PlayerIdentity.LoadOrCreate(resolvedDataDir)` for the
+   local player identity file (`Program.cs:122`), then `TaskManager.BindLua`,
+   `Tokens.BindLua`, `GameKeys.BindLua`, `conditionHost.BindLua`,
+   `KeyBindingManager` (apply settings, then bind) and `screenOverlay.BindLua`
+   (`Program.cs:124-130`). Register settings/user-settings/Lua/services in
+   `Container` (`Program.cs:146-154`).
+6. Mount content VFS (`ContentPathResolver.MountDefaultContent`, `Program.cs:156`).
+7. Run `GameBootConfig.LoadAndRun` → `init.lua` (`engine.boot_script`, default
+   `init.lua`) returns boot/world configuration (`Program.cs:159`). Nothing in
+   `init.lua` can query the world or player because none exists yet; the boot
+   script returns configuration only.
+
+### 2. Window and Menu/Loading loop
+
+1. Create the Raylib window from `EngineSettings` window keys and
+   `bootConfig.WindowTitle` (`Program.cs:162-175`); initialise audio and bind it.
+2. **Start `TaskManager` now, before the frame loop**
+   (`TaskManager.Start(...)`, `Program.cs:182`), so timer/background work is live
+   while the menu runs.
+3. Enter the single `while (!quitRequested && !Raylib.WindowShouldClose())` loop
+   (`Program.cs:608`) in `GameLifecycleState.Menu`. Fire
+   `bootConfig.InvokeOnInitPreloaded()` (stage 1, `Program.cs:576`); unless the
+   boot config defers the world load (or `LUNARRAY_AUTOPLAY=1`), request a load
+   (`Program.cs:578-582`). The Menu/Loading branch of the loop
+   (`Program.cs:689`) runs `LuaMainThread.RunQueued()`, audio, LunarUI input and
+   the loading screen, and drives remote handshake / warmup (below). It does
+   **not** run gameplay input, the scene update, entity tick or IO advance.
+
+### 3. World load: `WorldSession.Create` + scene tree
+
+Deferred until at least one Loading frame has rendered (`Program.cs:635`):
+
+1. `session = WorldSession.Create(req, …)` (`Program.cs:642`; remote join takes
+   the same call at `Program.cs:728`). Inside it: persistence/InitialData,
+   `DefaultWorldRuntimeFactory.Create` (biomes, content, brushes, streamer;
+   `Program.cs:2086-2087`), then `GameSceneTree.Create(worldRuntime, scenePreset)`
+   (`Program.cs:2088`), `streamerNode.ApplyEngineSettings(engineSettings)`
+   (`Program.cs:2091`), player binding (`BindWorld`, `Program.cs:2104/2117`),
+   and `EntityManager` / `IONetworkManager` / sandbox / access initialisation
+   inside the session.
+2. `StartWarmupOrFinish()` runs the world main script
+   (`RunMainScriptAndInvokeAllLoaded`) and starts terrain warmup
+   (`Program.cs:285-307`).
+
+### 4. Warmup → `OnWorldReady` → Playing
+
+While `Loading`, each frame pumps the client session, advances the streamer,
+updates frustum visibility and polls `GetWarmupProgress`
+(`Program.cs:764-847`). When ready (or on bounded timeout),
+`FinishWorldLoadingIntoPlaying()` (`Program.cs:314-330`):
+
+1. `session.ClientSession?.SendClientReady()`, restore warmup budgets, emit
+   `ready` load progress.
+2. Invoke the Lua global **`OnWorldReady`** with the world id
+   (`InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId)`,
+   `Program.cs:322`) — this is a `Program`-side global invocation, **not** a
+   `GameBootConfig` callback.
+3. Release the menu cursor claim, set `gameState = Playing`, invoke
+   `OnGameStateChanged("playing")`.
 
 ## The frame
+
+There is one loop (`Program.cs:608`) with two branches. The **Menu/Loading
+branch** (`session is null || Menu || Loading`, `Program.cs:689-856`) runs the
+deferred world load / remote handshake / warmup poll, then
+`LuaMainThread.RunQueued()`, audio and LunarUI menu/loading rendering — no
+gameplay input, no scene/entity/IO tick. The **gameplay branch** (Playing /
+Paused, from `Program.cs:915`) is:
 
 ```text
 while not close:
   dt = clamp(frameTime, 0.0001, 0.1)
-  KeyBindingManager.BeginFrame()
+  KeyBindingManager.BeginFrame(); screenOverlay.BeginFrame()
+  # --- gameplay branch only ---
   resolve cursor leases (Alt hold, Tab latch; skip a chord shared with ui_dismiss)
   screenOverlay.ProcessInput()       # LunarUI pointer/key/text pass + contextual dismissal
   if UI did not consume: pause/resume fallback; reserve the consume/fallback chord
   recompute cursor lock/camera capture after UI callbacks
-  if gameplay input allowed: KeyBindingManager.Update()
+  if gameplay input allowed && !paused: KeyBindingManager.Update()
   player input snapshot → fixed-step Lua prediction (on_update), queued for remote authority
   if remote client: ClientSession.Pump(), SendCommand per step, reconcile (state + replay), RemotePlayers.SyncFromSession
   LuaMainThread.RunQueued()          # timer/background callbacks + optional Lua editor task
   scene root.Update(dt)
-  entityManager.Update(dt)           # entity scripts & next-tick grid pruning
-  ioNetwork.Update(dt)               # fixed-rate 2-phase logic & pub/sub ticks
+  entityManager.Tick(dt)             # EntityManager.cs:936 — entity scripts & next-tick grid pruning
+  ioNetwork.Advance(dt)              # IONetwork.cs:691; Program.cs:1181-1182 — fixed-rate 2-phase logic & pub/sub ticks
   sandboxManager.TickAll()           # cooperative sandbox slices
   conditionHost.Advance(dt * 1000)
   streamer.UpdateFrustumVisibility(camera, aspect)
@@ -62,6 +125,9 @@ while not close:
     screenOverlay.RenderFrame()      # draw hooks + LunarUI roots (input already processed)
   EndDrawing
 ```
+
+Note the exact entry-point names: `EntityManager.Tick(dt)` and
+`IONetworkManager.Advance(dt)` (`Program.cs:1181-1182`), not `Update`.
 
 For dedicated-server startup and multiplayer replication details, see [Networking & dedicated server](/engine/networking).
 
@@ -139,7 +205,8 @@ The rule of thumb: **produce immutable data off-thread, apply it on-thread**.
 grouped by responsibility (`[performance]`, `[world]`, `[generation]`, `[rendering]`,
 `[atmosphere]`, …), with the flat properties remaining the single source of truth. Legacy
 keys and `user.toml` overlays are migrated to canonical paths; see
-[Engine settings](/engine-settings).
+[engine.toml reference](/reference/engine-toml) for the canonical key spec and
+[Engine settings](/engine-settings) for behaviour/design notes.
 
 Notable render defaults:
 
@@ -148,8 +215,11 @@ Notable render defaults:
 - Minimum render quantization: `Q0`; base tessellation: `1.0`.
 
 `GameBootConfig` merges those defaults with the table returned by `init.lua`, normalises
-world height to the chunk grid and computes sea level. It also owns the `on_world_ready`
-callback.
+world height to the chunk grid and computes sea level. It owns
+`InvokeOnInitPreloaded()` (`GameBootConfig.cs:187`, called at `Program.cs:576`) and the
+static `InvokeOnWorldUnloading(LuaState)` (`GameBootConfig.cs:239`, called at
+`Program.cs:378`). It does **not** own `OnWorldReady`: that global is invoked by
+`Program` in `FinishWorldLoadingIntoPlaying` (`Program.cs:322`, phase 4 above).
 
 ## Where to add a feature
 

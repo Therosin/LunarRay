@@ -31,13 +31,19 @@ the source revision for the job.
 Build(SurfaceOctree target, ISurfaceContent content,
       IReadOnlyList<MeshNeighbor>? neighbors = null,
       SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-      CancellationToken cancellation = default);          // RenderQuality.Default
+      CancellationToken cancellation = default,
+      bool smoothNormals = true, SurfaceMeshMetrics? metrics = null);   // RenderQuality.Default
 
 Build(SurfaceOctree target, ISurfaceContent content, RenderQuality quality,
       IReadOnlyList<MeshNeighbor>? neighbors = null,
       SurfaceTextureSpace textureSpace = SurfaceTextureSpace.World,
-      CancellationToken cancellation = default);
+      CancellationToken cancellation = default,
+      bool smoothNormals = true, SurfaceMeshMetrics? metrics = null);
 ```
+
+(`AdaptiveSurfaceMesher.cs:13-27`.) `smoothNormals` selects smooth vs. crisp-facet
+shading for this build; `metrics`, when supplied, collects the build statistics
+reported in `SurfaceMesh.Stats` instead of only timings.
 
 The explicit-quality overload captures tessellation for that build only. There is no global
 tessellation static.
@@ -114,8 +120,9 @@ and topology/materials/fluids are retained where they cannot be represented safe
 | Publication | selection of a valid product | mesh rebuild |
 | GPU lifetime | budgeted upload/disposal | scheduling |
 
-- A job captures the target's source revision, requested quality, and the **desired** seam
-  quality (presence included) of each participating neighbour.
+- A job captures the target's source revision, requested quality, and the **published**
+  (displayed) seam quality (presence included) of each participating neighbour — see
+  [Seam continuity](#seam-continuity).
 - A completed representation is published atomically if it is still wanted, and otherwise enters
   the bounded product cache if its source is still valid. It is discarded only when a real
   dependency changed.
@@ -132,9 +139,13 @@ and topology/materials/fluids are retained where they cannot be represented safe
   bounded window before moving into the cache.
 
 Requested quality, published quality and seam compatibility are distinct. A neighbour's
-requested change alone does not rebuild dependants; the seam key follows the neighbour's
-desired quality so a coherent LOD switch reselects cached representations instead of rebuilding
-beside a neighbour that is merely mid-transition.
+requested change alone does not rebuild dependants: seam geometry is built against the
+neighbour's **displayed/published** quality (`TerrainRenderWork.cs:1574-1576`), so a job
+never publishes a new mesh beside a neighbour that is merely mid-transition. The requested
+quality is used as the seam quality **only** for a neighbour that has not published yet
+(`SeamQuality`, `TerrainRenderWork.cs:1996-2003`). When the neighbour's new representation
+publishes, its displayed quality changes and dependants rebuild against it (or reselect a
+cached representation built for that seam).
 
 ## Seam continuity
 
@@ -146,8 +157,12 @@ readonly record struct MeshNeighbor(
     bool IsOutsideWorld = false, float TessellationScale = 1f);
 ```
 
-The render job supplies each neighbour's snapshot at that neighbour's desired quality (falling
-back to what an undemanded neighbour displays) and its tessellation scale. The mesher:
+The render job supplies each neighbour's snapshot at that neighbour's **published**
+(displayed) quality — falling back to its requested quality only before its first publish
+(`TerrainRenderWork.SeamQuality`, `TerrainRenderWork.cs:1996-2003`) — and its tessellation
+scale. A resident-but-undemanded neighbour does not participate at all: it draws nothing, so
+culling a facing wall against it would leave a hole (`TerrainRenderWork.cs:1568-1571,2042-2047`).
+The mesher:
 
 - clips exposed faces against neighbouring solid geometry,
 - clips fluids against neighbouring fluids,
@@ -194,6 +209,42 @@ layer:b=stone;r=copper;c=;e=crack;f=top
 The atlas is enabled by default. Set `LUNARRAY_DISABLE_TERRAIN_ATLAS=1` to test per-material draws.
 A world with more distinct layer combinations than the atlas capacity falls back to
 per-material draws.
+
+### Material channels
+
+Implemented (`MaterialChannels.cs:12-93`). Every material may provide four channels:
+
+| Channel | `MaterialTextureChannel` | Companion suffix | Meaning |
+|---|---|---|---|
+| Albedo | `Albedo` | — (base path) | Primary colour/appearance |
+| Emissive | `Emissive` | `_EM` | Self-illumination colour/distribution; does not itself emit dynamic world light |
+| Normal | `Normal` | `_NRM` | Per-pixel surface orientation for lighting |
+| Specular | `Specular` | `_SPC` | Specular reflection distribution/strength |
+
+- **Companion naming:** `MaterialChannelPaths.CompanionPath` inserts the suffix before the
+  file extension (`t000.png` → `t000_NRM.png`), including for atlas-tile references when
+  cropped (`MaterialChannels.cs:23-53`). `MaterialChannelCache.Resolve` loads the three
+  optional companions per material (`MaterialChannels.cs:74-93`); a missing companion is
+  `default` and the shader falls back (no emissive added; geometric/interpolated normal;
+  default specular).
+- **Runtime atlas:** the terrain atlas keeps a **per-channel atlas page** with the same slot
+  layout — separate emissive/normal/specular textures beside the albedo page
+  (`TerrainTextureAtlas.cs:57-72`, `HasEmissiveChannel` / `HasNormalChannel` /
+  `HasSpecularChannel`). `LayeredTextureCompositor` composes each present channel for a
+  layered key with the same block/resource/cover/effect coverage semantics as albedo;
+  absent channels stay neutral (see [Content pipeline](/engine/content-pipeline)).
+- **Authored atlases** are used as-is: the same UV region addresses the corresponding
+  region in each companion sheet, and authored layouts are never repacked into the
+  runtime-generated atlas.
+- **Shader:** `TerrainLightingShader` declares `normalAtlas`/`specularAtlas`/`emissiveAtlas`
+  plus standalone `normalMap`/`specularMap`/`emissiveMap`, mode uniforms
+  (`uNormalMode`/`uSpecularMode`/`uEmissiveMode`: 0 none, 1 atlas tile, 2 standalone) and
+  strength uniforms (`uNormalStrength`, `uSpecularStrength`, `uEmissiveStrength`)
+  (`TerrainLightingShader.cs:142-153`).
+
+Examples shipped in `package/Assets/Textures/Atlas/`: `DirtySpaceRedux/t000.png` +
+`t000_NRM.png`; `LunarRay/*_EM.png`, `LunarRay/*_NRM.png`; `SM0201/t000_SPC.png` (and
+`t001/t002_SPC.png`).
 
 ## Lighting and atmosphere
 

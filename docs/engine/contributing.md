@@ -10,16 +10,33 @@ LunarRay is GPL-3.0. Source files carry the copyright header; keep it intact.
 ## Prerequisites
 
 - .NET 10 SDK
-- A GPU with OpenGL 3.3+ (Raylib)
+- A GPU with OpenGL 3.3+ (Raylib) — only needed to *run* the client; builds and
+  headless tests do not need a window
+- Lua 5.1 — only for the `tests/lua/*.lua` contract suites (CI uses
+  `leafo/gh-actions-lua` at 5.1; MoonSharp in the engine is a separate VM, but the
+  plain-Lua suites must be run by a system `lua` 5.1)
 - Optional: bun, for the documentation site
+- Optional, only for `tools/gen-normals.py`: Python 3.12 with NumPy/Pillow/SciPy,
+  or `uv` (see [Tools](/tools/))
 
 ## Build and test
 
+Build and test in the **same configuration** — `dotnet test --no-build` reuses the
+build output, so a Debug build followed by a Release test fails with missing
+Release outputs. The sequence below mirrors `.github/workflows/ci.yml`:
+
 ```sh
-dotnet build LunarRay.sln
-dotnet test LunarRay.sln --configuration Release --no-build --no-restore
-dotnet run --project LunarRay.csproj
+dotnet restore LunarRay.sln
+dotnet build LunarRay.sln -c Release --no-restore
+dotnet test LunarRay.sln -c Release --no-build --no-restore
+(for suite in tests/lua/*.lua; do lua "$suite" || exit; done)
+dotnet run --project LunarRay.csproj -c Release
 ```
+
+Expected result: the build finishes with no errors, every test project registered
+in `LunarRay.sln` passes (five today — see below), and each Lua suite exits 0.
+To verify a world-pipeline change headlessly, add the matching phase scenario from
+[Validation](/engine/validation).
 
 Testing the solution runs every active test project. The retired legacy suite is not part of
 the solution. CI builds once per platform and reuses that output for tests and release
@@ -49,9 +66,12 @@ you do not need to rebuild the engine — but content assets are loaded from the
 5. Handle exceptions so a bad script cannot crash the frame.
 6. Add it to [the Lua API index](/reference/lua-api) and the relevant page under
    `docs/lua/`.
-7. Add a test in the relevant active test project (`LunarRay.Settings.Tests`,
-   `LunarRay.Meshing.Tests` or `LunarRay.Editor.Tests`; new test projects in the solution
-   join CI automatically).
+7. Add a test in the relevant active test project — the five registered in
+   `LunarRay.sln` are `LunarRay.Settings.Tests`, `LunarRay.Meshing.Tests`,
+   `LunarRay.Editor.Tests`, `Persistence.Tests`
+   (`LunarRay.Meshing.Tests/Persistence/Persistence.Tests.csproj`) and
+   `QuantizedPersistence.Tests`; new test projects in the solution join CI
+   automatically.
 
 Prefer additive names. If you must rename, keep the old name as an alias for one release
 cycle and document the migration.
@@ -117,4 +137,11 @@ Guidelines:
 
 - Biome `rules` authoring coverage and template override consumption.
 - More render batching / atlas capacity beyond 256 tiles.
-- Multiplayer: server Lua controls, authoritative action requests, terrain/entity snapshots, `Net.Expose`, and player transform/avatar sync are available. Custom rigged player models and broader multiplayer authoring-tool support remain follow-ups. See the networking reference for current bounds.
+- Multiplayer: server Lua controls, authoritative action requests, terrain/entity snapshots, `Net.Expose`, and player transform/avatar sync are available. Broader multiplayer authoring-tool support remains a follow-up. See the networking reference for current bounds.
+- Rigged character models: skeletal animation (clip banks, state blending,
+  replicated playback), modular skinned clothing and bone-socket equipment now
+  ship in the engine — see [Animation, clothing & equipment](/engine/animation-clothing)
+  for the architecture and the example prefab (`ranger.yml`) — with script-facing
+  pages at [Animation](/lua/animation) and [Equipment](/lua/equipment). Remaining
+  work is mostly breadth: more outfits/props, better authoring previews, and
+  multiplayer avatar authoring tools.

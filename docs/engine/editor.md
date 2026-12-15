@@ -114,8 +114,9 @@ helpers for deterministic replay and future tools.
 
 - holds an `OctreeEditorSelection(Path, TargetDepth)`
 - applies selection operations (`ApplySelectionLeafState`, `ApplySelectionFacePushPull`,
-  `ApplySelectionCornerDisplacement`, `ApplySelectionSubdivide`, `ApplySelectionMerge`,
-  `ApplyBrushFill`, `ApplyBrushSetMaterial`)
+  `ApplySelectionFaceMaterial`, `ApplySelectionCornerDisplacement`,
+  `ApplySelectionSubdivide`, `ApplySelectionMerge`, `ApplyBrushFill`,
+  `ApplyBrushSetMaterial`)
 - owns an `OctreeEditorCommandHistory(capacity = 256)` with `CanUndo`, `CanRedo`,
   `TryUndo`, `TryRedo`
 - normalises selection depth (`EnsureSelectionDepth`, `SubdivideSelectionToDepth`,
@@ -139,9 +140,19 @@ pre-edit layer ids and the cell centre. See [Block events](/lua/block-events).
 
 ## Remeshing
 
-An edit marks the chunk dirty; the streamer remeshes at most
-`max_dirty_remeshes_per_frame` chunks per frame. Edits near chunk borders wake neighbours
-through the external neighbour sampler; there is no global remesh.
+An edit marks the chunk dirty and the streamer schedules remesh work through its
+render-revision/budget pipeline; edits near chunk borders wake neighbours through
+the external neighbour sampler — there is no global remesh.
+
+::: warning `max_dirty_remeshes_per_frame` is currently parsed but unused
+`performance.max_dirty_remeshes_per_frame` (default 4, range 1–16) is parsed from
+`engine.toml` into `EngineSettings` and copied onto
+`OctreeChunkStreamer.MaxDirtyRemeshesPerFrame`, but no consumer reads that value
+today (verified by searching `core/` for `MaxDirtyRemeshesPerFrame` — only the
+declaration, the settings plumbing and the assignment exist). Do not rely on it as
+a per-frame remesh cap; dirty-chunk pacing is governed by the streamer's render
+revisions and budgets instead.
+:::
 
 ## Failure modes
 

@@ -218,9 +218,3 @@ through `FS` and `Assets` instead.
 - Lua errors in timers are swallowed by `Tasks` (see [Timers](/lua/tasks)) — wrap
   development code in `pcall` when in doubt.
 
-## Related design notes
-
-World-generation architecture and its progress notes live in:
-
-- `plans/World_Generation_Implementation.md`
-- `plans/world_generation_refactor_progress.md`

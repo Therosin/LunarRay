@@ -5,7 +5,7 @@ description: Build voxel grids, mount devices, register Lua placeables, and mana
 
 # Grid Builder, Placeables & Hotbar
 
-Enable `require("Core.BuildSystem").Init()` and `require("Core.Inventory").Init()` independently in `Scripts/main.lua`. They share one hotbar. Use `Core.Build.Catalog` for placeables and `Core.Items` for gear. The [field workshop](/lua/progression) combines inventory, harvesting, crafting and progression.
+Enable `require("Core.BuildSystem").Init()` and `require("Core.Inventory").Init()` independently in `Scripts/main.lua`. They share one hotbar. Use `Core.Build.Catalog` for placeables and `Core.Items` for gear. The [field workshop](/lua/progression) combines inventory, harvesting, crafting and progression; see also [Gameplay systems](/lua/gameplay-systems) for crafting, harvesting, containers and status effects built on the same modules.
 
 ## Default controls
 
@@ -16,6 +16,8 @@ Enable `require("Core.BuildSystem").Init()` and `require("Core.Inventory").Init(
 | Left click | `build_place` | Place block/entity, extend a voxel grid, mount a device onto a grid, or use/equip the selected inventory item |
 | Right click | `build_remove` | Remove targeted voxel grid block or deconstruct targeted entity (checks `configure` access) |
 | <kbd>I</kbd> | `toggle_inventory` | Open/close the inventory and character window |
+| <kbd>K</kbd> | `toggle_crafting` | Open/close the crafting window |
+| <kbd>P</kbd> | `toggle_progression` | Open/close the progression window |
 | <kbd>B</kbd> | `toggle_build` | Open/close the build library |
 | <kbd>T</kbd> | Texture Mode | Toggle Cube 2 / Sauerbraten-style live surface texturing & UV alignment mode |
 
@@ -50,6 +52,25 @@ Per-face overrides are saved automatically inside `entities.json` (`SurfaceOverr
 - **Creative vs. Survival mode:** Toggle with `buildmode creative` / `buildmode survival`
   (or `GridBuilder.SetCreativeMode(false)`). In survival mode, entries with a `cost` table
   verify and consume stacks from `Core.Inventory` automatically.
+
+## First placement, end to end
+
+Before registering anything custom, confirm the bundled loop works in your build:
+
+1. Press <kbd>B</kbd> to open the build library and pick any entry (e.g. a grid
+   block or a device).
+2. Aim at open terrain and left-click: a grid block starts a new buildable voxel
+   grid, an `entity`-kind entry spawns snapped to the 1 m grid (or mounts onto a
+   grid cell if you aim at one).
+3. **Verify:** the block/device is visibly placed where the preview showed. In
+   survival mode (`buildmode survival`) its `cost` stacks are consumed — if nothing
+   places, run `give grid_stone 32` in the console and retry, and check the hotbar
+   slot you picked is the active one.
+4. Press <kbd>I</kbd> / <kbd>K</kbd> / <kbd>P</kbd> to sanity-check the neighbouring
+   windows (inventory, crafting, progression) open and close cleanly.
+
+For the full loop — harvesting the materials, crafting with them, and spending
+progression unlocks — follow [Progression & unlocks](/lua/progression).
 
 ## Registering custom Lua placeables (`Core.Build.Catalog`)
 

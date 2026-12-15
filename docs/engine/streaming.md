@@ -154,9 +154,12 @@ interface IWorldJournal
     WorldJournalReplayReport ReplayDeterministic(
         Func<WorldJournalDelta, bool> applyDelta,
         Func<string> computeFinalHash);
-    string DescribeState();
 }
 ```
+
+`DescribeState()` is **not** part of `IWorldJournal`
+(`OctreeStreamingJournal.cs:43-53`); it exists only on the concrete
+`InMemoryWorldJournalStub` (`OctreeStreamingJournal.cs:101-109`).
 
 `InMemoryWorldJournalStub` records snapshots (`Coord`, `StateHash`, `SequenceId`,
 `CapturedUtc`) and deltas (`Coord`, `CommandName`, `DeterministicHash`), and replays them in

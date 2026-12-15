@@ -19,7 +19,15 @@ description: The terms used across the engine, the content format and this docum
 | **Surface layer** | A rule that paints block/cover/ore based on height, slope and noise. Evaluated top-to-bottom; first match wins. |
 | **Feather** | How far a material blends at its edges (`none`, `short`, `medium`). |
 | **Layer** | One of block, resource, cover, effect, fluid level within a cell. |
-| **Material** | A render definition under `Assets/Materials/<id>/`, referenced by `baseMaterial`. |
+| **Material** | A material **id** (e.g. `grass`, `stone`, `sand`) used as the texture/atlas resolution key — not a file or folder. Blocks reference it as `baseMaterial` (`BlockDefinition.BaseMaterial` in `WorldContentRegistry.cs`) and biomes as `material:` (defaulting to `grass` when blank). There is no `Assets/Materials/` folder; textures live under `Assets/Textures/`. |
+| **Material channel** | An optional companion texture for a base (albedo) texture: emissive `_EM`, normal `_NRM`, specular `_SPC`, resolved by suffix (`core/Materials/MaterialChannels.cs`). |
+| **RenderQuality** | Immutable per-mesh-job quality: quantization level + tessellation scale (`core/Mesher/RenderQuality.cs`). Never read from shared statics mid-job. |
+| **LOD band** | One distance band mapping range → `RenderQuality` (quantization level + tessellation scale); bands come from `[rendering.lod]` in `engine.toml` or the default band list. |
+| **QuantizedSurfaceCache** | Cache of derived quantized surface snapshots keyed by content + `RenderQuality` (`core/Mesher/QuantizedSurfaceCache.cs`), so distant chunks reuse coarse snapshots instead of remeshing from source. |
+| **Animation timeline** | A reusable, chainable sequence of tween/clip/wait steps (`Animation()` builder) played by the `AnimationScheduler` against a target such as an entity or UI element. Distinct from skeletal clip state. |
+| **Clothing / outfit** | Skinned mesh pieces (`Clothing/Modular Parts/`) or a whole outfit (`Clothing/Outfits/`) sharing the wearer's skeleton and pose, declared per slot in a prefab's `clothing:` map. |
+| **Equipment socket** | A named bone (`hand_l`, `spine_03`, …) a rigid prop attaches to; declared in a prefab's `equipment:` map (bone + model + offset/rotation/scale) and positioned each frame from the bone transform. |
+| **Crafting / Progression** | Optional bundled Lua gameplay windows/systems (Crafting UI, Progression UI) toggled by the `toggle_crafting` (K) and `toggle_progression` (P) keybindings; see [Keybindings](/reference/keybindings). |
 | **Cover** | A thin overlay such as grass or snow, optionally scattering foliage billboards. |
 | **Resource** | An embedded ore/vein overlay inside a block. |
 | **Effect** | A non-geometric surface overlay such as cracks or wetness. |

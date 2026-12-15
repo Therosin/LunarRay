@@ -85,9 +85,15 @@ if vfs then
 end
 ```
 
-A VFS handle exposes `Exists`, `ReadAllText`, `ReadAllBytes`, `GetFileInfo`,
-`EnumerateFiles(prefix?)` and `List(prefix?)`. Mounted file systems are **read-only**;
-a loose file wins over a zip entry with the same path.
+A VFS handle (`VirtualFileSystem`, registered as a MoonSharp userdata type)
+exposes `Exists`, `ReadAllText`, `ReadAllBytes`, `GetFileInfo`,
+`EnumerateFiles(prefix?)`, `List(prefix?)` (alias of `EnumerateFiles`), and
+`OpenRead(path)`, which returns a readable stream over the loose file or zip
+entry (in `preload` mode it is a read-only in-memory copy). It also carries
+properties: `Name`, `IsReadOnly` (always `true` — VFSes are baked-in read-only),
+and `LoadMode` (`"Preload"` or `"Stream"`, from the mount options). Mounted
+file systems are **read-only**; a loose file wins over a zip entry with the
+same path.
 
 Paths given to `MountVFS` are resolved by the process, not by `FS`'s root.
 
@@ -116,9 +122,10 @@ Assets.LoadJsonInto("Config/loot.json", "LOOT")
 print(LOOT.tables[1].name)
 ```
 
-Paths are relative to `Assets/`. YAML keys keep their authored casing in Lua (the loader
-uses a camel-case convention for typed bindings, but the generic Lua table keeps the
-document's names).
+Paths are relative to `Assets/`. For the generic Lua table returned by
+`LoadYaml`/`LoadJson`/`LoadToml`, the loader copies keys as authored into the
+Lua table — author keys in the casing you intend to read (typed C# bindings
+are a separate path and may normalise).
 
 ## Logging
 

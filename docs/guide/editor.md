@@ -21,20 +21,40 @@ hold <kbd>F</kbd>/<kbd>R</kbd> + scroll = sculpt · <kbd>Ctrl</kbd>+<kbd>Z</kbd>
 
 ## Entering edit mode
 
-Press <kbd>F2</kbd>. A compact panel appears at the bottom of the screen:
+Press <kbd>F2</kbd>. A compact panel appears at the bottom of the screen
+(`Scripts/GUI/WorldEditor/init.lua`, with `components/ToolCards.lua` and
+`components/Footer.lua`):
 
 ```text
-TERRAIN EDITOR                                  Active
-[Carve / Place] [Face] [Corner] [Paint]
-Cover (T) Effect (G)          Undo (Ctrl+Z) Redo (Ctrl+Y) Exit (F2)
-Grid 1m (d4)          Brush Stone          Step 0.125m
+World Editor                                       [LOCAL]
+[Carve / Place]    [Face]    [Corner]    [Paint]
+Cover   Effect   Undo   Redo   Exit
+Grid 1m (d4)       Brush Stone       Step 0.125m
 ```
+
+Reading the panel, row by row:
+
+- **Header** — the title plus a `LOCAL`/`REMOTE` badge: `REMOTE` on a multiplayer
+  client whose edits are sent to the server for validation (see the multiplayer note
+  below).
+- **Tool cards** — `Carve / Place`, `Face`, `Corner`, `Paint`. Click one to select it
+  persistently.
+- **Action bar** — `Cover`, `Effect`, `Undo`, `Redo`, `Exit` buttons. These buttons
+  carry **no key hints** (the labels are plain button text); the keys still work —
+  Cover <kbd>T</kbd>, Effect <kbd>G</kbd>, Undo <kbd>Ctrl</kbd>+<kbd>Z</kbd>, Redo
+  <kbd>Ctrl</kbd>+<kbd>Y</kbd>, Exit <kbd>F2</kbd>.
+- **Footer** — the current grid size/depth, brush name, and sculpt step.
+
+Key hints: only **some** cards show one. The `Face` and `Corner` cards display your
+configured binding (default <kbd>F</kbd> / <kbd>R</kbd>), because those hints follow
+bindings; `Carve / Place` shows the static text `Scroll` and `Paint` shows the static
+text `LMB/RMB`. So if you rebind Face/Corner, their card hints follow — the other
+cards' hints do not change.
 
 The cyan box is the current grid cell. A yellow outline marks the face you are aiming
 at. Holding <kbd>F</kbd> or <kbd>R</kbd> highlights the corresponding tool and switches
 the operation; releasing the key restores the tool you last clicked. Your reach is
-`edit_reach` (default **64 units**), so you can work on a cliff from the air. Key hints
-in the panel follow your configured bindings.
+`edit_reach` (default **64 units**), so you can work on a cliff from the air.
 
 ## The palette & unlimited brushes
 
