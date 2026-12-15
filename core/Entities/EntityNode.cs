@@ -225,11 +225,11 @@ public sealed class EntityNode : Node3D
 
     public Vector3 TransformLocalPoint(Vector3 localPoint)
     {
-        var rotated = Vector3.Transform(localPoint, CreateEulerRotationMatrix(RotationEulerDeg));
-        return new Vector3(
-            Position.X + (rotated.X * Scale.X),
-            Position.Y + (rotated.Y * Scale.Y),
-            Position.Z + (rotated.Z * Scale.Z));
+        var scaled = new Vector3(
+            localPoint.X * Scale.X,
+            localPoint.Y * Scale.Y,
+            localPoint.Z * Scale.Z);
+        return Position + Vector3.Transform(scaled, CreateEulerRotationMatrix(RotationEulerDeg));
     }
 
     public void RecalculateWorldBounds()

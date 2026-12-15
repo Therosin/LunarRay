@@ -1,9 +1,15 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Text;
+using System.Text.Json;
 using LunarRay.Core;
+using LunarRay.Core.Access;
+using LunarRay.Core.Entities;
 using LunarRay.Core.Networking;
+using LunarRay.Core.World.Content;
 using LunarRay.FileSystem;
 using LunarRay.Lua;
+using Raylib_cs;
 
 namespace LunarRay.Editor.Tests;
 
@@ -488,6 +494,87 @@ public sealed class ServerNetworkSnapshotTests
             Assert.AreEqual(30f, after.X!.Value, 0.005f,
                 "A delayed older server step must not overwrite newer authoritative movement.");
             Assert.AreEqual(newerStep, after.ServerStep!.Value);
+        }
+        finally
+        {
+            RestorePackageScripts(scriptsDir);
+        }
+    }
+
+    [TestMethod]
+    public void LateJoinerEntityAnimation_KeepsFreshPhaseBeforeBindEntities()
+    {
+        string scriptsDir = WriteController("NoOp.lua", NoOpController);
+        try
+        {
+            using var fixture = new Fixture(settings => settings with { PlayerScript = "Core/NoOp.lua" });
+            LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", scriptsDir));
+
+            using var alice = fixture.Connect("AliceFirst");
+
+            var ent = fixture.Host.EntityManager.RestoreEntity(
+                "late_anim_ent", "test_box", "Animated Box", Vector3.Zero, 0f, Vector3.One,
+                Vector3.One, new Vector3(0f, 0.5f, 0f), true, true,
+                new Color(180, 180, 180, 255), false, "box",
+                Vector3.One, Vector3.Zero, null, null, null, null, null, null);
+            ent.EnsureSkeletalAnimation().PlayClip("Idle_Loop", loop: true, speed: 1f, blend: 0f);
+
+            // Populate the server's shared snapshot cache while Time is near 0.
+            for (int i = 0; i < 2; i++)
+            {
+                fixture.Pump();
+                alice.Session.Pump();
+            }
+
+            // Advance Time past 1.75s without changing public state so the shared cache stays at Time ~= 0.
+            for (int i = 0; i < 7; i++)
+                fixture.Host.Tick(0.25f);
+
+            fixture.Sent.Clear();
+
+            // Late-joining client receives snapshots before BindEntities is called.
+            using var bob = fixture.Connect("BobLate");
+            for (int i = 0; i < 4; i++)
+            {
+                fixture.Pump();
+                bob.Session.Pump();
+            }
+
+            int bobEntitySnapshots = 0;
+            foreach (var frame in fixture.Sent)
+            {
+                if (frame.Target != bob.PeerId
+                    || !string.Equals(frame.Channel, SnapshotTransfer.Channel, StringComparison.Ordinal)
+                    || !string.Equals(frame.EventName, "part", StringComparison.Ordinal))
+                    continue;
+
+                using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(frame.Payload));
+                var root = doc.RootElement;
+                if (root.TryGetProperty("Kind", out var kindEl)
+                    && string.Equals(kindEl.GetString(), "entity", StringComparison.Ordinal)
+                    && root.TryGetProperty("Index", out var idxEl)
+                    && idxEl.GetInt32() == 0
+                    && root.TryGetProperty("Bytes", out var bytesEl))
+                {
+                    string snapshotJson = Encoding.UTF8.GetString(bytesEl.GetBytesFromBase64());
+                    if (snapshotJson.Contains("\"Id\":\"late_anim_ent\"", StringComparison.Ordinal))
+                        bobEntitySnapshots++;
+                }
+            }
+
+            Assert.AreEqual(1, bobEntitySnapshots,
+                "Late joiner must receive a single fresh entity snapshot without a stale Time=0 resend on pass 2.");
+            Assert.IsTrue(bob.Session.EntityStates.TryGetValue("late_anim_ent", out var bobState));
+            Assert.IsNotNull(bobState.Animation);
+            Assert.IsTrue(bobState.Animation!.Time > 1.5f,
+                $"Expected fresh animation Time > 1.5s, got {bobState.Animation.Time}.");
+
+            var clientEntities = new EntityManager(new WorldContentRegistry(), new AccessManager());
+            bob.Session.BindEntities(clientEntities);
+            var replica = clientEntities.Get("late_anim_ent");
+            Assert.IsNotNull(replica?.SkeletalAnimation);
+            Assert.IsTrue(replica!.SkeletalAnimation!.Time > 1.5f,
+                $"Expected bound replica animation Time > 1.5s, got {replica.SkeletalAnimation.Time}.");
         }
         finally
         {

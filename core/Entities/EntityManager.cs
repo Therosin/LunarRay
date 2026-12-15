@@ -437,6 +437,7 @@ public sealed class EntityManager
         var ids = _entities.Keys.ToArray();
         for (int i = 0; i < ids.Length; i++)
             Destroy(ids[i]);
+        Animations.Clear();
         _nextEntityNumber = 0;
     }
 
@@ -990,7 +991,6 @@ public sealed class EntityManager
         }
 
         Ai.Tick(dt, this, _entities, _contentRegistry, _renderStreamer);
-        Animations.Tick(dt);
 
         if (_entities.Count > 0)
         {
@@ -1000,6 +1000,8 @@ public sealed class EntityManager
                     skeletal.Tick(dt);
             }
         }
+
+        Animations.Tick(dt);
     }
 
     public bool DispatchEntityEvent(EntityNode entity, string eventName, string? actorId = null, float dt = 0f)

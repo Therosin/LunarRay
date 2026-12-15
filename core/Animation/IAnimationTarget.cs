@@ -18,6 +18,17 @@ using Raylib_cs;
 namespace LunarRay.Core.Animation;
 
 /// <summary>
+/// Live progress snapshot for an entity's currently active skeletal clip.
+/// </summary>
+public readonly record struct ActiveClipStatus(
+    bool IsPlaying,
+    bool MatchesRevision,
+    float TimeSeconds,
+    float BaseDurationSeconds,
+    float Speed,
+    bool DurationResolved);
+
+/// <summary>
 /// Abstraction for any object that can be driven by the native animation scheduler
 /// (EntityNode, PointLightNode, LunarUI Lua tables, cameras, etc.).
 /// </summary>
@@ -36,6 +47,17 @@ public interface IAnimationTarget
     /// otherwise the named state's configured flag, defaulting to looping for raw clips).
     /// </summary>
     bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective);
+
+    int CurrentClipRevision => 0;
+    bool TryGetActiveClipStatus(int expectedRevision, out ActiveClipStatus status)
+    {
+        status = default;
+        return false;
+    }
+    void AdvanceActiveClipForCurrentFrame(int expectedRevision, float wallDt) { }
+    void SyncActiveClipTime(int expectedRevision, float clipTimeSeconds) { }
+    string CanonicalizePropertyKey(string property) => property;
+    bool UsesCompositePropertyAliases => false;
 }
 
 /// <summary>
@@ -246,6 +268,54 @@ public sealed class EntityAnimationTarget : IAnimationTarget
         }
     }
 
+    public int CurrentClipRevision => _entity.SkeletalAnimation?.Revision ?? 0;
+    public bool UsesCompositePropertyAliases => true;
+
+    public string CanonicalizePropertyKey(string property) => NormalizeProperty(property) switch
+    {
+        "pitch" => "rotationx",
+        "yaw" => "rotationy",
+        "roll" => "rotationz",
+        "alpha" => "opacity",
+        "emissionintensity" => "emission",
+        var norm => norm,
+    };
+
+    public bool TryGetActiveClipStatus(int expectedRevision, out ActiveClipStatus status)
+    {
+        if (_entity.SkeletalAnimation is not { } anim)
+        {
+            status = new ActiveClipStatus(false, false, 0f, 0f, 1f, false);
+            return true;
+        }
+
+        bool matches = anim.Revision == expectedRevision;
+        float baseDur = 0f;
+        bool resolved = matches && anim.TryGetActiveClipBaseDurationSeconds(_entity.VisualModel, out baseDur);
+        status = new ActiveClipStatus(anim.IsPlaying, matches, anim.Time, resolved ? baseDur : 0f, anim.Speed, resolved);
+        return true;
+    }
+
+    public void AdvanceActiveClipForCurrentFrame(int expectedRevision, float wallDt)
+    {
+        if (_entity.SkeletalAnimation is { IsPlaying: true } anim
+            && anim.Revision == expectedRevision
+            && float.IsFinite(wallDt)
+            && wallDt > 0f)
+        {
+            anim.Tick(wallDt);
+        }
+    }
+
+    public void SyncActiveClipTime(int expectedRevision, float clipTimeSeconds)
+    {
+        if (_entity.SkeletalAnimation is { IsPlaying: true } anim
+            && anim.Revision == expectedRevision)
+        {
+            anim.SetTime(clipTimeSeconds);
+        }
+    }
+
     public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
     {
         clipDuration = 0f;
@@ -408,6 +478,14 @@ public sealed class PointLightAnimationTarget : IAnimationTarget
                 return false;
         }
     }
+
+    public bool UsesCompositePropertyAliases => true;
+
+    public string CanonicalizePropertyKey(string property) => EntityAnimationTarget.NormalizeProperty(property) switch
+    {
+        "lightintensity" => "intensity",
+        var norm => norm,
+    };
 
     public bool TryPlayClip(string clipOrState, bool? loop, float? speed, float? blend, out float clipDuration, out bool loopEffective)
     {
