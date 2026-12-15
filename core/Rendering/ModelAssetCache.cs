@@ -115,6 +115,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
     internal ParsedObjModel? CpuObj { get; init; }
     internal List<ObjGpuSubMesh> ObjSubMeshes { get; } = [];
     internal bool GpuReady { get; set; }
+    internal bool GpuUploadFailed { get; set; }
 
     internal Model RaylibModel;
     internal bool HasRaylibModel { get; set; }
@@ -714,6 +715,7 @@ public sealed unsafe class LoadedModelAsset : IDisposable
         }
 
         GpuReady = false;
+        GpuUploadFailed = false;
     }
 
     public void Dispose() => UnloadGpu();
@@ -737,12 +739,12 @@ public sealed unsafe class ModelAssetCache : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, LoadedModelAsset> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LoadedAnimationBank> _animationBanks = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _loadingBanks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _loadingBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ClipTimingTable?> _clipTimingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _failedBanks = new(StringComparer.OrdinalIgnoreCase);
     private int _cacheGeneration;
-    private double _lastBudgetFrameTime = -1.0;
+    private long _nextBankLoadToken;
     private int _frameAttachmentUploads;
     private const int MaxAttachmentUploadsPerFrame = 1;
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
@@ -816,18 +818,67 @@ public sealed unsafe class ModelAssetCache : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// Returns true if the given model path is already GPU-uploaded in the cache (0ms draw cost).
-    /// </summary>
-    public bool IsGpuCached(string modelPath)
+    private static bool TryBuildVariantCacheKey(
+        string? modelPath,
+        string? mtlOverridePath,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides,
+        out string normPath,
+        out string normMtl,
+        out string cacheKey)
     {
-        if (!TryValidateAssetPath(modelPath, out string normPath))
+        normMtl = string.Empty;
+        cacheKey = string.Empty;
+        if (!TryValidateAssetPath(modelPath, out normPath, requireSupportedModelExtension: true))
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(mtlOverridePath))
+        {
+            if (!TryValidateAssetPath(mtlOverridePath, out normMtl)
+                && !TryResolveRelativeAssetPath(ObjModelLoader.GetParentAssetDir(normPath), mtlOverridePath, out normMtl))
+            {
+                return false;
+            }
+        }
+
+        cacheKey = BuildCacheKey(normPath, normMtl, materialColorOverrides);
+        return true;
+    }
+
+    /// <summary>
+    /// Returns true if the given model variant is already GPU-uploaded in the cache (0ms draw cost).
+    /// </summary>
+    public bool IsGpuCached(
+        string modelPath,
+        string? mtlOverridePath = null,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides = null)
+    {
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out _, out _, out string cacheKey))
             return false;
         lock (_lock)
         {
-            return _assets.TryGetValue(normPath, out var existing) && existing.GpuReady;
+            return _assets.TryGetValue(cacheKey, out var existing) && existing.GpuReady;
         }
     }
+
+    internal bool IsGpuWarmupSettled(
+        string modelPath,
+        string? mtlOverridePath = null,
+        IReadOnlyDictionary<string, Color>? materialColorOverrides = null)
+    {
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out _, out _, out string cacheKey))
+            return true;
+        lock (_lock)
+        {
+            if (_failed.Contains(cacheKey))
+                return true;
+            return _assets.TryGetValue(cacheKey, out var existing) && (existing.GpuReady || existing.GpuUploadFailed);
+        }
+    }
+
+    /// <summary>
+    /// Resets per-frame attachment upload budget at an explicit frame boundary.
+    /// </summary>
+    public void BeginFrame() => _frameAttachmentUploads = 0;
 
     /// <summary>
     /// Frame-budget gate for lazy GPU uploads of modular clothing/equipment attachments so
@@ -835,13 +886,6 @@ public sealed unsafe class ModelAssetCache : IDisposable
     /// </summary>
     public bool TryConsumeAttachmentUploadBudget()
     {
-        double now = Raylib.IsWindowReady() ? Raylib.GetTime() : 0.0;
-        if (Math.Abs(now - _lastBudgetFrameTime) > 1e-6)
-        {
-            _lastBudgetFrameTime = now;
-            _frameAttachmentUploads = 0;
-        }
-
         if (_frameAttachmentUploads >= MaxAttachmentUploadsPerFrame)
             return false;
 
@@ -854,21 +898,13 @@ public sealed unsafe class ModelAssetCache : IDisposable
     /// so modular clothing/equipment attachments defer to the next frame instead of stacking on frame 1.
     /// </summary>
     internal void MarkBaseModelUploadedThisFrame()
-    {
-        double now = Raylib.IsWindowReady() ? Raylib.GetTime() : 0.0;
-        if (Math.Abs(now - _lastBudgetFrameTime) > 1e-6)
-        {
-            _lastBudgetFrameTime = now;
-            _frameAttachmentUploads = 0;
-        }
-        _frameAttachmentUploads = MaxAttachmentUploadsPerFrame;
-    }
+        => _frameAttachmentUploads = MaxAttachmentUploadsPerFrame;
 
     /// <summary>
     /// Incrementally warms up uncached models/clothing/equipment referenced by live entities
     /// (ideal to call once per frame during the Loading screen). Returns true if more remain.
     /// </summary>
-    public bool WarmupEntityModelsStep(LunarRay.Core.Entities.EntityManager? entities, Shader? litShader, int maxUploads = 2)
+    public bool WarmupEntityModelsStep(LunarRay.Core.Entities.EntityManager? entities, Shader? litShader = null, int maxUploads = 2)
     {
         if (entities is null || !Raylib.IsWindowReady() || maxUploads <= 0)
             return false;
@@ -878,9 +914,10 @@ public sealed unsafe class ModelAssetCache : IDisposable
         {
             if (!ent.IsAlive) continue;
 
-            if (!string.IsNullOrWhiteSpace(ent.VisualModel) && !IsGpuCached(ent.VisualModel))
+            if (!string.IsNullOrWhiteSpace(ent.VisualModel)
+                && !IsGpuWarmupSettled(ent.VisualModel, ent.VisualMtlOverride, ent.VisualMaterialColors))
             {
-                GetOrLoad(ent.VisualModel, ensureGpu: true, ent.VisualMtlOverride, ent.VisualMaterialColors, litShader);
+                GetOrLoad(ent.VisualModel, ensureGpu: true, ent.VisualMtlOverride, ent.VisualMaterialColors, litShader: null);
                 if (++uploaded >= maxUploads)
                     return true;
             }
@@ -889,18 +926,18 @@ public sealed unsafe class ModelAssetCache : IDisposable
             {
                 foreach (var part in eq.Clothing.Values)
                 {
-                    if (part.Visible && !string.IsNullOrWhiteSpace(part.ModelPath) && !IsGpuCached(part.ModelPath))
+                    if (part.Visible && !string.IsNullOrWhiteSpace(part.ModelPath) && !IsGpuWarmupSettled(part.ModelPath))
                     {
-                        GetOrLoad(part.ModelPath, ensureGpu: true, litShader: litShader);
+                        GetOrLoad(part.ModelPath, ensureGpu: true, litShader: null);
                         if (++uploaded >= maxUploads)
                             return true;
                     }
                 }
                 foreach (var item in eq.Equipment.Values)
                 {
-                    if (item.Visible && !string.IsNullOrWhiteSpace(item.ModelPath) && !IsGpuCached(item.ModelPath))
+                    if (item.Visible && !string.IsNullOrWhiteSpace(item.ModelPath) && !IsGpuWarmupSettled(item.ModelPath))
                     {
-                        GetOrLoad(item.ModelPath, ensureGpu: true, litShader: litShader);
+                        GetOrLoad(item.ModelPath, ensureGpu: true, litShader: null);
                         if (++uploaded >= maxUploads)
                             return true;
                     }
@@ -960,20 +997,47 @@ public sealed unsafe class ModelAssetCache : IDisposable
             return;
 
         int generation;
+        long loadToken;
         lock (_lock)
         {
-            if (_animationBanks.ContainsKey(normPath) || _failedBanks.Contains(normPath) || !_loadingBanks.Add(normPath))
+            if (_animationBanks.ContainsKey(normPath) || _failedBanks.Contains(normPath) || _loadingBanks.ContainsKey(normPath))
                 return;
             generation = _cacheGeneration;
+            loadToken = ++_nextBankLoadToken;
+            _loadingBanks[normPath] = loadToken;
         }
 
-        string? fullPath = ResolveModelFileOnDisk(normPath);
+        string? fullPath;
+        try
+        {
+            fullPath = ResolveModelFileOnDisk(normPath);
+        }
+        catch
+        {
+            lock (_lock)
+            {
+                if (generation == _cacheGeneration
+                    && _loadingBanks.TryGetValue(normPath, out long activeToken)
+                    && activeToken == loadToken)
+                {
+                    _loadingBanks.Remove(normPath);
+                }
+            }
+            return;
+        }
+
         if (string.IsNullOrEmpty(fullPath))
         {
             lock (_lock)
             {
-                _loadingBanks.Remove(normPath);
-                _failedBanks.Add(normPath);
+                if (generation == _cacheGeneration
+                    && _loadingBanks.TryGetValue(normPath, out long activeToken)
+                    && activeToken == loadToken)
+                {
+                    _loadingBanks.Remove(normPath);
+                    if (!_animationBanks.ContainsKey(normPath))
+                        _failedBanks.Add(normPath);
+                }
             }
             return;
         }
@@ -992,8 +1056,16 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
             lock (_lock)
             {
-                _loadingBanks.Remove(normPath);
                 if (generation != _cacheGeneration)
+                {
+                    loaded?.Dispose();
+                    return;
+                }
+
+                if (_loadingBanks.TryGetValue(normPath, out long activeToken) && activeToken == loadToken)
+                    _loadingBanks.Remove(normPath);
+
+                if (_animationBanks.ContainsKey(normPath))
                 {
                     loaded?.Dispose();
                     return;
@@ -1016,24 +1088,44 @@ public sealed unsafe class ModelAssetCache : IDisposable
         if (!TryValidateAssetPath(animationPath, out string normPath) || !SupportsAnimations(normPath) || !Raylib.IsWindowReady())
             return null;
 
+        int generation;
         lock (_lock)
         {
             if (_animationBanks.TryGetValue(normPath, out var existing))
                 return existing;
             if (_failedBanks.Contains(normPath))
                 return null;
+            generation = _cacheGeneration;
         }
 
-        string? fullPath = ResolveModelFileOnDisk(normPath);
+        string? fullPath;
+        try
+        {
+            fullPath = ResolveModelFileOnDisk(normPath);
+        }
+        catch
+        {
+            return null;
+        }
+
         if (string.IsNullOrEmpty(fullPath))
         {
-            lock (_lock) { _failedBanks.Add(normPath); }
+            lock (_lock)
+            {
+                if (generation == _cacheGeneration && !_animationBanks.ContainsKey(normPath))
+                    _failedBanks.Add(normPath);
+            }
             return null;
         }
 
         var bank = LoadAnimationBankFromDisk(normPath, fullPath);
         lock (_lock)
         {
+            if (generation != _cacheGeneration)
+            {
+                bank?.Dispose();
+                return null;
+            }
             if (_animationBanks.TryGetValue(normPath, out var raced))
             {
                 bank?.Dispose();
@@ -1082,16 +1174,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
         IReadOnlyDictionary<string, Color>? materialColorOverrides = null,
         Shader? litShader = null)
     {
-        if (!TryValidateAssetPath(modelPath, out string normPath, requireSupportedModelExtension: true))
+        if (!TryBuildVariantCacheKey(modelPath, mtlOverridePath, materialColorOverrides, out string normPath, out string normMtl, out string cacheKey))
             return null;
-
-        string normMtl = string.Empty;
-        if (!string.IsNullOrWhiteSpace(mtlOverridePath))
-        {
-            if (!TryValidateAssetPath(mtlOverridePath, out normMtl))
-                return null;
-        }
-        string cacheKey = BuildCacheKey(normPath, normMtl, materialColorOverrides);
 
         lock (_lock)
         {
@@ -1173,7 +1257,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
     private void EnsureGpuUploaded(LoadedModelAsset asset, Shader? litShader)
     {
-        if (asset.GpuReady || !Raylib.IsWindowReady())
+        if (asset.GpuReady || asset.GpuUploadFailed || !Raylib.IsWindowReady())
             return;
 
         if (asset.IsObjFormat && asset.CpuObj is not null)
@@ -1215,19 +1299,17 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
         string? fullPath = ResolveModelFileOnDisk(asset.AssetPath);
         if (string.IsNullOrEmpty(fullPath))
+        {
+            asset.GpuUploadFailed = true;
             return;
+        }
 
         var model = Raylib.LoadModel(fullPath);
         if (model.MeshCount <= 0)
         {
             Raylib.UnloadModel(model);
+            asset.GpuUploadFailed = true;
             return;
-        }
-
-        if (litShader is { Id: > 0 } shader && model.Materials is not null)
-        {
-            for (int i = 0; i < model.MaterialCount; i++)
-                model.Materials[i].Shader = shader;
         }
 
         asset.RaylibModel = model;
@@ -1351,6 +1433,8 @@ public sealed unsafe class ModelAssetCache : IDisposable
             {
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = m.MaterialCount > 0 ? m.Materials[matIdx] : baseMat;
+                if (litVertexColorMaterial is { Shader.Id: > 0 } lit)
+                    mat.Shader = lit.Shader;
                 MaterialMap* albedo = (tint.HasValue && mat.Maps is not null) ? &mat.Maps[(int)MaterialMapIndex.Albedo] : null;
                 Color priorColor = albedo is not null ? albedo->Color : Color.White;
                 if (albedo is not null && tint is { } t)
@@ -1439,16 +1523,17 @@ public sealed unsafe class ModelAssetCache : IDisposable
             // Raylib material[0] is the default material; glTF materials start at index 1 when MaterialCount == mats + 1.
             int matCount = mats.GetArrayLength();
             int offset = asset.RaylibModel.MaterialCount == matCount + 1 ? 1 : 0;
+            uint defaultTexId = Rlgl.GetTextureIdDefault();
 
             void ShareSlot(ref Material mat, MaterialMapIndex slot, string? vfsKey)
             {
                 if (string.IsNullOrEmpty(vfsKey) || mat.Maps is null)
                     return;
                 var current = mat.Maps[(int)slot].Texture;
-                if (current.Id <= 0)
+                if (current.Id == 0 || current.Id == defaultTexId)
                     return;
 
-                if (_textureCache.TryGetValue(vfsKey, out var cached) && cached.Id > 0)
+                if (_textureCache.TryGetValue(vfsKey, out var cached) && cached.Id > 0 && cached.Id != defaultTexId)
                 {
                     if (cached.Id != current.Id)
                     {
@@ -1470,7 +1555,7 @@ public sealed unsafe class ModelAssetCache : IDisposable
                 ref var rlMat = ref asset.RaylibModel.Materials[i + offset];
                 ShareSlot(ref rlMat, MaterialMapIndex.Albedo, ResolveImageVfsPath(matElem, "baseColorTexture", "pbrMetallicRoughness"));
                 ShareSlot(ref rlMat, MaterialMapIndex.Normal, ResolveImageVfsPath(matElem, "normalTexture"));
-                ShareSlot(ref rlMat, MaterialMapIndex.Metalness, ResolveImageVfsPath(matElem, "metallicRoughnessTexture"));
+                ShareSlot(ref rlMat, MaterialMapIndex.Roughness, ResolveImageVfsPath(matElem, "metallicRoughnessTexture", "pbrMetallicRoughness"));
             }
         }
         catch
@@ -1564,6 +1649,63 @@ public sealed unsafe class ModelAssetCache : IDisposable
 
         normalizedPath = normalized;
         return true;
+    }
+
+    /// <summary>
+    /// Resolves a relative asset reference (such as <c>./local.mtl</c> or <c>../Shared/paint.mtl</c>)
+    /// against <paramref name="baseAssetDir"/> while enforcing containment inside the mounted asset root.
+    /// </summary>
+    internal static bool TryResolveRelativeAssetPath(
+        string? baseAssetDir,
+        string? referencePath,
+        out string normalizedPath)
+    {
+        normalizedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(referencePath))
+            return false;
+
+        string trimmed = referencePath.Trim();
+        if (trimmed.IndexOf('\0') >= 0 || trimmed.IndexOf(':') >= 0)
+            return false;
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || Path.IsPathRooted(trimmed))
+            return false;
+
+        string forward = trimmed.Replace('\\', '/');
+        var stack = new List<string>(8);
+        bool isTopLevelPrefix = forward.StartsWith("Models/", StringComparison.OrdinalIgnoreCase)
+            || forward.StartsWith("Textures/", StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(baseAssetDir) && !isTopLevelPrefix)
+        {
+            if (!TryValidateAssetPath(baseAssetDir, out string normBase))
+                return false;
+            stack.AddRange(normBase.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        var segments = forward.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return false;
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg == ".")
+                continue;
+            if (seg == "..")
+            {
+                if (stack.Count == 0)
+                    return false;
+                stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(seg);
+        }
+
+        if (stack.Count == 0)
+            return false;
+
+        string candidate = string.Join('/', stack);
+        return TryValidateAssetPath(candidate, out normalizedPath);
     }
 
     /// <summary>
@@ -1944,12 +2086,14 @@ public sealed unsafe class ModelAssetCache : IDisposable
             _clipTimingCache.Clear();
             _failed.Clear();
             _failedBanks.Clear();
+            _frameAttachmentUploads = 0;
 
             if (Raylib.IsWindowReady())
             {
+                uint defaultTexId = Rlgl.GetTextureIdDefault();
                 foreach (var tex in _textureCache.Values)
                 {
-                    if (tex.Id > 0)
+                    if (tex.Id > 0 && tex.Id != defaultTexId)
                         Raylib.UnloadTexture(tex);
                 }
             }

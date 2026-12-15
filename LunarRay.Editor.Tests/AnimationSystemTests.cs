@@ -1501,4 +1501,158 @@ public sealed class AnimationSystemTests
         Assert.AreEqual(4.5f, scaledCenter.Y, 1e-5f);
         Assert.AreEqual(0f, scaledCenter.Z, 1e-5f);
     }
+
+    [TestMethod]
+    public void Equipment_RejectsInvalidPathsAndSkipsInvalidPersistedEntries()
+    {
+        LuaMainThread.MarkMainThread();
+        LuaFSBinder.MountVFS(new VirtualFileSystem("assets", PackageAssetsRoot));
+        string tempDir = Path.Combine(Path.GetTempPath(), "lunarray_equip_path_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            using var lua = new LuaState();
+            var registry = WorldContentRegistry.LoadFromAssetsVfs(lua);
+            var entities = new EntityManager(registry, new AccessManager(), lua: lua);
+            entities.BindLua(lua);
+
+            var ranger = entities.Spawn("ranger_npc", Vector3.Zero);
+            var initialClothingCount = ranger.Equipment!.Clothing.Count;
+            var initialOffhand = ranger.Equipment.Equipment["offhand"];
+
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Wear("hair", "../outside.gltf"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Wear("hair", "Textures/not_a_model.png"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Equip("offhand", "hand_l", "/etc/passwd"));
+            Assert.Throws<ArgumentException>(() => ranger.Equipment.Equip("offhand", "hand_l", "C:/evil.obj"));
+
+            lua.Global.Globals.Set("ranger", MoonSharp.Interpreter.UserData.Create(entities.GetHandle(ranger)));
+            Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""ranger.Equipment:wear("hair", "../outside.gltf")"""));
+            Assert.Throws<ScriptRuntimeException>(() => lua.Global.DoString("""ranger.Equipment:equip("offhand", "hand_l", "/abs.obj")"""));
+
+            Assert.AreEqual(initialClothingCount, ranger.Equipment.Clothing.Count);
+            Assert.AreSame(initialOffhand, ranger.Equipment.Equipment["offhand"]);
+
+            var clientEntities = new EntityManager(registry, new AccessManager());
+            var replica = ReplicatedEntity.Capture(ranger).Apply(clientEntities);
+            Assert.AreEqual(initialClothingCount, replica.Equipment!.Clothing.Count);
+
+            var saver = new WorldPersistenceService(tempDir, "path_test");
+            saver.BindRuntime(null, entities, null, null, null, null, lua);
+            Assert.IsTrue(saver.SaveWorld(out string? saveErr), saveErr);
+
+            string entitiesPath = saver.GetEntitiesPath();
+            var rootNode = JsonNode.Parse(File.ReadAllText(entitiesPath))!.AsObject();
+            foreach (var node in rootNode["entities"]!.AsArray())
+            {
+                var obj = node!.AsObject();
+                if (!string.Equals(obj["id"]?.GetValue<string>(), ranger.EntityId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                obj["clothing"]!.AsObject()["bad_cloth"] = new JsonObject
+                {
+                    ["model"] = "../outside.gltf",
+                    ["visible"] = true,
+                };
+                obj["equipment"]!.AsObject()["bad_eq"] = new JsonObject
+                {
+                    ["bone"] = "hand_l",
+                    ["model"] = "/etc/passwd",
+                    ["offset"] = new JsonArray(0f, 0f, 0f),
+                    ["rotation"] = new JsonArray(0f, 0f, 0f),
+                    ["scale"] = new JsonArray(1f, 1f, 1f),
+                    ["visible"] = true,
+                };
+            }
+            File.WriteAllText(entitiesPath, rootNode.ToJsonString());
+
+            var reloadedEntities = new EntityManager(registry, new AccessManager(), lua: lua);
+            var loader = new WorldPersistenceService(tempDir, "path_test");
+            loader.BindRuntime(null, reloadedEntities, null, null, null, null, lua);
+            Assert.IsTrue(loader.LoadWorld(null, out string? loadErr, reloadChunks: false), loadErr);
+
+            var restored = reloadedEntities.Get(ranger.EntityId)!;
+            Assert.IsFalse(restored.Equipment!.Clothing.ContainsKey("bad_cloth"));
+            Assert.IsFalse(restored.Equipment.Equipment.ContainsKey("bad_eq"));
+            Assert.AreEqual(initialClothingCount, restored.Equipment.Clothing.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ModelCache_FrameBudget_WarmupSettled_AndRelativeObjPaths()
+    {
+        ModelAssetCache.Shared.Clear();
+        try
+        {
+            // 1. Frame-explicit upload budget resets only on BeginFrame().
+            ModelAssetCache.Shared.BeginFrame();
+            Assert.IsTrue(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget());
+            Assert.IsFalse(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget(), "Budget must stay exhausted within the same frame.");
+
+            ModelAssetCache.Shared.BeginFrame();
+            ModelAssetCache.Shared.MarkBaseModelUploadedThisFrame();
+            Assert.IsFalse(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget(), "Base model upload must exhaust remaining attachment budget for the frame.");
+
+            ModelAssetCache.Shared.BeginFrame();
+            Assert.IsTrue(ModelAssetCache.Shared.TryConsumeAttachmentUploadBudget());
+
+            // 2. Warmup settling records failed loads cleanly; relative MTL overrides resolve or reject safely.
+            const string missingObj = "Objects/DoesNotExist_WarmupTest.obj";
+            Assert.IsFalse(ModelAssetCache.Shared.IsGpuWarmupSettled(missingObj));
+            Assert.IsNull(ModelAssetCache.Shared.GetOrLoad(missingObj, ensureGpu: false));
+            Assert.IsTrue(ModelAssetCache.Shared.IsGpuWarmupSettled(missingObj), "Failed load must settle warmup so later frames do not stall.");
+
+            Assert.IsTrue(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "../Shared/paint.mtl", out string relMtl));
+            Assert.AreEqual("Models/Shared/paint.mtl", relMtl);
+            Assert.IsTrue(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "./local.mtl", out string dotMtl));
+            Assert.AreEqual("Models/Ship/local.mtl", dotMtl);
+            Assert.IsFalse(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "../../../escape.mtl", out _));
+            Assert.IsFalse(ModelAssetCache.TryResolveRelativeAssetPath("Models/Ship", "/abs.mtl", out _));
+            Assert.IsNull(ModelAssetCache.Shared.GetOrLoad("Objects/Equipment/sword_1handed.obj", ensureGpu: false, mtlOverridePath: "../../../escape.mtl"));
+
+            // 3. Relative OBJ mtllib and map_Kd resolve inside Assets while rejecting escapes and rooted paths.
+            var fakeFs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Models/Shared/paint.mtl"] = "newmtl sharedMat\nKd 0.5 0.5 0.5\nmap_Kd ../Textures/hull.png\n",
+                ["Models/Ship/local.mtl"] = "newmtl localMat\nKd 0.5 0.5 0.5\nmap_Kd ./local.png\n",
+                ["Models/Ship/escaped_tex.mtl"] = "newmtl escMat\nKd 0.5 0.5 0.5\nmap_Kd ../../../escape.png\nmap_Kd C:/evil.png\n",
+            };
+            var requestedPaths = new List<string>();
+            string? FakeReader(string p)
+            {
+                requestedPaths.Add(p);
+                return fakeFs.TryGetValue(p, out string? txt) ? txt : null;
+            }
+
+            var sharedParsed = ObjModelLoader.ParseObj(
+                "mtllib ../Shared/paint.mtl\nusemtl sharedMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, sharedParsed.SubMeshes.Count);
+            Assert.AreEqual("Models/Textures/hull.png", sharedParsed.SubMeshes[0].DiffuseMapPath);
+
+            var localParsed = ObjModelLoader.ParseObj(
+                "mtllib ./local.mtl\nusemtl localMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, localParsed.SubMeshes.Count);
+            Assert.AreEqual("Models/Ship/local.png", localParsed.SubMeshes[0].DiffuseMapPath);
+
+            requestedPaths.Clear();
+            var badMtlParsed = ObjModelLoader.ParseObj(
+                "mtllib ../../../escape.mtl\nmtllib /abs.mtl\nmtllib ./escaped_tex.mtl\nusemtl escMat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+                baseAssetDir: "Models/Ship",
+                textReader: FakeReader);
+            Assert.AreEqual(1, requestedPaths.Count, "Escaping/rooted mtllib entries must be rejected before reader lookup.");
+            Assert.AreEqual("Models/Ship/escaped_tex.mtl", requestedPaths[0]);
+            Assert.IsNull(badMtlParsed.SubMeshes[0].DiffuseMapPath);
+        }
+        finally
+        {
+            ModelAssetCache.Shared.Clear();
+        }
+    }
 }

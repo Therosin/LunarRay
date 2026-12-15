@@ -157,8 +157,9 @@ public static partial class ObjModelLoader
                 else if (keyword.Equals("map_Kd", StringComparison.OrdinalIgnoreCase))
                 {
                     string texToken = ExtractMapPathToken(rest);
-                    if (!string.IsNullOrWhiteSpace(texToken) && ModelAssetCache.TryValidateAssetPath(texToken, out _))
-                        mapKd = CombineAssetPath(baseAssetDir, texToken);
+                    if (!string.IsNullOrWhiteSpace(texToken)
+                        && ModelAssetCache.TryResolveRelativeAssetPath(baseAssetDir, texToken, out string resolvedMapKd))
+                        mapKd = resolvedMapKd;
                 }
             }
         }
@@ -200,7 +201,7 @@ public static partial class ObjModelLoader
         var materials = new Dictionary<string, ParsedMtlMaterial>(StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(mtlOverridePath))
-            TryLoadMtlInto(materials, mtlOverridePath, baseAssetDir, readText);
+            TryLoadMtlInto(materials, mtlOverridePath, baseAssetDir, readText, allowTopLevelFallback: true);
 
         var accumulators = new Dictionary<string, SubMeshAccumulator>(StringComparer.Ordinal);
         string currentMtl = string.Empty;
@@ -244,7 +245,7 @@ public static partial class ObjModelLoader
             else if (keyword.Equals("mtllib", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(mtlOverridePath) && !string.IsNullOrWhiteSpace(rest))
-                    TryLoadMtlInto(materials, rest, baseAssetDir, readText);
+                    TryLoadMtlInto(materials, rest, baseAssetDir, readText, allowTopLevelFallback: false);
             }
             else if (keyword.Equals("usemtl", StringComparison.OrdinalIgnoreCase))
             {
@@ -403,20 +404,33 @@ public static partial class ObjModelLoader
         Dictionary<string, ParsedMtlMaterial> target,
         string mtlRef,
         string? baseAssetDir,
-        Func<string, string?> readText)
+        Func<string, string?> readText,
+        bool allowTopLevelFallback)
     {
-        if (!ModelAssetCache.TryValidateAssetPath(mtlRef, out _))
+        string? resolvedPath = null;
+        string? text = null;
+
+        if (ModelAssetCache.TryResolveRelativeAssetPath(baseAssetDir, mtlRef, out string relPath))
+        {
+            text = readText(relPath);
+            if (text is not null)
+                resolvedPath = relPath;
+        }
+
+        if (text is null
+            && allowTopLevelFallback
+            && ModelAssetCache.TryValidateAssetPath(mtlRef, out string topPath)
+            && !string.Equals(topPath, resolvedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            text = readText(topPath);
+            if (text is not null)
+                resolvedPath = topPath;
+        }
+
+        if (text is null || resolvedPath is null)
             return;
 
-        string path = CombineAssetPath(baseAssetDir, mtlRef);
-        if (!ModelAssetCache.TryValidateAssetPath(path, out string safePath))
-            return;
-
-        string? text = readText(safePath);
-        if (text is null)
-            return;
-
-        string? mtlDir = GetParentAssetDir(path);
+        string? mtlDir = GetParentAssetDir(resolvedPath);
         foreach (var kv in ParseMtl(text, mtlDir))
             target[kv.Key] = kv.Value;
     }

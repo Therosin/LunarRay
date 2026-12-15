@@ -1081,6 +1081,8 @@ public sealed class EntityNode : Node3D
             {
                 int matIdx = m.MeshMaterial is not null ? Math.Clamp(m.MeshMaterial[i], 0, Math.Max(0, m.MaterialCount - 1)) : 0;
                 var mat = (m.Materials is not null && m.MaterialCount > 0) ? m.Materials[matIdx] : baseMat;
+                if (litMat is { Shader.Id: > 0 } lit)
+                    mat.Shader = lit.Shader;
                 Raylib.SetMaterialTexture(ref mat, MaterialMapIndex.Albedo, tex);
                 if (_compositesByTextureId.TryGetValue((int)tex.Id, out var overrideMaterial))
                     overrideMaterial.ApplyTo(ref mat);

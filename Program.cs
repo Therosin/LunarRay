@@ -870,6 +870,7 @@ internal static class Program
                     else Raylib.EnableCursor();
                 }
 
+                ModelAssetCache.Shared.BeginFrame();
                 Raylib.BeginDrawing();
                 Raylib.ClearBackground(new Color(14, 18, 26, 255));
                 screenOverlay.RenderFrame();
@@ -884,10 +885,7 @@ internal static class Program
                 {
                     if (session is not null)
                     {
-                        Shader? loadLitShader = null;
-                        if (session.Streamer is not null && session.Streamer.TryGetVertexColorLitMaterial(out var loadLitMat))
-                            loadLitShader = loadLitMat.Shader;
-                        ModelAssetCache.Shared.WarmupEntityModelsStep(session.EntityManager, loadLitShader, maxUploads: 2);
+                        ModelAssetCache.Shared.WarmupEntityModelsStep(session.EntityManager, litShader: null, maxUploads: 2);
                     }
                     loadingFramesRendered++;
                 }
@@ -1221,6 +1219,7 @@ internal static class Program
             // --- Render ---
             long colorStart = Stopwatch.GetTimestamp();
             if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
+            ModelAssetCache.Shared.BeginFrame();
             Raylib.BeginDrawing();
             Raylib.ClearBackground(AtmosphereManager.ToRaylibColor(atmo.SkyHorizonColor));
 

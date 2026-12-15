@@ -25,6 +25,7 @@ using LunarRay.Core.Access;
 using LunarRay.Core.AI;
 using LunarRay.Core.Entities;
 using LunarRay.Core.IO;
+using LunarRay.Core.Rendering;
 using LunarRay.Core.Sandbox;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Streaming;
@@ -1369,10 +1370,11 @@ public sealed class WorldPersistenceService
                 foreach (var kv in e.Clothing)
                 {
                     var part = kv.Value;
-                    if (string.IsNullOrWhiteSpace(kv.Key) || part is null || string.IsNullOrWhiteSpace(part.Model))
+                    if (string.IsNullOrWhiteSpace(kv.Key) || part is null
+                        || !ModelAssetCache.TryValidateAssetPath(part.Model, out string normModel, requireSupportedModelExtension: true))
                         continue;
                     Color? tint = part.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
-                    eq.Wear(kv.Key, part.Model, tint, part.Visible);
+                    eq.Wear(kv.Key, normModel, tint, part.Visible);
                 }
             }
 
@@ -1384,13 +1386,14 @@ public sealed class WorldPersistenceService
                 {
                     var item = kv.Value;
                     if (string.IsNullOrWhiteSpace(kv.Key) || item is null
-                        || string.IsNullOrWhiteSpace(item.Bone) || string.IsNullOrWhiteSpace(item.Model))
+                        || string.IsNullOrWhiteSpace(item.Bone)
+                        || !ModelAssetCache.TryValidateAssetPath(item.Model, out string normModel, requireSupportedModelExtension: true))
                         continue;
                     var offset = FromArrFinite(item.Offset, Vector3.Zero);
                     var rot = FromArrFinite(item.Rotation, Vector3.Zero);
                     var scale = FromArrFinite(item.Scale, Vector3.One);
                     Color? tint = item.Tint is { Length: 4 } t ? new Color(t[0], t[1], t[2], t[3]) : null;
-                    eq.Equip(kv.Key, item.Bone, item.Model, offset, rot, scale, tint, item.Visible);
+                    eq.Equip(kv.Key, item.Bone, normModel, offset, rot, scale, tint, item.Visible);
                 }
             }
 

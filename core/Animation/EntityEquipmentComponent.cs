@@ -71,8 +71,11 @@ public sealed class EntityEquipmentComponent
         if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(modelPath))
             return;
 
+        if (!ModelAssetCache.TryValidateAssetPath(modelPath, out string normModel, requireSupportedModelExtension: true))
+            throw new ArgumentException($"Invalid clothing model path '{modelPath}'.", nameof(modelPath));
+
         string key = slot.Trim();
-        _clothing[key] = new SkinnedClothingPart(key, modelPath.Trim(), tint, visible);
+        _clothing[key] = new SkinnedClothingPart(key, normModel, tint, visible);
     }
 
     public bool RemoveClothing(string slot)
@@ -96,6 +99,9 @@ public sealed class EntityEquipmentComponent
         if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(boneName) || string.IsNullOrWhiteSpace(modelPath))
             return;
 
+        if (!ModelAssetCache.TryValidateAssetPath(modelPath, out string normModel, requireSupportedModelExtension: true))
+            throw new ArgumentException($"Invalid equipment model path '{modelPath}'.", nameof(modelPath));
+
         var offset = localOffset ?? Vector3.Zero;
         var rot = localRotationDeg ?? Vector3.Zero;
         var rawScale = localScale ?? Vector3.One;
@@ -116,7 +122,7 @@ public sealed class EntityEquipmentComponent
         _equipment[key] = new SocketEquipmentItem(
             key,
             boneName.Trim(),
-            modelPath.Trim(),
+            normModel,
             offset,
             rot,
             scale,
@@ -143,8 +149,11 @@ public sealed class EntityEquipmentComponent
         {
             foreach (var kv in clothing)
             {
-                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
-                    Wear(kv.Key, kv.Value);
+                if (!string.IsNullOrWhiteSpace(kv.Key)
+                    && ModelAssetCache.TryValidateAssetPath(kv.Value, out string normModel, requireSupportedModelExtension: true))
+                {
+                    Wear(kv.Key, normModel);
+                }
             }
         }
 
@@ -153,7 +162,8 @@ public sealed class EntityEquipmentComponent
             foreach (var kv in equipment)
             {
                 var spec = kv.Value;
-                if (spec is null || string.IsNullOrWhiteSpace(spec.Bone) || string.IsNullOrWhiteSpace(spec.Model))
+                if (spec is null || string.IsNullOrWhiteSpace(spec.Bone)
+                    || !ModelAssetCache.TryValidateAssetPath(spec.Model, out string normModel, requireSupportedModelExtension: true))
                     continue;
 
                 Vector3 offset = spec.Offset is { Length: >= 3 } o ? new(o[0], o[1], o[2]) : Vector3.Zero;
@@ -168,7 +178,7 @@ public sealed class EntityEquipmentComponent
                         t.Length >= 4 ? Math.Clamp(t[3], 0, 255) : 255)
                     : null;
 
-                Equip(kv.Key, spec.Bone, spec.Model, offset, rot, scale, tint, spec.Visible);
+                Equip(kv.Key, spec.Bone, normModel, offset, rot, scale, tint, spec.Visible);
             }
         }
     }
@@ -283,7 +293,14 @@ public sealed class EntityEquipmentLuaHandle
             var vis = tbl.Get("visible");
             if (!vis.IsNil()) visible = vis.CastToBool();
         }
-        _entity.EnsureEquipment().Wear(slot, modelPath, tint, visible);
+        try
+        {
+            _entity.EnsureEquipment().Wear(slot, modelPath, tint, visible);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ScriptRuntimeException(ex.Message);
+        }
     }
     public void wear(string slot, string modelPath, DynValue? opts = null) => Wear(slot, modelPath, opts);
 
