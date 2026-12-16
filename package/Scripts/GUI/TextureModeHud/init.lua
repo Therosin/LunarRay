@@ -131,17 +131,22 @@ function TextureModeHud.UpdateView(state)
         local idx = state.textureIndex or 0
         local total = state.textureCount or 0
         local name = state.textureName or "(none)"
-        TextureModeHud._headerLbl:SetText(string.format("TEXTURE MODE  |  %s  [%d/%d]  %s", folder, idx, total, name))
+        TextureModeHud._headerLbl:SetText(ExpandString("TEXTURE MODE  |  $folder  [$index/$total]  $name", {
+            folder = folder,
+            index = idx,
+            total = total,
+            name = name,
+        }))
     end
 
     if TextureModeHud._scopeBadge then
         local scope = tostring(state.scope or "face"):upper()
-        TextureModeHud._scopeBadge:SetText("[" .. scope .. "]")
+        TextureModeHud._scopeBadge:SetText(ExpandString("[$scope]", { scope = scope }))
     end
 
     if TextureModeHud._statusLbl then
         local targetText = state.targetName
-            and string.format("Aim: %s (%s)", state.targetName, state.targetFace or "?")
+            and ExpandString("Aim: $name ($face)", { name = state.targetName, face = state.targetFace or "?" })
             or "Aim at any spawned object / model"
         TextureModeHud._statusLbl:SetText(string.format(
             "%s   |   Off: (%.2f, %.2f)   Scale: (%.2f, %.2f)   Rot: %d deg",

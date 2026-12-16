@@ -11,6 +11,7 @@
     <PackageReference Include="Raylib-cs" Version="7.0.2" />
     <PackageReference Include="LibTessDotNet" Version="1.1.15" />
     <PackageReference Include="MoonSharp" Version="2.0.0" />
+    <Compile Include="../../core/LowPriorityTaskScheduler.cs" Link="LowPriorityTaskScheduler.cs" />
     <Compile Include="../../core/Mesher/*.cs" Link="Mesher/%(Filename)%(Extension)" />
     <Compile Include="../../core/Settings/EngineSettingTypes.cs" Link="Settings/%(Filename)%(Extension)" />
     <Compile Include="../../core/Renderer/LodManager.cs" Link="Renderer/%(Filename)%(Extension)" />

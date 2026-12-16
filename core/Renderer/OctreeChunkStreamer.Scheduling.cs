@@ -41,11 +41,18 @@ public sealed partial class OctreeChunkStreamer : Node
     /// <summary>Worlds are retained (but not generated/simulated) within this extra chunk radius.</summary>
     public int WorldRetentionChunks { get; set; } = 4;
 
-    /// <summary>Maximum concurrent terrain generation tasks.</summary>
-    public int MaxConcurrentTerrainTasks { get; set; } = 3;
+    /// <summary>
+    /// Non-presented residency margin beyond the circular render ring. Two chunks are required so
+    /// every 26-neighbour of an outermost drawn chunk (including diagonal corners) lies inside the
+    /// residency circle. It supplies boundary content without extending visible distance.
+    /// </summary>
+    private const int GeometryBoundaryChunks = 2;
+
+    /// <summary>Maximum concurrent terrain generation tasks (CPU-scaled default).</summary>
+    public int MaxConcurrentTerrainTasks { get; set; } = EngineSettings.Default.EffectiveTerrainGenerationConcurrency;
 
     /// <summary>Per-stage safety cap for authoritative generation (never more than the shared budget).</summary>
-    public int MaxConcurrentGenerationTasks { get; set; } = 3;
+    public int MaxConcurrentGenerationTasks { get; set; } = EngineSettings.Default.EffectiveTerrainGenerationConcurrency;
 
     /// <summary>Soft cap for retained authoritative worlds (LRU eviction beyond it).</summary>
     public int MaxRetainedChunkWorlds { get; set; } = 4096;
@@ -141,6 +148,8 @@ public sealed partial class OctreeChunkStreamer : Node
     private long _cancelledChunkWorkCount;
     private long _supersededChunkWorkCount = 0;
     private long _generationExecutionTicks;
+    private long _genAllocBytes;
+    private long _colAllocBytes;
     private int _generationCompletionCount;
     private int _generationDispatchedCount;
     private readonly long[] _generationTicksByCategory = new long[4];
@@ -164,6 +173,8 @@ public sealed partial class OctreeChunkStreamer : Node
     public int GenerationCompletionCount => _generationCompletionCount;
     public int GenerationDispatchedCount => _generationDispatchedCount;
     public long GenerationExecutionTicks => Interlocked.Read(ref _generationExecutionTicks);
+    public long TotalGenerationAllocBytes => Interlocked.Read(ref _genAllocBytes);
+    public long TotalColumnScanAllocBytes => Interlocked.Read(ref _colAllocBytes);
 
     public double AverageGenerationExecutionMs => _generationCompletionCount == 0 ? 0 : _generationExecutionTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _generationCompletionCount;
 
@@ -243,16 +254,18 @@ public sealed partial class OctreeChunkStreamer : Node
 
     private void AddFocusInterest(Vector3 position, float chunkSize, DateTime now)
     {
-        AddDemandRegion(position, LoadRadius, chunkSize, now, worldDemand: true, worldRetention: false, anchorBandRadius: -1);
-        AddDemandRegion(position, LoadRadius + WorldRetentionChunks, chunkSize, now, worldDemand: false, worldRetention: true, anchorBandRadius: -1);
+        int geometryRadius = LoadRadius + GeometryBoundaryChunks;
+        AddDemandRegion(position, geometryRadius, chunkSize, now, worldDemand: true, worldRetention: false, anchorBandRadius: -1);
+        AddDemandRegion(position, geometryRadius + WorldRetentionChunks, chunkSize, now, worldDemand: false, worldRetention: true, anchorBandRadius: -1);
     }
 
     private void AddAnchorInterest(StreamingAnchor anchor, float chunkSize, DateTime now)
     {
         int radius = Math.Clamp(anchor.RadiusChunks, 0, 24);
         // Anchors establish authoritative residency. They are not a render/visibility interest.
-        AddDemandRegion(anchor.Position, radius, chunkSize, now, worldDemand: true, worldRetention: false, anchorBandRadius: radius);
-        AddDemandRegion(anchor.Position, radius + WorldRetentionChunks, chunkSize, now, worldDemand: false, worldRetention: true, anchorBandRadius: radius);
+        int geometryRadius = Math.Clamp(radius + GeometryBoundaryChunks, 0, 24);
+        AddDemandRegion(anchor.Position, geometryRadius, chunkSize, now, worldDemand: true, worldRetention: false, anchorBandRadius: radius);
+        AddDemandRegion(anchor.Position, geometryRadius + WorldRetentionChunks, chunkSize, now, worldDemand: false, worldRetention: true, anchorBandRadius: radius);
     }
 
     private void AddDemandRegion(
@@ -447,52 +460,71 @@ public sealed partial class OctreeChunkStreamer : Node
         var geometryCleanup = _streamGeometryCleanup;
         var geometryCleanupStrength = _streamGeometryCleanupStrength;
         var provider = BiomeProvider;
-        int degree = Math.Clamp(Environment.ProcessorCount - 1, 2, 8);
-        var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = degree };
+        int degree = Math.Clamp(Environment.ProcessorCount / 3, 2, 4);
+        var options = new System.Threading.Tasks.ParallelOptions
+        {
+            MaxDegreeOfParallelism = degree,
+            TaskScheduler = LowPriorityTaskScheduler.Shared,
+        };
         System.Threading.Tasks.Parallel.ForEach(batch, options, key =>
         {
-            lock (_columnScanSync)
+            long allocStart = GC.GetAllocatedBytesForCurrentThread();
+            try
             {
-                if (version != Volatile.Read(ref _columnScanVersion))
-                    return;
-                if (_columnSurfaceChunkYCache.ContainsKey(key))
+                lock (_columnScanSync)
                 {
-                    _columnSurfaceRequests.TryRemove(key, out _);
-                    return;
+                    if (version != Volatile.Read(ref _columnScanVersion))
+                        return;
+                    if (_columnSurfaceChunkYCache.ContainsKey(key))
+                    {
+                        _columnSurfaceRequests.TryRemove(key, out _);
+                        return;
+                    }
                 }
-            }
 
-            int originX = (int)MathF.Round(key.X * chunkSize);
-            int originZ = (int)MathF.Round(key.Z * chunkSize);
-            float minH, maxH;
-            if (biomeCatalog is not null && templateCatalog is not null)
-            {
-                var cache = terrainColumns.GetOrAdd(originX, originZ, size, () =>
-                    new OctreeBiomeTerrainGenerator.ColumnSampleCache(
+                int originX = (int)MathF.Round(key.X * chunkSize);
+                int originZ = (int)MathF.Round(key.Z * chunkSize);
+                float minH, maxH;
+                if (biomeCatalog is not null && templateCatalog is not null)
+                {
+                    // Scanning only needs height ranges; create a lightweight column without biome data
+                    // and without caching it in the shared TerrainColumnCache (which stores full columns
+                    // with biome data for generation). This avoids polluting the shared cache with
+                    // lightweight columns that would break generation if retrieved.
+                    var cache = new OctreeBiomeTerrainGenerator.ColumnSampleCache(
                         originX, originZ, size, seed, provider,
                         biomeCatalog, templateCatalog, stampCatalog,
                         null, quantization,
-                        geometryCleanup, geometryCleanupStrength));
-                (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
-            }
-            else
-            {
-                float h = SampleTerrainHeightAt((key.X + 0.5f) * chunkSize, (key.Z + 0.5f) * chunkSize);
-                minH = maxH = h;
-            }
-            int minChunkY = (int)MathF.Floor(minH / chunkSize);
-            int maxChunkY = (int)MathF.Floor(maxH / chunkSize);
-            int seaChunkY = (int)MathF.Floor((OctreeBiomeTerrainGenerator.SeaLevel - 1f) / chunkSize);
-            bool flooded = minH < OctreeBiomeTerrainGenerator.SeaLevel;
-            if (flooded)
-                maxChunkY = Math.Max(maxChunkY, seaChunkY);
+                        geometryCleanup, geometryCleanupStrength,
+                        allocateBiomeData: false);
+                    (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
+                    cache.Dispose();
+                }
+                else
+                {
+                    float h = SampleTerrainHeightAt((key.X + 0.5f) * chunkSize, (key.Z + 0.5f) * chunkSize);
+                    minH = maxH = h;
+                }
+                int minChunkY = (int)MathF.Floor(minH / chunkSize);
+                int maxChunkY = (int)MathF.Floor(maxH / chunkSize);
+                int seaChunkY = (int)MathF.Floor((OctreeBiomeTerrainGenerator.SeaLevel - 1f) / chunkSize);
+                bool flooded = minH < OctreeBiomeTerrainGenerator.SeaLevel;
+                if (flooded)
+                    maxChunkY = Math.Max(maxChunkY, seaChunkY);
 
-            lock (_columnScanSync)
+                lock (_columnScanSync)
+                {
+                    if (version != Volatile.Read(ref _columnScanVersion))
+                        return;
+                    _columnSurfaceChunkYCache[key] = new ColumnExtent(minChunkY, maxChunkY, flooded);
+                    _columnSurfaceRequests.TryRemove(key, out _);
+                }
+            }
+            finally
             {
-                if (version != Volatile.Read(ref _columnScanVersion))
-                    return;
-                _columnSurfaceChunkYCache[key] = new ColumnExtent(minChunkY, maxChunkY, flooded);
-                _columnSurfaceRequests.TryRemove(key, out _);
+                long delta = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+                if (delta > 0)
+                    Interlocked.Add(ref _colAllocBytes, delta);
             }
         });
     }
@@ -552,19 +584,27 @@ public sealed partial class OctreeChunkStreamer : Node
 
     private void ApplyCompletedChunkWork()
     {
+        int count = 0;
         while (_completedGenerations.TryDequeue(out var generation))
         {
             ApplyGenerationCompletion(generation);
+            count++;
         }
+        LastAppliedCompletionCount = count;
     }
 
     private void DispatchChunkWork()
     {
         if (!_multiChunkStreamingEnabled)
+        {
+            LastDispatchLockWaitMs = 0;
             return;
+        }
 
+        long tWait = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_dispatchLock)
         {
+            LastDispatchLockWaitMs = System.Diagnostics.Stopwatch.GetElapsedTime(tWait).TotalMilliseconds;
             PrepareTerrainWorkLocked(DateTime.UtcNow);
             DispatchPreparedLocked();
         }
@@ -804,6 +844,7 @@ public sealed partial class OctreeChunkStreamer : Node
 
         TaskManager.EnqueueBackground(() =>
         {
+            long allocStart = GC.GetAllocatedBytesForCurrentThread();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
@@ -889,6 +930,9 @@ public sealed partial class OctreeChunkStreamer : Node
             }
             finally
             {
+                long delta = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+                if (delta > 0)
+                    Interlocked.Add(ref _genAllocBytes, delta);
                 lock (_dispatchLock)
                 {
                     _generationJobsInFlight--;

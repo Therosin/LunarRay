@@ -142,7 +142,16 @@ function StatBar:SetValue(value, maxValue)
         if type(self._formatter) == "function" then
             self._valueEl:SetText(tostring(self._formatter(self._value, self._max, self:GetRatio())))
         else
-            self._valueEl:SetText(string.format("%d / %d", math.floor(self._value + 0.5), math.floor(self._max + 0.5)))
+            local rv = math.floor(self._value + 0.5)
+            local rm = math.floor(self._max + 0.5)
+            if rv ~= self._lastDisplayValue or rm ~= self._lastDisplayMax then
+                self._lastDisplayValue = rv
+                self._lastDisplayMax = rm
+                self._valueEl:SetText(ExpandString("$value / $max", {
+                    value = rv,
+                    max = rm,
+                }))
+            end
         end
     end
     return self

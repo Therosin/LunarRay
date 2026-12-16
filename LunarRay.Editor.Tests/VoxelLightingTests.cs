@@ -212,4 +212,222 @@ public sealed class VoxelLightingTests
         Assert.AreEqual(14, registry.ResolveLightEmission("lava"));
         Assert.AreEqual(0, registry.ResolveLightEmission("stone"));
     }
+
+    [TestMethod]
+    public void SkyLight_LoadingOpaqueRoofChunkAboveLitChunk_CastsShadowDownward()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterBlock(new BlockDefinition { Id = "stone", Opacity = "opaque" });
+
+        var bottomCoord = new OctreeChunkCoord(0, 0, 0);
+        var topCoord = new OctreeChunkCoord(0, 1, 0);
+        var bottom = new EditableOctreeWorld(OctreeCellState.Empty);
+        bottom.SetWorldBounds(bottomCoord.ToWorldOrigin(16f), 16f);
+
+        var chunks = new Dictionary<OctreeChunkCoord, EditableOctreeWorld>
+        {
+            [bottomCoord] = bottom,
+        };
+        var engine = new VoxelLightEngine(
+            c => chunks.TryGetValue(c, out var w) ? w : null,
+            _ => 0,
+            registry,
+            _ => 0);
+
+        engine.OnChunkLoaded(bottomCoord);
+        engine.ProcessDirty(8);
+        Assert.IsTrue(engine.TryGetVolume(bottomCoord, out var bottomVol));
+        Assert.AreEqual(15, bottomVol.GetSky(8, 8, 8));
+        long revBefore = bottomVol.Revision;
+
+        // Now load an opaque stone roof chunk directly above it
+        var top = new EditableOctreeWorld(OctreeCellState.Solid);
+        top.Root.SetLayeredState("stone");
+        top.SetWorldBounds(topCoord.ToWorldOrigin(16f), 16f);
+        chunks[topCoord] = top;
+
+        engine.OnChunkLoaded(topCoord);
+        var changed = engine.ProcessDirty(8);
+
+        Assert.IsTrue(changed.Contains(topCoord));
+        Assert.IsTrue(changed.Contains(bottomCoord));
+        Assert.IsTrue(bottomVol.Revision > revBefore);
+        Assert.AreEqual(0, bottomVol.GetSky(8, 8, 8));
+    }
+
+    [TestMethod]
+    public void LightEngine_LoadingAdjacentChunk_ExchangesSkyAndBlockLightAcrossBorder()
+    {
+        var registry = new WorldContentRegistry();
+        registry.RegisterBlock(new BlockDefinition { Id = "stone", Opacity = "opaque" });
+        registry.RegisterBlock(new BlockDefinition { Id = "lava", Opacity = "translucent", Emissive = true, LightEmission = 14 });
+
+        var leftCoord = new OctreeChunkCoord(0, 0, 0);
+        var rightCoord = new OctreeChunkCoord(1, 0, 0);
+
+        // Left chunk: solid roof above y=12, open cave mouth toward +X (rightCoord), lava near border
+        var left = new EditableOctreeWorld(OctreeCellState.Empty);
+        FillBox(left, 0, 12, 0, 15, 15, 15, OctreeCellState.Solid, "stone");
+        SetVoxel(left, 14, 6, 8, OctreeCellState.Solid, "lava");
+        left.SetWorldBounds(leftCoord.ToWorldOrigin(16f), 16f);
+
+        // Right chunk: open sky air
+        var right = new EditableOctreeWorld(OctreeCellState.Empty);
+        right.SetWorldBounds(rightCoord.ToWorldOrigin(16f), 16f);
+
+        var chunks = new Dictionary<OctreeChunkCoord, EditableOctreeWorld>
+        {
+            [leftCoord] = left,
+        };
+        var engine = new VoxelLightEngine(
+            c => chunks.TryGetValue(c, out var w) ? w : null,
+            _ => 0,
+            registry,
+            _ => 0);
+
+        // Process left chunk before right chunk exists
+        engine.OnChunkLoaded(leftCoord);
+        engine.ProcessDirty(8);
+        Assert.IsTrue(engine.TryGetVolume(leftCoord, out var leftVol));
+        Assert.AreEqual(0, leftVol.GetSky(15, 6, 8));
+
+        // Now load right chunk: sky light must flood into left's cave, and lava must flood into right
+        chunks[rightCoord] = right;
+        engine.OnChunkLoaded(rightCoord);
+        var changed = engine.ProcessDirty(8);
+
+        Assert.IsTrue(changed.Contains(rightCoord));
+        Assert.IsTrue(changed.Contains(leftCoord));
+        Assert.AreEqual(14, leftVol.GetSky(15, 6, 8));
+        Assert.IsTrue(engine.TryGetVolume(rightCoord, out var rightVol));
+        Assert.AreEqual(12, rightVol.GetBlock(0, 6, 8));
+    }
+
+    [TestMethod]
+    public void ProcessDirty_OpenSkyStreamingBatch_AllocatesMinimalMemory()
+    {
+        var chunks = new Dictionary<OctreeChunkCoord, EditableOctreeWorld>();
+        var engine = new VoxelLightEngine(c => chunks.TryGetValue(c, out var w) ? w : null, _ => 0);
+
+        // Warm up once so scratch collections and ArrayPool buckets are initialized
+        var warmupCoord = new OctreeChunkCoord(-10, 0, -10);
+        var warmupWorld = new EditableOctreeWorld(OctreeCellState.Empty);
+        warmupWorld.SetWorldBounds(warmupCoord.ToWorldOrigin(16f), 16f);
+        chunks[warmupCoord] = warmupWorld;
+        engine.OnChunkLoaded(warmupCoord);
+        engine.ProcessDirty(12);
+
+        // Queue 12 open-sky chunks across 12 distinct columns
+        for (int i = 0; i < 12; i++)
+        {
+            var c = new OctreeChunkCoord(i, 0, 0);
+            var w = new EditableOctreeWorld(OctreeCellState.Empty);
+            w.SetWorldBounds(c.ToWorldOrigin(16f), 16f);
+            chunks[c] = w;
+            engine.OnChunkLoaded(c);
+        }
+
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        var changed = engine.ProcessDirty(12);
+        long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+
+        Assert.AreEqual(12, changed.Count);
+        Assert.IsLessThan(512 * 1024L, allocatedBytes,
+            $"Expected < 512 KB allocated for 12 open-sky chunks, got {allocatedBytes} bytes.");
+    }
+
+    [TestMethod]
+    public void ComputeNeighborhoodRevisionHash_ReflectsSelfAndNeighborLightChanges()
+    {
+        var c0 = new OctreeChunkCoord(0, 0, 0);
+        var c1 = new OctreeChunkCoord(1, 0, 0);
+        var c2 = new OctreeChunkCoord(2, 0, 0);
+
+        var w0 = new EditableOctreeWorld(OctreeCellState.Empty);
+        var w1 = new EditableOctreeWorld(OctreeCellState.Empty);
+        var w2 = new EditableOctreeWorld(OctreeCellState.Empty);
+        w0.SetWorldBounds(c0.ToWorldOrigin(16f), 16f);
+        w1.SetWorldBounds(c1.ToWorldOrigin(16f), 16f);
+        w2.SetWorldBounds(c2.ToWorldOrigin(16f), 16f);
+
+        var chunks = new Dictionary<OctreeChunkCoord, EditableOctreeWorld>
+        {
+            [c0] = w0,
+            [c1] = w1,
+            [c2] = w2,
+        };
+        var engine = new VoxelLightEngine(c => chunks.TryGetValue(c, out var w) ? w : null, _ => 0);
+        engine.OnChunkLoaded(c0);
+        engine.OnChunkLoaded(c1);
+        engine.OnChunkLoaded(c2);
+        engine.ProcessDirty(8);
+
+        long initialHash = engine.ComputeNeighborhoodRevisionHash(c0);
+        Assert.AreEqual(initialHash, engine.ComputeNeighborhoodRevisionHash(c0));
+
+        // Editing lighting inside c2 (2 chunks away, outside c0's 3x3x3 neighborhood) leaves c0's hash intact
+        // as long as the light does not reach c1.
+        engine.SetStaticLight(new Vector3(38.5f, 8.5f, 8.5f), 4);
+        engine.ProcessDirty(8);
+        Assert.AreEqual(initialHash, engine.ComputeNeighborhoodRevisionHash(c0));
+
+        // Changing lighting in neighbor c1 (at x=24, reaching c1's volume without touching c0) updates c0's hash.
+        engine.SetStaticLight(new Vector3(24.5f, 8.5f, 8.5f), 5);
+        engine.ProcessDirty(8);
+        long afterNeighborHash = engine.ComputeNeighborhoodRevisionHash(c0);
+        Assert.AreNotEqual(initialHash, afterNeighborHash);
+
+        // Changing lighting directly inside c0 updates c0's hash again.
+        engine.SetStaticLight(new Vector3(8.5f, 8.5f, 8.5f), 8);
+        engine.ProcessDirty(8);
+        long afterSelfHash = engine.ComputeNeighborhoodRevisionHash(c0);
+        Assert.AreNotEqual(afterNeighborHash, afterSelfHash);
+    }
+
+    [TestMethod]
+    public unsafe void SampleBatchVertices_IgnoresUnlitNeighborVolume_InsteadOfBakingBlack()
+    {
+        var c0 = new OctreeChunkCoord(0, 0, 0);
+        var cAbove = new OctreeChunkCoord(0, 1, 0);
+        var w0 = new EditableOctreeWorld(OctreeCellState.Empty);
+        var wAbove = new EditableOctreeWorld(OctreeCellState.Empty);
+        w0.SetWorldBounds(c0.ToWorldOrigin(16f), 16f);
+        wAbove.SetWorldBounds(cAbove.ToWorldOrigin(16f), 16f);
+
+        var chunks = new Dictionary<OctreeChunkCoord, EditableOctreeWorld>
+        {
+            [c0] = w0,
+        };
+        var engine = new VoxelLightEngine(c => chunks.TryGetValue(c, out var w) ? w : null, _ => 0);
+        engine.OnChunkLoaded(c0);
+        engine.ProcessDirty(8);
+
+        // Register cAbove via OnChunkLoaded without running ProcessDirty yet, leaving an unlit volume above c0.
+        chunks[cAbove] = wAbove;
+        engine.OnChunkLoaded(cAbove);
+
+        float* positions = stackalloc float[3];
+        positions[0] = 8f;
+        positions[1] = 15.9f;
+        positions[2] = 8f;
+        float* normals = stackalloc float[3];
+        normals[0] = 0f;
+        normals[1] = 1f;
+        normals[2] = 0f;
+        float* texCoords2 = stackalloc float[2];
+        byte* colors = stackalloc byte[4];
+
+        engine.SampleBatchVertices(
+            Vector3.Zero,
+            positions,
+            normals,
+            1,
+            texCoords2,
+            colors,
+            255, 255, 255, 255,
+            baseRgba: null);
+
+        Assert.AreEqual(1.0f, texCoords2[0], 1e-4f,
+            "Unlit neighbor volume must not bake black (Sky01 = 0) into adjacent vertices.");
+    }
 }

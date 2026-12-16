@@ -334,6 +334,8 @@ public static class TaskManager
 
     private static void BackgroundWorkerLoop(CancellationToken token)
     {
+        try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { }
+
         while (!token.IsCancellationRequested)
         {
             try

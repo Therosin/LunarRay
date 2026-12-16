@@ -48,6 +48,7 @@ internal static class TestLua
     public static Script LoadModule(string relativePath, string globalName)
     {
         var script = new Script();
+        script.DoString(ReadScript("common.lua"));
         script.Globals.Set(globalName, script.DoString(ReadScript(relativePath)));
         return script;
     }
@@ -56,6 +57,7 @@ internal static class TestLua
     public static Script CreateScript()
     {
         var script = new Script();
+        script.DoString(ReadScript("common.lua"));
         var cache = new Dictionary<string, DynValue>(StringComparer.Ordinal);
         script.Globals["require"] = (Func<string, DynValue>)(name =>
         {

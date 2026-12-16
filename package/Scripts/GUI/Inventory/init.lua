@@ -278,7 +278,12 @@ function InventoryUI.Refresh()
     if selected then
         label = selected.item and selected.item.name or selected.id
         if selected.durability then
-            label = label .. string.format("   /   Durability %d of %d", selected.durability, selected.maxDurability or selected.durability)
+            local maxDurability = selected.maxDurability or selected.durability
+            label = ExpandString("$label   /   Durability $current of $max", {
+                label = label,
+                current = math.floor(selected.durability),
+                max = math.floor(maxDurability),
+            })
         end
     end
     InventoryUI._selection:SetText(label)

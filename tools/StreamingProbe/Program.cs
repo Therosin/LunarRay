@@ -291,15 +291,16 @@ var initialStart = DateTime.UtcNow;
 if (motion)
 {
     // Sample actual terrain draws, including owner-thread uploads. Exclude the probe's 60 Hz sleep.
-    void Sample(string phase, int frames, bool rotate, bool walk)
+    void Sample(string phase, int frames, bool rotate, bool walk, float speed = 0.25f)
     {
         var samples = new List<(double Prep, double Frame, int Draws, int Triangles)>();
+        var rest = new List<(double Update, double Light, double Demand, double Apply, double Dispatch, double Evict, double Prepare, double Relight, double Upload)>();
         int uploads = 0;
         for (int i = 0; i < frames; i++)
         {
             float angle = rotate ? MathF.Tau * i / frames : 0f;
             var direction = Vector3.Normalize(new Vector3(MathF.Cos(angle), -0.06f, MathF.Sin(angle)));
-            camera.Position = initialFocus + (walk ? Vector3.UnitX * (i * 0.25f) : Vector3.Zero);
+            camera.Position = initialFocus + (walk ? Vector3.UnitX * (i * speed) : Vector3.Zero);
             camera.Target = camera.Position + direction;
             streamer.FocusPosition = camera.Position;
             streamer.SetDemandView(camera.Position, direction, camera.FovY, 16f / 9f, chunkSize * (radius + 4));
@@ -307,13 +308,21 @@ if (motion)
             if (i % 60 == 59)
                 Console.WriteLine($"[timing] {phase} {i} update={lastUpdateMs:F2} read={streamer.LastReadChunksMs:F2} {streamer.PipelineSummary} {streamer.LodSummary}");
             samples.Add((streamer.LastPrepareMs, lastFrameMs, streamer.VisibleDrawCallCount, streamer.VisibleTriangleCount));
+            rest.Add((lastUpdateMs, streamer.LastLightProcessMs, streamer.LastDemandRefreshMs, streamer.LastApplyCompletionsMs,
+                streamer.LastDispatchMs, streamer.LastEvictMs, streamer.LastPrepareMs, streamer.LastRelightMs, streamer.LastGpuUploadMs));
             uploads += streamer.LastGpuUploadCount;
         }
         double P95(Func<(double Prep, double Frame, int Draws, int Triangles), double> select) =>
             samples.Select(select).Order().ElementAt((int)Math.Ceiling(frames * 0.95) - 1);
+        double P95r(Func<(double Update, double Light, double Demand, double Apply, double Dispatch, double Evict, double Prepare, double Relight, double Upload), double> select) =>
+            rest.Select(select).Order().ElementAt((int)Math.Ceiling(frames * 0.95) - 1);
         Console.WriteLine($"[motion] {phase} frames={frames} meanMs={samples.Average(s => s.Frame):F3} prepP95={P95(s => s.Prep):F3} frameP95={P95(s => s.Frame):F3} " +
             $"draws={samples.Average(s => s.Draws):F1} triangles={samples.Average(s => s.Triangles):F0} " +
             $"uploads={uploads} published={streamer.ActiveChunkCount} worlds={streamer.LoadedChunkWorldCount}");
+        Console.WriteLine($"[breakdown] {phase} update={rest.Average(r => r.Update):F2} light={rest.Average(r => r.Light):F2} demand={rest.Average(r => r.Demand):F2} " +
+            $"apply={rest.Average(r => r.Apply):F2} dispatch={rest.Average(r => r.Dispatch):F2} evict={rest.Average(r => r.Evict):F2} " +
+            $"prepare={rest.Average(r => r.Prepare):F2}(p95 {P95r(r => r.Prepare):F2}) relight={rest.Average(r => r.Relight):F2}(p95 {P95r(r => r.Relight):F2}) " +
+            $"upload={rest.Average(r => r.Upload):F2}(p95 {P95r(r => r.Upload):F2})");
     }
     bool cacheRequested = args.Any(a => a.StartsWith("--cache=", StringComparison.Ordinal));
     if (args.FirstOrDefault(a => a.StartsWith("--cache=", StringComparison.Ordinal)) is { } cacheArg)
@@ -349,6 +358,7 @@ if (motion)
     else
         Sample("load", phaseMax, false, false);
     Sample("turn", 240, true, false);
+    Sample("walk4", 600, false, true, 4f / 60f);
     Sample("walk", 240, true, true);
     streamer.UnloadAllGpuResources();
     streamer.ClosePersistentProductStore();

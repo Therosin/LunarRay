@@ -17,6 +17,7 @@
  * along with LunarRay.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Buffers;
 using LunarRay.Core.Renderer;
 
 namespace LunarRay.Core.World;
@@ -84,7 +85,12 @@ public static class OctreeBiomeTerrainGenerator
                 if (!_columns.TryGetValue(key, out column))
                 {
                     if (_columns.Count == Capacity)
-                        _columns.Remove(_insertionOrder.Dequeue());
+                    {
+                        var evictedKey = _insertionOrder.Dequeue();
+                        if (_columns.TryGetValue(evictedKey, out var evicted))
+                            evicted.Value?.Dispose();
+                        _columns.Remove(evictedKey);
+                    }
                     column = new Lazy<ColumnSampleCache>(create);
                     _columns.Add(key, column);
                     _insertionOrder.Enqueue(key);
@@ -135,7 +141,8 @@ public static class OctreeBiomeTerrainGenerator
             Func<float, float, float>? heightSampler = null,
             float terrainQuantizationLevel = 0f,
             bool geometryCleanup = true,
-            float geometryCleanupStrength = 1f)
+            float geometryCleanupStrength = 1f,
+            bool allocateBiomeData = true)
         {
             Func<float, float, float> sampleHeight = heightSampler ?? ((x, z) => BiomeMacroWorld.SampleTerrain(
                 x, z, seed, provider, catalog, templateCatalog, stampCatalog).Height);
@@ -152,10 +159,19 @@ public static class OctreeBiomeTerrainGenerator
             Templates = templateCatalog;
             Stamps = stampCatalog;
             CornerStride = worldSize + 1;
-            CornerHeights = new float[CornerStride * CornerStride];
-            CenterHeights = new float[worldSize * worldSize];
-            CenterBiomes = new string[worldSize * worldSize];
-            CenterSymbols = new string[worldSize * worldSize];
+            var pool = ArrayPool<float>.Shared;
+            CornerHeights = pool.Rent(CornerStride * CornerStride);
+            CenterHeights = pool.Rent(worldSize * worldSize);
+            if (allocateBiomeData)
+            {
+                CenterBiomes = new string[worldSize * worldSize];
+                CenterSymbols = new string[worldSize * worldSize];
+            }
+            else
+            {
+                CenterBiomes = Array.Empty<string>();
+                CenterSymbols = Array.Empty<string>();
+            }
 
             for (int lz = 0; lz <= worldSize; lz++)
             {
@@ -183,8 +199,11 @@ public static class OctreeBiomeTerrainGenerator
                     CenterHeights[idx] = QuantizeTerrainHeight(
                         heightSampler is null ? sample.Height : heightSampler(originX + lx + 0.5f, wz),
                         quantization);
-                    CenterBiomes[idx] = sample.BiomeName;
-                    CenterSymbols[idx] = sample.Symbol;
+                    if (CenterBiomes.Length > 0)
+                    {
+                        CenterBiomes[idx] = sample.BiomeName;
+                        CenterSymbols[idx] = sample.Symbol;
+                    }
                 }
             }
 
@@ -193,6 +212,15 @@ public static class OctreeBiomeTerrainGenerator
 
             if (geometryCleanup && geometryCleanupStrength > 0f)
                 CleanupTerrainGeometry(sampleHeight, quantization, geometryCleanupStrength);
+        }
+
+        public void Dispose()
+        {
+            var pool = ArrayPool<float>.Shared;
+            if (CornerHeights.Length > 0)
+                pool.Return(CornerHeights);
+            if (CenterHeights.Length > 0)
+                pool.Return(CenterHeights);
         }
 
         /// <summary>
@@ -244,144 +272,157 @@ public static class OctreeBiomeTerrainGenerator
             const int pad = 3;
             int stride = CornerStride + (pad * 2);
             int cells = stride * stride;
-            var padded = new float[cells];
-
-            for (int z = 0; z < CornerStride; z++)
-                Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
-
-            int coarseBlock = quantum > 1f && quantum < WorldSize ? CoarseBlockSize(WorldSize, quantum) : 1;
-            // The halo must use the same coarse reconstruction as the neighbouring interior,
-            // not just the raw quantized sampler.
-            for (int z = 0; z < stride; z++)
+            var pool = ArrayPool<float>.Shared;
+            var padded = pool.Rent(cells);
+            var eroded = pool.Rent(cells);
+            var opened = pool.Rent(cells);
+            var dilated = pool.Rent(cells);
+            var closed = pool.Rent(cells);
+            var cleaned = pool.Rent(cells);
+            var stable = pool.Rent(cells);
+            try
             {
-                for (int x = 0; x < stride; x++)
+                for (int z = 0; z < CornerStride; z++)
+                    Array.Copy(CornerHeights, z * CornerStride, padded, ((z + pad) * stride) + pad, CornerStride);
+
+                int coarseBlock = quantum > 1f && quantum < WorldSize ? CoarseBlockSize(WorldSize, quantum) : 1;
+                // The halo must use the same coarse reconstruction as the neighbouring interior,
+                // not just the raw quantized sampler.
+                for (int z = 0; z < stride; z++)
                 {
-                    if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
-                        continue;
-                    padded[(z * stride) + x] = SampleQuantizedHeight(x - pad, z - pad);
-                }
-            }
-
-            float SampleQuantizedHeight(int lx, int lz)
-            {
-                if (coarseBlock < 2)
-                    return QuantizeTerrainHeight(sampleHeight(OriginX + lx, OriginZ + lz), quantum);
-
-                // Floor rather than truncate: the extended lattice includes negative coordinates.
-                int cx = (int)MathF.Floor(lx / (float)coarseBlock) * coarseBlock;
-                int cz = (int)MathF.Floor(lz / (float)coarseBlock) * coarseBlock;
-                float h00 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz), quantum);
-                float h10 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz), quantum);
-                float h01 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz + coarseBlock), quantum);
-                float h11 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz + coarseBlock), quantum);
-                return Bilerp(h00, h10, h01, h11, (lx - cx) / (float)coarseBlock, (lz - cz) / (float)coarseBlock);
-            }
-
-            var eroded = new float[cells];
-            var opened = new float[cells];
-            var dilated = new float[cells];
-            var closed = new float[cells];
-            var cleaned = new float[cells];
-            Array.Copy(padded, cleaned, cells);
-
-            Morph(padded, eroded, stride, minimum: true);
-            Morph(eroded, opened, stride, minimum: false);
-            Morph(padded, dilated, stride, minimum: false);
-            Morph(dilated, closed, stride, minimum: true);
-
-            // The planar fit below reads a 3x3 window, so the ring just outside the chunk has to
-            // hold cleaned values too: at a shared corner the neighbour reads those same world
-            // positions as its own interior. Pad = 3 keeps opened/closed valid one ring out.
-            for (int z = pad - 1; z <= pad + CornerStride; z++)
-            {
-                for (int x = pad - 1; x <= pad + CornerStride; x++)
-                {
-                    int i = (z * stride) + x;
-                    float raw = padded[i];
-                    // Opening can only lower a protrusion; closing can only raise a notch.
-                    if (raw - opened[i] <= tolerance && opened[i] < raw)
-                        cleaned[i] = opened[i];
-                    if (closed[i] - cleaned[i] <= tolerance && closed[i] > cleaned[i])
-                        cleaned[i] = closed[i];
-                }
-            }
-
-            // Local planar fitting: accept a 3x3 window as a plane only if all nine samples agree
-            // with the least-squares plane, then move the centre onto it. The window is read from a
-            // snapshot so the result cannot depend on iteration order (an in-place pass would make
-            // shared corners differ between chunks).
-            var stable = new float[cells];
-            Array.Copy(cleaned, stable, cells);
-            for (int z = pad; z < pad + CornerStride; z++)
-            {
-                for (int x = pad; x < pad + CornerStride; x++)
-                {
-                    int i = (z * stride) + x;
-                    float mean = 0f, gx = 0f, gz = 0f;
-                    for (int dz = -1; dz <= 1; dz++)
-                    for (int dx = -1; dx <= 1; dx++)
+                    for (int x = 0; x < stride; x++)
                     {
-                        float h = stable[i + (dz * stride) + dx];
-                        mean += h;
-                        gx += h * dx;
-                        gz += h * dz;
+                        if (x >= pad && x < pad + CornerStride && z >= pad && z < pad + CornerStride)
+                            continue;
+                        padded[(z * stride) + x] = SampleQuantizedHeight(x - pad, z - pad);
                     }
-                    mean /= 9f;
-                    gx /= 6f;
-                    gz /= 6f;
-                    bool planar = true;
-                    for (int dz = -1; dz <= 1 && planar; dz++)
-                    for (int dx = -1; dx <= 1; dx++)
+                }
+
+                float SampleQuantizedHeight(int lx, int lz)
+                {
+                    if (coarseBlock < 2)
+                        return QuantizeTerrainHeight(sampleHeight(OriginX + lx, OriginZ + lz), quantum);
+
+                    // Floor rather than truncate: the extended lattice includes negative coordinates.
+                    int cx = (int)MathF.Floor(lx / (float)coarseBlock) * coarseBlock;
+                    int cz = (int)MathF.Floor(lz / (float)coarseBlock) * coarseBlock;
+                    float h00 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz), quantum);
+                    float h10 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz), quantum);
+                    float h01 = QuantizeTerrainHeight(sampleHeight(OriginX + cx, OriginZ + cz + coarseBlock), quantum);
+                    float h11 = QuantizeTerrainHeight(sampleHeight(OriginX + cx + coarseBlock, OriginZ + cz + coarseBlock), quantum);
+                    return Bilerp(h00, h10, h01, h11, (lx - cx) / (float)coarseBlock, (lz - cz) / (float)coarseBlock);
+                }
+
+                Array.Copy(padded, cleaned, cells);
+
+                Morph(padded, eroded, stride, minimum: true);
+                Morph(eroded, opened, stride, minimum: false);
+                Morph(padded, dilated, stride, minimum: false);
+                Morph(dilated, closed, stride, minimum: true);
+
+                // The planar fit below reads a 3x3 window, so the ring just outside the chunk has to
+                // hold cleaned values too: at a shared corner the neighbour reads those same world
+                // positions as its own interior. Pad = 3 keeps opened/closed valid one ring out.
+                for (int z = pad - 1; z <= pad + CornerStride; z++)
+                {
+                    for (int x = pad - 1; x <= pad + CornerStride; x++)
                     {
-                        float predicted = mean + (gx * dx) + (gz * dz);
-                        if (MathF.Abs(stable[i + (dz * stride) + dx] - predicted) > tolerance)
+                        int i = (z * stride) + x;
+                        float raw = padded[i];
+                        // Opening can only lower a protrusion; closing can only raise a notch.
+                        if (raw - opened[i] <= tolerance && opened[i] < raw)
+                            cleaned[i] = opened[i];
+                        if (closed[i] - cleaned[i] <= tolerance && closed[i] > cleaned[i])
+                            cleaned[i] = closed[i];
+                    }
+                }
+
+                // Local planar fitting: accept a 3x3 window as a plane only if all nine samples agree
+                // with the least-squares plane, then move the centre onto it. The window is read from a
+                // snapshot so the result cannot depend on iteration order (an in-place pass would make
+                // shared corners differ between chunks).
+                Array.Copy(cleaned, stable, cells);
+                for (int z = pad; z < pad + CornerStride; z++)
+                {
+                    for (int x = pad; x < pad + CornerStride; x++)
+                    {
+                        int i = (z * stride) + x;
+                        float mean = 0f, gx = 0f, gz = 0f;
+                        for (int dz = -1; dz <= 1; dz++)
+                        for (int dx = -1; dx <= 1; dx++)
                         {
-                            planar = false;
-                            break;
+                            float h = stable[i + (dz * stride) + dx];
+                            mean += h;
+                            gx += h * dx;
+                            gz += h * dz;
+                        }
+                        mean /= 9f;
+                        gx /= 6f;
+                        gz /= 6f;
+                        bool planar = true;
+                        for (int dz = -1; dz <= 1 && planar; dz++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            float predicted = mean + (gx * dx) + (gz * dz);
+                            if (MathF.Abs(stable[i + (dz * stride) + dx] - predicted) > tolerance)
+                            {
+                                planar = false;
+                                break;
+                            }
+                        }
+                        if (planar)
+                        {
+                            // The least-squares plane value at the centre is the window mean. When the
+                            // sample already lies on that plane -- notably the bilerp of a coarse
+                            // generation lattice -- leave it untouched. Snapping it to the full quantum
+                            // would step an already-exact slope and prevent the intended cell collapse.
+                            if (MathF.Abs(mean - stable[i]) <= 1e-3f)
+                                continue;
+                            // Stay on the quantization lattice. A fractional mean here is what produced
+                            // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
+                            // aligned; rounding keeps every shared corner on the same grid as the
+                            // sampler while still consolidating the slope.
+                            float grid = MathF.Max(quantum, 1e-4f);
+                            float candidate = MathF.Round(mean / grid) * grid;
+                            // Opening/closing has already moved this sample; bound the net change against
+                            // the original to keep the whole cleanup within one tolerance.
+                            if (MathF.Abs(candidate - padded[i]) <= tolerance)
+                                cleaned[i] = candidate;
+                            else
+                                cleaned[i] = padded[i];
                         }
                     }
-                    if (planar)
+                }
+
+                for (int z = 0; z < CornerStride; z++)
+                    Array.Copy(cleaned, ((z + pad) * stride) + pad, CornerHeights, z * CornerStride, CornerStride);
+
+                // Centre heights drive occupancy; corners drive the rendered patch. Make the centre the
+                // bilinear value of its corners when the two agree within tolerance, so a cell is never
+                // classified solid against a surface that its own corners do not describe.
+                for (int z = 0; z < WorldSize; z++)
+                {
+                    int row = z * WorldSize;
+                    int cornerRow = z * CornerStride;
+                    for (int x = 0; x < WorldSize; x++)
                     {
-                        // The least-squares plane value at the centre is the window mean. When the
-                        // sample already lies on that plane -- notably the bilerp of a coarse
-                        // generation lattice -- leave it untouched. Snapping it to the full quantum
-                        // would step an already-exact slope and prevent the intended cell collapse.
-                        if (MathF.Abs(mean - stable[i]) <= 1e-3f)
-                            continue;
-                        // Stay on the quantization lattice. A fractional mean here is what produced
-                        // sub-quantum side walls (thin dark strips) once occupancy stayed quantum
-                        // aligned; rounding keeps every shared corner on the same grid as the
-                        // sampler while still consolidating the slope.
-                        float grid = MathF.Max(quantum, 1e-4f);
-                        float candidate = MathF.Round(mean / grid) * grid;
-                        // Opening/closing has already moved this sample; bound the net change against
-                        // the original to keep the whole cleanup within one tolerance.
-                        if (MathF.Abs(candidate - padded[i]) <= tolerance)
-                            cleaned[i] = candidate;
-                        else
-                            cleaned[i] = padded[i];
+                        float cornerAverage = 0.25f * (
+                            CornerHeights[cornerRow + x] + CornerHeights[cornerRow + x + 1]
+                            + CornerHeights[cornerRow + CornerStride + x] + CornerHeights[cornerRow + CornerStride + x + 1]);
+                        if (MathF.Abs(CenterHeights[row + x] - cornerAverage) <= tolerance)
+                            CenterHeights[row + x] = cornerAverage;
                     }
                 }
             }
-
-            for (int z = 0; z < CornerStride; z++)
-                Array.Copy(cleaned, ((z + pad) * stride) + pad, CornerHeights, z * CornerStride, CornerStride);
-
-            // Centre heights drive occupancy; corners drive the rendered patch. Make the centre the
-            // bilinear value of its corners when the two agree within tolerance, so a cell is never
-            // classified solid against a surface that its own corners do not describe.
-            for (int z = 0; z < WorldSize; z++)
+            finally
             {
-                int row = z * WorldSize;
-                int cornerRow = z * CornerStride;
-                for (int x = 0; x < WorldSize; x++)
-                {
-                    float cornerAverage = 0.25f * (
-                        CornerHeights[cornerRow + x] + CornerHeights[cornerRow + x + 1]
-                        + CornerHeights[cornerRow + CornerStride + x] + CornerHeights[cornerRow + CornerStride + x + 1]);
-                    if (MathF.Abs(CenterHeights[row + x] - cornerAverage) <= tolerance)
-                        CenterHeights[row + x] = cornerAverage;
-                }
+                pool.Return(stable);
+                pool.Return(cleaned);
+                pool.Return(closed);
+                pool.Return(dilated);
+                pool.Return(opened);
+                pool.Return(eroded);
+                pool.Return(padded);
             }
         }
 
@@ -410,51 +451,58 @@ public static class OctreeBiomeTerrainGenerator
                 return;
 
             int vertices = (worldSize / block) + 1;
-            var vertexHeights = new float[vertices * vertices];
-            for (int vz = 0; vz < vertices; vz++)
+            var vertexHeights = ArrayPool<float>.Shared.Rent(vertices * vertices);
+            try
             {
-                for (int vx = 0; vx < vertices; vx++)
+                for (int vz = 0; vz < vertices; vz++)
                 {
-                    int fineX = vx * block;
-                    int fineZ = vz * block;
-                    vertexHeights[(vz * vertices) + vx] = CornerHeights[(fineZ * CornerStride) + fineX];
+                    for (int vx = 0; vx < vertices; vx++)
+                    {
+                        int fineX = vx * block;
+                        int fineZ = vz * block;
+                        vertexHeights[(vz * vertices) + vx] = CornerHeights[(fineZ * CornerStride) + fineX];
+                    }
+                }
+
+                for (int lz = 0; lz <= worldSize; lz++)
+                {
+                    int cz = Math.Min(lz / block, vertices - 2);
+                    float tz = (lz - (cz * block)) / (float)block;
+                    int row = lz * CornerStride;
+                    for (int lx = 0; lx <= worldSize; lx++)
+                    {
+                        int cx = Math.Min(lx / block, vertices - 2);
+                        float tx = (lx - (cx * block)) / (float)block;
+                        float h00 = vertexHeights[(cz * vertices) + cx];
+                        float h10 = vertexHeights[(cz * vertices) + cx + 1];
+                        float h01 = vertexHeights[((cz + 1) * vertices) + cx];
+                        float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
+                        CornerHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
+                    }
+                }
+
+                for (int lz = 0; lz < worldSize; lz++)
+                {
+                    float worldTz = (lz + 0.5f) / block;
+                    int cz = Math.Min((int)MathF.Floor(worldTz), vertices - 2);
+                    float tz = worldTz - cz;
+                    int row = lz * worldSize;
+                    for (int lx = 0; lx < worldSize; lx++)
+                    {
+                        float worldTx = (lx + 0.5f) / block;
+                        int cx = Math.Min((int)MathF.Floor(worldTx), vertices - 2);
+                        float tx = worldTx - cx;
+                        float h00 = vertexHeights[(cz * vertices) + cx];
+                        float h10 = vertexHeights[(cz * vertices) + cx + 1];
+                        float h01 = vertexHeights[((cz + 1) * vertices) + cx];
+                        float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
+                        CenterHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
+                    }
                 }
             }
-
-            for (int lz = 0; lz <= worldSize; lz++)
+            finally
             {
-                int cz = Math.Min(lz / block, vertices - 2);
-                float tz = (lz - (cz * block)) / (float)block;
-                int row = lz * CornerStride;
-                for (int lx = 0; lx <= worldSize; lx++)
-                {
-                    int cx = Math.Min(lx / block, vertices - 2);
-                    float tx = (lx - (cx * block)) / (float)block;
-                    float h00 = vertexHeights[(cz * vertices) + cx];
-                    float h10 = vertexHeights[(cz * vertices) + cx + 1];
-                    float h01 = vertexHeights[((cz + 1) * vertices) + cx];
-                    float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
-                    CornerHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
-                }
-            }
-
-            for (int lz = 0; lz < worldSize; lz++)
-            {
-                float worldTz = (lz + 0.5f) / block;
-                int cz = Math.Min((int)MathF.Floor(worldTz), vertices - 2);
-                float tz = worldTz - cz;
-                int row = lz * worldSize;
-                for (int lx = 0; lx < worldSize; lx++)
-                {
-                    float worldTx = (lx + 0.5f) / block;
-                    int cx = Math.Min((int)MathF.Floor(worldTx), vertices - 2);
-                    float tx = worldTx - cx;
-                    float h00 = vertexHeights[(cz * vertices) + cx];
-                    float h10 = vertexHeights[(cz * vertices) + cx + 1];
-                    float h01 = vertexHeights[((cz + 1) * vertices) + cx];
-                    float h11 = vertexHeights[((cz + 1) * vertices) + cx + 1];
-                    CenterHeights[row + lx] = Bilerp(h00, h10, h01, h11, tx, tz);
-                }
+                ArrayPool<float>.Shared.Return(vertexHeights);
             }
         }
 

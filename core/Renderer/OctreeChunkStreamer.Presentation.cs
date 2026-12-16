@@ -34,6 +34,8 @@ public sealed partial class OctreeChunkStreamer
     private float _lastAtmoElapsedTime;
 
     public int PendingUploadCount => _surfaceRenderer?.PendingBuilds ?? 0;
+    public long TotalMeshAllocBytes => _surfaceRenderer?.TotalMeshAllocBytes ?? 0;
+    public long TotalFoliageAllocBytes => _surfaceRenderer?.TotalFoliageAllocBytes ?? 0;
 
     private void EnsureLodManager()
     {
@@ -303,6 +305,37 @@ public sealed partial class OctreeChunkStreamer
         _logger.LogInfo(sb.ToString());
     }
 
+    private bool IsGenerationInFlight(OctreeChunkCoord coord) => _generationInFlight.ContainsKey(coord);
+
+    /// <summary>
+    /// Live-gameplay neighbour gate. Wait for neighbours that are scheduled in the residency ring
+    /// or whose column discovery is still pending, so an edge chunk is meshed with real boundary
+    /// content instead of being rebuilt as soon as the neighbour streams in.
+    /// </summary>
+    private bool IsNeighborResidencyPending(OctreeChunkCoord coord)
+    {
+        if (_chunkWorlds.ContainsKey(coord))
+            return false;
+        if (_generationInFlight.ContainsKey(coord))
+            return true;
+        if (_streamingState.TryGetChunk(coord, out var record) && record.State == ChunkLifecycleState.Failed)
+            return false;
+        if (_chunkDemand.TryGetValue(coord, out var entry) && (entry.WorldDemand || entry.WorldRetention))
+            return true;
+        // Newly reached columns may not have demand entries until discovery runs. Treat a missing
+        // neighbour inside the geometry radius as pending; the bounded wait prevents a stall if a
+        // column is genuinely empty.
+        var focus = OctreeChunkCoord.FromWorldPosition(FocusPosition, ChunkWorldSize);
+        long dx = (long)coord.X - focus.X;
+        long dz = (long)coord.Z - focus.Z;
+        int radius = Math.Max(1, LoadRadius) + GeometryBoundaryChunks;
+        int minY = ClampVerticalStreaming ? MinStreamChunkY : focus.Y - radius;
+        int maxY = ClampVerticalStreaming ? MaxStreamChunkY : focus.Y + radius;
+        return coord.Y >= minY && coord.Y <= maxY
+            && Math.Abs(dx) <= radius && Math.Abs(dz) <= radius
+            && ((dx * dx) + (dz * dz)) <= ((long)radius * radius) + 1;
+    }
+
     private bool IsAwaitingGeneration(OctreeChunkCoord coord)
     {
         if (_chunkWorlds.ContainsKey(coord))
@@ -408,9 +441,11 @@ public sealed partial class OctreeChunkStreamer
             lodPolicy.Prune(pruneKeys);
         }
         long prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        int workers = WarmingTerrain ? Math.Clamp(Environment.ProcessorCount - 2, 2, 12)
-            : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
-        _surfaceRenderer!.WaitForNeighbor = WarmingTerrain ? IsAwaitingGeneration : null;
+        int workers = WarmingTerrain
+            ? Math.Clamp(Environment.ProcessorCount - 2, 2, 12)
+            : TerrainMeshWorkers;
+        _surfaceRenderer!.WaitForNeighbor = WarmingTerrain ? IsAwaitingGeneration : IsNeighborResidencyPending;
+        _surfaceRenderer.NeighborWaitTicks = 120;
         _surfaceRenderer.Prepare(StreamEpoch, observation, camera.Position, EntityRenderFrustum,
             MathF.Max(1, LoadRadius) * ChunkWorldSize, workers,
             WarmingTerrain ? Math.Max(24, MaxGpuUploadsPerTick) : MaxGpuUploadsPerTick, MaxGpuUnloadsPerTick, _multiChunkStreamingEnabled, chunk =>

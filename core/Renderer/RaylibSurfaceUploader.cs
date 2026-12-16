@@ -188,7 +188,7 @@ internal sealed class RaylibSurfaceBatch : IDisposable
         if (_mesh.Vertices is null || _mesh.Normals is null || _mesh.TexCoords2 is null || _mesh.Colors is null)
             return;
 
-        lightEngine.SampleBatchVertices(
+        var changes = lightEngine.SampleBatchVertices(
             chunkOrigin,
             (float*)_mesh.Vertices,
             (float*)_mesh.Normals,
@@ -198,8 +198,10 @@ internal sealed class RaylibSurfaceBatch : IDisposable
             _uniformR, _uniformG, _uniformB, _uniformA,
             _baseRgba);
 
-        Raylib.UpdateMeshBuffer(_mesh, 3, _mesh.Colors, _mesh.VertexCount * 4, 0);
-        Raylib.UpdateMeshBuffer(_mesh, 5, _mesh.TexCoords2, _mesh.VertexCount * 2 * sizeof(float), 0);
+        if (changes.ColorsChanged)
+            Raylib.UpdateMeshBuffer(_mesh, 3, _mesh.Colors, _mesh.VertexCount * 4, 0);
+        if (changes.LightChanged)
+            Raylib.UpdateMeshBuffer(_mesh, 5, _mesh.TexCoords2, _mesh.VertexCount * 2 * sizeof(float), 0);
     }
 #endif
 

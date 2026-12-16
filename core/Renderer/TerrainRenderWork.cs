@@ -148,7 +148,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         select new OctreeChunkCoord(x, y, z)).ToArray();
 
     private const int SettleTicks = 2;
-    private const int FirstBuildDeferTicks = 8;
+    private const int FirstBuildDeferTicks = 2;
     // ~2s at 60Hz during warmup: long enough for column discovery to settle, but far
     // short of the global warmup timeout so one stuck neighbour cannot hold its ring.
     private const int WarmupNeighborWaitTicks = 120;
@@ -207,14 +207,18 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private readonly List<OctreeChunkCoord> _deferred = [];
     private bool _reprioritize;
     private bool _policyChanged;
+    private Func<TerrainReadChunk, float?>? _lastPriority;
     internal int LastSelectionCount { get; private set; }
 
     private readonly List<OctreeChunkCoord> _changedCoords = [];
+    private readonly HashSet<OctreeChunkCoord> _arrivals = [];
     private readonly HashSet<OctreeChunkCoord> _retained = [];
     private readonly Dictionary<OctreeChunkCoord, int> _staleSince = [];
     private readonly Dictionary<OctreeChunkCoord, int> _firstBuildDeferredSince = [];
     private readonly HashSet<OctreeChunkCoord> _scheduledThisPass = [];
     private readonly Dictionary<OctreeChunkCoord, int> _lastScheduled = [];
+    private readonly Dictionary<OctreeChunkCoord, int> _lastQualityNeighborMark = [];
+    private readonly Dictionary<OctreeChunkCoord, int> _pendingQualityNeighborMarks = [];
     private readonly Dictionary<OctreeChunkCoord, int> _boundaryRetention = [];
     private long _residentFingerprint = long.MinValue;
     private int _tick;
@@ -261,6 +265,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private long _sumPublishWaitTicks;
     private long _newPublications;
     private long _replacementPublications;
+    private long _cacheReactivations;
     private long _cachedCompletions;
     private long _deferredCompletions;
     private long _completedBuilds;
@@ -274,7 +279,12 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private long _scheduledBuilds;
     private long _qualityRebuilds;
     private long _departureRebuilds;
+    private long _departureEvicted;
+    private long _departureDemandOnly;
     private long _settleRebuilds;
+    private long _settleArrivals;
+    private long _meshAllocBytes;
+    private long _foliageAllocBytes;
     private bool _disposed;
 
     internal TerrainRenderWork(ISurfaceContent content,
@@ -456,7 +466,18 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     internal long ScheduledBuilds => _scheduledBuilds;
     internal long QualityRebuilds => _qualityRebuilds;
     internal long DepartureRebuilds => _departureRebuilds;
+    internal long DepartureEvicted => _departureEvicted;
+    internal long DepartureDemandOnly => _departureDemandOnly;
     internal long SettleRebuilds => _settleRebuilds;
+    internal long SettleArrivals => _settleArrivals;
+    internal long NewPublications => _newPublications;
+    internal long ReplacementPublications => _replacementPublications;
+    internal long CacheReactivations => _cacheReactivations;
+    internal long TotalMeshAllocBytes => Interlocked.Read(ref _meshAllocBytes);
+    internal long TotalFoliageAllocBytes => Interlocked.Read(ref _foliageAllocBytes);
+    internal bool LastActivationWasCacheHit { get; private set; }
+    internal bool LastActivationWasReplacement { get; private set; }
+    internal int NeighborWaitTicks { get; set; } = WarmupNeighborWaitTicks;
 
     /// <summary>
     /// Diagnostic attribution for completed builds. Empty unless the mesh diagnostics are compiled
@@ -578,6 +599,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         LastSelectionCount = 0;
         _policyChanged |= _streamed != streamed;
         _streamed = streamed;
+        _lastPriority = priority;
         if (epoch != _epoch)
             ResetForEpoch(epoch);
 
@@ -589,22 +611,28 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         bool residencyChanged = departures is null
             ? fingerprint != _residentFingerprint
             : departures.Count != 0 || resident.Count != 0;
-        bool refresh = demandRefreshRequested || _policyChanged
-            || residencyChanged
-            || _tick - _lastRefreshTick >= Math.Max(1, _budgets.DemandRefreshTicks);
+        // Residency changes (arrivals/departures at the ring edge) are processed every frame,
+        // but they never trigger a full demand rebuild or neighbor invalidation. Presence changes
+        // don't alter neighbor content: a missing boundary is closed, never a hole, and a departing
+        // chunk's recorded boundary identity is kept until it returns with new content.
+        if (residencyChanged)
+        {
+            _residentFingerprint = departures is null ? fingerprint : long.MinValue;
+            if (departures is null)
+                RefreshResident(resident);
+            else
+                ApplyChanges(resident, departures);
+            ProcessResidencyChanges();
+        }
+
+        // Demand/rank/LOD selection only runs on cadence, camera, or policy changes —
+        // not on every chunk arrival/departure while the player moves.
+        bool cadenceRefresh = _tick - _lastRefreshTick >= Math.Max(1, _budgets.DemandRefreshTicks);
+        bool refresh = _policyChanged || cadenceRefresh;
         if (refresh)
         {
             long demandStart = Stopwatch.GetTimestamp();
-            if (residencyChanged)
-            {
-                _residentFingerprint = departures is null ? fingerprint : long.MinValue;
-                if (departures is null)
-                    RefreshResident(resident);
-                else
-                    ApplyChanges(resident, departures);
-                InvalidateChanges();
-            }
-            RebuildDemand(priority);
+            RebuildDemand(priority, true);
             _policyChanged = false;
             _lastRefreshTick = _tick;
             LastDemandMs = Stopwatch.GetElapsedTime(demandStart).TotalMilliseconds;
@@ -623,9 +651,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         ProcessFoliageCompletions(uploadLimit, deadline);
         LastUploadMs = Stopwatch.GetElapsedTime(uploadStart).TotalMilliseconds;
         UpdateRetention(retainPublished, refresh);
+        FlushPendingQualityNeighborMarks();
         SelectDirty();
         ScheduleBudget(workerLimit);
-        ScheduleFoliage(refresh);
+        ScheduleFoliage(refresh, workerLimit);
         TrimCache();
         long disposalStart = Stopwatch.GetTimestamp();
         ReleaseRetired(releaseLimit);
@@ -668,6 +697,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _firstBuildDeferredSince.Clear();
         _scheduledThisPass.Clear();
         _lastScheduled.Clear();
+        _lastQualityNeighborMark.Clear();
+        _pendingQualityNeighborMarks.Clear();
         _demand.Clear();
         _nextDemand.Clear();
         _nextResident.Clear();
@@ -697,9 +728,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             _nextResident[chunk.Coord] = chunk;
 
         _changedCoords.Clear();
+        _arrivals.Clear();
         foreach (var (coord, chunk) in _nextResident)
         {
-            if (!_resident.TryGetValue(coord, out var previous) || previous != chunk)
+            if (!_resident.TryGetValue(coord, out var previous))
+            {
+                _changedCoords.Add(coord);
+                _arrivals.Add(coord);
+            }
+            else if (previous != chunk)
                 _changedCoords.Add(coord);
         }
         foreach (var coord in _resident.Keys)
@@ -715,27 +752,79 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     private void ApplyChanges(IReadOnlyList<TerrainReadChunk> changes, IReadOnlyList<OctreeChunkCoord> departures)
     {
         _changedCoords.Clear();
+        _arrivals.Clear();
         foreach (var coord in departures)
             if (_resident.Remove(coord))
                 _changedCoords.Add(coord);
         foreach (var chunk in changes)
         {
+            if (!_resident.ContainsKey(chunk.Coord))
+                _arrivals.Add(chunk.Coord);
             _resident[chunk.Coord] = chunk;
             _changedCoords.Add(chunk.Coord);
         }
     }
 
-    private void InvalidateChanges()
+    private void ProcessResidencyChanges()
     {
         foreach (var coord in _changedCoords)
         {
-            if (!_resident.ContainsKey(coord))
+            if (!_resident.TryGetValue(coord, out var chunk))
             {
+                // Departed: drop cached/snapshot state and remove from demand. A missing
+                // boundary is closed, never a hole, so neighbours are not marked dirty.
                 _snapshots.Remove(coord);
+                _interaction.Remove(coord);
                 _retry.Remove(coord);
                 _lastScheduled.Remove(coord);
+                _lastQualityNeighborMark.Remove(coord);
+                _pendingQualityNeighborMarks.Remove(coord);
                 _firstBuildDeferredSince.Remove(coord);
+                if (_demand.Remove(coord, out var oldDemand))
+                {
+                    _wanted.Remove(coord);
+                    _pendingBuild.Remove(coord);
+                    _staleSince.Remove(coord);
+                    if (_active.TryGetValue(coord, out var activeEntry))
+                    {
+                        _retained.Add(coord);
+                        var displayed = activeEntry.Stamp.Quality;
+                        RequestedQualityChanged?.Invoke(displayed, oldDemand.Quality, -1);
+                        RequestedQualityChanged?.Invoke(displayed, displayed, 1);
+                    }
+                }
+                continue;
             }
+
+            if (_arrivals.Contains(coord))
+            {
+                // Arrival: add to demand incrementally so it gets built promptly, but do not
+                // touch neighbours — presence is not a terrain edit.
+                if (_lastPriority is { } priority && priority(chunk) is { } score)
+                {
+                    var quality = Normalize(_qualityFor(coord, chunk.Region));
+                    bool hadOld = _demand.TryGetValue(coord, out var oldDemand);
+                    _demand[coord] = new Demand(score, quality);
+                    if (!_wanted.Contains(coord))
+                        _wanted.Add(coord);
+                    MarkDirty(coord);
+                    if (_active.TryGetValue(coord, out var activeEntry))
+                    {
+                        _retained.Remove(coord);
+                        _boundaryRetention.Remove(coord);
+                        var displayed = activeEntry.Stamp.Quality;
+                        RequestedQualityChanged?.Invoke(displayed, hadOld ? oldDemand.Quality : displayed, -1);
+                        RequestedQualityChanged?.Invoke(displayed, quality, 1);
+                    }
+                    else if (hadOld && !SameQuality(oldDemand.Quality, quality))
+                        MarkQualityNeighbors(coord);
+                }
+                InvalidateCachedAt(coord);
+                continue;
+            }
+
+            // Content change of a resident chunk (revision moved): invalidate and propagate
+            // to neighbours, since a real edit changes shared seam geometry.
             MarkDirty(coord);
             InvalidateCachedAt(coord);
             if (_active.Count + _cached.Count + _jobs.Count == 0)
@@ -762,6 +851,49 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             return;
         for (int i = 0; i < NeighborOffsets.Length; i++)
             MarkDirty(Neighbor(coord, i));
+    }
+
+    /// <summary>Quality-only seam propagation. All 26 neighbours stay baked seam dependencies
+    /// (edge/corner neighbours contribute shared seam vertices), but rapid repeated quality flips
+    /// of the same chunk coalesce into one ring mark: within <see cref="RebuildCooldownTicks"/>
+    /// the mark is deferred and flushed once at the cooldown boundary, so the final displayed
+    /// quality always propagates while intermediate flips do not each rebuild the ring.</summary>
+    private void MarkQualityNeighbors(OctreeChunkCoord coord)
+    {
+        if (!_streamed || _active.Count + _cached.Count + _jobs.Count == 0)
+            return;
+        if (_lastQualityNeighborMark.TryGetValue(coord, out int last)
+            && _tick - last < RebuildCooldownTicks)
+        {
+            _pendingQualityNeighborMarks[coord] = last + RebuildCooldownTicks;
+            return;
+        }
+        _lastQualityNeighborMark[coord] = _tick;
+        _pendingQualityNeighborMarks.Remove(coord);
+        MarkNeighbors(coord);
+    }
+
+    private void FlushPendingQualityNeighborMarks()
+    {
+        if (_pendingQualityNeighborMarks.Count == 0)
+            return;
+        List<OctreeChunkCoord>? due = null;
+        foreach (var (coord, dueTick) in _pendingQualityNeighborMarks)
+        {
+            if (_tick >= dueTick)
+                (due ??= []).Add(coord);
+        }
+        if (due is null)
+            return;
+        for (int i = 0; i < due.Count; i++)
+        {
+            var coord = due[i];
+            _pendingQualityNeighborMarks.Remove(coord);
+            if (!_resident.ContainsKey(coord))
+                continue;
+            _lastQualityNeighborMark[coord] = _tick;
+            MarkNeighbors(coord);
+        }
     }
 
     private void InvalidateCachedAt(OctreeChunkCoord coord)
@@ -810,8 +942,13 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         return false;
     }
 
-    private void RebuildDemand(Func<TerrainReadChunk, float?> priority)
+    private void RebuildDemand(Func<TerrainReadChunk, float?> priority, bool full)
     {
+        if (!full)
+        {
+            RebuildDemandIncremental(priority);
+            return;
+        }
         _wanted.Clear();
         foreach (var chunk in _resident.Values)
         {
@@ -821,7 +958,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             var quality = Normalize(_qualityFor(coord, chunk.Region));
             _wanted.Add(coord);
             _nextDemand.Add(coord, new Demand(score, quality));
-            if (!_demand.TryGetValue(coord, out var old)
+            bool hadOld = _demand.TryGetValue(coord, out var old);
+            if (!hadOld
                 || old.Quality.EffectiveQuantizationLevel != quality.EffectiveQuantizationLevel
                 || old.Quality.EffectiveTessellationScale != quality.EffectiveTessellationScale)
             {
@@ -832,11 +970,11 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                     _retained.Remove(coord);
                     _boundaryRetention.Remove(coord);
                     var displayed = active.Stamp.Quality;
-                    RequestedQualityChanged?.Invoke(displayed, _demand.ContainsKey(coord) ? old.Quality : displayed, -1);
+                    RequestedQualityChanged?.Invoke(displayed, hadOld ? old.Quality : displayed, -1);
                     RequestedQualityChanged?.Invoke(displayed, quality, 1);
                 }
-                else
-                    MarkNeighbors(coord);
+                else if (hadOld && !SameQuality(old.Quality, quality))
+                    MarkQualityNeighbors(coord);
             }
             else if (_policyChanged)
                 MarkDirty(coord);
@@ -856,9 +994,81 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 RequestedQualityChanged?.Invoke(displayed, old.Quality, -1);
                 RequestedQualityChanged?.Invoke(displayed, displayed, 1);
             }
-            else
-                MarkNeighbors(coord);
         }
+        (_demand, _nextDemand) = (_nextDemand, _demand);
+        _nextDemand.Clear();
+        SelectedCount = _demand.Count;
+        _reprioritize = true;
+    }
+
+    private void RebuildDemandIncremental(Func<TerrainReadChunk, float?> priority)
+    {
+        // Carry over demand for chunks that are still resident and unchanged; only arrivals and
+        // departures are re-evaluated. A full refresh (quality/LOD/ranking) still happens on the
+        // configured cadence or when the camera/policy actually changes.
+        _nextDemand.Clear();
+        _wanted.Clear();
+        foreach (var (coord, old) in _demand)
+        {
+            if (!_resident.ContainsKey(coord))
+                continue;
+            _nextDemand[coord] = old;
+            _wanted.Add(coord);
+        }
+
+        foreach (var coord in _arrivals)
+        {
+            if (!_resident.TryGetValue(coord, out var chunk))
+                continue;
+            if (priority(chunk) is not { } score)
+            {
+                _nextDemand.Remove(coord);
+                _wanted.Remove(coord);
+                continue;
+            }
+            var quality = Normalize(_qualityFor(coord, chunk.Region));
+            bool hadOld = _demand.TryGetValue(coord, out var old);
+            if (!hadOld
+                || old.Quality.EffectiveQuantizationLevel != quality.EffectiveQuantizationLevel
+                || old.Quality.EffectiveTessellationScale != quality.EffectiveTessellationScale)
+            {
+                MarkDirty(coord);
+                if (_active.TryGetValue(coord, out var active))
+                {
+                    _retained.Remove(coord);
+                    _boundaryRetention.Remove(coord);
+                    var displayed = active.Stamp.Quality;
+                    RequestedQualityChanged?.Invoke(displayed, hadOld ? old.Quality : displayed, -1);
+                    RequestedQualityChanged?.Invoke(displayed, quality, 1);
+                }
+                else if (hadOld && !SameQuality(old.Quality, quality))
+                    MarkQualityNeighbors(coord);
+            }
+            _wanted.Add(coord);
+            _nextDemand[coord] = new Demand(score, quality);
+        }
+
+        foreach (var coord in _changedCoords)
+        {
+            if (_resident.ContainsKey(coord))
+                continue;
+            if (!_demand.ContainsKey(coord))
+                continue;
+            var old = _demand[coord];
+            _pendingBuild.Remove(coord);
+            _staleSince.Remove(coord);
+            _firstBuildDeferredSince.Remove(coord);
+            if (_active.TryGetValue(coord, out var active))
+            {
+                _retained.Add(coord);
+                var displayed = active.Stamp.Quality;
+                RequestedQualityChanged?.Invoke(displayed, old.Quality, -1);
+                RequestedQualityChanged?.Invoke(displayed, displayed, 1);
+            }
+            _nextDemand.Remove(coord);
+            _wanted.Remove(coord);
+        }
+
         (_demand, _nextDemand) = (_nextDemand, _demand);
         _nextDemand.Clear();
         SelectedCount = _demand.Count;
@@ -1078,8 +1288,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             _dirty.Remove(coord);
             if (!_demand.TryGetValue(coord, out var demand))
                 continue;
+            if (!_resident.TryGetValue(coord, out var chunk))
+                continue;
             LastSelectionCount++;
-            var chunk = _resident[coord];
             var quality = demand.Quality;
             if ((_active.TryGetValue(coord, out var active) && Matches(active.Stamp, chunk, _streamed, quality))
                 || TryActivateCached(chunk, quality) || HasMatchingJob(chunk, quality))
@@ -1101,17 +1312,38 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             CacheMisses++;
             return false;
         }
+        Entry? best = null;
+        int bestBoundary = -1;
         for (int i = 0; i < list.Count; i++)
         {
             var entry = list[i];
             if (!Matches(entry.Stamp, chunk, _streamed, quality))
                 continue;
+            int boundary = BoundaryStampCount(entry.Stamp);
+            if (best is null || boundary > bestBoundary
+                || (boundary == bestBoundary && entry.LastUse > best.LastUse))
+            {
+                best = entry;
+                bestBoundary = boundary;
+            }
+        }
+        if (best is not null)
+        {
             CacheHits++;
-            Activate(entry);
+            Activate(best);
             return true;
         }
         CacheMisses++;
         return false;
+    }
+
+    private static int BoundaryStampCount(Stamp stamp)
+    {
+        int count = 0;
+        for (int i = 0; i < stamp.Neighbors.Length; i++)
+            if (stamp.Neighbors[i] is not null)
+                count++;
+        return count;
     }
 
     private void ScheduleBudget(int workerLimit)
@@ -1134,8 +1366,12 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         {
             if (!_pendingBuild.Contains(coord))
                 continue;
-            var chunk = _resident[coord];
-            var quality = _demand[coord].Quality;
+            if (!_resident.TryGetValue(coord, out var chunk) || !_demand.TryGetValue(coord, out var demand))
+            {
+                _pendingBuild.Remove(coord);
+                continue;
+            }
+            var quality = demand.Quality;
             if ((_retry.TryGetValue(coord, out var until) && until > DateTime.UtcNow)
                 || !ShouldBuildNow(chunk, quality, out int reason))
             {
@@ -1150,8 +1386,20 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 running++;
                 _scheduledBuilds++;
                 if (reason == 1) _qualityRebuilds++;
-                else if (reason == 2) _departureRebuilds++;
-                else if (reason == 3) _settleRebuilds++;
+                else if (reason == 2)
+                {
+                    _departureRebuilds++;
+                    if (_active.TryGetValue(coord, out var activeEntry) && AnyLostNeighborEvicted(activeEntry.Stamp, coord))
+                        _departureEvicted++;
+                    else
+                        _departureDemandOnly++;
+                }
+                else if (reason == 3)
+                {
+                    _settleRebuilds++;
+                    if (_active.TryGetValue(coord, out var activeEntry) && HasArrivedNeighbor(activeEntry.Stamp, coord))
+                        _settleArrivals++;
+                }
                 _lastScheduled[coord] = _tick;
                 _scheduledThisPass.Add(coord);
                 _staleSince.Remove(coord);
@@ -1194,7 +1442,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 for (int i = 0; i < NeighborOffsets.Length; i++)
                 {
                     var ncoord = Neighbor(coord, i);
-                    if (!Participates(ncoord, out _))
+                    if (!Participates(coord, i, out _))
                         continue;
                     if (_active.ContainsKey(ncoord))
                         continue;
@@ -1211,7 +1459,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             // Bounded deferral: a neighbour that never arrives (a failed generation or an
             // undiscoverable column) must not hold a healthy chunk unmeshed until the global
             // warmup timeout expires.
-            int waitTicks = waiting is null ? FirstBuildDeferTicks : WarmupNeighborWaitTicks;
+            int waitTicks = waiting is null ? FirstBuildDeferTicks : Math.Max(1, NeighborWaitTicks);
             if (defer)
             {
                 if (!_firstBuildDeferredSince.TryGetValue(coord, out int deferredSince))
@@ -1270,7 +1518,38 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         {
             if (stamp.Neighbors[i] is null || IsCornerOnly(i))
                 continue;
-            if (!Participates(Neighbor(target.Coord, i), out _))
+            var neighborCoord = Neighbor(target.Coord, i);
+            // Eviction is not a terrain edit. Only a resident neighbour whose content actually
+            // moved invalidates the seam; absence keeps the recorded boundary identity.
+            if (!_resident.TryGetValue(neighborCoord, out var current))
+                continue;
+            if (!stamp.Neighbors[i]!.Value.Matches(current, WorldId(current.World))
+                || !Participates(target.Coord, i, out _))
+                return true;
+        }
+        return false;
+    }
+
+    private bool AnyLostNeighborEvicted(Stamp stamp, OctreeChunkCoord coord)
+    {
+        for (int i = 0; i < stamp.Neighbors.Length; i++)
+        {
+            if (stamp.Neighbors[i] is null || IsCornerOnly(i))
+                continue;
+            var neighbor = Neighbor(coord, i);
+            if (!Participates(coord, i, out _) && !_resident.ContainsKey(neighbor))
+                return true;
+        }
+        return false;
+    }
+
+    private bool HasArrivedNeighbor(Stamp stamp, OctreeChunkCoord coord)
+    {
+        for (int i = 0; i < stamp.Neighbors.Length; i++)
+        {
+            if (stamp.Neighbors[i] is not null)
+                continue;
+            if (Participates(coord, i, out _))
                 return true;
         }
         return false;
@@ -1328,6 +1607,15 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 _boundaryRetention.Remove(coord);
                 continue;
             }
+            // A published mesh whose seam was baked against this chunk is a presentation
+            // dependency, not a content dependency. Keep the supporting mesh visible for as long
+            // as a demanded neighbour still draws that seam. This is one level deep: support
+            // meshes do not recursively retain their own neighbours.
+            if (HasDemandedBoundaryDependent(coord))
+            {
+                _boundaryRetention.Remove(coord);
+                continue;
+            }
             // A departing chunk's mesh is still the only geometry covering its side of shared
             // boundaries. Keep it published briefly while adjacent chunks rebuild; it then moves
             // into the cache rather than being destroyed, so a return is a cache hit.
@@ -1346,6 +1634,30 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             if (_active.TryGetValue(coord, out var entry))
                 Deactivate(entry);
         }
+    }
+
+    /// <summary>
+    /// Whether a demanded, currently published chunk baked this coordinate into its seam. Such a
+    /// mesh needs the supporting neighbour to remain drawn even after that neighbour leaves
+    /// residency; otherwise the seam would expose a hole. Only demanded chunks anchor support,
+    /// so retained boundary meshes cannot keep an ever-growing chain alive.
+    /// </summary>
+    private bool HasDemandedBoundaryDependent(OctreeChunkCoord coord)
+    {
+        for (int i = 0; i < NeighborOffsets.Length; i++)
+        {
+            var dependentCoord = Neighbor(coord, i);
+            if (!_demand.ContainsKey(dependentCoord)
+                || !_active.TryGetValue(dependentCoord, out var dependent))
+                continue;
+            for (int j = 0; j < dependent.Stamp.Neighbors.Length; j++)
+            {
+                if (dependent.Stamp.Neighbors[j] is not null
+                    && Neighbor(dependentCoord, j).Equals(coord))
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -1376,13 +1688,18 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
 
-    private void ScheduleFoliage(bool refresh)
+    private void ScheduleFoliage(bool refresh, int workerLimit)
     {
         if (_applyFoliage is null || _foliageBuilder is null || !_foliageEnabled || _foliageDensity <= 0.01f)
             return;
         int budget = Math.Max(0, _budgets.FoliageBuildsPerTick);
         if (budget == 0)
             return;
+        int maxInFlightFoliage = Math.Max(1, Math.Min(budget, Math.Max(2, workerLimit / 2)));
+        int inFlightFoliage = PendingFoliageCount;
+        if (inFlightFoliage >= maxInFlightFoliage)
+            return;
+        int remainingSlots = Math.Min(budget, maxInFlightFoliage - inFlightFoliage);
         if (!refresh && _tick - _lastFoliageScan < FoliageScanTicks)
             return;
         _lastFoliageScan = _tick;
@@ -1396,7 +1713,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         int scheduled = 0;
         // Newly published/re-activated chunks first, so the chunk that just appeared on screen gets
         // its foliage without waiting for the sweep to come around.
-        while (scheduled < budget && _foliageQueue.Count > 0)
+        while (scheduled < remainingSlots && _foliageQueue.Count > 0)
         {
             int last = _foliageQueue.Count - 1;
             long id = _foliageQueue[last];
@@ -1414,10 +1731,12 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
         int inspected = 0;
         int maxInspect = Math.Max(8, budget * 4);
-        while (_foliageCursor < _wanted.Count && inspected < maxInspect && scheduled < budget)
+        while (_foliageCursor < _wanted.Count && inspected < maxInspect && scheduled < remainingSlots)
         {
-            var chunk = _resident[_wanted[_foliageCursor++]];
+            var wantedCoord = _wanted[_foliageCursor++];
             inspected++;
+            if (!_resident.TryGetValue(wantedCoord, out var chunk))
+                continue;
             if (!_active.TryGetValue(chunk.Coord, out var entry))
                 continue;
             if (!NeedsFoliage(entry, bucket))
@@ -1481,61 +1800,73 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             DensityBucket = densityBucket,
         };
         var builder = _foliageBuilder!;
-        job.FoliageTask = Task.Run(async () =>
+        job.FoliageTask = Task.Factory.StartNew(async () =>
         {
-            byte[]? keyBytes = null;
-            if (_persistentStore is { } persistentStore
-                && _foliageContentFingerprint is { } foliageFingerprint)
+            long segAllocStart = GC.GetAllocatedBytesForCurrentThread();
+            try
             {
-                try
+                byte[]? keyBytes = null;
+                if (_persistentStore is { } persistentStore
+                    && _foliageContentFingerprint is { } foliageFingerprint)
                 {
-                    string key = FoliagePersistentIdentity.BuildKey(regions, origin, densityBucket,
-                        _worldSeed, foliageFingerprint, "v1");
-                    keyBytes = Encoding.UTF8.GetBytes("F:" + key);
-                    if (persistentStore.TryGet(keyBytes, out var getTask))
+                    try
                     {
-                        byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token).ConfigureAwait(false);
-                        if (cachedBytes is not null)
+                        string key = FoliagePersistentIdentity.BuildKey(regions, origin, densityBucket,
+                            _worldSeed, foliageFingerprint, "v1");
+                        keyBytes = Encoding.UTF8.GetBytes("F:" + key);
+                        if (persistentStore.TryGet(keyBytes, out var getTask))
                         {
-                            var cachedData = FoliageMeshDataCodec.Deserialize(cachedBytes);
-                            token.ThrowIfCancellationRequested();
-                            return new FoliageReady(cachedData);
+                            AddThreadAlloc(ref _foliageAllocBytes, segAllocStart);
+                            segAllocStart = -1;
+                            byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token);
+                            segAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                            if (cachedBytes is not null)
+                            {
+                                var cachedData = FoliageMeshDataCodec.Deserialize(cachedBytes);
+                                token.ThrowIfCancellationRequested();
+                                return new FoliageReady(cachedData);
+                            }
                         }
                     }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    // Cache failures, including malformed payloads, are misses.
-                }
-            }
-
-            var data = builder(regions, origin, density);
-            token.ThrowIfCancellationRequested();
-
-            if (data is not null && keyBytes is not null && _persistentStore is { } persistentStore2)
-            {
-                try
-                {
-                    byte[] payload = FoliageMeshDataCodec.Serialize(data);
-                    if (persistentStore2.TryPut(keyBytes, payload, out var putTask))
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        _ = putTask.ContinueWith(t =>
-                        {
-                            if (t.IsFaulted && t.Exception is not null)
-                            {
-                                var ignored = t.Exception;
-                            }
-                        }, TaskContinuationOptions.OnlyOnFaulted);
+                        // Cache failures, including malformed payloads, are misses.
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    // Persistence is best-effort; publication must not depend on it.
-                }
-            }
 
-            return new FoliageReady(data);
-        }, token);
+                var data = builder(regions, origin, density);
+                token.ThrowIfCancellationRequested();
+
+                if (data is not null && keyBytes is not null && _persistentStore is { } persistentStore2)
+                {
+                    try
+                    {
+                        byte[] payload = FoliageMeshDataCodec.Serialize(data);
+                        if (persistentStore2.TryPut(keyBytes, payload, out var putTask))
+                        {
+                            _ = putTask.ContinueWith(t =>
+                            {
+                                if (t.IsFaulted && t.Exception is not null)
+                                {
+                                    var ignored = t.Exception;
+                                }
+                            }, TaskContinuationOptions.OnlyOnFaulted);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Persistence is best-effort; publication must not depend on it.
+                    }
+                }
+
+                return new FoliageReady(data);
+            }
+            finally
+            {
+                if (segAllocStart >= 0)
+                    AddThreadAlloc(ref _foliageAllocBytes, segAllocStart);
+            }
+        }, token, TaskCreationOptions.DenyChildAttach, LowPriorityTaskScheduler.Shared).Unwrap();
         _jobs.Add(job);
     }
 
@@ -1568,7 +1899,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             // A neighbour only participates in this chunk's seam if it will actually be drawn:
             // demanded (ranked) or already published. A resident-but-undemanded chunk draws
             // nothing, so culling a facing wall against it would leave an uncovered hole.
-            if (Participates(neighborCoord, out var chunk))
+            if (Participates(coord, i, out var chunk))
             {
                 adjacent[i] = ChunkStamp.Of(chunk, WorldId(chunk.World));
                 // Seam geometry must match what the neighbour is currently displaying, not what it
@@ -1615,9 +1946,12 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             SnapshotTicks = snapshotTicks,
         };
         var stage = StageUpload;
-        job.SurfaceTask = Task.Run(async () =>
+        job.SurfaceTask = Task.Factory.StartNew(async () =>
         {
-            long startTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+            long segAllocStart = GC.GetAllocatedBytesForCurrentThread();
+            try
+            {
+                long startTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             if (MeshDiagnostics.Enabled)
                 job.StartTicks = startTicks;
 
@@ -1644,7 +1978,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                     persistentKeyBytes = Encoding.UTF8.GetBytes("T:" + persistentKey);
                     if (persistentStore.TryGet(persistentKeyBytes, out var getTask))
                     {
-                        byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token).ConfigureAwait(false);
+                        AddThreadAlloc(ref _meshAllocBytes, segAllocStart);
+                        segAllocStart = -1;
+                        byte[]? cachedBytes = await AwaitPersistentProduct(getTask, token);
+                        segAllocStart = GC.GetAllocatedBytesForCurrentThread();
                         if (cachedBytes is not null)
                         {
                             var product = SurfaceDrawBatchCodec.DeserializeProduct(cachedBytes);
@@ -1716,7 +2053,13 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             if (MeshDiagnostics.Enabled)
                 job.EndTicks = Stopwatch.GetTimestamp();
             return new SurfaceReady(surface, batches, meshTicks, quantizeTicks, quantizeMisses, convertTicks, metrics, stage?.Invoke(batches));
-        });
+            }
+            finally
+            {
+                if (segAllocStart >= 0)
+                    AddThreadAlloc(ref _meshAllocBytes, segAllocStart);
+            }
+        }, token, TaskCreationOptions.DenyChildAttach, LowPriorityTaskScheduler.Shared).Unwrap();
 
         _jobs.Add(job);
         if (!_surfaceJobsByCoord.TryGetValue(coord, out var list))
@@ -1725,6 +2068,13 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             _surfaceJobsByCoord[coord] = list;
         }
         list.Add(job);
+    }
+
+    private static void AddThreadAlloc(ref long counter, long segStart)
+    {
+        long delta = GC.GetAllocatedBytesForCurrentThread() - segStart;
+        if (delta > 0)
+            Interlocked.Add(ref counter, delta);
     }
 
     private void RemoveJobAt(int index)
@@ -1758,19 +2108,19 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         var coord = entry.Stamp.Target.Coord;
         bool replacing = _active.TryGetValue(coord, out var previous) && !ReferenceEquals(previous, entry);
-        if (MeshDiagnostics.Enabled)
-        {
-            if (replacing)
-                _replacementPublications++;
-            else
-                _newPublications++;
-        }
-        if (entry.LruNode is not null)
+        bool cacheHit = entry.LruNode is not null;
+        if (replacing)
+            _replacementPublications++;
+        else
+            _newPublications++;
+        if (cacheHit)
+            _cacheReactivations++;
+        if (cacheHit)
             RemoveFromCache(entry);
         if (replacing)
             Deactivate(previous!, replacing: true);
         if (replacing && !SameQuality(previous!.Stamp.Quality, entry.Stamp.Quality))
-            MarkNeighbors(coord);
+            MarkQualityNeighbors(coord);
         entry.DrawIndex = _drawables.Count;
         _drawables.Add(entry.View);
         entry.Active = true;
@@ -1780,6 +2130,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         _activeGpuBytes += entry.GpuBytes;
         PublicationRevision++;
         Publications++;
+        LastActivationWasCacheHit = cacheHit;
+        LastActivationWasReplacement = replacing;
         PublicationChanged?.Invoke(entry.View, 1);
         QueueFoliage(entry);
     }
@@ -1802,7 +2154,8 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             }
             _drawables.RemoveAt(last);
             entry.DrawIndex = -1;
-            if (!replacing && _resident.ContainsKey(coord))
+            if (!replacing && _resident.ContainsKey(coord)
+                && !SameQuality(entry.Stamp.Quality, SeamQuality(coord)))
                 MarkNeighbors(coord);
         }
         entry.Active = false;
@@ -2000,7 +2353,11 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
     {
         if (_active.TryGetValue(coord, out var entry))
             return Normalize(entry.Stamp.Quality);
-        return _demand[coord].Quality;
+        if (_demand.TryGetValue(coord, out var demand))
+            return demand.Quality;
+        if (_resident.TryGetValue(coord, out var chunk))
+            return Normalize(_qualityFor(coord, chunk.Region));
+        return RenderQuality.Default;
     }
 
     private static RenderQuality Normalize(RenderQuality quality)
@@ -2024,31 +2381,78 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         for (int i = 0; i < stamp.Neighbors.Length; i++)
         {
             var neighborCoord = Neighbor(target.Coord, i);
-            TerrainReadChunk? neighbor = Participates(neighborCoord, out var source) ? source : null;
-            ChunkStamp? expected = neighbor is { } present
-                ? ChunkStamp.Of(present, WorldId(present.World))
-                : null;
-            if (stamp.Neighbors[i] != expected)
-                return false;
-            // A participating neighbour's displayed quality (including corner-only neighbours,
-            // whose vertices are welded into this mesh) is a baked dependency.
-            if (neighbor.HasValue
-                && !SameQuality(SeamQuality(neighborCoord), stamp.NeighborQualities[i]))
-                return false;
+            // Residency is presentation state, not content identity. An absent neighbour has not
+            // changed the deterministic terrain it contains, so its recorded stamp stays valid.
+            if (!_resident.TryGetValue(neighborCoord, out var current))
+                continue;
+            bool participates = Participates(target.Coord, i, out _);
+            if (stamp.Neighbors[i] is { } recorded)
+            {
+                if (!recorded.Matches(current, WorldId(current.World)))
+                    return false;
+                if (!participates)
+                    return false;
+                // A participating neighbour's displayed quality (including corner-only neighbours,
+                // whose vertices are welded into this mesh) is a baked dependency.
+                if (!SameQuality(SeamQuality(neighborCoord), stamp.NeighborQualities[i]))
+                    return false;
+            }
+            // An already-built representation never becomes invalid because a neighbour later
+            // became resident. Its boundary was closed without that neighbour, and the newer chunk
+            // conforms to it when built. Rebuilding here made residency part of geometry identity.
+            else if (participates)
+                continue;
         }
         return true;
     }
 
     /// <summary>
-    /// Whether a neighbour participates in this chunk's boundary. Only a neighbour that will be
-    /// drawn participates: it is demanded this generation (<c>_demand</c>) or already published
-    /// (<c>_active</c>). A resident-but-undemanded chunk draws nothing, so treating it as present
-    /// would cull a shared face that nothing fills.
+    /// Whether a neighbour participates in this chunk's boundary. Participation depends strictly
+    /// on world residency (<c>_resident</c>), never on render demand or active publication state,
+    /// so camera translation and demand changes cannot invalidate unchanged geometry.
     /// </summary>
     private bool Participates(OctreeChunkCoord coord, out TerrainReadChunk chunk)
+        => _resident.TryGetValue(coord, out chunk);
+
+    private sealed class InteractionCache
     {
-        if (_resident.TryGetValue(coord, out chunk)
-            && (_demand.ContainsKey(coord) || _active.ContainsKey(coord)))
+        public TerrainReadChunk? Target;
+        public readonly TerrainReadChunk?[] Sources = new TerrainReadChunk?[26];
+        public readonly bool[] Result = new bool[26];
+    }
+
+    private readonly Dictionary<OctreeChunkCoord, InteractionCache> _interaction = [];
+
+    /// <summary>
+    /// Whether resident neighbour <paramref name="i"/> of <paramref name="target"/> is a geometry
+    /// dependency: it must be resident AND mutually reach the target's volume. Empty chunks and
+    /// neighbours that do not touch the shared boundary cannot alter the mesh, so their arrival
+    /// or eviction must not invalidate it. Purely data-driven (never demand or display state).
+    /// </summary>
+    private bool Participates(OctreeChunkCoord target, int i, out TerrainReadChunk chunk)
+    {
+        if (!_resident.TryGetValue(Neighbor(target, i), out chunk))
+            return false;
+        if (!_resident.TryGetValue(target, out var targetChunk))
+            return true;
+        if (!_interaction.TryGetValue(target, out var cache))
+            _interaction[target] = cache = new InteractionCache();
+        if (cache.Target is not { } cachedTarget || cachedTarget != targetChunk)
+        {
+            cache.Target = targetChunk;
+            Array.Clear(cache.Sources);
+        }
+        if (cache.Sources[i] is { } known && known == chunk)
+        {
+            if (cache.Result[i])
+                return true;
+            chunk = default;
+            return false;
+        }
+        bool interacts = GetSnapshot(targetChunk).InteractsWith(GetSnapshot(chunk));
+        cache.Sources[i] = chunk;
+        cache.Result[i] = interacts;
+        if (interacts)
             return true;
         chunk = default;
         return false;

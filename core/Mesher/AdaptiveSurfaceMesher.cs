@@ -57,6 +57,11 @@ public static class AdaptiveSurfaceMesher
         // list allocation per polygon on the mesh worker. EmitPolygon is not re-entrant.
         private readonly List<Vector3[]> _polygonParts = [];
         private readonly List<(Vector3[] Polygon, SurfaceMaterial Back)> _polygonInterfaces = [];
+        private readonly List<(OctreeNode Node, Vector3 Shift)> _leafCandidates = [];
+        private readonly List<(OctreeNode Node, Vector3 Shift)> _patchCandidates = [];
+        private readonly List<Vector3[]> _coverFragments = [];
+        private readonly Plane[] _boxPlanesScratch = new Plane[6];
+        private Plane[] _shiftedPlanesScratch = new Plane[8];
         private int _branches;
         private int _clips;
 
@@ -276,7 +281,7 @@ public static class AdaptiveSurfaceMesher
         {
             var patch = OctreeCellGeometry.Face(UnitCell, node.Min, node.Size, face);
             var normal = Vector3.Normalize(patch.Normal(0, 0));
-            var query = Box.Around([patch.A, patch.B, patch.C, patch.D]);
+            var query = Box.Around(patch.A, patch.B, patch.C, patch.D);
             if (TryCoveredByOpaqueCell(node, patch, normal, query))
             {
                 if (_metrics is not null) _metrics.CoverageFastPath++;
@@ -285,7 +290,9 @@ public static class AdaptiveSurfaceMesher
             if (_metrics is not null) _metrics.CoverageFallback++;
 
             var points = new[] { patch.A, patch.B, patch.C, patch.D };
-            var fragments = new List<Vector3[]> { points };
+            var fragments = _coverFragments;
+            fragments.Clear();
+            fragments.Add(points);
             foreach (var (root, shift, _) in _roots)
                 Cover(root, shift);
             return fragments.Count == 0;
@@ -301,7 +308,10 @@ public static class AdaptiveSurfaceMesher
                     var nominal = other.Nominal.Shift(shift);
                     var center = (nominal.Min + nominal.Max) * 0.5f;
                     if (Vector3.Dot(center - patch.A, normal) > 0)
-                        Clip(fragments, BoxPlanes(nominal), normal, true);
+                    {
+                        FillBoxPlanes(nominal, _boxPlanesScratch);
+                        Clip(fragments, _boxPlanesScratch, normal, true);
+                    }
                     return;
                 }
                 if (other.Children is { } children)
@@ -400,8 +410,9 @@ public static class AdaptiveSurfaceMesher
             else
             {
                 long tCandidates = _metrics is null ? 0 : Stopwatch.GetTimestamp();
-                candidates = new List<(OctreeNode Node, Vector3 Shift)>();
-                var patchBounds = Box.Around([patch.A, patch.B, patch.C, patch.D]);
+                candidates = _patchCandidates;
+                candidates.Clear();
+                var patchBounds = Box.Around(patch.A, patch.B, patch.C, patch.D);
                 foreach (var (root, shift, _) in _roots)
                     Collect(root, shift);
                 if (_metrics is not null)
@@ -508,7 +519,8 @@ public static class AdaptiveSurfaceMesher
                     if (other.FullOpaque && !own && (other.Children is null || !other.Nominal.Shift(shift).OverlapsInterior(owner.Nominal)))
                     {
                         if (_metrics is not null) _metrics.ClipsOpaqueBox++;
-                        Clip(remaining, BoxPlanes(other.Nominal.Shift(shift)), normal, keepCoincident);
+                        FillBoxPlanes(other.Nominal.Shift(shift), _boxPlanesScratch);
+                        Clip(remaining, _boxPlanesScratch, normal, keepCoincident);
                         return;
                     }
                     if (other.Children is { } children)
@@ -602,9 +614,16 @@ public static class AdaptiveSurfaceMesher
         private static bool TryContactPlane(OctreeNode node, Vector3 shift, OctreeFace face, Vector3[] points)
         {
             var patch = SolidPatch(node, face);
-            var normal = AreaNormal([patch.A, patch.B, patch.C, patch.D]);
-            return normal.LengthSquared() > 0 && IsPlanar(patch)
-                && points.All(p => Math.Abs(new Plane(Vector3.Normalize(normal), patch.A + shift).Distance(p)) <= Epsilon);
+            var normal = AreaNormal(patch.A, patch.B, patch.C, patch.D);
+            if (normal.LengthSquared() <= 0 || !IsPlanar(patch))
+                return false;
+            var plane = new Plane(Vector3.Normalize(normal), patch.A + shift);
+            for (int i = 0; i < points.Length; i++)
+            {
+                if (Math.Abs(plane.Distance(points[i])) > Epsilon)
+                    return false;
+            }
+            return true;
         }
 
         private static bool IsPlanar(OctreeCellGeometry.SurfacePatch patch)
@@ -615,10 +634,18 @@ public static class AdaptiveSurfaceMesher
             return Vector3.Cross(patch.B - patch.A, patch.C - patch.A).LengthSquared() == 0;
         }
 
-        private static Plane[] ShiftPlanes(Plane[] planes, Vector3 shift) =>
-            shift == Vector3.Zero ? planes : planes.Select(p => p.Shift(shift)).ToArray();
+        private ReadOnlySpan<Plane> ShiftPlanes(Plane[] planes, Vector3 shift)
+        {
+            if (shift == Vector3.Zero)
+                return planes;
+            if (_shiftedPlanesScratch.Length < planes.Length)
+                _shiftedPlanesScratch = new Plane[planes.Length];
+            for (int i = 0; i < planes.Length; i++)
+                _shiftedPlanesScratch[i] = planes[i].Shift(shift);
+            return _shiftedPlanesScratch.AsSpan(0, planes.Length);
+        }
 
-        private void Clip(List<Vector3[]> fragments, Plane[] planes, Vector3 normal, bool keepCoincident)
+        private void Clip(List<Vector3[]> fragments, ReadOnlySpan<Plane> planes, Vector3 normal, bool keepCoincident)
         {
             _cancellation.ThrowIfCancellationRequested();
             if (fragments.Count == 0 || planes.Length == 0)
@@ -629,7 +656,8 @@ public static class AdaptiveSurfaceMesher
 
         private List<(OctreeNode Node, Vector3 Shift)> CollectCandidates(OctreeNode owner, bool excludeOwner)
         {
-            var candidates = new List<(OctreeNode Node, Vector3 Shift)>();
+            var candidates = _leafCandidates;
+            candidates.Clear();
             foreach (var (root, shift, _) in _roots)
                 Collect(root, shift);
             return candidates;
@@ -668,31 +696,79 @@ public static class AdaptiveSurfaceMesher
 
         private static ClipVolume[] ConvexPieces(OctreeCellGeometry.SurfacePatch[] patches, Vector3 center)
         {
-            var planes = new List<Plane>(6);
-            var points = patches.SelectMany(p => new[] { p.A, p.B, p.C, p.D }).ToArray();
-            foreach (var patch in patches)
+            int pointCount = patches.Length * 4;
+            Vector3[]? rentedPoints = pointCount > 64 ? new Vector3[pointCount] : null;
+            Span<Vector3> points = rentedPoints is not null ? rentedPoints : stackalloc Vector3[pointCount];
+            for (int i = 0; i < patches.Length; i++)
             {
+                var p = patches[i];
+                int o = i * 4;
+                points[o] = p.A;
+                points[o + 1] = p.B;
+                points[o + 2] = p.C;
+                points[o + 3] = p.D;
+            }
+
+            var planes = new List<Plane>(patches.Length);
+            bool allPlanar = true;
+            bool brokeOutside = false;
+            int nonDegenerateCount = 0;
+            for (int i = 0; i < patches.Length; i++)
+            {
+                var patch = patches[i];
                 if (!IsPlanar(patch))
+                {
+                    allPlanar = false;
                     break;
-                var normal = AreaNormal([patch.A, patch.B, patch.C, patch.D]);
+                }
+                if (HasArea(patch.A, patch.B, patch.C, patch.D))
+                    nonDegenerateCount++;
+                var normal = AreaNormal(patch.A, patch.B, patch.C, patch.D);
                 if (normal.LengthSquared() == 0)
                     continue;
                 var plane = new Plane(Vector3.Normalize(normal), patch.A);
-                if (points.Any(point => plane.Distance(point) > Epsilon))
+                bool outside = false;
+                for (int k = 0; k < points.Length; k++)
+                {
+                    if (plane.Distance(points[k]) > Epsilon)
+                    {
+                        outside = true;
+                        break;
+                    }
+                }
+                if (outside)
+                {
+                    brokeOutside = true;
                     break;
+                }
                 planes.Add(plane);
             }
-            if (planes.Count >= 4 && planes.All(plane => points.All(p => plane.Distance(p) <= Epsilon))
-                && patches.All(IsPlanar)
-                && patches.Count(p => HasArea([p.A, p.B, p.C, p.D])) == planes.Count)
-                return [new ClipVolume(Box.Around(points), planes.ToArray())];
+            if (allPlanar && !brokeOutside && planes.Count >= 4 && nonDegenerateCount == planes.Count)
+            {
+                bool allInside = true;
+                for (int p = 0; p < planes.Count && allInside; p++)
+                {
+                    var plane = planes[p];
+                    for (int k = 0; k < points.Length; k++)
+                    {
+                        if (plane.Distance(points[k]) > Epsilon)
+                        {
+                            allInside = false;
+                            break;
+                        }
+                    }
+                }
+                if (allInside)
+                    return [new ClipVolume(Box.Around(points), planes.ToArray())];
+            }
 
             if (OctreeCellGeometry.IsVerticalCell(patches[0], patches[1]))
                 return HeightfieldPieces(patches[0], patches[1]);
 
             var pieces = new List<ClipVolume>();
-            foreach (var patch in patches)
+            for (int i = 0; i < patches.Length; i++)
             {
+                var patch = patches[i];
                 Add(patch.A, patch.B, patch.C);
                 Add(patch.A, patch.C, patch.D);
             }
@@ -702,7 +778,7 @@ public static class AdaptiveSurfaceMesher
             {
                 var piece = Tetrahedron(a, b, c, center);
                 if (piece.Length != 0)
-                    pieces.Add(new ClipVolume(Box.Around([a, b, c, center]), piece));
+                    pieces.Add(new ClipVolume(Box.Around(a, b, c, center), piece));
             }
         }
 

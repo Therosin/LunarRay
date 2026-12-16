@@ -100,8 +100,12 @@ function RecipeDetail.Create(opts)
 
         titleEl:SetText(recipe.name or recipe.id)
         local timeStr = recipe.craftTime > 0 and string.format("%.1fs", recipe.craftTime) or "Instant"
-        local stStr = recipe.stationTag and ("Station: " .. recipe.stationTag) or "Hand-craftable"
-        metaEl:SetText(string.format("%s  |  %s  |  %s", recipe.category or "General", timeStr, stStr))
+        local stStr = recipe.stationTag and ExpandString("Station: $station", { station = recipe.stationTag }) or "Hand-craftable"
+        metaEl:SetText(ExpandString("$category  |  $time  |  $station", {
+            category = recipe.category or "General",
+            time = timeStr,
+            station = stStr,
+        }))
 
         for i = 1, #recipe.outputs do
             local o = recipe.outputs[i]
@@ -124,11 +128,11 @@ function RecipeDetail.Create(opts)
                 label = def and def.name or ing.id
             elseif ing.tag then
                 have = containerId and Containers.CountByTag(containerId, ing.tag) or 0
-                label = "Any [" .. ing.tag .. "]"
+                label = ExpandString("Any [$tag]", { tag = ing.tag })
             end
             local ok = have >= need
             ingList:Label({
-                text = string.format("%s: %d / %d", label, have, need),
+                text = ExpandString("$label: $have / $need", { label = label, have = have, need = need }),
                 style = {
                     fontSize = Theme.FontSize.xs,
                     color = ok and Theme.Colors.success or Theme.Colors.danger,

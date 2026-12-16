@@ -627,6 +627,32 @@ public sealed class UiDismissTests
     }
 
     [TestMethod]
+    public void RenderAllocationDiagnosticsSeparateHooksLayoutAndDrawing()
+    {
+        using var lua = NewHostLua(out var overlay);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            Screen.OnDraw(function() before = (before or 0) + 1 end)
+            Screen.OnDraw(function() after = (after or 0) + 1 end, true)
+            Screen.AddRoot(UI.Panel({ style = { width = 120, height = 80 } }))
+            """);
+        overlay.RenderFrame();
+        Assert.AreEqual(0, overlay.RenderAllocationSamples.Count);
+        overlay.ProfileRenderAllocations = true;
+        overlay.RenderFrame();
+        var samples = overlay.RenderAllocationSamples;
+        CollectionAssert.AreEqual(new[] { "hook.before", "ui.layout", "ui.render", "hook.after" },
+            samples.Select(s => s.Phase).ToArray());
+        Assert.AreNotEqual(samples[0].HookId, samples[3].HookId);
+        Assert.IsTrue(samples.All(s => s.Bytes >= 0));
+        Assert.AreEqual(2d, lua.Global.GetValue("before").Number);
+        Assert.AreEqual(2d, lua.Global.GetValue("after").Number);
+        overlay.ProfileRenderAllocations = false;
+        overlay.RenderFrame();
+        Assert.AreEqual(0, overlay.RenderAllocationSamples.Count);
+    }
+
+    [TestMethod]
     public void RenderFrameCatchesLuaDrawErrors()
     {
         var backend = new ScriptedScreenBackend();

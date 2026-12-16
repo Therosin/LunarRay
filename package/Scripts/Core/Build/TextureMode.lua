@@ -166,7 +166,7 @@ local function resolveTargetAndSlot(hitOverride)
 
     local ent = hit.entity
     if Access and not Access.Can(TextureMode._actorId, ent, "configure") then
-        TextureMode._lastTargetName = ent:GetName() .. " [Locked]"
+        TextureMode._lastTargetName = ExpandString("$name [Locked]", { name = ent:GetName() })
         TextureMode._lastTargetFace = nil
         return nil, nil, nil
     end
@@ -182,7 +182,7 @@ local function resolveTargetAndSlot(hitOverride)
     end
 
     TextureMode._lastTargetName = ent:GetName()
-    TextureMode._lastTargetFace = (slot ~= face) and (slot .. "/" .. face) or face
+    TextureMode._lastTargetFace = (slot ~= face) and ExpandString("$slot/$face", { slot = slot, face = face }) or face
     return ent, slot, face
 end
 

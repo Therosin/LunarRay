@@ -103,17 +103,25 @@ local state             = {
 -- Utilities
 -- ============================================================
 
+local MOVE_EPSILON = 1e-4
+
 local function clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
     return v
 end
 
-local function horizontal_speed(player)
-    return math.sqrt(
-        player.vx * player.vx +
-        player.vz * player.vz
-    )
+local function horizontal_speed(vx, vz)
+    return math.sqrt(vx * vx + vz * vz)
+end
+
+local last_mode_label = nil
+
+local function set_mode_label(player, label)
+    if last_mode_label ~= label then
+        last_mode_label = label
+        player.mode_label = label
+    end
 end
 
 local function reset_jump_state()
@@ -132,10 +140,10 @@ end
 
 --- Direction for a lunge: keep the momentum you already have, otherwise use
 --- the requested move direction, otherwise the way you are facing.
-local function lunge_direction(player, wx, wz, wish_len, fx, fz)
-    local speed = horizontal_speed(player)
+local function lunge_direction(vx, vz, wx, wz, wish_len, fx, fz)
+    local speed = horizontal_speed(vx, vz)
     if speed > 0.5 then
-        return player.vx / speed, player.vz / speed
+        return vx / speed, vz / speed
     end
     if wish_len > 0.1 then
         return wx, wz
@@ -143,15 +151,15 @@ local function lunge_direction(player, wx, wz, wish_len, fx, fz)
     return fx, fz
 end
 
-local function get_wish_direction(player, input)
-    local fx = math.cos(player.yaw)
-    local fz = math.sin(player.yaw)
+local function get_wish_direction(yaw, forward, strafe)
+    local fx = math.cos(yaw)
+    local fz = math.sin(yaw)
 
     local rx = -fz
     local rz = fx
 
-    local wx = fx * input.forward + rx * input.strafe
-    local wz = fz * input.forward + rz * input.strafe
+    local wx = fx * forward + rx * strafe
+    local wz = fz * forward + rz * strafe
 
     local length = math.sqrt(wx * wx + wz * wz)
 
@@ -177,7 +185,8 @@ end
 -- Source-style air strafing.
 
 local function accelerate(
-    player,
+    vx,
+    vz,
     wx,
     wz,
     wish_speed,
@@ -186,17 +195,17 @@ local function accelerate(
     accel_reference_speed
 )
     if wish_speed <= 0.0 then
-        return
+        return vx, vz
     end
 
     local current_speed =
-        player.vx * wx +
-        player.vz * wz
+        vx * wx +
+        vz * wz
 
     local add_speed = wish_speed - current_speed
 
     if add_speed <= 0.0 then
-        return
+        return vx, vz
     end
 
     local reference_speed =
@@ -207,52 +216,47 @@ local function accelerate(
         add_speed
     )
 
-    player.vx = player.vx + wx * accel_speed
-    player.vz = player.vz + wz * accel_speed
+    return vx + wx * accel_speed, vz + wz * accel_speed
 end
 
 -- Ground friction is applied independently of acceleration.
 -- Unlike velocity interpolation, this allows walking and
 -- sprinting to reach their intended movement speeds.
 
-local function apply_ground_friction(player, dt)
-    local speed = horizontal_speed(player)
+local function apply_ground_friction(vx, vz, friction, dt)
+    local speed = horizontal_speed(vx, vz)
 
     if speed < 0.001 then
-        player.vx = 0.0
-        player.vz = 0.0
-        return
+        return 0.0, 0.0
     end
 
     local control = math.max(speed, GROUND_STOP_SPEED)
-    local drop = control * player.ground_friction * dt
+    local drop = control * friction * dt
 
     local new_speed = math.max(0.0, speed - drop)
     local scale = new_speed / speed
 
-    player.vx = player.vx * scale
-    player.vz = player.vz * scale
+    return vx * scale, vz * scale
 end
 
 -- Very light air drag to preserve momentum while preventing
 -- indefinite movement without input.
 
-local function apply_air_drag(player, dt)
+local function apply_air_drag(vx, vz, dt)
     local drag = math.exp(-AIR_DRAG * dt)
 
-    player.vx = player.vx * drag
-    player.vz = player.vz * drag
+    return vx * drag, vz * drag
 end
 
-local function limit_horizontal_speed(player, max_speed)
-    local speed = horizontal_speed(player)
+local function limit_horizontal_speed(vx, vz, max_speed)
+    local speed = horizontal_speed(vx, vz)
 
     if speed > max_speed and speed > 0.0001 then
         local scale = max_speed / speed
 
-        player.vx = player.vx * scale
-        player.vz = player.vz * scale
+        return vx * scale, vz * scale
     end
+    return vx, vz
 end
 
 -- Reward consecutive forward jumps with a small cumulative
@@ -261,31 +265,30 @@ end
 -- Requires existing momentum and alignment with the player's
 -- forward direction. Jumping from rest cannot generate speed.
 
-local function apply_bhop_bonus(player, input, fx, fz, run_speed, forward_gain)
-    if input.forward <= 0.1 then
-        return
+local function apply_bhop_bonus(vx, vz, forward, fx, fz, run_speed, forward_gain)
+    if forward <= 0.1 then
+        return vx, vz
     end
 
-    local speed = horizontal_speed(player)
+    local speed = horizontal_speed(vx, vz)
 
     if speed < run_speed * BHOP_MIN_SPEED then
-        return
+        return vx, vz
     end
 
     local forward_speed =
-        player.vx * fx +
-        player.vz * fz
+        vx * fx +
+        vz * fz
 
     local alignment = forward_speed / speed
 
     if alignment < BHOP_ALIGNMENT then
-        return
+        return vx, vz
     end
 
     local gain = run_speed * forward_gain
 
-    player.vx = player.vx + fx * gain
-    player.vz = player.vz + fz * gain
+    return vx + fx * gain, vz + fz * gain
 end
 
 -- ============================================================
@@ -302,6 +305,7 @@ function on_init(player)
     player.is_sprinting = false
 
     player.mode_label = "Walking"
+    last_mode_label = "Walking"
 
     state.user_fly = false
     reset_jump_state()
@@ -324,15 +328,16 @@ local function update_look(player, input)
         return
     end
 
-    player.yaw = player.yaw +
-        input.mouse_dx * input.mouse_sensitivity
+    local sensitivity = input.mouse_sensitivity
+    local yaw = player.yaw + input.mouse_dx * sensitivity
+    player.yaw = yaw
 
     local pitch_sign = input.invert_y and 1.0 or -1.0
 
     player.pitch = clamp(
         player.pitch +
         input.mouse_dy *
-        input.mouse_sensitivity *
+        sensitivity *
         pitch_sign,
         -1.52,
         1.52
@@ -344,24 +349,35 @@ end
 -- ============================================================
 
 local function update_fly_movement(player, input, dt)
-    local cos_pitch = math.cos(player.pitch)
+    local pitch = player.pitch
+    local yaw = player.yaw
+    local cos_pitch = math.cos(pitch)
 
-    local fx = cos_pitch * math.cos(player.yaw)
-    local fy = math.sin(player.pitch)
-    local fz = cos_pitch * math.sin(player.yaw)
+    local cos_yaw = math.cos(yaw)
+    local sin_yaw = math.sin(yaw)
 
-    local rx = -math.sin(player.yaw)
-    local rz = math.cos(player.yaw)
+    local fx = cos_pitch * cos_yaw
+    local fy = math.sin(pitch)
+    local fz = cos_pitch * sin_yaw
 
-    local mx = fx * input.forward + rx * input.strafe
-    local my = fy * input.forward
-    local mz = fz * input.forward + rz * input.strafe
+    local rx = -sin_yaw
+    local rz = cos_yaw
 
-    if input.jump_down then
+    local forward = input.forward
+    local strafe = input.strafe
+    local jump_down = input.jump_down
+    local crouch_down = input.crouch_down
+    local sprint_down = input.sprint_down
+
+    local mx = fx * forward + rx * strafe
+    local my = fy * forward
+    local mz = fz * forward + rz * strafe
+
+    if jump_down then
         my = my + 1.0
     end
 
-    if input.crouch_down then
+    if crouch_down then
         my = my - 1.0
     end
 
@@ -372,7 +388,7 @@ local function update_fly_movement(player, input, dt)
     )
 
     local speed = player.fly_speed *
-        (input.sprint_down and player.sprint_multiplier or 1.0)
+        (sprint_down and player.sprint_multiplier or 1.0)
 
     if len > 0.0001 then
         local inv = speed * dt / len
@@ -392,13 +408,13 @@ local function update_fly_movement(player, input, dt)
 
     player.is_flying = true
     player.is_crouching = false
-    player.is_sprinting = input.sprint_down
+    player.is_sprinting = sprint_down
 
     player.height = STAND_HEIGHT
     player.eye_height = STAND_EYE_HEIGHT
 
-    player.mode_label =
-        input.edit_mode and "Edit Fly" or "Flying [V]"
+    set_mode_label(player,
+        input.edit_mode and "Edit Fly" or "Flying [V]")
 
     reset_jump_state()
 end
@@ -412,73 +428,88 @@ local function update_fluid_movement(player, input, dt)
     local visc_factor = 1.0 / (1.0 + ((visc - 1) * 0.55))
 
     local wx, wz, wish_len =
-        get_wish_direction(player, input)
+        get_wish_direction(player.yaw, input.forward, input.strafe)
+
+    local sprint_down = input.sprint_down
+    local jump_down = input.jump_down
+    local crouch_down = input.crouch_down
 
     local max_swim =
         player.walk_speed *
-        (tonumber(player.move_speed_scale) or 1.0) *
+        player.move_speed_scale *
         0.72 *
         visc_factor *
-        (input.sprint_down and 1.28 or 1.0)
+        (sprint_down and 1.28 or 1.0)
 
-    local accel = SWIM_ACCEL * visc_factor
-    local blend = math.min(1.0, accel * dt)
+    local blend = math.min(1.0, SWIM_ACCEL * visc_factor * dt)
 
-    player.vx = player.vx +
-        (wx * wish_len * max_swim - player.vx) * blend
+    local vx = player.vx
+    local vy = player.vy
+    local vz = player.vz
 
-    player.vz = player.vz +
-        (wz * wish_len * max_swim - player.vz) * blend
+    vx = vx +
+        (wx * wish_len * max_swim - vx) * blend
+
+    vz = vz +
+        (wz * wish_len * max_swim - vz) * blend
 
     -- Buoyancy, diving and shoreline hopping.
 
-    if input.jump_down then
+    if jump_down then
         if player.submersion < 0.60 and
             (player.hit_wall or player.is_grounded)
         then
-            player.vy = math.sqrt(
+            vy = math.sqrt(
                 2.0 *
                 player.gravity *
                 (player.jump_height *
-                    (tonumber(player.jump_height_scale) or 1.0) * 0.72)
+                    player.jump_height_scale * 0.72)
             )
         else
             local target_up = SWIM_UP_SPEED * visc_factor
 
-            player.vy = player.vy +
-                (target_up - player.vy) *
+            vy = vy +
+                (target_up - vy) *
                 math.min(1.0, 9.0 * dt)
         end
-    elseif input.crouch_down then
+    elseif crouch_down then
         local target_down = -SWIM_DIVE_SPEED * visc_factor
 
-        player.vy = player.vy +
-            (target_down - player.vy) *
+        vy = vy +
+            (target_down - vy) *
             math.min(1.0, 8.0 * dt)
     else
         local sink = -SWIM_GRAVITY * visc_factor
 
-        player.vy = player.vy +
-            (sink - player.vy) *
+        vy = vy +
+            (sink - vy) *
             math.min(1.0, SWIM_DRAG * dt)
     end
 
     player.is_flying = false
     player.is_crouching = false
     player.is_sprinting =
-        input.sprint_down and wish_len > 0.1
+        sprint_down and wish_len > 0.1
 
     player.height = STAND_HEIGHT
     player.eye_height = STAND_EYE_HEIGHT
 
-    player:move_and_slide(dt, player.step_height)
+    player.vx = vx
+    player.vy = vy
+    player.vz = vz
 
-    local fid =
-        player.fluid_id ~= "" and player.fluid_id or "fluid"
+    local move_x, move_y, move_z = vx * dt, vy * dt, vz * dt
+    if math.abs(move_x) + math.abs(move_y) + math.abs(move_z) > MOVE_EPSILON then
+        player:move_and_slide(dt, player.step_height)
+    end
 
-    player.mode_label = player.is_head_in_fluid
-        and ("Diving (" .. fid .. ")")
-        or ("Swimming (" .. fid .. ")")
+    local fluid_id = player.fluid_id
+    local fid = fluid_id ~= "" and fluid_id or "fluid"
+
+    set_mode_label(player, ExpandString("$mode ($fid)", {
+        mode = player.is_head_in_fluid and "Diving" or "Swimming",
+        fid = fid,
+    }))
 
     reset_jump_state()
 end
@@ -488,17 +519,25 @@ end
 -- ============================================================
 
 local function update_ground_movement(player, input, dt)
+    local forward = input.forward
+    local strafe = input.strafe
+    local jump_down = input.jump_down
+    local jump_pressed = input.jump_pressed
+    local crouch_down = input.crouch_down
+    local sprint_down = input.sprint_down
+
     local wx, wz, wish_len, fx, fz =
-        get_wish_direction(player, input)
+        get_wish_direction(player.yaw, forward, strafe)
 
     local grounded = player.is_grounded
+    local gravity = player.gravity
 
     -- --------------------------------------------------------
     -- Stamina
     -- --------------------------------------------------------
 
-    local stamina_max = math.max(1.0, tonumber(player.stamina_max) or 100.0)
-    local stamina = clamp(tonumber(player.stamina) or stamina_max, 0.0, stamina_max)
+    local stamina_max = math.max(1.0, player.stamina_max)
+    local stamina = clamp(player.stamina, 0.0, stamina_max)
 
     -- Exhaustion latches until recovery passes the resume threshold, so an
     -- empty bar cannot be stutter-sprinted frame by frame.
@@ -511,12 +550,12 @@ local function update_ground_movement(player, input, dt)
     -- --------------------------------------------------------
 
     local crouching =
-        input.crouch_down and grounded
+        crouch_down and grounded
 
     local wants_sprint =
-        input.sprint_down and
+        sprint_down and
         not crouching and
-        input.forward > 0.1
+        forward > 0.1
 
     local sprinting =
         wants_sprint and
@@ -533,31 +572,35 @@ local function update_ground_movement(player, input, dt)
         crouching and CROUCH_EYE_HEIGHT or STAND_EYE_HEIGHT
 
     local walk_speed = player.walk_speed *
-        (tonumber(player.move_speed_scale) or 1.0)
+        player.move_speed_scale
 
     local run_speed = walk_speed * player.sprint_multiplier
+
+    local vx = player.vx
+    local vz = player.vz
+    local vy = player.vy
 
     -- --------------------------------------------------------
     -- Shift tap: forward lunge, along the way you are moving
     -- --------------------------------------------------------
 
-    if state.sprint_was_down and not input.sprint_down then
+    if state.sprint_was_down and not sprint_down then
         if state.lunge_armed and
             state.lunge_cooldown <= 0.0 and
             not state.exhausted and
             stamina >= LUNGE_STAMINA
         then
             local dirx, dirz =
-                lunge_direction(player, wx, wz, wish_len, fx, fz)
+                lunge_direction(vx, vz, wx, wz, wish_len, fx, fz)
 
-            player.vx = player.vx + dirx * LUNGE_FORWARD
-            player.vz = player.vz + dirz * LUNGE_FORWARD
+            vx = vx + dirx * LUNGE_FORWARD
+            vz = vz + dirz * LUNGE_FORWARD
 
             if grounded then
                 local hop =
-                    math.sqrt(2.0 * player.gravity * LUNGE_HOP_HEIGHT)
-                if player.vy < hop then
-                    player.vy = hop
+                    math.sqrt(2.0 * gravity * LUNGE_HOP_HEIGHT)
+                if vy < hop then
+                    vy = hop
                 end
             end
 
@@ -608,9 +651,9 @@ local function update_ground_movement(player, input, dt)
     -- Jump buffering and automatic bunny hopping
     -- --------------------------------------------------------
 
-    if input.jump_pressed then
+    if jump_pressed then
         state.jump_buffer = JUMP_BUFFER_TIME
-    elseif AUTO_BHOP and input.jump_down then
+    elseif AUTO_BHOP and jump_down then
         state.jump_buffer = JUMP_BUFFER_TIME
     else
         state.jump_buffer = math.max(
@@ -640,8 +683,9 @@ local function update_ground_movement(player, input, dt)
         -- acceleration, without applying ground friction.
 
         if grounded and wish_len > 0.01 then
-            accelerate(
-                player,
+            vx, vz = accelerate(
+                vx,
+                vz,
                 wx,
                 wz,
                 wish_speed,
@@ -654,9 +698,10 @@ local function update_ground_movement(player, input, dt)
         -- Coyote jumps cannot generate an extra speed bonus.
 
         if grounded and not crouching and pays_jump then
-            apply_bhop_bonus(
-                player,
-                input,
+            vx, vz = apply_bhop_bonus(
+                vx,
+                vz,
+                forward,
                 fx,
                 fz,
                 run_speed,
@@ -670,11 +715,11 @@ local function update_ground_movement(player, input, dt)
         end
 
         local jump_height = math.max(0.0, player.jump_height *
-            (tonumber(player.jump_height_scale) or 1.0))
+            player.jump_height_scale)
 
-        player.vy = math.sqrt(
+        vy = math.sqrt(
             2.0 *
-            player.gravity *
+            gravity *
             jump_height
         )
 
@@ -683,13 +728,13 @@ local function update_ground_movement(player, input, dt)
         -- wish direction so the arc reads as running-and-jumping, not
         -- jumping-straight-up. Standing/walking jumps are unchanged.
         if sprinting and pays_jump and wish_len > 0.1 and grounded then
-            local along = player.vx * wx + player.vz * wz
+            local along = vx * wx + vz * wz
             if along > 0.0 then
-                local shed = player.vy * (1.0 - SPRINT_JUMP_VY_SCALE)
-                player.vy = player.vy - shed
+                local shed = vy * (1.0 - SPRINT_JUMP_VY_SCALE)
+                vy = vy - shed
                 local forward_gain = shed * SPRINT_JUMP_FORWARD_CONVERT
-                player.vx = player.vx + wx * forward_gain
-                player.vz = player.vz + wz * forward_gain
+                vx = vx + wx * forward_gain
+                vz = vz + wz * forward_gain
             end
         end
 
@@ -703,11 +748,12 @@ local function update_ground_movement(player, input, dt)
     -- --------------------------------------------------------
 
     if grounded and not jumped then
-        apply_ground_friction(player, dt)
+        vx, vz = apply_ground_friction(vx, vz, player.ground_friction, dt)
 
         if wish_len > 0.01 then
-            accelerate(
-                player,
+            vx, vz = accelerate(
+                vx,
+                vz,
                 wx,
                 wz,
                 wish_speed,
@@ -722,13 +768,14 @@ local function update_ground_movement(player, input, dt)
         -- Existing excess momentum decays through friction
         -- instead of being abruptly discarded.
 
-        local speed = horizontal_speed(player)
+        local speed = horizontal_speed(vx, vz)
 
         if crouching then
-            limit_horizontal_speed(player, target_speed)
+            vx, vz = limit_horizontal_speed(vx, vz, target_speed)
         elseif speed > max_momentum_speed then
-            limit_horizontal_speed(
-                player,
+            vx, vz = limit_horizontal_speed(
+                vx,
+                vz,
                 max_momentum_speed
             )
         end
@@ -740,7 +787,7 @@ local function update_ground_movement(player, input, dt)
         -- Preserve all horizontal momentum on the takeoff tick.
 
         if not jumped then
-            apply_air_drag(player, dt)
+            vx, vz = apply_air_drag(vx, vz, dt)
         end
 
         if wish_len > 0.01 then
@@ -753,8 +800,9 @@ local function update_ground_movement(player, input, dt)
             local air_wish_speed =
                 wish_speed * player.air_wish_ratio
 
-            accelerate(
-                player,
+            vx, vz = accelerate(
+                vx,
+                vz,
                 wx,
                 wz,
                 air_wish_speed,
@@ -767,8 +815,9 @@ local function update_ground_movement(player, input, dt)
 
     -- Global safety ceiling for accumulated momentum.
 
-    limit_horizontal_speed(
-        player,
+    vx, vz = limit_horizontal_speed(
+        vx,
+        vz,
         max_momentum_speed
     )
 
@@ -776,33 +825,45 @@ local function update_ground_movement(player, input, dt)
     -- Variable jump height
     -- --------------------------------------------------------
 
-    if not input.jump_down and
+    if not jump_down and
         state.was_jump_held and
-        player.vy > 3.0
+        vy > 3.0
     then
-        player.vy = player.vy * 0.62
+        vy = vy * 0.62
     end
 
-    state.was_jump_held = input.jump_down
+    state.was_jump_held = jump_down
 
     -- --------------------------------------------------------
     -- Gravity and collision
     -- --------------------------------------------------------
 
-    player.vy = math.max(
+    vy = math.max(
         -TERMINAL_VELOCITY,
-        player.vy - player.gravity * dt
+        vy - gravity * dt
     )
 
     player.is_flying = false
 
-    player:move_and_slide(dt, player.step_height)
+    player.vx = vx
+    player.vy = vy
+    player.vz = vz
+
+    local move_x, move_y, move_z = vx * dt, vy * dt, vz * dt
+    if math.abs(move_x) + math.abs(move_y) + math.abs(move_z) > MOVE_EPSILON then
+        player:move_and_slide(dt, player.step_height)
+    end
+
+    local post_vx = player.vx
+    local post_vy = player.vy
+    local post_vz = player.vz
 
     -- --------------------------------------------------------
     -- Stamina drain and recovery
     -- --------------------------------------------------------
 
-    local moving_fast = horizontal_speed(player) > STAMINA_MOVE_MIN_SPEED
+    local post_speed = horizontal_speed(post_vx, post_vz)
+    local moving_fast = post_speed > STAMINA_MOVE_MIN_SPEED
 
     if sprinting and moving_fast then
         stamina = stamina - STAMINA_SPRINT_DRAIN * dt
@@ -810,7 +871,7 @@ local function update_ground_movement(player, input, dt)
     else
         state.stamina_idle = state.stamina_idle + dt
         if state.stamina_idle >= STAMINA_REGEN_DELAY then
-            stamina = stamina + math.max(0.0, tonumber(player.stamina_regen) or 0.0) * dt
+            stamina = stamina + math.max(0.0, player.stamina_regen) * dt
         end
     end
 
@@ -824,7 +885,9 @@ local function update_ground_movement(player, input, dt)
     -- Detect landing after the collision sweep so another
     -- jump can execute on the next movement tick.
 
-    if player.is_grounded and not jumped then
+    local post_grounded = player.is_grounded
+
+    if post_grounded and not jumped then
         state.jump_consumed = false
     end
 
@@ -832,41 +895,43 @@ local function update_ground_movement(player, input, dt)
     -- Status and speed diagnostics
     -- --------------------------------------------------------
 
-    local speed = horizontal_speed(player)
-    local speed_label = string.format(" %.1f m/s", speed)
+    local speed = post_speed
+    local mode_label
 
-    if not player.is_grounded then
+    if not post_grounded then
         if speed > run_speed * 1.05 then
-            player.mode_label =
-                "Bunny Hopping" .. speed_label
-        elseif player.vy >= 0.0 then
-            player.mode_label =
-                "Jumping" .. speed_label
+            mode_label = "Bunny Hopping"
+        elseif post_vy >= 0.0 then
+            mode_label = "Jumping"
         else
-            player.mode_label =
-                "Falling" .. speed_label
+            mode_label = "Falling"
         end
     elseif crouching then
-        player.mode_label =
-            "Crouching" .. speed_label
+        mode_label = "Crouching"
     elseif speed > run_speed * 1.05 then
-        player.mode_label =
-            "Momentum" .. speed_label
+        mode_label = "Momentum"
     elseif sprinting and wish_len > 0.1 then
-        player.mode_label =
-            "Sprinting" .. speed_label
+        mode_label = "Sprinting"
     elseif state.exhausted and wish_len > 0.1 then
-        player.mode_label =
-            "Exhausted" .. speed_label
+        mode_label = "Exhausted"
     elseif wish_len > 0.1 then
-        player.mode_label =
-            "Walking" .. speed_label
+        mode_label = "Walking"
     elseif speed > 0.1 then
-        player.mode_label =
-            "Sliding" .. speed_label
+        mode_label = "Sliding"
     else
-        player.mode_label = "Standing"
+        mode_label = "Standing"
     end
+
+    if mode_label ~= "Standing" then
+        local tenths = math.floor(speed * 10 + 0.5)
+        mode_label = ExpandString("$label $whole.$fraction m/s", {
+            label = mode_label,
+            whole = math.floor(tenths / 10),
+            fraction = tenths % 10,
+        })
+    end
+
+    set_mode_label(player, mode_label)
 end
 
 -- ============================================================
@@ -924,9 +989,12 @@ end
 -- ============================================================
 
 function on_update(player, input, dt)
+    local edit_mode = input.edit_mode
+    local sprint_down = input.sprint_down
+
     update_look(player, input)
 
-    if not input.edit_mode and input.fly_toggle_pressed then
+    if not edit_mode and input.fly_toggle_pressed then
         state.user_fly = not state.user_fly
 
         reset_jump_state()
@@ -936,7 +1004,7 @@ function on_update(player, input, dt)
         end
     end
 
-    if input.edit_mode or state.user_fly then
+    if edit_mode or state.user_fly then
         update_fly_movement(player, input, dt)
     elseif player.is_in_fluid then
         update_fluid_movement(player, input, dt)
@@ -947,7 +1015,7 @@ function on_update(player, input, dt)
     -- Shift tap tracking. A press arms a lunge; holding past the tap window
     -- disarms it, so "hold to run" never lunges. Release inside the window
     -- triggers the lunge on the movement pass above.
-    if input.sprint_down then
+    if sprint_down then
         if not state.sprint_was_down then
             state.lunge_armed = true
             state.sprint_hold_time = 0.0
@@ -959,6 +1027,6 @@ function on_update(player, input, dt)
     else
         state.lunge_armed = false
     end
-    state.sprint_was_down = input.sprint_down
+    state.sprint_was_down = sprint_down
     state.lunge_cooldown = math.max(0.0, state.lunge_cooldown - dt)
 end

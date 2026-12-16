@@ -20,6 +20,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace LunarRay.Core.World;
 
@@ -31,6 +32,7 @@ public readonly record struct MacroTerrainSample(
 public static class BiomeMacroWorld
 {
     private static readonly ConcurrentDictionary<BiomeRegionKey, BiomeMacroRegion> _cache = new();
+    private static readonly ConditionalWeakTable<BiomeAssetDefinition, ConditionalWeakTable<StampCatalog, ParsedStampAsset[]>> _stampSetCache = new();
 
     public static StampCatalog? ActiveStampCatalog { get; set; }
 
@@ -100,7 +102,11 @@ public static class BiomeMacroWorld
         return new MacroTerrainSample(center.BiomeName, center.Symbol, Math.Clamp(height, 1.0f, OctreeBiomeTerrainGenerator.WorldHeight - 4f));
     }
 
-    public static void ClearCache() => _cache.Clear();
+    public static void ClearCache()
+    {
+        _cache.Clear();
+        _stampSetCache.Clear();
+    }
 
     /// <summary>
     /// Returns the combined cave-seed hint from any macro template placements covering (worldX, worldZ)
@@ -307,7 +313,8 @@ public static class BiomeMacroWorld
 
         int seaKey = (int)MathF.Round(OctreeBiomeTerrainGenerator.SeaLevel);
         var key = new BiomeRegionKey(seed, biome.Name, regionX, regionZ, biome.MacroGridSize, regionSize, seaKey);
-        var region = _cache.GetOrAdd(key, _ => GenerateRegion(key, biome, templateCatalog, stampCatalog));
+        if (!_cache.TryGetValue(key, out var region))
+            region = _cache.GetOrAdd(key, _ => GenerateRegion(key, biome, templateCatalog, stampCatalog));
         int idx = (cellZ * region.GridSize) + cellX;
         return (region.Symbols[idx], region.Heights[idx]);
     }
@@ -381,7 +388,8 @@ public static class BiomeMacroWorld
 
         int seaKey = (int)MathF.Round(OctreeBiomeTerrainGenerator.SeaLevel);
         var key = new BiomeRegionKey(seed, biomeName, regionX, regionZ, biome.MacroGridSize, regionSize, seaKey);
-        var region = _cache.GetOrAdd(key, _ => GenerateRegion(key, biome, templateCatalog, stampCatalog));
+        if (!_cache.TryGetValue(key, out var region))
+            region = _cache.GetOrAdd(key, _ => GenerateRegion(key, biome, templateCatalog, stampCatalog));
 
         int localX = ModFloor((int)MathF.Floor(sampleWorldX), regionSize);
         int localZ = ModFloor((int)MathF.Floor(sampleWorldZ), regionSize);
@@ -485,6 +493,10 @@ public static class BiomeMacroWorld
         if (biome.Stamps.Count == 0 && biome.StampCategories.Count == 0)
             return Array.Empty<ParsedStampAsset>();
 
+        var byCatalog = _stampSetCache.GetOrCreateValue(biome);
+        if (byCatalog.TryGetValue(catalog, out var cached))
+            return cached;
+
         var result = new List<ParsedStampAsset>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -506,7 +518,9 @@ public static class BiomeMacroWorld
             }
         }
 
-        return result;
+        var built = result.Count == 0 ? Array.Empty<ParsedStampAsset>() : result.ToArray();
+        byCatalog.AddOrUpdate(catalog, built);
+        return built;
     }
 
     private static float EvaluateMicroDetail(float worldX, float worldZ, int seed, BiomeAssetDefinition biome, float baseMacroHeight)

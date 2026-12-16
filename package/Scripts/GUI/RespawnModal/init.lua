@@ -71,7 +71,7 @@ function RespawnModal.Init(opts)
 
         RespawnModal._subs[#RespawnModal._subs + 1] = Session.On("game.vitals.died", function(ctx)
             if matchesLocal(ctx and ctx.actorId) then
-                local src = ctx and ctx.source and ("Defeated by " .. tostring(ctx.source)) or "Respawn at your spawn point to continue."
+                local src = ctx and ctx.source and ExpandString("Defeated by $source", { source = ctx.source }) or "Respawn at your spawn point to continue."
                 RespawnModal.Open(src)
             end
         end, "gui_respawn_modal")
@@ -85,7 +85,7 @@ function RespawnModal.Init(opts)
         RespawnModal._subs[#RespawnModal._subs + 1] = Session.On("game.vitals.changed", function(snap)
             if snap and matchesLocal(snap.actorId) then
                 if snap.dead == true and not RespawnModal.IsOpen() then
-                    local src = snap.lastDamageSource and ("Defeated by " .. tostring(snap.lastDamageSource)) or "Respawn at your spawn point to continue."
+                    local src = snap.lastDamageSource and ExpandString("Defeated by $source", { source = snap.lastDamageSource }) or "Respawn at your spawn point to continue."
                     RespawnModal.Open(src)
                 elseif snap.dead == false and RespawnModal.IsOpen() then
                     RespawnModal.Close()

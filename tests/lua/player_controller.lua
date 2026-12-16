@@ -3,6 +3,8 @@
 -- bunny-hop budget for a fresh character, and the Shift tap lunge.
 package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
 
+package.path = 'package/Scripts/?.lua;package/Scripts/?/init.lua;' .. package.path
+require('common')
 local PATH = 'package/Scripts/Core/Player.lua'
 local source = assert(io.open(PATH, 'r')):read('*a')
 

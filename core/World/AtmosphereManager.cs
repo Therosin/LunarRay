@@ -124,7 +124,7 @@ public sealed class AtmosphereManager
         FogBaseHeight = settings.FogBaseHeight;
 
         ShadowsEnabled = settings.ShadowsEnabled;
-        SetShadowMapSize(settings.ShadowMapSize);
+        SetShadowMapSize(settings.EffectiveShadowMapSize);
         SetShadowDistance(settings.ShadowDistance);
         SetShadowStrength(settings.ShadowStrength);
         SetMaxPointLights(settings.MaxPointLights);

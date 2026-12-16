@@ -10,6 +10,35 @@ public sealed class SurfaceOctree
     internal Node Root { get; }
     public MeshRegion Region { get; }
 
+    /// <summary>
+    /// Whether this octree and <paramref name="other"/> can influence each other's meshed
+    /// geometry: both must hold non-empty cells whose (deformation-inclusive) bounds reach the
+    /// other's nominal volume. An empty chunk, or a neighbour whose geometry never reaches the
+    /// shared boundary, contributes no occluders and no seam points, so its arrival or departure
+    /// can never change this chunk's mesh.
+    /// </summary>
+    public bool InteractsWith(SurfaceOctree other)
+    {
+        var shift = other.Region.Origin - Region.Origin;
+        var thisBox = Root.Nominal;
+        var otherBox = other.Root.Nominal.Shift(shift);
+        return ReachesBox(Root, Vector3.Zero, otherBox) && ReachesBox(other.Root, shift, thisBox);
+    }
+
+    private static bool ReachesBox(Node node, Vector3 offset, Box box)
+    {
+        if (node.Empty || !node.Bounds.Shift(offset).Overlaps(box))
+            return false;
+        if (node.Children is { } children)
+        {
+            for (int i = 0; i < children.Length; i++)
+                if (ReachesBox(children[i], offset, box))
+                    return true;
+            return false;
+        }
+        return true;
+    }
+
     public SurfaceOctree(EditableOctreeNode root, MeshRegion region, ISurfaceContent content, CancellationToken cancellation = default)
         : this(root, region, content, null, [Array.Empty<byte>()], cancellation)
     {
@@ -227,6 +256,23 @@ public sealed class SurfaceOctree
             && Min.Y <= other.Max.Y && Max.Y >= other.Min.Y && Min.Z <= other.Max.Z && Max.Z >= other.Min.Z;
         internal bool OverlapsInterior(Box other) => Min.X < other.Max.X && Max.X > other.Min.X
             && Min.Y < other.Max.Y && Max.Y > other.Min.Y && Min.Z < other.Max.Z && Max.Z > other.Min.Z;
+        internal static Box Around(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            var low = Vector3.Min(Vector3.Min(a, b), Vector3.Min(c, d));
+            var high = Vector3.Max(Vector3.Max(a, b), Vector3.Max(c, d));
+            return new Box(low, high);
+        }
+        internal static Box Around(ReadOnlySpan<Vector3> vertices)
+        {
+            var low = vertices[0];
+            var high = low;
+            for (int i = 1; i < vertices.Length; i++)
+            {
+                low = Vector3.Min(low, vertices[i]);
+                high = Vector3.Max(high, vertices[i]);
+            }
+            return new Box(low, high);
+        }
         internal static Box Around(IReadOnlyList<Vector3> vertices)
         {
             var low = vertices[0];

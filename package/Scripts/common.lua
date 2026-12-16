@@ -27,35 +27,39 @@ end
 --- Expand a string containing ${var} or $var substitutions.
 --- Substitution values should be strings or numbers.
 --- Unresolved variables retain their original representation.
+--- The host registers a native ExpandString; this Lua fallback keeps plain-Lua
+--- tooling working when common.lua is loaded outside the engine.
 --- @param s string
 --- @param subst table|function
 --- @return string
-function ExpandString(s, subst)
-    local function resolve(key, original)
-        local value
+if type(ExpandString) ~= "function" then
+    function ExpandString(s, subst)
+        local function resolve(key, original)
+            local value
 
-        if type(subst) == "function" then
-            value = subst(key)
-        else
-            value = subst[key]
+            if type(subst) == "function" then
+                value = subst(key)
+            else
+                value = subst[key]
+            end
+
+            if type(value) == "string" or type(value) == "number" then
+                return tostring(value)
+            end
+
+            return original
         end
 
-        if type(value) == "string" or type(value) == "number" then
-            return tostring(value)
-        end
+        return (s:gsub("(%$%{?)([%w_]+)(}?)", function(prefix, key, suffix)
+            if prefix == "${" and suffix ~= "}" then
+                return prefix .. key .. suffix
+            elseif prefix == "$" then
+                return resolve(key, prefix .. key) .. suffix
+            end
 
-        return original
+            return resolve(key, prefix .. key .. suffix)
+        end))
     end
-
-    return (s:gsub("(%$%{?)([%w_]+)(}?)", function(prefix, key, suffix)
-        if prefix == "${" and suffix ~= "}" then
-            return prefix .. key .. suffix
-        elseif prefix == "$" then
-            return resolve(key, prefix .. key) .. suffix
-        end
-
-        return resolve(key, prefix .. key .. suffix)
-    end))
 end
 
 

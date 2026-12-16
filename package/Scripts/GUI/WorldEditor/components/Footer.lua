@@ -17,7 +17,7 @@ local Theme = require("GUI.Components.Theme")
 
 local function fmtNumber(n)
     n = tonumber(n) or 0
-    if n == math.floor(n) then return string.format("%d", n) end
+    if n == math.floor(n) then return ExpandString("$value", { value = n }) end
     local s = string.format("%.4f", n)
     return (s:gsub("0+$", ""):gsub("%.$", ""))
 end
@@ -25,7 +25,7 @@ end
 local function capitalize(s)
     s = tostring(s or "")
     if s == "" then return s end
-    return s:sub(1, 1):upper() .. s:sub(2)
+    return ExpandString("${head}${tail}", { head = s:sub(1, 1):upper(), tail = s:sub(2) })
 end
 
 local Footer = {}
@@ -62,9 +62,12 @@ function Footer.Create()
     local ctrl = { root = row }
 
     function ctrl:Update(view)
-        gridLbl:SetText(string.format("Grid %sm (d%d)", fmtNumber(view.gridSize), tonumber(view.gridDepth) or 0))
-        brushLbl:SetText("Brush " .. capitalize(view.brushLabel or "none"))
-        stepLbl:SetText(string.format("Step %sm", fmtNumber(view.sculptStep)))
+        gridLbl:SetText(ExpandString("Grid ${size}m (d${depth})", {
+            size = fmtNumber(view.gridSize),
+            depth = tonumber(view.gridDepth) or 0,
+        }))
+        brushLbl:SetText(ExpandString("Brush $brush", { brush = capitalize(view.brushLabel or "none") }))
+        stepLbl:SetText(ExpandString("Step ${step}m", { step = fmtNumber(view.sculptStep) }))
     end
 
     return ctrl

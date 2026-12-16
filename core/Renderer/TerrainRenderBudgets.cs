@@ -22,14 +22,15 @@ internal readonly record struct TerrainRenderBudgets(
     int DemandRefreshTicks)
 {
     /// <summary>
-    /// Conservative defaults. The cache never prebuilds, so these only cap what was actually
-    /// requested; measured working sets can tune them down without losing any coverage.
+    /// Safe defaults that trade memory for streaming on 16GB cards. The cache never prebuilds, so
+    /// these only cap what was actually requested; measured working sets can tune them down
+    /// without losing any coverage.
     /// </summary>
     internal static TerrainRenderBudgets Default => new(
         QuantizedCacheBytes: 96L * 1024 * 1024,
-        CacheCpuBytes: 192L * 1024 * 1024,
-        CacheGpuBytes: 192L * 1024 * 1024,
-        MaxRepresentationsPerChunk: 4,
-        FoliageBuildsPerTick: 2,
+        CacheCpuBytes: 384L * 1024 * 1024,
+        CacheGpuBytes: 512L * 1024 * 1024,
+        MaxRepresentationsPerChunk: 6,
+        FoliageBuildsPerTick: 4,
         DemandRefreshTicks: 60);
 }

@@ -84,6 +84,7 @@ public sealed class LuaSourceParseTests
     [DataRow("GUI/LoadingScreen/components/Progress.lua")]
     [DataRow("lib/LunarUI.lua")]
     [DataRow("lib/Json.lua")]
+    [DataRow("common.lua")]
     [DataRow("lib/WorldEventManager.lua")]
     [DataRow("Server/main.lua")]
     [DataRow("init.lua")]

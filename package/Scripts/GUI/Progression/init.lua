@@ -29,15 +29,21 @@ end
 local function refresh()
     local level, xp, threshold = Progression.Get(Session.GetLocalActorId(), "engineering")
     if previous and level > previous then
-        Notifications.Push(Engineering.milestones[level].label, { title = "Engineering " .. level, tone = "success" })
+        Notifications.Push(Engineering.milestones[level].label, {
+            title = ExpandString("Engineering $level", { level = level }),
+            tone = "success",
+        })
     end
     previous = level
     if not root then return end
     bar:SetValue(xp, threshold or xp)
-    summary:SetText(string.format("Level %d   /   +%d workshop speed", level, level * Engineering.speed))
+    summary:SetText(ExpandString("Level $level   /   +$bonus workshop speed", {
+        level = level,
+        bonus = level * Engineering.speed,
+    }))
     for i, row in ipairs(rows) do
         local reached = level >= i
-        row:SetText(reached and "Unlocked" or (Engineering.milestones[i].xp .. " XP"))
+        row:SetText(reached and "Unlocked" or ExpandString("$xp XP", { xp = Engineering.milestones[i].xp }))
         row:SetStyle({ color = reached and Theme.Colors.success or Theme.Colors.muted })
     end
 end

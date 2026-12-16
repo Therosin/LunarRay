@@ -326,7 +326,16 @@ public sealed class ScreenOverlay
     {
         internal Closure Callback = null!;
         internal bool AfterUI;
+        internal int Id;
     }
+
+    /// <summary>Inclusive current-thread managed allocations for one diagnostic render phase.</summary>
+    public readonly record struct RenderAllocationSample(string Phase, int HookId, long Bytes);
+    private readonly List<RenderAllocationSample> _renderAllocationSamples = new();
+    private int _nextDrawHookId;
+    /// <summary>Opt-in diagnostic sampling; disabled by default. Samples are replaced each frame.</summary>
+    public bool ProfileRenderAllocations { get; set; }
+    public IReadOnlyList<RenderAllocationSample> RenderAllocationSamples => _renderAllocationSamples;
 
     private sealed class DismissCapture
     {
@@ -339,13 +348,28 @@ public sealed class ScreenOverlay
     private readonly List<DrawHook> _drawHooks = new();
     private readonly List<DynValue> _uiRoots = new();
     private readonly List<DismissCapture> _dismissCaptures = new();
+    private DrawHook[]? _drawHooksSnapshot;
+    private DismissCapture[]? _dismissCapturesSnapshot;
     private readonly LeaseToken _legacyCursorToken;
     private IDisposable? _legacyCursorClaim;
     private IDisposable? _textInputClaim;
 
+    // Reused MoonSharp tables for the per-frame UI bridge. Lua only consumes these
+    // synchronously inside the input/render pass, so recycling avoids allocating a
+    // fresh table graph (roots/viewport/input/keys/dismiss) on every frame.
+    private Table? _viewportTable;
+    private Table? _rootsTable;
+    private int _rootsTableCount;
+    private Table? _keysTable;
+    private int _keysTableCount;
+    private Table? _dismissTable;
+    private Table? _inputTable;
+
     private LuaState? _lua;
     private Closure? _uiInputFn;
     private Closure? _uiRenderFn;
+    private Closure? _uiLayoutFn;
+    private Closure? _uiRenderOnlyFn;
     private Closure? _uiSetFocusFn;
     private Closure? _uiCancelPointerFn;
     private bool _uiInitFailed;
@@ -411,6 +435,7 @@ public sealed class ScreenOverlay
     public void BindLua(LuaState lua)
     {
         _lua = lua ?? throw new ArgumentNullException(nameof(lua));
+        ResetCachedUiTables();
         var script = lua.Global.Script;
         CursorGate.BindLua(lua, "Screen.Cursor", _tokenRegistry);
 
@@ -482,11 +507,13 @@ public sealed class ScreenOverlay
             if (fn is null || fn.Type != DataType.Function)
                 throw new ScriptRuntimeException("Screen.OnDraw expects a function callback.");
 
-            var hook = new DrawHook { Callback = fn.Function, AfterUI = afterUI ?? false };
+            var hook = new DrawHook { Callback = fn.Function, AfterUI = afterUI ?? false, Id = ++_nextDrawHookId };
             _drawHooks.Add(hook);
+            _drawHooksSnapshot = null;
             return DynValue.NewCallback((_, _) =>
             {
-                _drawHooks.Remove(hook);
+                if (_drawHooks.Remove(hook))
+                    _drawHooksSnapshot = null;
                 return DynValue.Nil;
             });
         }));
@@ -519,6 +546,7 @@ public sealed class ScreenOverlay
         {
             _uiRoots.Clear();
             _dismissCaptures.Clear();
+            _dismissCapturesSnapshot = null;
             ClearFocus();
         }));
 
@@ -536,10 +564,14 @@ public sealed class ScreenOverlay
                 Owner = owner is not null && !owner.IsNil() ? owner : null,
             };
             if (IsCaptureOwnerActive(capture.Owner))
+            {
                 _dismissCaptures.Add(capture);
+                _dismissCapturesSnapshot = null;
+            }
             return DynValue.NewCallback((_, _) =>
             {
-                _dismissCaptures.Remove(capture);
+                if (_dismissCaptures.Remove(capture))
+                    _dismissCapturesSnapshot = null;
                 return DynValue.Nil;
             });
         }));
@@ -656,22 +688,29 @@ public sealed class ScreenOverlay
         }
 
         var script = rootsTable.OwnerScript;
-        var viewport = new Table(script)
-        {
-            ["x"] = 0,
-            ["y"] = 0,
-            ["width"] = _backend.GetWidth(),
-            ["height"] = _backend.GetHeight(),
-        };
+        var viewport = GetViewportTable(script);
 
         bool pollKeyboard = cursorUnlocked || ConsumedTextInput;
         var polled = _backend.PollUiInput(pointerEnabled: cursorUnlocked, keyboardEnabled: pollKeyboard);
 
-        var keysTable = new Table(script);
-        for (int i = 0; i < polled.Keys.Count; i++)
+        var keysTable = _keysTable;
+        if (keysTable is null || !ReferenceEquals(keysTable.OwnerScript, script))
+            _keysTable = keysTable = new Table(script);
+        int keyCount = polled.Keys.Count;
+        for (int i = 0; i < keyCount; i++)
             keysTable[i + 1] = polled.Keys[i];
+        for (int i = keyCount; i < _keysTableCount; i++)
+            keysTable[i + 1] = DynValue.Nil;
+        _keysTableCount = keyCount;
 
-        var dismissTable = new Table(script);
+        var dismissTable = _dismissTable;
+        if (dismissTable is null || !ReferenceEquals(dismissTable.OwnerScript, script))
+            _dismissTable = dismissTable = new Table(script);
+        dismissTable["pressed"] = false;
+        dismissTable["pointer"] = false;
+        dismissTable["key"] = DynValue.Nil;
+        dismissTable["protectText"] = false;
+        dismissTable["printable"] = false;
         if (dismissPressed)
         {
             dismissTable["pressed"] = true;
@@ -685,20 +724,20 @@ public sealed class ScreenOverlay
             }
         }
 
-        var inputTable = new Table(script)
-        {
-            ["pointerActive"] = cursorUnlocked,
-            ["x"] = polled.MouseX,
-            ["y"] = polled.MouseY,
-            ["down"] = polled.Down,
-            ["pressed"] = polled.Pressed,
-            ["released"] = polled.Released,
-            ["wheel"] = polled.Wheel,
-            ["keys"] = keysTable,
-            ["text"] = polled.Text,
-            ["consoleToggleGrave"] = consoleToggleGrave,
-            ["dismiss"] = dismissTable,
-        };
+        var inputTable = _inputTable;
+        if (inputTable is null || !ReferenceEquals(inputTable.OwnerScript, script))
+            _inputTable = inputTable = new Table(script);
+        inputTable["pointerActive"] = cursorUnlocked;
+        inputTable["x"] = polled.MouseX;
+        inputTable["y"] = polled.MouseY;
+        inputTable["down"] = polled.Down;
+        inputTable["pressed"] = polled.Pressed;
+        inputTable["released"] = polled.Released;
+        inputTable["wheel"] = polled.Wheel;
+        inputTable["keys"] = keysTable;
+        inputTable["text"] = polled.Text;
+        inputTable["consoleToggleGrave"] = consoleToggleGrave;
+        inputTable["dismiss"] = dismissTable;
 
         try
         {
@@ -750,6 +789,7 @@ public sealed class ScreenOverlay
     /// </summary>
     public void RenderFrame(Camera3D? camera = null)
     {
+        _renderAllocationSamples.Clear();
         if (camera.HasValue)
         {
             _lastCamera = camera.Value;
@@ -765,16 +805,20 @@ public sealed class ScreenOverlay
                 var rootsTable = BuildRootsTable();
                 if (rootsTable is not null)
                 {
-                    var viewport = new Table(_lua.Global.Script)
-                    {
-                        ["x"] = 0,
-                        ["y"] = 0,
-                        ["width"] = _backend.GetWidth(),
-                        ["height"] = _backend.GetHeight(),
-                    };
+                    var viewport = GetViewportTable(_lua.Global.Script);
                     try
                     {
-                        _uiRenderFn.Call(rootsTable, viewport);
+                        if (ProfileRenderAllocations && _uiLayoutFn is not null && _uiRenderOnlyFn is not null)
+                        {
+                            long start = GC.GetAllocatedBytesForCurrentThread();
+                            try { _uiLayoutFn.Call(rootsTable, viewport); }
+                            finally { RecordRenderAllocation("ui.layout", 0, start); }
+                            start = GC.GetAllocatedBytesForCurrentThread();
+                            try { _uiRenderOnlyFn.Call(rootsTable, viewport); }
+                            finally { RecordRenderAllocation("ui.render", 0, start); }
+                        }
+                        else
+                            _uiRenderFn.Call(rootsTable, viewport);
                     }
                     catch (ScriptRuntimeException ex)
                     {
@@ -800,10 +844,15 @@ public sealed class ScreenOverlay
     public void ClearAll()
     {
         _drawHooks.Clear();
+        _drawHooksSnapshot = null;
         _uiRoots.Clear();
         _dismissCaptures.Clear();
+        _dismissCapturesSnapshot = null;
+        ResetCachedUiTables();
         _uiInputFn = null;
         _uiRenderFn = null;
+        _uiLayoutFn = null;
+        _uiRenderOnlyFn = null;
         _uiSetFocusFn = null;
         _uiCancelPointerFn = null;
         _uiInitFailed = false;
@@ -845,14 +894,21 @@ public sealed class ScreenOverlay
         if (_drawHooks.Count == 0)
             return;
 
-        var snapshot = _drawHooks.ToArray();
+        var snapshot = _drawHooksSnapshot ??= _drawHooks.ToArray();
         for (int i = 0; i < snapshot.Length; i++)
         {
             if (snapshot[i].AfterUI != afterUI)
                 continue;
             try
             {
-                snapshot[i].Callback.Call();
+                if (ProfileRenderAllocations)
+                {
+                    long start = GC.GetAllocatedBytesForCurrentThread();
+                    try { snapshot[i].Callback.Call(); }
+                    finally { RecordRenderAllocation(afterUI ? "hook.after" : "hook.before", snapshot[i].Id, start); }
+                }
+                else
+                    snapshot[i].Callback.Call();
             }
             catch (ScriptRuntimeException ex)
             {
@@ -865,6 +921,10 @@ public sealed class ScreenOverlay
         }
     }
 
+    private void RecordRenderAllocation(string phase, int hookId, long start)
+        => _renderAllocationSamples.Add(new RenderAllocationSample(phase, hookId,
+            GC.GetAllocatedBytesForCurrentThread() - start));
+
     /// <summary>
     /// Gives registered dismiss captures (for example Settings key-rebind listening) first
     /// refusal inside the same LunarUI input pass. Called from Context:Update via the bridge.
@@ -874,7 +934,7 @@ public sealed class ScreenOverlay
         if (_dismissCaptures.Count == 0)
             return false;
 
-        var snapshot = _dismissCaptures.ToArray();
+        var snapshot = _dismissCapturesSnapshot ??= _dismissCaptures.ToArray();
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             var capture = snapshot[i];
@@ -882,7 +942,8 @@ public sealed class ScreenOverlay
                 continue;
             if (!IsCaptureOwnerActive(capture.Owner))
             {
-                _dismissCaptures.Remove(capture);
+                if (_dismissCaptures.Remove(capture))
+                    _dismissCapturesSnapshot = null;
                 continue;
             }
 
@@ -893,12 +954,14 @@ public sealed class ScreenOverlay
             }
             catch (ScriptRuntimeException ex)
             {
-                _dismissCaptures.Remove(capture);
+                if (_dismissCaptures.Remove(capture))
+                    _dismissCapturesSnapshot = null;
                 _logger.LogError($"Screen dismiss capture Lua error: {ex.DecoratedMessage}");
             }
             catch (Exception ex)
             {
-                _dismissCaptures.Remove(capture);
+                if (_dismissCaptures.Remove(capture))
+                    _dismissCapturesSnapshot = null;
                 _logger.LogError($"Screen dismiss capture exception: {ex.Message}");
             }
         }
@@ -949,7 +1012,43 @@ public sealed class ScreenOverlay
     }
 
     private void ExpireInactiveDismissCaptures()
-        => _dismissCaptures.RemoveAll(capture => !IsCaptureOwnerActive(capture.Owner));
+    {
+        if (_dismissCaptures.RemoveAll(capture => !IsCaptureOwnerActive(capture.Owner)) > 0)
+            _dismissCapturesSnapshot = null;
+    }
+
+    private Table GetViewportTable(Script script)
+    {
+        var table = _viewportTable;
+        if (table is null || !ReferenceEquals(table.OwnerScript, script))
+            _viewportTable = table = new Table(script);
+        table["x"] = 0;
+        table["y"] = 0;
+        table["width"] = _backend.GetWidth();
+        table["height"] = _backend.GetHeight();
+        return table;
+    }
+
+    private void ClearRootsTable()
+    {
+        var rootsTable = _rootsTable;
+        if (rootsTable is null)
+            return;
+        for (int i = 0; i < _rootsTableCount; i++)
+            rootsTable[i + 1] = DynValue.Nil;
+        _rootsTableCount = 0;
+    }
+
+    private void ResetCachedUiTables()
+    {
+        _viewportTable = null;
+        _rootsTable = null;
+        _rootsTableCount = 0;
+        _keysTable = null;
+        _keysTableCount = 0;
+        _dismissTable = null;
+        _inputTable = null;
+    }
 
     private Table? BuildRootsTable()
     {
@@ -965,11 +1064,21 @@ public sealed class ScreenOverlay
         }
 
         if (_uiRoots.Count == 0)
+        {
+            ClearRootsTable();
             return null;
+        }
 
-        var rootsTable = new Table(_lua.Global.Script);
-        for (int i = 0; i < _uiRoots.Count; i++)
+        var script = _lua.Global.Script;
+        var rootsTable = _rootsTable;
+        if (rootsTable is null || !ReferenceEquals(rootsTable.OwnerScript, script))
+            _rootsTable = rootsTable = new Table(script);
+        int count = _uiRoots.Count;
+        for (int i = 0; i < count; i++)
             rootsTable[i + 1] = _uiRoots[i];
+        for (int i = count; i < _rootsTableCount; i++)
+            rootsTable[i + 1] = DynValue.Nil;
+        _rootsTableCount = count;
         return rootsTable;
     }
 
@@ -996,6 +1105,8 @@ public sealed class ScreenOverlay
                 return {
                     input = function(roots, viewport, input) return ctx:Input(roots, viewport, input) end,
                     render = function(roots, viewport) ctx:EnsureLayout(roots, viewport); ctx:Render(roots, viewport) end,
+                    layout = function(roots, viewport) ctx:EnsureLayout(roots, viewport) end,
+                    renderOnly = function(roots, viewport) ctx:Render(roots, viewport) end,
                     setFocus = function(el) ctx:SetFocus(el) end,
                     cancelPointer = function() ctx:CancelPointer() end,
                 }
@@ -1005,6 +1116,8 @@ public sealed class ScreenOverlay
             {
                 _uiInputFn = bridge.Table.Get("input").Function;
                 _uiRenderFn = bridge.Table.Get("render").Function;
+                _uiLayoutFn = bridge.Table.Get("layout").Function;
+                _uiRenderOnlyFn = bridge.Table.Get("renderOnly").Function;
                 _uiSetFocusFn = bridge.Table.Get("setFocus").Function;
                 _uiCancelPointerFn = bridge.Table.Get("cancelPointer").Function;
                 if (_uiInputFn is not null)

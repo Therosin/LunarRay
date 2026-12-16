@@ -88,7 +88,10 @@ local function ensureBuilt()
                     local activeSlot = Hotbar.GetActiveIndex(BuildCatalog._actorId)
                     Hotbar.SetSlot(BuildCatalog._actorId, activeSlot, entry.id)
                     if BuildCatalog._statusLabel then
-                        BuildCatalog._statusLabel:SetText(string.format("Assigned %s to slot %d", entry.name or entry.id, activeSlot))
+                        BuildCatalog._statusLabel:SetText(ExpandString("Assigned $name to slot $slot", {
+                            name = entry.name or entry.id,
+                            slot = activeSlot,
+                        }))
                     end
                 end,
             })

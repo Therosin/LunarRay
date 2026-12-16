@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Raylib_cs;
 using LunarRay.Lua;
 using LunarRay.Core;
@@ -28,6 +29,20 @@ internal static class Program
 {
     internal static LuaState lua = null!;
     private static readonly Logger _logger = new("Program");
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")]
+    private static extern bool GetThreadTimes(IntPtr hThread, out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+
+    private static double CurrentThreadCpuMs()
+    {
+        if (!OperatingSystem.IsWindows())
+            return 0;
+        return GetThreadTimes(GetCurrentThread(), out _, out _, out long kernel, out long user)
+            ? (kernel + user) / 10000.0
+            : 0;
+    }
 
     [System.STAThread]
     [LuaBindingGroup("Game lifecycle")]
@@ -587,8 +602,26 @@ internal static class Program
 
         var playerInput = new PlayerInputSnapshot();
         var frameProf = new FrameProfilerState();
+        screenOverlay.ProfileRenderAllocations = Environment.GetEnvironmentVariable("LUNARRAY_UI_ALLOC_DIAG") == "1";
+        long nextUiAllocDiagAt = 0;
         bool streamDiagEnabled = Environment.GetEnvironmentVariable("LUNARRAY_STREAM_DIAG") == "1";
         long nextStreamDiagAt = 0;
+        bool frameDiagEnabled = Environment.GetEnvironmentVariable("LUNARRAY_FRAME_DIAG") == "1";
+        long frameDiagWindowStart = Stopwatch.GetTimestamp();
+        int frameDiagFrames = 0, frameDiagGc0 = 0, frameDiagGc1 = 0, frameDiagGc2 = 0;
+        long frameDiagMainAllocStart = GC.GetAllocatedBytesForCurrentThread();
+        long frameDiagTotalAllocStart = GC.GetTotalAllocatedBytes(precise: false);
+        double frameDiagWallSum = 0, frameDiagCpuSum = 0, frameDiagPauseSum = 0;
+        double frameDiagPhys = 0, frameDiagLuaQ = 0, frameDiagWorld = 0, frameDiagFrust = 0;
+        double frameDiagShadow = 0, frameDiagColor = 0, frameDiagUi = 0, frameDiagEnd = 0;
+        double frameDiagPrep = 0, frameDiagUp = 0, frameDiagRelight = 0, frameDiagMaxWall = 0;
+        double frameDiagSlowFrames = 0;
+        double frameDiagSched = 0, frameDiagAtlas = 0, frameDiagVis = 0, frameDiagWorkDemand = 0, frameDiagUnload = 0;
+        double frameDiagLight = 0, frameDiagDemand = 0, frameDiagApply = 0, frameDiagDispatch = 0, frameDiagEvict = 0;
+        double frameDiagRead = 0;
+        double frameDiagAllocWorld = 0, frameDiagAllocFrust = 0, frameDiagAllocShadow = 0, frameDiagAllocColor = 0, frameDiagAllocUi = 0;
+        double frameDiagAllocLight = 0;
+        long frameDiagPrevPauseTicks = 0;
         string? captureDirectory = Environment.GetEnvironmentVariable("LUNARRAY_CAPTURE_FRAMES");
         bool capturedLoading = false;
         int capturedWorldFrames = 0;
@@ -608,6 +641,12 @@ internal static class Program
         while (!quitRequested && !Raylib.WindowShouldClose())
         {
             long frameStart = Stopwatch.GetTimestamp();
+            double frameDiagCpuStart = frameDiagEnabled ? CurrentThreadCpuMs() : 0;
+            int frameDiagGc0Start = frameDiagEnabled ? GC.CollectionCount(0) : 0;
+            int frameDiagGc1Start = frameDiagEnabled ? GC.CollectionCount(1) : 0;
+            int frameDiagGc2Start = frameDiagEnabled ? GC.CollectionCount(2) : 0;
+            long frameDiagMainAllocFrameStart = frameDiagEnabled ? GC.GetAllocatedBytesForCurrentThread() : 0;
+            long frameDiagTotalAllocFrameStart = frameDiagEnabled ? GC.GetTotalAllocatedBytes(precise: false) : 0;
             float dt = Math.Clamp(Raylib.GetFrameTime(), 0.0001f, 0.1f);
             KeyBindingManager.BeginFrame();
             screenOverlay.BeginFrame();
@@ -893,6 +932,10 @@ internal static class Program
             }
 
             // --- Active World Frame (Playing or Paused) ---
+            // Gameplay allocates hundreds of MB/s across streaming workers; keep collections short
+            // and out of the frame instead of letting interactive latency mode run blocking gen2s.
+            if (System.Runtime.GCSettings.LatencyMode != System.Runtime.GCLatencyMode.SustainedLowLatency)
+                System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
             var streamerNode = session.Streamer;
             var player = session.Player;
             var persistence = session.Persistence;
@@ -1169,6 +1212,10 @@ internal static class Program
                         $"renderPending={diagStreamer.PendingUploadCount} uploads={diagStreamer.LastGpuUploadCount} " +
                         $"visible={diagStreamer.VisibleChunkCount} triangles={diagStreamer.VisibleTriangleCount} draws={diagStreamer.VisibleDrawCallCount} " +
                         $"fps={Raylib.GetFPS()} frameMs={frameProf.TotalFrameMs:F1} worldMs={frameProf.WorldMs:F1} " +
+                        $"lightMs={frameProf.LightMs:F2} lightDirty={diagStreamer.LightEngine.DirtyCount} " +
+                        $"demandMs={frameProf.DemandMs:F2} applyMs={frameProf.ApplyMs:F2} " +
+                        $"dispatchMs={frameProf.DispatchMs:F2} evictMs={frameProf.EvictMs:F2} " +
+                        $"allocMbSec={_devHudAllocTotalMbPerSec:F1} mtAllocMbSec={_devHudAllocMainMbPerSec:F1} " +
                         $"prepareMs={frameProf.PrepareMs:F1} shadowMs={frameProf.ShadowMs:F1} colorMs={frameProf.ColorMs:F1}");
                     float diagnosticAspect = (float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight());
                     _logger.LogInfo($"STREAMCOVERAGE wanted/resident/published {diagStreamer.DescribeTerrainCoverage(camera, diagnosticAspect)}");
@@ -1193,15 +1240,20 @@ internal static class Program
             }
 
             // --- Frustum visibility (terrain interaction lives in the optional Lua editor) ---
+            double frustMs = 0;
+            double frustAllocKb = 0;
             if (streamerNode is not null)
             {
                 long tFrustStart = Stopwatch.GetTimestamp();
+                long aFrustStart = GC.GetAllocatedBytesForCurrentThread();
                 float aspect = Raylib.GetScreenHeight() > 0
                     ? (float)Raylib.GetScreenWidth() / Raylib.GetScreenHeight()
                     : 16f / 9f;
                 streamerNode.UpdateFrustumVisibility(camera, aspect,
                     (float)Rlgl.GetCullDistanceNear(), (float)Rlgl.GetCullDistanceFar());
-                frameProf.SampleFrustum(Stopwatch.GetElapsedTime(tFrustStart).TotalMilliseconds);
+                frustAllocKb = Math.Max(0L, GC.GetAllocatedBytesForCurrentThread() - aFrustStart) / 1024.0;
+                frustMs = Stopwatch.GetElapsedTime(tFrustStart).TotalMilliseconds;
+                frameProf.SampleFrustum(frustMs, frustAllocKb);
             }
 
             // --- Atmosphere & Directional Shadow Map Pass ---
@@ -1213,12 +1265,15 @@ internal static class Program
             biomeProps.PrepareFrame(camera.Position);
             double propsPrepMs = Stopwatch.GetElapsedTime(tPropsPrepStart).TotalMilliseconds;
             long shadowStart = Stopwatch.GetTimestamp();
+            long aShadowStart = GC.GetAllocatedBytesForCurrentThread();
             shadowMap.RenderShadowPass(camera, atmo, streamerNode, entityManager, biomeProps);
+            double shadowAllocKb = Math.Max(0L, GC.GetAllocatedBytesForCurrentThread() - aShadowStart) / 1024.0;
             double shadowCpuMs = Stopwatch.GetElapsedTime(shadowStart).TotalMilliseconds;
             streamerNode?.UpdateAtmosphere(camera.Position, atmo, shadowMap, pointLights);
 
             // --- Render ---
             long colorStart = Stopwatch.GetTimestamp();
+            long aColorStart = GC.GetAllocatedBytesForCurrentThread();
             if (streamerNode is not null) streamerNode.VoxelEntityDrawCalls = 0;
             ModelAssetCache.Shared.BeginFrame();
             Raylib.BeginDrawing();
@@ -1253,8 +1308,9 @@ internal static class Program
 
             Raylib.EndMode3D();
             double colorCpuMs = Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds;
+            double colorAllocKb = Math.Max(0L, GC.GetAllocatedBytesForCurrentThread() - aColorStart) / 1024.0;
 
-            frameProf.SampleUpdate(physMs, luaQMs, worldMs, entIoMs, propsPrepMs + propsDrawMs, shadowCpuMs, colorCpuMs, streamerNode);
+            frameProf.SampleUpdate(physMs, luaQMs, worldMs, entIoMs, propsPrepMs + propsDrawMs, shadowCpuMs, colorCpuMs, colorAllocKb, streamerNode);
             if (!isPaused)
                 session.RemotePlayers?.DrawNametags2D(camera);
 
@@ -1306,9 +1362,18 @@ internal static class Program
 
             // --- Topmost Lua Screen Overlay (raw Screen.Draw.* + retained lib.LunarUI tree) ---
             long tUiStart = Stopwatch.GetTimestamp();
+            long aUiStart = GC.GetAllocatedBytesForCurrentThread();
             screenOverlay.RenderFrame(camera);
             long tEndDrawStart = Stopwatch.GetTimestamp();
             double uiMs = Stopwatch.GetElapsedTime(tUiStart, tEndDrawStart).TotalMilliseconds;
+            double uiAllocKb = Math.Max(0L, GC.GetAllocatedBytesForCurrentThread() - aUiStart) / 1024.0;
+            if (screenOverlay.ProfileRenderAllocations && Environment.TickCount64 >= nextUiAllocDiagAt)
+            {
+                nextUiAllocDiagAt = Environment.TickCount64 + 1000;
+                Console.WriteLine($"[ui-alloc] total={uiAllocKb:F1} KiB (diagnostic frame; inclusive current-thread allocations)");
+                foreach (var sample in screenOverlay.RenderAllocationSamples)
+                    Console.WriteLine($"[ui-alloc] {sample.Phase} hook={sample.HookId} bytes={sample.Bytes}");
+            }
 
             if (captureDirectory is not null && capturedWorldFrames < 5 && Environment.TickCount64 >= nextCaptureAt)
             {
@@ -1319,10 +1384,92 @@ internal static class Program
             long frameEnd = Stopwatch.GetTimestamp();
             double endDrawMs = Stopwatch.GetElapsedTime(tEndDrawStart, frameEnd).TotalMilliseconds;
             double totalFrameMs = Stopwatch.GetElapsedTime(frameStart, frameEnd).TotalMilliseconds;
-            frameProf.SamplePresent(uiMs, endDrawMs, totalFrameMs);
+            frameProf.SamplePresent(uiMs, uiAllocKb, endDrawMs, totalFrameMs);
+            SampleGcPauseTelemetry(streamerNode);
+            if (frameDiagEnabled)
+            {
+                double frameDiagCpuMs = CurrentThreadCpuMs() - frameDiagCpuStart;
+                double frameDiagPauseMs = _devHudGcLastPauseMs;
+                double frameDiagMainAllocKb = (GC.GetAllocatedBytesForCurrentThread() - frameDiagMainAllocFrameStart) / 1024.0;
+                double frameDiagTotalAllocKb = (GC.GetTotalAllocatedBytes(precise: false) - frameDiagTotalAllocFrameStart) / 1024.0;
+                int fg0 = GC.CollectionCount(0) - frameDiagGc0Start;
+                int fg1 = GC.CollectionCount(1) - frameDiagGc1Start;
+                int fg2 = GC.CollectionCount(2) - frameDiagGc2Start;
+                frameDiagFrames++;
+                frameDiagWallSum += totalFrameMs;
+                frameDiagCpuSum += frameDiagCpuMs;
+                frameDiagPauseSum += frameDiagPauseMs;
+                frameDiagPhys += physMs; frameDiagLuaQ += luaQMs; frameDiagWorld += worldMs;
+                frameDiagFrust += frustMs; frameDiagShadow += shadowCpuMs; frameDiagColor += colorCpuMs;
+                frameDiagUi += uiMs; frameDiagEnd += endDrawMs;
+                frameDiagPrep += streamerNode?.LastPrepareMs ?? 0;
+                frameDiagUp += streamerNode?.LastGpuUploadMs ?? 0;
+                frameDiagRelight += streamerNode?.LastRelightMs ?? 0;
+                frameDiagSched += streamerNode?.LastSchedulerMs ?? 0;
+                frameDiagAtlas += streamerNode?.LastAtlasMs ?? 0;
+                frameDiagVis += streamerNode?.LastVisibilityMs ?? 0;
+                frameDiagUnload += streamerNode?.LastGpuUnloadMs ?? 0;
+                frameDiagWorkDemand += streamerNode?.LastPrepareMs > 0 ? streamerNode.LastPrepareMs - (streamerNode.LastSchedulerMs + streamerNode.LastAtlasMs + streamerNode.LastVisibilityMs) : 0;
+                frameDiagRead += streamerNode?.LastReadChunksMs ?? 0;
+                frameDiagLight += streamerNode?.LastLightProcessMs ?? 0;
+                frameDiagDemand += streamerNode?.LastDemandRefreshMs ?? 0;
+                frameDiagApply += streamerNode?.LastApplyCompletionsMs ?? 0;
+                frameDiagDispatch += streamerNode?.LastDispatchMs ?? 0;
+                frameDiagEvict += streamerNode?.LastEvictMs ?? 0;
+                frameDiagAllocWorld += (streamerNode?.LastWorldUpdateAllocBytes ?? 0) / 1024.0;
+                frameDiagAllocFrust += frustAllocKb;
+                frameDiagAllocShadow += shadowAllocKb;
+                frameDiagAllocColor += colorAllocKb;
+                frameDiagAllocUi += uiAllocKb;
+                frameDiagAllocLight += (streamerNode?.LastLightAllocBytes ?? 0) / 1024.0;
+                frameDiagGc0 += fg0; frameDiagGc1 += fg1; frameDiagGc2 += fg2;
+                if (totalFrameMs > frameDiagMaxWall) frameDiagMaxWall = totalFrameMs;
+                if (totalFrameMs >= 22) frameDiagSlowFrames++;
+                if (totalFrameMs >= 22)
+                {
+                    _logger.LogInfo($"FRAMESLOW wall={totalFrameMs:F1} cpu={frameDiagCpuMs:F1} gcPause={frameDiagPauseMs:F2} gc={fg0}/{fg1}/{fg2} " +
+                        $"mainAllocKB={frameDiagMainAllocKb:F0} totalAllocKB={frameDiagTotalAllocKb:F0} " +
+                        $"phys={physMs:F2} luaQ={luaQMs:F2} world={worldMs:F2} entIo={entIoMs:F2} frust={frustMs:F2} " +
+                        $"prep={streamerNode?.LastPrepareMs ?? 0:F2} sched={streamerNode?.LastSchedulerMs ?? 0:F2} up={streamerNode?.LastGpuUploadMs ?? 0:F2} relight={streamerNode?.LastRelightMs ?? 0:F2} atlas={streamerNode?.LastAtlasMs ?? 0:F2} vis={streamerNode?.LastVisibilityMs ?? 0:F2} unload={streamerNode?.LastGpuUnloadMs ?? 0:F2} read={streamerNode?.LastReadChunksMs ?? 0:F2} lodDem={streamerNode?.LastWorkDemandMs ?? 0:F2} disp={streamerNode?.LastWorkDisposalMs ?? 0:F2} sel={streamerNode?.LastWorkSelectionCount ?? 0} " +
+                        $"wlight={streamerNode?.LastLightProcessMs ?? 0:F2} wdem={streamerNode?.LastDemandRefreshMs ?? 0:F2} wapp={streamerNode?.LastApplyCompletionsMs ?? 0:F2} wdisp={streamerNode?.LastDispatchMs ?? 0:F2} wevict={streamerNode?.LastEvictMs ?? 0:F2} " +
+                        $"allocW/F/S/3D/UI={((streamerNode?.LastWorldUpdateAllocBytes ?? 0) / 1024.0):F0}/{frustAllocKb:F0}/{shadowAllocKb:F0}/{colorAllocKb:F0}/{uiAllocKb:F0} " +
+                        $"shadow={shadowCpuMs:F2} color={colorCpuMs:F2} ui={uiMs:F2} end={endDrawMs:F1} draws={streamerNode?.VisibleDrawCallCount ?? 0} " +
+                        $"pos={camera.Position.X:F1},{camera.Position.Y:F1},{camera.Position.Z:F1}");
+                }
+                long diagNow = Stopwatch.GetTimestamp();
+                double diagElapsed = Stopwatch.GetElapsedTime(frameDiagWindowStart, diagNow).TotalSeconds;
+                if (diagElapsed >= 1.0)
+                {
+                    double n = Math.Max(1, frameDiagFrames);
+                    _logger.LogInfo($"FRAMEAVG sec={diagElapsed:F2} fps={n / diagElapsed:F1} frames={frameDiagFrames} " +
+                        $"wall={frameDiagWallSum / n:F1} maxWall={frameDiagMaxWall:F1} slow22={frameDiagSlowFrames:F0} cpu={frameDiagCpuSum / n:F1} gcPause={frameDiagPauseSum / n:F2} " +
+                        $"gc={frameDiagGc0}/{frameDiagGc1}/{frameDiagGc2} " +
+                        $"mainAllocKB={(GC.GetAllocatedBytesForCurrentThread() - frameDiagMainAllocStart) / 1024.0 / diagElapsed:F0}/s " +
+                        $"totalAllocKB={(GC.GetTotalAllocatedBytes(precise: false) - frameDiagTotalAllocStart) / 1024.0 / diagElapsed:F0}/s " +
+                        $"bg=G{_devHudAllocGenMbPerSec:F0}/M{_devHudAllocMeshMbPerSec:F0}/C{_devHudAllocColMbPerSec:F0}/F{_devHudAllocFolMbPerSec:F0} " +
+                        $"phys={frameDiagPhys / n:F2} luaQ={frameDiagLuaQ / n:F2} world={frameDiagWorld / n:F2} frust={frameDiagFrust / n:F2} read={frameDiagRead / n:F2} " +
+                        $"wlight={frameDiagLight / n:F2} wdem={frameDiagDemand / n:F2} wapp={frameDiagApply / n:F2} wdisp={frameDiagDispatch / n:F2} wevict={frameDiagEvict / n:F2} " +
+                        $"prep={frameDiagPrep / n:F2} sched={frameDiagSched / n:F2} up={frameDiagUp / n:F2} relight={frameDiagRelight / n:F2} atlas={frameDiagAtlas / n:F2} vis={frameDiagVis / n:F2} unload={frameDiagUnload / n:F2} wdem2={frameDiagWorkDemand / n:F2} " +
+                        $"aWorld={frameDiagAllocWorld / n:F0} aLight={frameDiagAllocLight / n:F0} aFrust={frameDiagAllocFrust / n:F0} aShadow={frameDiagAllocShadow / n:F0} a3D={frameDiagAllocColor / n:F0} aUI={frameDiagAllocUi / n:F0} " +
+                        $"shadow={frameDiagShadow / n:F2} color={frameDiagColor / n:F2} ui={frameDiagUi / n:F2} end={frameDiagEnd / n:F2} " +
+                        $"pos={camera.Position.X:F1},{camera.Position.Y:F1},{camera.Position.Z:F1} draws={streamerNode?.VisibleDrawCallCount ?? 0}");
+                    frameDiagWindowStart = diagNow;
+                    frameDiagFrames = 0; frameDiagGc0 = frameDiagGc1 = frameDiagGc2 = 0;
+                    frameDiagMainAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                    frameDiagTotalAllocStart = GC.GetTotalAllocatedBytes(precise: false);
+                    frameDiagWallSum = frameDiagCpuSum = frameDiagPauseSum = 0;
+                    frameDiagPhys = frameDiagLuaQ = frameDiagWorld = frameDiagFrust = 0;
+                    frameDiagShadow = frameDiagColor = frameDiagUi = frameDiagEnd = 0;
+                    frameDiagPrep = frameDiagUp = frameDiagRelight = frameDiagMaxWall = frameDiagSlowFrames = 0;
+                    frameDiagSched = frameDiagAtlas = frameDiagVis = frameDiagWorkDemand = frameDiagUnload = 0;
+                    frameDiagLight = frameDiagDemand = frameDiagApply = frameDiagDispatch = frameDiagEvict = frameDiagRead = 0;
+                    frameDiagAllocWorld = frameDiagAllocFrust = frameDiagAllocShadow = frameDiagAllocColor = frameDiagAllocUi = frameDiagAllocLight = 0;
+                }
+            }
         }
 
         // Clean shutdown
+        System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.Interactive;
         TaskManager.Stop();
         if (session is not null)
             UnloadActiveWorld(saveFirst: saveOnQuit);
@@ -1380,6 +1527,125 @@ internal static class Program
         Raylib.DrawPlane(waterCenter, new Vector2(extent, extent), new Color(36, 118, 174, 150));
     }
 
+    private const double DevHudSummaryRefreshSeconds = 0.125;
+    private static long _devHudSummaryLastRefresh;
+    private static WeakReference<OctreeChunkStreamer>? _devHudSummaryStreamer;
+    private static string _devHudLodSummary = "LOD n/a";
+    private static string _devHudPipelineSummary = "Pipeline n/a";
+    private static string _devHudCacheSummary = "Cache n/a";
+    private static string _devHudPersistentCacheSummary = "persistent cache n/a";
+    private static string _devHudPersistentCacheDetail = string.Empty;
+    private static string _devHudPersistentLatencySummary = string.Empty;
+    private static string _devHudPersistentProductSummary = string.Empty;
+    private static long _devHudHeapMb;
+    private static int _devHudGc0;
+    private static int _devHudGc1;
+    private static int _devHudGc2;
+    private static TimeSpan _lastTotalGcPause = GC.GetTotalPauseDuration();
+    private static double _devHudGcLastPauseMs;
+    private static double _devHudGcPeakPauseMs;
+    private static long _devHudGcPeakResetTicks = Stopwatch.GetTimestamp();
+    private static long _lastAllocSampleTicks = Stopwatch.GetTimestamp();
+    private static long _lastTotalAllocBytes = GC.GetTotalAllocatedBytes(precise: false);
+    private static long _lastMainAllocBytes = GC.GetAllocatedBytesForCurrentThread();
+    private static double _devHudAllocTotalMbPerSec;
+    private static double _devHudAllocMainMbPerSec;
+    private static OctreeChunkStreamer? _lastAllocStreamer;
+    private static long _lastGenAllocBytes;
+    private static long _lastColAllocBytes;
+    private static long _lastMeshAllocBytes;
+    private static long _lastFolAllocBytes;
+    private static double _devHudAllocGenMbPerSec;
+    private static double _devHudAllocColMbPerSec;
+    private static double _devHudAllocMeshMbPerSec;
+    private static double _devHudAllocFolMbPerSec;
+
+    private static void SampleGcPauseTelemetry(OctreeChunkStreamer? streamer)
+    {
+        if (!ReferenceEquals(streamer, _lastAllocStreamer))
+        {
+            _lastAllocStreamer = streamer;
+            _lastGenAllocBytes = streamer?.TotalGenerationAllocBytes ?? 0;
+            _lastColAllocBytes = streamer?.TotalColumnScanAllocBytes ?? 0;
+            _lastMeshAllocBytes = streamer?.TotalMeshAllocBytes ?? 0;
+            _lastFolAllocBytes = streamer?.TotalFoliageAllocBytes ?? 0;
+        }
+
+        TimeSpan totalPause = GC.GetTotalPauseDuration();
+        double pauseDeltaMs = Math.Max(0.0, (totalPause - _lastTotalGcPause).TotalMilliseconds);
+        _lastTotalGcPause = totalPause;
+        _devHudGcLastPauseMs = pauseDeltaMs;
+        long nowTicks = Stopwatch.GetTimestamp();
+        if (pauseDeltaMs > _devHudGcPeakPauseMs || Stopwatch.GetElapsedTime(_devHudGcPeakResetTicks, nowTicks).TotalSeconds >= 2.0)
+        {
+            _devHudGcPeakPauseMs = pauseDeltaMs;
+            _devHudGcPeakResetTicks = nowTicks;
+        }
+
+        double allocElapsed = Stopwatch.GetElapsedTime(_lastAllocSampleTicks, nowTicks).TotalSeconds;
+        if (allocElapsed >= 1.0)
+        {
+            long totalAlloc = GC.GetTotalAllocatedBytes(precise: false);
+            long mainAlloc = GC.GetAllocatedBytesForCurrentThread();
+            double scale = 1.0 / (1024.0 * 1024.0) / allocElapsed;
+            _devHudAllocTotalMbPerSec = Math.Max(0L, totalAlloc - _lastTotalAllocBytes) * scale;
+            _devHudAllocMainMbPerSec = Math.Max(0L, mainAlloc - _lastMainAllocBytes) * scale;
+
+            long genAlloc = streamer?.TotalGenerationAllocBytes ?? 0;
+            long colAlloc = streamer?.TotalColumnScanAllocBytes ?? 0;
+            long meshAlloc = streamer?.TotalMeshAllocBytes ?? 0;
+            long folAlloc = streamer?.TotalFoliageAllocBytes ?? 0;
+            _devHudAllocGenMbPerSec = Math.Max(0L, genAlloc - _lastGenAllocBytes) * scale;
+            _devHudAllocColMbPerSec = Math.Max(0L, colAlloc - _lastColAllocBytes) * scale;
+            _devHudAllocMeshMbPerSec = Math.Max(0L, meshAlloc - _lastMeshAllocBytes) * scale;
+            _devHudAllocFolMbPerSec = Math.Max(0L, folAlloc - _lastFolAllocBytes) * scale;
+
+            _lastAllocSampleTicks = nowTicks;
+            _lastTotalAllocBytes = totalAlloc;
+            _lastMainAllocBytes = mainAlloc;
+            _lastGenAllocBytes = genAlloc;
+            _lastColAllocBytes = colAlloc;
+            _lastMeshAllocBytes = meshAlloc;
+            _lastFolAllocBytes = folAlloc;
+        }
+    }
+
+    private static void RefreshDevHudSummaryCache(OctreeChunkStreamer? streamer)
+    {
+        long now = Stopwatch.GetTimestamp();
+        bool sameSource;
+        if (streamer is null)
+        {
+            sameSource = _devHudSummaryStreamer is null;
+        }
+        else
+        {
+            sameSource = _devHudSummaryStreamer is not null
+                && _devHudSummaryStreamer.TryGetTarget(out var cached)
+                && ReferenceEquals(cached, streamer);
+        }
+
+        if (sameSource && _devHudSummaryLastRefresh != 0
+            && (now - _devHudSummaryLastRefresh) / (double)Stopwatch.Frequency < DevHudSummaryRefreshSeconds)
+            return;
+
+        _devHudSummaryLastRefresh = now;
+        if (!sameSource)
+            _devHudSummaryStreamer = streamer is null ? null : new WeakReference<OctreeChunkStreamer>(streamer);
+
+        _devHudLodSummary = streamer?.LodSummary ?? "LOD n/a";
+        _devHudPipelineSummary = streamer?.PipelineSummary ?? "Pipeline n/a";
+        _devHudCacheSummary = streamer?.CacheSummary ?? "Cache n/a";
+        _devHudPersistentCacheSummary = streamer?.PersistentCacheSummary ?? "persistent cache n/a";
+        _devHudPersistentCacheDetail = streamer?.PersistentCacheDetail ?? string.Empty;
+        _devHudPersistentLatencySummary = streamer?.PersistentLatencySummary ?? string.Empty;
+        _devHudPersistentProductSummary = streamer?.PersistentProductSummary ?? string.Empty;
+        _devHudHeapMb = GC.GetTotalMemory(false) / (1024 * 1024);
+        _devHudGc0 = GC.CollectionCount(0);
+        _devHudGc1 = GC.CollectionCount(1);
+        _devHudGc2 = GC.CollectionCount(2);
+    }
+
     private static void DrawDevHud(
         Camera3D camera,
         PlayerNode player,
@@ -1394,6 +1660,8 @@ internal static class Program
         FrameProfilerState prof,
         ShadowMapRenderer? shadowMap = null)
     {
+        RefreshDevHudSummaryCache(streamer);
+
         // Full-width, compact multi-column debug band (adapts to resolution; no overflow/overlap).
         int screenW = Raylib.GetScreenWidth();
         int px = 8, py = 8, pw = screenW - 16;
@@ -1449,33 +1717,44 @@ internal static class Program
         Raylib.DrawText($"3D {prof.ColorMs:F2} | UI/Lua {prof.UiMs:F2} | End {prof.EndDrawMs:F1}", tx3, y, small, cGreen);
         y += lineH;
 
+        Raylib.DrawText(
+            $"WorldDet Light {prof.LightMs:F2}(q{streamer?.LightEngine.DirtyCount ?? 0} lk{prof.LightLockMs:F2}) | Dem {prof.DemandMs:F2} | App {prof.ApplyMs:F2} | Disp {prof.DispatchMs:F2}(lk{prof.DispatchLockMs:F2}) | Ev {prof.EvictMs:F2} | Alloc {_devHudAllocTotalMbPerSec:F0}MB/s (mt {_devHudAllocMainMbPerSec:F0} W{prof.WorldAllocKb:F0}/F{prof.FrustAllocKb:F0}/3D{prof.ColorAllocKb:F0}/UI{prof.UiAllocKb:F0}KB | bg G{_devHudAllocGenMbPerSec:F0}/M{_devHudAllocMeshMbPerSec:F0}/C{_devHudAllocColMbPerSec:F0}/F{_devHudAllocFolMbPerSec:F0})",
+            tx0, y, small, cBlue);
+        y += lineH;
+
         var sim = streamer?.VoxelSim;
-        long heapMb = GC.GetTotalMemory(false) / (1024 * 1024);
-        int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+        long heapMb = _devHudHeapMb;
+        int g0 = _devHudGc0, g1 = _devHudGc1, g2 = _devHudGc2;
         Raylib.DrawText($"SimQ {sim?.PendingCount ?? 0} pend / {sim?.SuspendedCount ?? 0} susp", tx0, y, small, cPurple);
         Raylib.DrawText($"Gen {streamer?.ActiveGenerationTaskCount ?? 0}/{streamer?.PendingGenerationDemandCount ?? 0}", tx1, y, small, cPurple);
         Raylib.DrawText($"Render pending {streamer?.PendingUploadCount ?? 0}", tx2, y, small, cPurple);
-        Raylib.DrawText($"GC {heapMb} MB | {g0}/{g1}/{g2}", tx3, y, small, cGrey);
+        Raylib.DrawText($"GC {heapMb} MB | {g0}/{g1}/{g2} | pause {_devHudGcLastPauseMs:F1}/{_devHudGcPeakPauseMs:F1}ms", tx3, y, small, cGrey);
         y += lineH;
 
-        Raylib.DrawText(streamer?.LodSummary ?? "LOD n/a", tx0, y, small, cPurple);
+        Raylib.DrawText(_devHudLodSummary, tx0, y, small, cPurple);
         y += lineH;
-        Raylib.DrawText(streamer?.PipelineSummary ?? "Pipeline n/a", tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudPipelineSummary, tx0, y, small, cGrey);
         y += lineH;
-        Raylib.DrawText(streamer?.CacheSummary ?? "Cache n/a", tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudCacheSummary, tx0, y, small, cGrey);
         y += lineH;
-        Raylib.DrawText(streamer?.PersistentCacheSummary ?? "persistent cache n/a", tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudPersistentCacheSummary, tx0, y, small, cGrey);
         y += lineH;
-        Raylib.DrawText(streamer?.PersistentCacheDetail ?? string.Empty, tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudPersistentCacheDetail, tx0, y, small, cGrey);
         y += lineH;
-        Raylib.DrawText(streamer?.PersistentLatencySummary ?? string.Empty, tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudPersistentLatencySummary, tx0, y, small, cGrey);
         y += lineH;
-        Raylib.DrawText(streamer?.PersistentProductSummary ?? string.Empty, tx0, y, small, cGrey);
+        Raylib.DrawText(_devHudPersistentProductSummary, tx0, y, small, cGrey);
         y += lineH;
 
         string saveTime = lastAutosaveMs is { } ms ? $" | Autosave {ms:F1} ms" : string.Empty;
         Raylib.DrawText($"Shadow rb={shadowMap?.RebuildCount ?? 0} reuse={shadowMap?.ReuseCount ?? 0} why={shadowMap?.LastInvalidationReason ?? "-"}{saveTime}", tx0, y, small, cGreen);
         y += lineH;
+        if (streamer is not null)
+        {
+            Raylib.DrawText(streamer.LightEngine.Probe(streamer.FocusPosition - new System.Numerics.Vector3(0f, 1f, 0f)),
+                tx0, y, small, cLime);
+            y += lineH;
+        }
 
         if (showSurface)
         {
@@ -1497,7 +1776,7 @@ internal static class Program
     private static int DevHudPanelHeight(bool showSurface)
     {
         const int lineH = 15;
-        int contentRows = 13 + (showSurface ? 1 : 0);
+        int contentRows = 15 + (showSurface ? 1 : 0);
         return 8 + 20 + (contentRows * lineH) + 8;
     }
 
@@ -1896,6 +2175,18 @@ internal static class Program
         public double SimMs { get; private set; }
         public double RemeshMs { get; private set; }
         public double StreamMs { get; private set; }
+        public double LightMs { get; private set; }
+        public double LightLockMs { get; private set; }
+        public double DemandMs { get; private set; }
+        public double ApplyMs { get; private set; }
+        public double DispatchMs { get; private set; }
+        public double DispatchLockMs { get; private set; }
+        public double EvictMs { get; private set; }
+        public double LightAllocKb { get; private set; }
+        public double WorldAllocKb { get; private set; }
+        public double FrustAllocKb { get; private set; }
+        public double ColorAllocKb { get; private set; }
+        public double UiAllocKb { get; private set; }
         public double PrepareMs { get; private set; }
         public double ReadMs { get; private set; }
         public double GpuUpMs { get; private set; }
@@ -1904,8 +2195,11 @@ internal static class Program
         private static double Smooth(double prev, double sample, bool init)
             => init ? (prev + ((sample - prev) * Alpha)) : sample;
 
-        public void SampleFrustum(double frustumMs)
-            => FrustumMs = Smooth(FrustumMs, frustumMs, _initialized);
+        public void SampleFrustum(double frustumMs, double frustAllocKb)
+        {
+            FrustumMs = Smooth(FrustumMs, frustumMs, _initialized);
+            FrustAllocKb = Smooth(FrustAllocKb, frustAllocKb, _initialized);
+        }
 
         public void SampleUpdate(
             double physMs,
@@ -1915,6 +2209,7 @@ internal static class Program
             double propsMs,
             double shadowMs,
             double colorMs,
+            double colorAllocKb,
             OctreeChunkStreamer? streamer)
         {
             PhysMs = Smooth(PhysMs, physMs, _initialized);
@@ -1924,11 +2219,21 @@ internal static class Program
             PropsMs = Smooth(PropsMs, propsMs, _initialized);
             ShadowMs = Smooth(ShadowMs, shadowMs, _initialized);
             ColorMs = Smooth(ColorMs, colorMs, _initialized);
+            ColorAllocKb = Smooth(ColorAllocKb, colorAllocKb, _initialized);
             if (streamer is not null)
             {
                 SimMs = Smooth(SimMs, streamer.LastSimTickMs, _initialized);
                 RemeshMs = Smooth(RemeshMs, streamer.LastRemeshDispatchMs, _initialized);
                 StreamMs = Smooth(StreamMs, streamer.LastStreamEnqueueMs, _initialized);
+                LightMs = Smooth(LightMs, streamer.LastLightProcessMs, _initialized);
+                LightLockMs = Smooth(LightLockMs, streamer.LastLightLockWaitMs, _initialized);
+                DemandMs = Smooth(DemandMs, streamer.LastDemandRefreshMs, _initialized);
+                ApplyMs = Smooth(ApplyMs, streamer.LastApplyCompletionsMs, _initialized);
+                DispatchMs = Smooth(DispatchMs, streamer.LastDispatchMs, _initialized);
+                DispatchLockMs = Smooth(DispatchLockMs, streamer.LastDispatchLockWaitMs, _initialized);
+                EvictMs = Smooth(EvictMs, streamer.LastEvictMs, _initialized);
+                LightAllocKb = Smooth(LightAllocKb, streamer.LastLightAllocBytes / 1024.0, _initialized);
+                WorldAllocKb = Smooth(WorldAllocKb, streamer.LastWorldUpdateAllocBytes / 1024.0, _initialized);
                 PrepareMs = Smooth(PrepareMs, streamer.LastPrepareMs, _initialized);
                 ReadMs = Smooth(ReadMs, streamer.LastReadChunksMs, _initialized);
                 GpuUpMs = Smooth(GpuUpMs, streamer.LastGpuUploadMs, _initialized);
@@ -1936,9 +2241,10 @@ internal static class Program
             }
         }
 
-        public void SamplePresent(double uiMs, double endDrawMs, double totalFrameMs)
+        public void SamplePresent(double uiMs, double uiAllocKb, double endDrawMs, double totalFrameMs)
         {
             UiMs = Smooth(UiMs, uiMs, _initialized);
+            UiAllocKb = Smooth(UiAllocKb, uiAllocKb, _initialized);
             EndDrawMs = Smooth(EndDrawMs, endDrawMs, _initialized);
             TotalFrameMs = Smooth(TotalFrameMs, totalFrameMs, _initialized);
             _initialized = true;

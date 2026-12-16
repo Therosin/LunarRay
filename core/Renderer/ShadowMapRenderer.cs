@@ -36,6 +36,10 @@ public sealed class ShadowMapRenderer : IDisposable
 
     private const double ContentUpdateIntervalSeconds = 0.1;
 
+    // Matches the depth range raylib uses for BeginMode3D orthographic cameras.
+    private const float ShadowCameraNear = 0.01f;
+    private const float ShadowCameraFar = 1000f;
+
     private const string DepthVertexShaderGlsl330 = @"
 #version 330
 
@@ -129,6 +133,9 @@ void main()
     private List<EntityCaster> _entityCasters = [];
     private Vector3 _lightRight;
     private Vector3 _lightUp;
+    private Vector3 _lightForward;
+    private Vector3 _lightCameraPosition;
+    private bool _lightDepthValid;
     private float _lightHalfSpan;
 
     // Anchor stabilisation state.
@@ -185,11 +192,29 @@ void main()
 
     internal bool IntersectsLightVolume(Vector3 min, Vector3 max)
     {
-        var center = (min + max) * 0.5f - ShadowCenter;
+        var center = (min + max) * 0.5f;
         var extent = (max - min) * 0.5f;
-        return MathF.Abs(Vector3.Dot(center, _lightRight)) <= _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightRight))
-            && MathF.Abs(Vector3.Dot(center, _lightUp)) <= _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightUp));
+
+        var rel = center - ShadowCenter;
+        if (MathF.Abs(Vector3.Dot(rel, _lightRight)) > _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightRight))
+            || MathF.Abs(Vector3.Dot(rel, _lightUp)) > _lightHalfSpan + Vector3.Dot(extent, Vector3.Abs(_lightUp)))
+            return false;
+
+        // The lateral bounds alone describe an infinite light extrusion; also test the
+        // orthographic shadow camera's near/far depth slab so casters clipped by the depth
+        // map (behind the light or beyond the light camera) are rejected up front.
+        if (_lightDepthValid)
+        {
+            float depthCenter = Vector3.Dot(center - _lightCameraPosition, _lightForward);
+            float depthExtent = Vector3.Dot(extent, Vector3.Abs(_lightForward));
+            if (depthCenter + depthExtent < ShadowCameraNear || depthCenter - depthExtent > ShadowCameraFar)
+                return false;
+        }
+        return true;
     }
+
+    /// <summary>Shadow-pass cull against the full orthographic light camera volume.</summary>
+    internal bool IntersectsShadowFrustum(Vector3 min, Vector3 max) => IntersectsLightVolume(min, max);
 
     public unsafe Material PrepareCutoutDepthMaterial(Texture2D albedoTexture)
     {
@@ -397,6 +422,9 @@ void main()
         var lightForward = Vector3.Normalize(lightCam.Target - lightCam.Position);
         _lightRight = Vector3.Normalize(Vector3.Cross(lightForward, lightCam.Up));
         _lightUp = Vector3.Cross(_lightRight, lightForward);
+        _lightForward = lightForward;
+        _lightCameraPosition = lightCam.Position;
+        _lightDepthValid = true;
         _lightHalfSpan = lightCam.FovY * 0.5f;
 
         _entityCasters.Clear();
@@ -558,6 +586,7 @@ void main()
         _cachedStreamer = null;
         _cachedProps = null;
         _anchorValid = false;
+        _lightDepthValid = false;
     }
 
     public void Dispose() => DisposeGpuResources();

@@ -17,6 +17,10 @@ local function intersect(a,b)
     local x,y=max(a.x,b.x),max(a.y,b.y)
     return rect(x,y,min(a.x+a.width,b.x+b.width)-x,min(a.y+a.height,b.y+b.height)-y)
 end
+local function rectsOverlap(a,b)
+    return a.width>0 and a.height>0 and b.width>0 and b.height>0
+        and a.x<b.x+b.width and b.x<a.x+a.width and a.y<b.y+b.height and b.y<a.y+a.height
+end
 local function contains(r,x,y) return r and x>=r.x and y>=r.y and x<r.x+r.width and y<r.y+r.height end
 local function resolve(v,available)
     if type(v)=='number' then return v end
@@ -88,7 +92,7 @@ function Element:SetStyle(s)
     for k,v in pairs(s) do
         if self.style[k]~=v then
             self.style[k]=v
-            if layoutStyleKeys[k] then layoutChanged=true end
+            if layoutStyleKeys[k] or k=='zIndex' then layoutChanged=true end
         end
     end
     if layoutChanged then UI.InvalidateLayout() end
@@ -387,12 +391,20 @@ function Context:Text(str,r,s,align)
     local x=r.x; if align=='center' then x=x+(r.width-w)/2 elseif align=='end' then x=x+r.width-w end
     self.draw.text(str,x,r.y+(r.height-size)/2,size,s.color or T.text)
 end
-function Context:WithClip(r,fn)
-    local old=self._clip; local nextClip=intersect(old,r)
+function Context:WithClip(r,fn,...)
+    local old=self._clip
+    local nextClip
+    if not old then
+        nextClip=r
+    elseif r.x>=old.x and r.y>=old.y and r.x+r.width<=old.x+old.width and r.y+r.height<=old.y+old.height then
+        nextClip=r
+    else
+        nextClip=intersect(old,r)
+    end
     if nextClip.width<=0 or nextClip.height<=0 then return end
     -- Skip redundant GPU scissor transitions when the effective clip matches the active clip
     if old and old.x==nextClip.x and old.y==nextClip.y and old.width==nextClip.width and old.height==nextClip.height then
-        fn()
+        fn(...)
         return
     end
     local stacked = self.draw.clipStack == true
@@ -401,7 +413,7 @@ function Context:WithClip(r,fn)
     self._clip=nextClip
     local ok,err
     if pushed~=false then
-        ok,err=pcall(fn)
+        ok,err=pcall(fn,...)
     else
         ok=true
     end
@@ -434,10 +446,61 @@ function Context:Layout(roots,viewport)
         end
     end
 end
-local function sorted(children)
-    local result={}; for i,el in ipairs(children) do result[i]={el=el,i=i} end
-    table.sort(result,function(a,b) local az,bz=a.el.style.zIndex or 0,b.el.style.zIndex or 0; if az==bz then return a.i<b.i end; return az<bz end)
-    local r={}; for i,v in ipairs(result) do r[i]=v.el end; return r
+local function sortedChildren(el)
+    local children=el.children
+    local count=#children
+    if count<=1 then return children end
+    local version=UI._layoutVersion
+    if el._sortedVersion==version and el._sortedCount==count then return el._sortedList end
+    local list={}
+    for i=1,count do list[i]=children[i] end
+    -- Stable insertion sort by zIndex; children counts are small and this
+    -- avoids per-frame decorated tables and table.sort comparator closures.
+    for i=2,count do
+        local value=list[i]
+        local valueZ=value.style.zIndex or 0
+        local j=i-1
+        while j>=1 do
+            local other=list[j]
+            if (other.style.zIndex or 0)<=valueZ then break end
+            list[j+1]=other
+            j=j-1
+        end
+        list[j+1]=value
+    end
+    el._sortedVersion=version
+    el._sortedCount=count
+    el._sortedList=list
+    return list
+end
+function Context:_SortedRoots(roots)
+    local count=#roots
+    if count<=1 then return roots end
+    local version=UI._layoutVersion
+    local cache=self._rootOrderCache
+    if cache and cache.version==version and cache.count==count then
+        local source=cache.source
+        local same=true
+        for i=1,count do if source[i]~=roots[i] then same=false; break end end
+        if same then return cache.list end
+    end
+    local source={}
+    local list={}
+    for i=1,count do local el=roots[i]; source[i]=el; list[i]=el end
+    for i=2,count do
+        local value=list[i]
+        local valueZ=value.style.zIndex or 0
+        local j=i-1
+        while j>=1 do
+            local other=list[j]
+            if (other.style.zIndex or 0)<=valueZ then break end
+            list[j+1]=other
+            j=j-1
+        end
+        list[j+1]=value
+    end
+    self._rootOrderCache={version=version,count=count,source=source,list=list}
+    return list
 end
 -- Dismissal is contextual: close exactly one topmost visible dismissible layer.
 -- Traversal mirrors draw order (roots by zIndex, children after their parent), so the
@@ -447,11 +510,11 @@ end
 local function collectDismissible(el,out)
     if not el or el.destroyed or not el.visible or not el.enabled then return end
     if el.dismissible and el.Dismiss then out[#out+1]=el end
-    local children=sorted(el.children)
+    local children=sortedChildren(el)
     for i=1,#children do collectDismissible(children[i],out) end
 end
 function Context:DismissTop(roots)
-    local ordered=sorted(roots); local candidates={}
+    local ordered=self:_SortedRoots(roots); local candidates={}
     for i=1,#ordered do collectDismissible(ordered[i],candidates) end
     -- Draw order puts later candidates on top; try topmost first. Dismiss returns true
     -- when it handled the intent (a Window does even if Closing vetoes the close). A
@@ -469,12 +532,12 @@ end
 local function hit(el,x,y,clip)
     if not el.visible or not el.enabled or el.destroyed or (clip and not contains(clip,x,y)) then return end
     local nextClip=el.style.overflow=='hidden' and intersect(clip,el.contentBounds) or clip
-    local children=sorted(el.children)
+    local children=sortedChildren(el)
     for i=#children,1,-1 do local found=hit(children[i],x,y,nextClip); if found then return found end end
     if el.pointerEvents and contains(el.bounds,x,y) then return el end
 end
 function Context:HitTest(roots,x,y,viewport)
-    local ordered=sorted(roots)
+    local ordered=self:_SortedRoots(roots)
     for i=#ordered,1,-1 do local el=hit(ordered[i],x,y,viewport); if el then return el end end
 end
 local function active(el,roots)
@@ -615,27 +678,38 @@ function Context:Update(roots,viewport,input)
         dismissReserved=dismissReserved
     }
 end
-local function render(el,ctx)
+local render
+local function renderChildren(el,ctx)
+    local children=sortedChildren(el)
+    for i=1,#children do
+        local child=children[i]
+        if child.parent==el then render(child,ctx) end
+    end
+end
+render=function(el,ctx)
     if el.destroyed or not el.visible then return end
+    local style=el.style
     local clip=ctx._clip
     local culled=false
     if clip and el.bounds then
-        local vis=intersect(clip,el.bounds)
-        culled=(vis.width<=0 or vis.height<=0)
+        culled=not rectsOverlap(clip,el.bounds)
         -- Entire subtree is guaranteed invisible if this element is a leaf or clips its children
-        if culled and (#el.children==0 or el.style.overflow=='hidden') then
+        if culled and (#el.children==0 or style.overflow=='hidden') then
             return
         end
     end
     if not culled then el:Draw(ctx) end
-    local function children() for _,child in ipairs(sorted(el.children)) do if child.parent==el then render(child,ctx) end end end
-    if el.style.overflow=='hidden' then ctx:WithClip(el.contentBounds,children) else children() end
+    if style.overflow=='hidden' then ctx:WithClip(el.contentBounds,renderChildren,el,ctx) else renderChildren(el,ctx) end
     if not culled then el:DrawOverlay(ctx) end
+end
+local function renderRoots(roots,ctx)
+    local ordered=ctx:_SortedRoots(roots)
+    for i=1,#ordered do render(ordered[i],ctx) end
 end
 function Context:Render(roots,viewport)
     -- Always clip to the requested viewport (C# ScissorStack elides full-viewport flushes automatically,
     -- while sub-viewports remain strictly GPU-clipped).
-    self:WithClip(viewport,function() for _,root in ipairs(sorted(roots)) do render(root,self) end end)
+    self:WithClip(viewport,renderRoots,roots,self)
 end
 function Context:EnsureLayout(roots,viewport)
     -- Layout depends on the viewport and the identity and order of every root.
@@ -705,7 +779,10 @@ function Label:Init(o)
 end
 function Label:SetText(v)
     v=tostring(v or '')
-    if self.text~=v then self.text=v; UI.InvalidateLayout() end
+    if self.text~=v then
+        self.text=v
+        if not (self.style.width~=nil and self.style.height~=nil) then UI.InvalidateLayout() end
+    end
     return self
 end
 Label.MeasureContent=textMeasure
@@ -910,7 +987,9 @@ function Window:_CloseRect() local r=self:_TitleRect(); return rect(r.x+r.width-
 function Window:_ResizeRect() local r=self.bounds; return rect(r.x+r.width-12,r.y+r.height-12,12,12) end
 local _windowZ=0
 function Window:DefaultPointerDown(e)
-    _windowZ=_windowZ+1; self.style.zIndex=max(self.style.zIndex or 0,_windowZ)
+    _windowZ=_windowZ+1
+    local z=max(self.style.zIndex or 0,_windowZ)
+    if self.style.zIndex~=z then self.style.zIndex=z; UI.InvalidateLayout() end
     local r=self.bounds
     if self.closeable and contains(self:_CloseRect(),e.x,e.y) then self._gesture='close'; return end
     if self.resizable and contains(self:_ResizeRect(),e.x,e.y) then self._gesture='resize'

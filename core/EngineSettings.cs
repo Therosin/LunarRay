@@ -150,14 +150,21 @@ public sealed record EngineSettings(
     // [rendering.lod] configurable quality bands (pending LODManager; not consumed yet).
     IReadOnlyList<LodBand>? LodBands = null,
     float LodHysteresisWorldUnits = 16.0f,
-    // [performance] bounded terrain render-product cache and scheduling budgets (megabytes/counts)
-    int TerrainCacheCpuMegabytes = 192,
-    int TerrainCacheGpuMegabytes = 192,
+    // [performance] bounded terrain render-product cache and scheduling budgets (megabytes/counts).
+    // Defaults trade memory for streaming on 16GB cards: larger inactive caches and per-tick upload
+    // budgets keep more LOD/seam variants resident so the camera avoids re-mesh/re-upload stalls.
+    int TerrainCacheCpuMegabytes = 384,
+    int TerrainCacheGpuMegabytes = 512,
     int TerrainPersistentCacheMegabytes = 1024,
     int TerrainQuantizedCacheMegabytes = 96,
-    int TerrainMaxRepresentationsPerChunk = 4,
-    int FoliageBuildsPerTick = 2,
-    int TerrainDemandRefreshTicks = 60)
+    int TerrainMaxRepresentationsPerChunk = 6,
+    int FoliageBuildsPerTick = 4,
+    int TerrainDemandRefreshTicks = 60,
+    // [performance] streaming throughput. Zero selects the CPU-scaled worker baseline.
+    int TerrainGenerationConcurrency = 0,
+    int TerrainMeshWorkers = 0,
+    // [performance] wall-clock budget for owner-thread terrain GPU uploads per frame.
+    float ChunkGpuUploadBudgetMs = 3.0f)
 {
     public static IReadOnlyList<string> DefaultBrushes { get; } =
     [
@@ -318,10 +325,90 @@ public sealed record EngineSettings(
     /// <summary>Compatibility alias for the effective multiplier.</summary>
     public float QualityMultiplier => EffectiveQualityMultiplier;
 
+    // Presets scale the configured baselines (engine.toml / Default) by the profile's relative
+    // multipliers; they never replace them with independent values. Medium (1.0) is identity.
+    public int EffectiveRenderDistance =>
+        ScaleInt(RenderDistance, ResolveQualityProfile().Multiplier, 2, 24);
+
+    // Streaming throughput shares a conservative preset scale (not the visual-quality 0.5/2.0
+    // multiplier): Low 0.65, Medium 1.0 (identity), High 1.5.
+    private float StreamingThroughputMultiplier => PerformancePreset switch
+    {
+        PerformancePreset.Low => 0.65f,
+        PerformancePreset.High => 1.5f,
+        PerformancePreset.Custom => Math.Clamp(ConfiguredQualityMultiplier, 0.25f, 4.0f),
+        _ => 1.0f,
+    };
+
+    public int BaseTerrainGenerationConcurrency => TerrainGenerationConcurrency > 0
+        ? TerrainGenerationConcurrency
+        : Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+
+    public int EffectiveTerrainGenerationConcurrency =>
+        ScaleInt(BaseTerrainGenerationConcurrency, StreamingThroughputMultiplier, 1, 16);
+
+    public int BaseTerrainMeshWorkers => TerrainMeshWorkers > 0
+        ? TerrainMeshWorkers
+        : Math.Clamp(Environment.ProcessorCount / 2, 2, 10);
+
+    public int EffectiveTerrainMeshWorkers =>
+        ScaleInt(BaseTerrainMeshWorkers, StreamingThroughputMultiplier, 1, 16);
+
+    public int EffectiveChunkGpuUploadsPerTick =>
+        ScaleInt(ChunkGpuUploadsPerTick, StreamingThroughputMultiplier, 1, 64);
+
+    public float EffectiveChunkGpuUploadBudgetMs =>
+        ScaleFloat(ChunkGpuUploadBudgetMs, StreamingThroughputMultiplier, 0.25f, 16f);
+
+    // Compatibility aliases for diagnostics/tests probing the resolved throughput fields.
+    public int EffectiveGenerationConcurrency => EffectiveTerrainGenerationConcurrency;
+    public int EffectiveMeshWorkers => EffectiveTerrainMeshWorkers;
+    public float EffectiveGpuUploadBudgetMs => EffectiveChunkGpuUploadBudgetMs;
+    public float EffectiveTerrainUploadBudgetMs => EffectiveChunkGpuUploadBudgetMs;
+
+    public int EffectiveTerrainCacheCpuMegabytes =>
+        ScaleInt(TerrainCacheCpuMegabytes, ResolveQualityProfile().Multiplier, 16, 4096);
+
+    public int EffectiveTerrainCacheGpuMegabytes =>
+        ScaleInt(TerrainCacheGpuMegabytes, ResolveQualityProfile().Multiplier, 16, 4096);
+
+    public float EffectiveFoliageDensity =>
+        ScaleFloat(FoliageDensity, ResolveQualityProfile().FoliageDensityScale, 0.1f, 2.5f);
+
+    public int EffectiveShadowMapSize =>
+        ScaleShadowMapSize(ShadowMapSize, ResolveQualityProfile().ShadowResolutionScale);
+
+    private static int ScaleInt(int configured, float scale, int min, int max)
+    {
+        float scaled = configured * scale;
+        if (!float.IsFinite(scaled))
+            return Math.Clamp(configured, min, max);
+        return Math.Clamp((int)MathF.Round(scaled, MidpointRounding.AwayFromZero), min, max);
+    }
+
+    private static float ScaleFloat(float configured, float scale, float min, float max)
+    {
+        float scaled = configured * scale;
+        return float.IsFinite(scaled) ? Math.Clamp(scaled, min, max) : Math.Clamp(configured, min, max);
+    }
+
+    private static int ScaleShadowMapSize(int configured, float scale)
+    {
+        float scaled = configured * scale;
+        int clamped = float.IsFinite(scaled)
+            ? Math.Clamp((int)MathF.Round(scaled, MidpointRounding.AwayFromZero), 512, 4096)
+            : Math.Clamp(configured, 512, 4096);
+        // Match AtmosphereManager's snap: smallest supported power of two >= requested size.
+        int pot = 512;
+        while (pot < clamped && pot < 4096)
+            pot <<= 1;
+        return pot;
+    }
+
     public PerformanceSettings Performance => new(
         PerformancePreset, ConfiguredQualityMultiplier, EffectiveQualityMultiplier,
         AdaptiveQualityEnabled, ResolveQualityProfile(),
-        ChunkLoadsPerTick, ChunkUnloadsPerTick, ChunkGpuUploadsPerTick, ChunkGpuUnloadsPerTick,
+        ChunkLoadsPerTick, ChunkUnloadsPerTick, EffectiveChunkGpuUploadsPerTick, ChunkGpuUnloadsPerTick,
         ChunkBackgroundSchedulesPerTick, MaxDirtyRemeshesPerFrame);
 
     public WorldSettings World => new(WorldSeed, WorldHeight, PlayerResidencyRadius, UnloadHysteresisChunks);
@@ -330,17 +417,17 @@ public sealed record EngineSettings(
         GeometryCleanup, GeometryCleanupStrength);
 
     public RenderingSettings Rendering => new(
-        RenderDistance, FieldOfView, FrustumCulling, TextureFilter, GenerateMipmaps, ShowWater);
+        EffectiveRenderDistance, FieldOfView, FrustumCulling, TextureFilter, GenerateMipmaps, ShowWater);
 
     public TerrainRenderSettings TerrainRendering => new(
         MinimumRenderQuantizationLevel, TerrainTessellationScale, SmoothTerrainNormals, TerrainMacroVariation);
 
-    public FoliageSettings Foliage => new(FoliageEnabled, FoliageDistance, FoliageDensity);
+    public FoliageSettings Foliage => new(FoliageEnabled, FoliageDistance, EffectiveFoliageDensity);
 
     /// <summary>Bounded terrain render-product cache and scheduling budgets.</summary>
     public TerrainBudgetSettings TerrainBudget => new(
-        Math.Max(1, TerrainCacheCpuMegabytes) * 1024L * 1024L,
-        Math.Max(1, TerrainCacheGpuMegabytes) * 1024L * 1024L,
+        Math.Max(1, EffectiveTerrainCacheCpuMegabytes) * 1024L * 1024L,
+        Math.Max(1, EffectiveTerrainCacheGpuMegabytes) * 1024L * 1024L,
         Math.Max(1, TerrainQuantizedCacheMegabytes) * 1024L * 1024L,
         TerrainMaxRepresentationsPerChunk,
         FoliageBuildsPerTick,
@@ -348,7 +435,7 @@ public sealed record EngineSettings(
 
     public PropsSettings Props => new(PropsEnabled, PropDistance);
 
-    public ShadowSettings Shadows => new(ShadowsEnabled, ShadowMapSize, ShadowDistance, ShadowStrength, TerrainShadowTaps);
+    public ShadowSettings Shadows => new(ShadowsEnabled, EffectiveShadowMapSize, ShadowDistance, ShadowStrength, TerrainShadowTaps);
 
     public LightingSettings Lighting => new(EnableLightingShader, MaxPointLights, PointLightDistance);
 
@@ -579,7 +666,7 @@ public sealed record EngineSettings(
         WindowResizable: true,
         WindowHighDpi: true,
         WindowMsaa4x: true,
-        RenderDistance: 10,
+        RenderDistance: 20,
         FieldOfView: 65f,
         FogEnabled: true,
         FogStartRatio: 0.68f,
@@ -598,8 +685,8 @@ public sealed record EngineSettings(
         FluidSimulation: true,
         ChunkLoadsPerTick: 12,
         ChunkUnloadsPerTick: 8,
-        ChunkGpuUploadsPerTick: 8,
-        ChunkGpuUnloadsPerTick: 12,
+        ChunkGpuUploadsPerTick: 24,
+        ChunkGpuUnloadsPerTick: 16,
         ChunkBackgroundSchedulesPerTick: 16,
         UnloadHysteresisChunks: 2,
         MaxDirtyRemeshesPerFrame: 4,
@@ -798,6 +885,12 @@ public sealed record EngineSettings(
         int terrainMaxRepresentations = ReadInt(root, performance, "terrain_max_representations_per_chunk", Default.TerrainMaxRepresentationsPerChunk, 1, 16);
         int foliageBuildsPerTick = ReadInt(root, performance, "foliage_builds_per_tick", Default.FoliageBuildsPerTick, 0, 16);
         int terrainDemandRefreshTicks = ReadInt(root, performance, "terrain_demand_refresh_ticks", Default.TerrainDemandRefreshTicks, 1, 600);
+        int terrainGenerationConcurrency = ReadInt(root, performance, "terrain_generation_concurrency",
+            Default.TerrainGenerationConcurrency, 0, 64);
+        int terrainMeshWorkers = ReadInt(root, performance, "terrain_mesh_workers",
+            Default.TerrainMeshWorkers, 0, 64);
+        float chunkGpuUploadBudgetMs = ReadFloat(root, performance, "chunk_gpu_upload_budget_ms",
+            Default.ChunkGpuUploadBudgetMs, 0.25f, 16f);
 
         float mouseSensitivity = ReadFloat(root, controls, "mouse_sensitivity", Default.MouseSensitivity, 0.0004f, 0.02f);
         bool invertY = ReadBool(root, controls, "invert_y", Default.InvertY);
@@ -1054,7 +1147,10 @@ public sealed record EngineSettings(
             AdaptiveQualityEnabled: adaptiveQuality,
             MinimumRenderQuantizationLevel: minimumRenderQuantization,
             LodBands: lodBands,
-            LodHysteresisWorldUnits: lodHysteresisWorldUnits);
+            LodHysteresisWorldUnits: lodHysteresisWorldUnits,
+            TerrainGenerationConcurrency: terrainGenerationConcurrency,
+            TerrainMeshWorkers: terrainMeshWorkers,
+            ChunkGpuUploadBudgetMs: chunkGpuUploadBudgetMs);
     }
 
     private static TomlTable? GetSection(TomlTable? root, string key)

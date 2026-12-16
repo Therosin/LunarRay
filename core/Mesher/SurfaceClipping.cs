@@ -25,6 +25,22 @@ internal static class SurfaceClipping
         new(-Vector3.UnitZ, box.Min), new(Vector3.UnitZ, box.Max),
     ];
 
+    internal static void FillBoxPlanes(Box box, Plane[] dest)
+    {
+        dest[0] = new(-Vector3.UnitX, box.Min);
+        dest[1] = new(Vector3.UnitX, box.Max);
+        dest[2] = new(-Vector3.UnitY, box.Min);
+        dest[3] = new(Vector3.UnitY, box.Max);
+        dest[4] = new(-Vector3.UnitZ, box.Min);
+        dest[5] = new(Vector3.UnitZ, box.Max);
+    }
+
+    internal static Vector3 AreaNormal(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        => Vector3.Cross(b - a, c - a) + Vector3.Cross(c - a, d - a);
+
+    internal static bool HasArea(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        => AreaNormal(a, b, c, d).LengthSquared() > 1e-24f;
+
     internal static Vector3 AreaNormal(IReadOnlyList<Vector3> polygon)
     {
         var normal = Vector3.Zero;
@@ -45,11 +61,12 @@ internal static class SurfaceClipping
         {
             var polygon = fragments[i];
             bool rejects = false;
-            foreach (var plane in planes)
+            for (int p = 0; p < planes.Length; p++)
             {
-                if (polygon.All(p => plane.Distance(p) > Epsilon)
+                var plane = planes[p];
+                if (AllPositive(polygon, plane)
                     || (keepCoincidentOutward && Vector3.Dot(normal, plane.Normal) > 0.99999f
-                        && polygon.All(p => Math.Abs(plane.Distance(p)) <= Epsilon)))
+                        && AllCoincident(polygon, plane)))
                 {
                     rejects = true;
                     break;
@@ -59,9 +76,9 @@ internal static class SurfaceClipping
                 continue;
 
             fragments.RemoveAt(i);
-            foreach (var plane in planes)
+            for (int p = 0; p < planes.Length; p++)
             {
-                Split(polygon, plane, out var inside, out var outside);
+                Split(polygon, planes[p], out var inside, out var outside);
                 if (HasArea(outside))
                     fragments.Add(outside);
                 if (!HasArea(inside))
@@ -71,15 +88,50 @@ internal static class SurfaceClipping
         }
     }
 
+    private static bool AllPositive(Vector3[] polygon, Plane plane)
+    {
+        for (int i = 0; i < polygon.Length; i++)
+        {
+            if (plane.Distance(polygon[i]) <= Epsilon)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool AllCoincident(Vector3[] polygon, Plane plane)
+    {
+        for (int i = 0; i < polygon.Length; i++)
+        {
+            if (Math.Abs(plane.Distance(polygon[i])) > Epsilon)
+                return false;
+        }
+        return true;
+    }
+
     internal static void Split(Vector3[] polygon, Plane plane, out Vector3[] inside, out Vector3[] outside)
     {
-        var first = new List<Vector3>(polygon.Length + 1);
-        var second = new List<Vector3>(polygon.Length + 1);
+        int cap = polygon.Length * 2;
+        Span<Vector3> first = cap <= 128 ? stackalloc Vector3[cap] : new Vector3[cap];
+        Span<Vector3> second = cap <= 128 ? stackalloc Vector3[cap] : new Vector3[cap];
+        int firstCount = 0;
+        int secondCount = 0;
+
+        bool allCoincident = true;
+        bool anyNegative = false;
+        bool anyPositive = false;
+
         var previous = polygon[^1];
         double previousDistance = Classify(plane.Distance(previous));
-        foreach (var current in polygon)
+        for (int i = 0; i < polygon.Length; i++)
         {
+            var current = polygon[i];
             double distance = Classify(plane.Distance(current));
+            if (distance != 0)
+            {
+                allCoincident = false;
+                if (distance < 0) anyNegative = true;
+                else anyPositive = true;
+            }
             if (previousDistance * distance < 0)
             {
                 // The symmetric form yields the same intersection on a reversed edge.
@@ -88,18 +140,38 @@ internal static class SurfaceClipping
                     (float)(previous.X + ((double)current.X - previous.X) * t),
                     (float)(previous.Y + ((double)current.Y - previous.Y) * t),
                     (float)(previous.Z + ((double)current.Z - previous.Z) * t));
-                first.Add(intersection);
-                second.Add(intersection);
+                first[firstCount++] = intersection;
+                second[secondCount++] = intersection;
             }
             if (distance <= 0)
-                first.Add(current);
+                first[firstCount++] = current;
             if (distance >= 0)
-                second.Add(current);
+                second[secondCount++] = current;
             previous = current;
             previousDistance = distance;
         }
-        inside = first.ToArray();
-        outside = polygon.All(p => Math.Abs(plane.Distance(p)) <= Epsilon) ? [] : second.ToArray();
+
+        if (allCoincident)
+        {
+            inside = polygon;
+            outside = [];
+            return;
+        }
+        if (!anyPositive && secondCount < 3)
+        {
+            inside = polygon;
+            outside = [];
+            return;
+        }
+        if (!anyNegative && firstCount < 3)
+        {
+            inside = [];
+            outside = polygon;
+            return;
+        }
+
+        inside = firstCount == 0 ? [] : first[..firstCount].ToArray();
+        outside = secondCount == 0 ? [] : second[..secondCount].ToArray();
     }
 
     private static double Classify(double distance) => Math.Abs(distance) <= Epsilon ? 0 : distance;

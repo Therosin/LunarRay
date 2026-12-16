@@ -98,8 +98,8 @@ function OnInitAllLoaded()
 
     -- Initialize componentized HUDs & menus
     Console.Init({ visible = false })
-    VitalsHud.Init()
-    StatusHud.Init()
+    -- VitalsHud.Init()
+    -- StatusHud.Init()
     RespawnModal.Init()
     InteractionHud.Init()
     Notifications.Init()

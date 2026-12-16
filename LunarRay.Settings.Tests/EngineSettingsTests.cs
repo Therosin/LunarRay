@@ -14,7 +14,7 @@ public sealed class EngineSettingsTests
     public void DefaultsAreStable()
     {
         var s = EngineSettings.Default;
-        Assert.AreEqual(10, s.RenderDistance);
+        Assert.AreEqual(20, s.RenderDistance);
         Assert.AreEqual(6, s.PlayerResidencyRadius);
         Assert.AreEqual(183694, s.WorldSeed);
         Assert.AreEqual(1.0f, s.TerrainTessellationScale, 1e-6f);
@@ -747,5 +747,40 @@ public sealed class EngineSettingsTests
         Assert.AreEqual(a.MinimumRenderQuantizationLevel, b.MinimumRenderQuantizationLevel);
         Assert.AreEqual(a.LodHysteresisWorldUnits, b.LodHysteresisWorldUnits, 1e-6f);
         CollectionAssert.AreEqual(a.EffectiveLodBands.ToList(), b.EffectiveLodBands.ToList());
+    }
+
+    [TestMethod]
+    public void ExplicitConcurrencyAndUploadBudgetSettingsAreRespected()
+    {
+        var s = Parse("""
+            [runtime]
+            task_background_workers = 6
+
+            [performance]
+            preset = "medium"
+            terrain_generation_concurrency = 7
+            terrain_mesh_workers = 9
+            chunk_gpu_upload_budget_ms = 5.5
+            """);
+
+        Assert.AreEqual(6, s.TaskBackgroundWorkers);
+        Assert.AreEqual(7, s.BaseTerrainGenerationConcurrency);
+        Assert.AreEqual(7, s.EffectiveTerrainGenerationConcurrency);
+        Assert.AreEqual(9, s.BaseTerrainMeshWorkers);
+        Assert.AreEqual(9, s.EffectiveTerrainMeshWorkers);
+        Assert.AreEqual(5.5f, s.EffectiveChunkGpuUploadBudgetMs, 1e-6f);
+    }
+
+    [TestMethod]
+    public void AutoConcurrencyDefaultsScaleWithProcessorCount()
+    {
+        var s = EngineSettings.Default;
+        int expectedGen = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+        int expectedMesh = Math.Clamp(Environment.ProcessorCount / 2, 2, 10);
+
+        Assert.AreEqual(0, s.TerrainGenerationConcurrency);
+        Assert.AreEqual(0, s.TerrainMeshWorkers);
+        Assert.AreEqual(expectedGen, s.BaseTerrainGenerationConcurrency);
+        Assert.AreEqual(expectedMesh, s.BaseTerrainMeshWorkers);
     }
 }

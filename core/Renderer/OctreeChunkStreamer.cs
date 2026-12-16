@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (C) 2026 Theros <https://github.com/therosin>
  *
  * This file is part of LunarRay.
@@ -354,7 +354,24 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public double LastSimTickMs { get; private set; }
     public double LastRemeshDispatchMs { get; private set; }
     public double LastStreamEnqueueMs { get; private set; }
+    public double LastLightProcessMs { get; private set; }
+    public double LastLightLockWaitMs { get; private set; }
+    public long LastLightAllocBytes { get; private set; }
+    public double LastDemandRefreshMs { get; private set; }
+    public double LastApplyCompletionsMs { get; private set; }
+    public int LastAppliedCompletionCount { get; private set; }
+    public double LastDispatchMs { get; private set; }
+    public double LastDispatchLockWaitMs { get; private set; }
+    public double LastEvictMs { get; private set; }
+    public long LastWorldUpdateAllocBytes { get; private set; }
     public double LastGpuUploadMs { get; private set; }
+    internal double LastRelightMs => _surfaceRenderer?.LastRelightMs ?? 0;
+    internal double LastSchedulerMs => _surfaceRenderer?.LastSchedulerMs ?? 0;
+    internal double LastWorkDemandMs => _surfaceRenderer?.LastWorkDemandMs ?? 0;
+    internal double LastWorkDisposalMs => _surfaceRenderer?.LastWorkDisposalMs ?? 0;
+    internal int LastWorkSelectionCount => _surfaceRenderer?.LastWorkSelectionCount ?? 0;
+    internal double LastAtlasMs => _surfaceRenderer?.LastAtlasMs ?? 0;
+    internal double LastVisibilityMs => _surfaceRenderer?.LastVisibilityMs ?? 0;
     public double LastGpuUnloadMs { get; private set; }
     public double LastReadChunksMs { get; private set; }
     public double LastPrepareMs { get; private set; }
@@ -455,7 +472,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
     public int ChunkResolution { get; set; } = 16;
     public float CellSize { get; set; } = 1f;
-    public int LoadRadius { get; set; } = 10;
+    public int LoadRadius { get; set; } = 20;
     /// <summary>XZ radius (chunks) around the player where the camera-Y band is demanded for residency/caves.</summary>
     public int PlayerResidencyRadius { get; set; } = 6;
     private bool _terrainLodEnabled;
@@ -571,12 +588,11 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public IReadOnlyList<StreamingAnchor> GetPersistentAnchors()
         => _anchors.Values.Where(static a => a.Persist).OrderBy(static a => a.Id, StringComparer.Ordinal).ToArray();
 
-    public int MaxChunkLoadsPerTick { get; set; } = 12;
     public int MaxChunkUnloadsPerTick { get; set; } = 8;
-    public int MaxGpuUploadsPerTick { get; set; } = 8;
-    public int MaxGpuUnloadsPerTick { get; set; } = 12;
-    public int MaxBackgroundLoadSchedulesPerTick { get; set; } = 16;
-    public int MaxBackgroundUnloadSchedulesPerTick { get; set; } = 16;
+    public int MaxGpuUploadsPerTick { get; set; } = EngineSettings.Default.EffectiveChunkGpuUploadsPerTick;
+    public int MaxGpuUnloadsPerTick { get; set; } = 16;
+    public int TerrainMeshWorkers { get; set; } = EngineSettings.Default.EffectiveTerrainMeshWorkers;
+    public float GpuUploadBudgetMs { get; set; } = EngineSettings.Default.EffectiveChunkGpuUploadBudgetMs;
     public int UnloadHysteresisChunks { get; set; } = 2;
     public int MaxDirtyRemeshesPerFrame { get; set; } = 4;
     public float RemeshDispatchBudgetMs { get; set; } = 1.5f;
@@ -656,23 +672,31 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
         var focus = OctreeChunkCoord.FromWorldPosition(focusPos, ChunkWorldSize);
         int radius = Math.Clamp(maxRadius, 1, Math.Max(1, LoadRadius));
+        int geometryRadius = radius + GeometryBoundaryChunks;
         long radiusSq = ((long)radius * radius) + 1;
+        long geometryRadiusSq = ((long)geometryRadius * geometryRadius) + 1;
         int y = ClampVerticalStreaming ? Math.Clamp(focus.Y, MinStreamChunkY, MaxStreamChunkY) : focus.Y;
         bool playerLoaded = _chunkWorlds.ContainsKey(new OctreeChunkCoord(focus.X, y, focus.Z));
 
         // Count the actual generation set once. It already unions surface, sea and cave bands.
         // A provisional player band must never report 100% while column discovery is pending.
-        int target = 0, loaded = 0, published = 0;
+        // The outer geometry ring must be loaded but not published: it supplies boundary seams.
+        int target = 0, loaded = 0, published = 0, publishedTarget = 0;
         foreach (var (coord, entry) in _chunkDemand)
         {
             long dx = (long)coord.X - focus.X;
             long dz = (long)coord.Z - focus.Z;
-            if (!entry.WorldDemand || Math.Abs(dx) > radius || Math.Abs(dz) > radius || ((dx * dx) + (dz * dz)) > radiusSq)
+            if (!entry.WorldDemand
+                || Math.Abs(dx) > geometryRadius || Math.Abs(dz) > geometryRadius
+                || ((dx * dx) + (dz * dz)) > geometryRadiusSq)
                 continue;
             target++;
             if (!_chunkWorlds.ContainsKey(coord))
                 continue;
             loaded++;
+            if (Math.Abs(dx) > radius || Math.Abs(dz) > radius || ((dx * dx) + (dz * dz)) > radiusSq)
+                continue;
+            publishedTarget++;
             // Warmup must count geometry that is actually current: a published entry that is
             // stale or awaiting rebuild still shows the old seams and cannot gate play.
             if (_surfaceRenderer?.IsPublishedFresh(coord) == true)
@@ -681,8 +705,11 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         bool discovering = DemandDiscoveryPending || _demandRefreshForced || target == 0;
         if (target == 0)
             target = 1; // first update has yet to request the player chunk
-        float progress = WarmingTerrain ? (loaded + published) / (2f * target) : loaded / (float)target;
-        bool ready = !discovering && playerLoaded && loaded == target && (!WarmingTerrain || published == target);
+        if (publishedTarget == 0)
+            publishedTarget = 1;
+        float progress = WarmingTerrain ? (loaded + published) / (float)(target + publishedTarget) : loaded / (float)target;
+        bool ready = !discovering && playerLoaded && loaded == target
+            && (!WarmingTerrain || published == publishedTarget);
         return new WorldWarmupProgress(playerLoaded, loaded, target, target - loaded, PendingUploadCount,
             discovering ? 0f : progress, ready) { PublishedChunks = published };
     }
@@ -729,7 +756,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     public void ApplyEngineSettings(EngineSettings settings)
     {
         if (settings is null) return;
-        LoadRadius = settings.RenderDistance;
+        LoadRadius = settings.EffectiveRenderDistance;
         PlayerResidencyRadius = settings.PlayerResidencyRadius;
         _baseTessellationScale = settings.TerrainTessellationScale;
         // Generation-time quantization (intentional pre-collapse terrain quantum), not render LOD.
@@ -783,19 +810,23 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         ShowWater = settings.ShowWater;
         FoliageEnabled = settings.FoliageEnabled;
         FoliageDistanceChunks = settings.FoliageDistance;
-        FoliageDensity = settings.FoliageDensity;
+        FoliageDensity = settings.EffectiveFoliageDensity;
         _surfaceRenderer?.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
         EnableFluidSimulation = !_remoteAuthority && settings.SimulationEnabled;
         _voxelSim.Enabled = EnableFluidSimulation;
         _voxelSim.SimulationRadius = settings.SimulationRadius;
         _voxelSim.MaxUpdatesPerTick = settings.SimulationMaxUpdatesPerTick;
         _voxelSim.BudgetMs = settings.SimulationBudgetMs;
-        MaxChunkLoadsPerTick = settings.ChunkLoadsPerTick;
         MaxChunkUnloadsPerTick = settings.ChunkUnloadsPerTick;
-        MaxGpuUploadsPerTick = settings.ChunkGpuUploadsPerTick;
+        MaxGpuUploadsPerTick = settings.EffectiveChunkGpuUploadsPerTick;
         MaxGpuUnloadsPerTick = settings.ChunkGpuUnloadsPerTick;
-        MaxBackgroundLoadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
-        MaxBackgroundUnloadSchedulesPerTick = settings.ChunkBackgroundSchedulesPerTick;
+        TerrainMeshWorkers = settings.EffectiveTerrainMeshWorkers;
+        GpuUploadBudgetMs = settings.EffectiveChunkGpuUploadBudgetMs;
+        int generationConcurrency = settings.EffectiveTerrainGenerationConcurrency;
+        MaxConcurrentTerrainTasks = generationConcurrency;
+        MaxConcurrentGenerationTasks = generationConcurrency;
+        TerrainSurfaceRenderer.ConfigureThroughput(TerrainMeshWorkers, GpuUploadBudgetMs);
+        _surfaceRenderer?.SetThroughputLimits(TerrainMeshWorkers, GpuUploadBudgetMs);
         UnloadHysteresisChunks = settings.UnloadHysteresisChunks;
         MaxDirtyRemeshesPerFrame = settings.MaxDirtyRemeshesPerFrame;
         var budget = settings.TerrainBudget;
@@ -836,6 +867,7 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
 
     public override void Update(float dt)
     {
+        long allocStart = GC.GetAllocatedBytesForCurrentThread();
         float safeWorldDt = Math.Clamp(dt, 0f, 5f);
         _elapsedTime += safeWorldDt;
         WorldTimeSeconds += safeWorldDt;
@@ -846,9 +878,16 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         LightEngine.ChunkWorldSize = ChunkWorldSize;
         if (!_multiChunkStreamingEnabled && LightEngine.VolumeCount == 0)
             LightEngine.OnChunkLoaded(default);
-        var changedLights = LightEngine.ProcessDirty(WarmingTerrain ? 64 : 12);
+        long tLightStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        long lightAllocStart = GC.GetAllocatedBytesForCurrentThread();
+        var changedLights = LightEngine.ProcessDirty(
+            maxChunks: WarmingTerrain ? 64 : 2,
+            maxBudgetMs: WarmingTerrain ? double.PositiveInfinity : 0.5);
         if (changedLights.Count > 0)
             _surfaceRenderer?.NotifyLightChanged(changedLights);
+        LastLightProcessMs = System.Diagnostics.Stopwatch.GetElapsedTime(tLightStart).TotalMilliseconds;
+        LastLightLockWaitMs = LightEngine.LastProcessDirtyLockWaitMs;
+        LastLightAllocBytes = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - lightAllocStart);
 
         long tSim = System.Diagnostics.Stopwatch.GetTimestamp();
         if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)
@@ -856,23 +895,27 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
             CollectVoxelSimulationInterests(_voxelSimInterests);
             _voxelSim.Tick(dt, CollectionsMarshal.AsSpan(_voxelSimInterests), this, ContentRegistry);
         }
-        long tRemesh = System.Diagnostics.Stopwatch.GetTimestamp();
-        LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tRemesh).TotalMilliseconds;
+        long tDemandStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tDemandStart).TotalMilliseconds;
 
         RefreshChunkDemand(dt);
-        long tStream = System.Diagnostics.Stopwatch.GetTimestamp();
-        LastSimTickMs = System.Diagnostics.Stopwatch.GetElapsedTime(tSim, tStream).TotalMilliseconds;
+        long tApplyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastDemandRefreshMs = System.Diagnostics.Stopwatch.GetElapsedTime(tDemandStart, tApplyStart).TotalMilliseconds;
 
         ApplyCompletedChunkWork();
+        long tDispatchStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastApplyCompletionsMs = System.Diagnostics.Stopwatch.GetElapsedTime(tApplyStart, tDispatchStart).TotalMilliseconds;
+
         DispatchChunkWork();
-        long tDispatch = System.Diagnostics.Stopwatch.GetTimestamp();
-        LastRemeshDispatchMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tDispatch).TotalMilliseconds;
-        LastStreamEnqueueMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tDispatch).TotalMilliseconds;
+        long tEvictStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastDispatchMs = System.Diagnostics.Stopwatch.GetElapsedTime(tDispatchStart, tEvictStart).TotalMilliseconds;
+        LastRemeshDispatchMs = LastDispatchMs;
 
         EvictChunkWorlds();
-        long tGpuUp = System.Diagnostics.Stopwatch.GetTimestamp();
-        LastStreamEnqueueMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStream, tGpuUp).TotalMilliseconds;
+        LastEvictMs = System.Diagnostics.Stopwatch.GetElapsedTime(tEvictStart).TotalMilliseconds;
+        LastStreamEnqueueMs = LastApplyCompletionsMs + LastDispatchMs + LastEvictMs;
 
         base.Update(dt);
+        LastWorldUpdateAllocBytes = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - allocStart);
     }
 }

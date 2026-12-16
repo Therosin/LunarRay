@@ -142,6 +142,7 @@ public class LuaState : IDisposable
     [LuaBinding("LogDebug", "message:string", "void", "log debug.")]
     [LuaBinding("print", "...:any", "void", "Write to the engine log.")]
     [LuaBinding("require", "module:string", "any", "require.")]
+    [LuaBinding("ExpandString", "template:string;substitutions:table|function", "string", "Expand $name and ${name} placeholders from a table or resolver function; unresolved placeholders stay verbatim.")]
     [LuaBinding("ServerOnly", "fn:function", "function", "Wrap a local function to run only on the server side; skipped calls return no values and log at debug level.")]
     [LuaBinding("ClientOnly", "fn:function", "function", "Wrap a local function to run only on the client side; standalone worlds allow both sides.")]
     public LuaState(IEnumerable<string>? modulePaths = null, string? filesystemRoot = null, LuaExecutionSide executionSide = LuaExecutionSide.Standalone)
@@ -220,6 +221,17 @@ public class LuaState : IDisposable
         RegisterFunction("Script.LoadScript", new Func<string, DynValue>(LoadScriptFromVfs));
         RegisterFunction("Script.ReloadScript", new Func<string, DynValue>(ReloadScriptFromVfs));
         RegisterFunction("Script.LoadScriptFolder", new Func<string, bool?, DynValue>(LoadScriptFolderFromVfs));
+
+        RegisterFunction("ExpandString", new Func<DynValue, DynValue, DynValue>((template, substitutions) =>
+        {
+            string text = template.Type switch
+            {
+                DataType.String => template.String,
+                DataType.Number => template.ToPrintString(),
+                _ => throw new ScriptRuntimeException($"ExpandString expects a string template, got {template.Type}."),
+            };
+            return DynValue.NewString(LuaStringExpander.Expand(_script!, text, substitutions));
+        }));
 
         // Live Log.OnMessage(fn) listener for in-game consoles and debug overlays
         RegisterFunction("Log.OnMessage", new Func<DynValue, DynValue>(fn =>

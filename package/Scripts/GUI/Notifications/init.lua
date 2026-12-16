@@ -49,7 +49,7 @@ function Notifications.Init(opts)
                 local d = ctx.drops[i]
                 if (d.count or 0) > 0 then
                     local def = Items.Get(d.id)
-                    Notifications.Push(string.format("+%d %s", d.count, def and def.name or d.id), {
+                    Notifications.Push(ExpandString("+$count $name", { count = d.count, name = def and def.name or d.id }), {
                         title = "Acquired",
                         tone = "success",
                     })
@@ -62,7 +62,7 @@ function Notifications.Init(opts)
             for i = 1, #ctx.outputs do
                 local o = ctx.outputs[i]
                 local def = Items.Get(o.id)
-                Notifications.Push(string.format("Crafted %dx %s", o.count or 1, def and def.name or o.id), {
+                Notifications.Push(ExpandString("Crafted ${count}x $name", { count = o.count or 1, name = def and def.name or o.id }), {
                     title = "Crafting",
                     tone = "accent",
                 })

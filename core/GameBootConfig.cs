@@ -267,7 +267,7 @@ public sealed class GameBootConfig
             ChunkDepth = ChunkDepth,
             ChunkResolution = ChunkResolution,
             CellSize = 1f,
-            LoadRadius = settings.RenderDistance,
+            LoadRadius = settings.EffectiveRenderDistance,
             MinStreamChunkY = 0,
             MaxStreamChunkY = MaxStreamChunkY,
             TerrainQuantizationLevel = settings.TerrainQuantizationLevel,

@@ -1,5 +1,6 @@
 using System.Numerics;
 using LunarRay.Core.Mesher;
+using LunarRay.Core.World;
 using Raylib_cs;
 
 namespace LunarRay.Core.Renderer;
@@ -8,6 +9,9 @@ namespace LunarRay.Core.Renderer;
 internal sealed class TerrainChunkGraphics : IDisposable
 {
     private IReadOnlyList<FoliageDrawMesh> _foliage;
+    private VoxelLightEngine? _appliedLightEngine;
+    private bool _hasAppliedLightStamp;
+    private long _appliedLightStamp;
 
     internal TerrainChunkGraphics(SurfaceUpload<RaylibSurfaceBatch> surface,
         IReadOnlyList<FoliageDrawMesh> foliage)
@@ -18,6 +22,16 @@ internal sealed class TerrainChunkGraphics : IDisposable
 
     internal SurfaceUpload<RaylibSurfaceBatch> Surface { get; }
     internal IReadOnlyList<FoliageDrawMesh> Foliage => _foliage;
+
+    internal bool MatchesAppliedLighting(VoxelLightEngine engine, long stamp)
+        => _hasAppliedLightStamp && ReferenceEquals(_appliedLightEngine, engine) && _appliedLightStamp == stamp;
+
+    internal void SetAppliedLighting(VoxelLightEngine engine, long stamp)
+    {
+        _appliedLightEngine = engine;
+        _appliedLightStamp = stamp;
+        _hasAppliedLightStamp = true;
+    }
 
     /// <summary>
     /// Replaces the foliage meshes of this representation, disposing the previous set. Foliage is

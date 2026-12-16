@@ -67,14 +67,14 @@ function Selection.Describe(selection)
     local layers = World and World.Edit and World.Edit.Inspect and World.Edit.Inspect(selection) or nil
     if layers and layers.block then
         local text = tostring(layers.block)
-        if layers.resource then text = text .. "+" .. tostring(layers.resource) end
-        if layers.cover then text = text .. " [" .. tostring(layers.cover) .. "]" end
-        if layers.effect then text = text .. " (" .. tostring(layers.effect) .. ")" end
+        if layers.resource then text = ExpandString("$text+$resource", { text = text, resource = layers.resource }) end
+        if layers.cover then text = ExpandString("$text [$cover]", { text = text, cover = layers.cover }) end
+        if layers.effect then text = ExpandString("$text ($effect)", { text = text, effect = layers.effect }) end
         parts[#parts + 1] = text
     end
 
     local face = Selection.FaceLabel(selection)
-    if face then parts[#parts + 1] = "face " .. face end
+    if face then parts[#parts + 1] = ExpandString("face $face", { face = face }) end
     if #parts == 0 then return nil end
     return table.concat(parts, "  |  ")
 end

@@ -44,19 +44,24 @@ quality_multiplier = 1.0            # used only when preset = "custom" (0.25..4.
 adaptive = false                    # future dynamic quality control; disabled by default
 chunk_loads_per_tick = 12           # max new chunks queued per frame (1..32)
 chunk_unloads_per_tick = 8          # max distant chunks queued for unload per frame (1..32)
-chunk_gpu_uploads_per_tick = 8      # max non-empty chunk meshes uploaded to GPU per frame (1..32)
-chunk_gpu_unloads_per_tick = 12     # max unloaded chunk GPU buffers freed per frame (1..64)
+chunk_gpu_uploads_per_tick = 24     # max non-empty chunk meshes uploaded to GPU per frame (1..32)
+chunk_gpu_unloads_per_tick = 16     # max unloaded chunk GPU buffers freed per frame (1..64)
 chunk_background_schedules_per_tick = 16  # max worker generation/meshing jobs per frame (1..64)
 max_dirty_remeshes_per_frame = 4    # max edited/F3 chunks remeshed per frame (1..16)
 # Bounded render-product cache and scheduling budgets. The cache never prebuilds: these only cap
 # what the camera actually requested, so raising/lowering them never changes what is rendered.
-terrain_cache_cpu_mb = 192          # retained CPU budget for inactive chunk representations (16..4096)
-terrain_cache_gpu_mb = 192          # retained GPU budget for inactive chunk representations (16..4096)
+# 16GB cards trade memory for streaming: the larger cache/upload budgets below let more LOD
+# variants stay resident and upload faster, avoiding re-mesh/re-upload stalls while flying.
+terrain_cache_cpu_mb = 384          # retained CPU budget for inactive chunk representations (16..4096)
+terrain_cache_gpu_mb = 512          # retained GPU budget for inactive chunk representations (16..4096)
 terrain_persistent_cache_mb = 1024  # persistent terrain product cache budget for local worlds; 0 disables
 terrain_quantized_cache_mb = 96     # shared quantized-surface tree working set (8..2048)
-terrain_max_representations_per_chunk = 4  # cached LOD/seam variants kept per chunk (1..16)
-foliage_builds_per_tick = 2         # foliage products composed per frame (0..16)
+terrain_max_representations_per_chunk = 6  # cached LOD/seam variants kept per chunk (1..16)
+foliage_builds_per_tick = 4         # foliage products composed per frame (0..16)
 terrain_demand_refresh_ticks = 60   # backstop cadence for a full demand/rank refresh (1..600)
+terrain_generation_concurrency = 0  # 0 = auto (CPU/2, clamped 2..8; scaled by preset)
+terrain_mesh_workers = 0            # 0 = auto (CPU/2, clamped 2..10; scaled by preset)
+chunk_gpu_upload_budget_ms = 3.0    # max wall-clock ms per frame for terrain GPU uploads (0.25..16)
 
 [world]
 seed = 183694

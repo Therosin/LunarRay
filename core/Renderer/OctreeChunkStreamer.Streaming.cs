@@ -257,13 +257,18 @@ public sealed partial class OctreeChunkStreamer : Node
         float minH, maxH;
         if (_streamBiomeCatalog is not null && _streamTemplateCatalog is not null)
         {
-            var cache = _terrainColumns.GetOrAdd(originX, originZ, size, () =>
-                new OctreeBiomeTerrainGenerator.ColumnSampleCache(
-                    originX, originZ, size, _streamWorldSeed, BiomeProvider,
-                    _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog,
-                    null, _streamTerrainQuantization,
-                    _streamGeometryCleanup, _streamGeometryCleanupStrength));
+            // Scanning only needs height ranges; create a lightweight column without biome data
+            // and without caching it in the shared TerrainColumnCache (which stores full columns
+            // with biome data for generation). This avoids polluting the shared cache with
+            // lightweight columns that would break generation if retrieved.
+            var cache = new OctreeBiomeTerrainGenerator.ColumnSampleCache(
+                originX, originZ, size, _streamWorldSeed, BiomeProvider,
+                _streamBiomeCatalog, _streamTemplateCatalog, _streamStampCatalog,
+                null, _streamTerrainQuantization,
+                _streamGeometryCleanup, _streamGeometryCleanupStrength,
+                allocateBiomeData: false);
             (minH, maxH) = cache.SampleHeightRange(originX, originZ, originX + size, originZ + size);
+            cache.Dispose();
         }
         else
         {

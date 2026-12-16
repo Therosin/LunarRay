@@ -19,10 +19,10 @@ local EffectPill = {}
 local function formatEffect(effect)
     local parts = { effect.name or effect.id }
     if (tonumber(effect.stacks) or 1) > 1 then
-        parts[#parts + 1] = "x" .. tostring(effect.stacks)
+        parts[#parts + 1] = ExpandString("x$stacks", { stacks = effect.stacks })
     end
     if effect.remaining ~= nil then
-        parts[#parts + 1] = string.format("%ds", math.ceil(effect.remaining))
+        parts[#parts + 1] = ExpandString("${seconds}s", { seconds = math.ceil(effect.remaining) })
     end
     return table.concat(parts, " ")
 end
