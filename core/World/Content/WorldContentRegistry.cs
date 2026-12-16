@@ -421,6 +421,8 @@ public sealed class BlockDefinition
     public float Alpha { get; init; } = 1f;
     public string Feather { get; init; } = "short";
     public bool BiomeBlend { get; init; } = true;
+    public bool Emissive { get; init; }
+    public int LightEmission { get; init; }
     public FluidProperties? Fluid { get; init; }
     public VoxelSimulationSpec? Simulation { get; init; }
     public ScriptSpec? Script { get; init; }
@@ -573,6 +575,35 @@ public sealed class PrefabIOSpec
     public Dictionary<string, PrefabIOPortSpec> Outputs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
+public sealed class PrefabEffectColorsSpec
+{
+    public object? Core { get; init; }
+    public object? Mid { get; init; }
+    public object? Tip { get; init; }
+}
+
+public sealed class PrefabVisualEffectSpec
+{
+    public string Id { get; init; } = "default";
+    public string Type { get; init; } = "fire";
+    public float[]? Offset { get; init; }
+    public float Width { get; init; } = 0.35f;
+    public float Height { get; init; } = 0.65f;
+    public float Intensity { get; init; } = 1.0f;
+    public bool Enabled { get; init; } = true;
+    public PrefabEffectColorsSpec? Colors { get; init; }
+}
+
+public sealed class PrefabLightSpec
+{
+    public object? Color { get; init; }
+    public float Radius { get; init; } = 10f;
+    public float Intensity { get; init; } = 1.5f;
+    public float[]? Offset { get; init; }
+    public bool Enabled { get; init; } = true;
+    public int StaticLevel { get; init; }
+}
+
 public sealed class PrefabDefinition
 {
     public string Id { get; init; } = string.Empty;
@@ -587,6 +618,8 @@ public sealed class PrefabDefinition
     public List<string> Tags { get; init; } = [];
     public PrefabBoundsSpec? Bounds { get; init; }
     public PrefabVisualSpec? Visual { get; init; }
+    public List<PrefabVisualEffectSpec> Effects { get; init; } = [];
+    public PrefabLightSpec? Light { get; init; }
     public PrefabIOSpec? Io { get; init; }
     public List<PrefabVoxelEntry> Voxels { get; init; } = [];
     public ScriptSpec? Script { get; init; }
@@ -680,6 +713,15 @@ public sealed class WorldContentRegistry
 
     public VoxelOpacity ResolveOpacity(string? blockId)
         => TryGetBlock(blockId, out var b) ? b.ParsedOpacity : VoxelOpacity.Opaque;
+
+    public int ResolveLightEmission(string? blockId)
+    {
+        if (!TryGetBlock(blockId, out var b))
+            return 0;
+        if (b.LightEmission > 0)
+            return Math.Clamp(b.LightEmission, 0, 15);
+        return b.Emissive ? 12 : 0;
+    }
 
     public SurfaceFeatherMode ResolveSurfaceFeather(string? blockId, string? resourceId, string? coverId)
     {

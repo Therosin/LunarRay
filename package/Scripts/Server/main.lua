@@ -15,6 +15,7 @@
 
 local Session = require("Core.Session")
 local Stats = require("Core.Stats")
+local ActorMeta = require("Core.ActorMeta")
 local StatusEffects = require("Core.StatusEffects")
 local Vitals = require("Core.Vitals")
 local Containers = require("Core.Containers")
@@ -24,6 +25,8 @@ local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
 local Fieldwork = require("Core.Fieldwork")
+local WorldEvents = require("Core.WorldEvents")
+local NpcBridge = require("Core.NpcBridge")
 local Stamina = require("Core.Stamina")
 local GridBuilder = require("Core.Build.GridBuilder")
 
@@ -32,6 +35,7 @@ Server.ClearOwner("server_main")
 Server.On("world.ready", function(event)
     Session.Init()
     Stats.Init()
+    ActorMeta.Init()
     StatusEffects.Init()
     Vitals.Init()
     Containers.Init()
@@ -42,6 +46,8 @@ Server.On("world.ready", function(event)
     Crafting.Init()
     Engineering.Init()
     Fieldwork.Init()
+    WorldEvents.Init()
+    NpcBridge.Init()
     GridBuilder.Init()
     print("Lua server ready: " .. tostring(event.worldId))
 end, "server_main")
@@ -60,6 +66,8 @@ end, "server_main")
 Server.On("shutdown", function(event)
     local shutdowns = {
         GridBuilder.Shutdown,
+        NpcBridge.Shutdown,
+        WorldEvents.Shutdown,
         Fieldwork.Shutdown,
         Engineering.Shutdown,
         Crafting.Shutdown,
@@ -69,6 +77,7 @@ Server.On("shutdown", function(event)
         Stamina.Shutdown,
         Vitals.Shutdown,
         StatusEffects.Shutdown,
+        ActorMeta.Shutdown,
         Stats.Shutdown,
         Session.Shutdown,
     }

@@ -906,6 +906,7 @@ internal static class Program
             var buildPreview = session.BuildPreview;
             var biomeProps = session.BiomeProps;
             var sandboxManager = session.SandboxManager;
+            var entityEffects = session.EntityEffects;
             var root = session.SceneRoot;
             var camera = session.Camera;
 
@@ -1248,6 +1249,7 @@ internal static class Program
             wireOverlay.Draw3D((float)Raylib.GetTime());
             buildPreview.Draw3D();
             session.RemotePlayers?.Draw3D();
+            entityEffects.Draw3D(entityManager, (float)Raylib.GetTime());
 
             Raylib.EndMode3D();
             double colorCpuMs = Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds;
@@ -1972,6 +1974,7 @@ internal static class Program
         public IONetworkManager IoNetwork { get; }
         public WireOverlayRenderer WireOverlay { get; }
         public BuildPreviewRenderer BuildPreview { get; }
+        public EntityEffectRenderer EntityEffects { get; }
         public WorldEditLuaBindings? EditBindings { get; set; }
         public BiomePropManager BiomeProps { get; }
         public SandboxManager SandboxManager { get; }
@@ -1997,6 +2000,7 @@ internal static class Program
             IONetworkManager ioNetwork,
             WireOverlayRenderer wireOverlay,
             BuildPreviewRenderer buildPreview,
+            EntityEffectRenderer entityEffects,
             BiomePropManager biomeProps,
             SandboxManager sandboxManager,
             PlayerDataStore playerDataStore,
@@ -2019,6 +2023,7 @@ internal static class Program
             IoNetwork = ioNetwork;
             WireOverlay = wireOverlay;
             BuildPreview = buildPreview;
+            EntityEffects = entityEffects;
             BiomeProps = biomeProps;
             SandboxManager = sandboxManager;
             PlayerDataStore = playerDataStore;
@@ -2156,9 +2161,11 @@ internal static class Program
             var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, engineSettings.LogicTickHz);
             var wireOverlay = new WireOverlayRenderer(ioNetwork, entityManager);
             var buildPreview = new BuildPreviewRenderer(entityManager);
+            var entityEffects = new EntityEffectRenderer();
             var biomeProps = new BiomePropManager(streamerNode, contentRegistry, brushRegistry, entityManager, engineSettings);
             var sandboxManager = new SandboxManager(entityManager, ioNetwork);
             var playerDataStore = new PlayerDataStore();
+            entityManager.Ai.AttachWorldContext(GameKeys.Default, playerDataStore);
 
             var remotePlayers = remoteClient is not null ? new RemotePlayerRenderer() : null;
 
@@ -2166,7 +2173,7 @@ internal static class Program
                 persistence, root, streamerNode, player, camera,
                 brushRegistry, accessManager, entityManager, atmosphere,
                 pointLights, skyDome, shadowMap, ioNetwork, wireOverlay,
-                buildPreview, biomeProps, sandboxManager, playerDataStore,
+                buildPreview, entityEffects, biomeProps, sandboxManager, playerDataStore,
                 remoteTransport, remoteClient, remotePlayers);
 
             sceneTree.PlayerManager.SetRenderCameraProvider(() => session.Camera);
@@ -2175,6 +2182,10 @@ internal static class Program
             accessManager.BindLua(lua, entityManager);
             atmosphere.BindLua(lua);
             pointLights.BindLua(lua);
+            lua.RegisterFunction("Lighting.SetStaticLight", new Action<double, double, double, int>((x, y, z, level) =>
+                streamerNode?.LightEngine.SetStaticLight(new Vector3((float)x, (float)y, (float)z), level)));
+            lua.RegisterFunction("Lighting.ClearStaticLight", new Action<double, double, double>((x, y, z) =>
+                streamerNode?.LightEngine.ClearStaticLight(new Vector3((float)x, (float)y, (float)z))));
             ioNetwork.BindLua(lua, wireOverlay);
             buildPreview.BindLua(lua);
             biomeProps.BindLua(lua);
@@ -2268,7 +2279,9 @@ internal static class Program
             ClientSession?.Dispose();
             ClientTransport?.Dispose();
             WireOverlay.Clear();
+            WireOverlay.Dispose();
             BuildPreview.Clear();
+            EntityEffects.Dispose();
             PointLights.Clear();
             BiomeProps.Dispose();
             ShadowMap.Dispose();

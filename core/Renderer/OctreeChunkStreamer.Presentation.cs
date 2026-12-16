@@ -30,6 +30,8 @@ public sealed partial class OctreeChunkStreamer
     private readonly Vector4[] _lightPositions = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private readonly Vector4[] _lightColors = new Vector4[AtmosphereManager.AbsoluteMaxPointLights];
     private (Vector3 Eye, long Epoch, OctreeChunkCoord Ground)? _warmupGround;
+    private float _cameraSkyExposure = 1f;
+    private float _lastAtmoElapsedTime;
 
     public int PendingUploadCount => _surfaceRenderer?.PendingBuilds ?? 0;
 
@@ -393,6 +395,7 @@ public sealed partial class OctreeChunkStreamer
             _surfaceRenderer.SetQualityProvider(_lodManager is { } providerLod ? providerLod.Resolve : null);
             _surfaceRenderer.SetFoliageOptions(FoliageEnabled, FoliageDensity, FoliageFadeEnd);
             _surfaceRenderer.SetSmoothNormals(SmoothTerrainNormals);
+            _surfaceRenderer.SetLightEngine(LightEngine);
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var observation = ReadTerrainChanges(contextChanged);
@@ -478,11 +481,24 @@ public sealed partial class OctreeChunkStreamer
         float fogEnd = atmo.FogEnabled ? MathF.Min(coverage, coverage * atmo.FogEndRatio) : 1.1e6f;
         if (fogEnd <= fogStart) fogEnd = fogStart + 1f;
         int count = lights?.CollectNearest(position, atmo.MaxPointLights, atmo.PointLightDistance, _lightPositions, _lightColors) ?? 0;
+        float atmoDt = Math.Clamp(_elapsedTime - _lastAtmoElapsedTime, 0.001f, 0.25f);
+        _lastAtmoElapsedTime = _elapsedTime;
+        var (sky01, _) = LightEngine.SampleLightAt(position);
+        float lerpT = Math.Clamp(atmoDt * 6f, 0.05f, 1f);
+        _cameraSkyExposure += (sky01 - _cameraSkyExposure) * lerpT;
+
         _terrainShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
+        _terrainShader.SetCameraSkyExposure(_cameraSkyExposure);
         if (_boxShader.TryInitialize())
+        {
             _boxShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
+            _boxShader.SetCameraSkyExposure(_cameraSkyExposure);
+        }
         if (_instancedTerrainShader.IsReady)
+        {
             _instancedTerrainShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, shadows, count, _lightPositions, _lightColors);
+            _instancedTerrainShader.SetCameraSkyExposure(_cameraSkyExposure);
+        }
         if (FoliageEnabled)
         {
             if (!_foliageShader.IsReady)
@@ -490,6 +506,7 @@ public sealed partial class OctreeChunkStreamer
             float foliageMax = MathF.Max(ChunkWorldSize * Math.Max(1, FoliageDistanceChunks), 24f);
             _foliageShader.UpdateAtmosphereUniforms(position, atmo, fogStart, fogEnd, _elapsedTime,
                 foliageMax * 0.65f, FoliageFadeEnd, shadows, count, _lightPositions, _lightColors);
+            _foliageShader.SetCameraSkyExposure(_cameraSkyExposure);
         }
         _surfaceRenderer?.SetTime(_elapsedTime);
     }
@@ -513,6 +530,16 @@ public sealed partial class OctreeChunkStreamer
         => _surfaceRenderer?.ComputeTerrainShadowToken(shadow) ?? 0;
 
     public void SetTerrainAlphaCutoff(float cutoff) => _terrainShader.SetAlphaCutoff(cutoff);
+    internal Vector2 SampleVoxelLight(Vector3 worldPos)
+    {
+        var (sky01, block01) = LightEngine.SampleLightAt(worldPos);
+        return new Vector2(sky01, block01);
+    }
+    internal void SetFallbackVoxelLight(Vector2 light)
+    {
+        _terrainShader.SetVoxelLightMode(false, light);
+        _boxShader.SetVoxelLightMode(false, light);
+    }
     internal void SetTerrainFluidPass(bool enabled, float elapsed) => _terrainShader.SetFluidPass(enabled, elapsed);
     internal void SetPropAlphaCutoff(float cutoff)
     {

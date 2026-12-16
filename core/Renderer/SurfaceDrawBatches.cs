@@ -10,7 +10,7 @@ namespace LunarRay.Core.Renderer;
 
 internal sealed record SurfaceDrawBatch(SurfaceMaterial Material, SurfaceVertex[] Vertices, ushort[] Indices,
     int AtlasPage = -1, Vector4[]? AtlasMetadata = null, Color[]? VertexColors = null, string? MaterialKey = null,
-    SurfaceMaterial?[]? BlendMaterials = null, float[]? BlendWeights = null);
+    SurfaceMaterial?[]? BlendMaterials = null, float[]? BlendWeights = null, Vector2[]? VoxelLight = null);
 
 internal readonly record struct SurfaceAtlasPlacement(int Page, int Tile, Color Tint);
 

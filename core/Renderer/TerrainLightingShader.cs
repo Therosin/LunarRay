@@ -43,6 +43,7 @@ public sealed class TerrainLightingShader : IDisposable
 
 in vec3 vertexPosition;
 in vec2 vertexTexCoord;
+in vec2 vertexTexCoord2;
 in vec3 vertexNormal;
 in vec4 vertexColor;
 in vec4 vertexTangent; // x = tileA, y = tileB, z = blendWeight [0..0.55], w = 2.0 when atlas-batched
@@ -58,6 +59,7 @@ uniform mat4 matNormal;
 #endif
 
 out vec2 fragTexCoord;
+out vec2 fragVoxelLight;
 out vec4 fragColor;
 out vec3 fragPosition;
 out vec3 fragNormal;
@@ -75,12 +77,15 @@ void main()
     vec4 worldPos = vec4(vertexPosition, 1.0);
     fragTiles = vec2(0.0);
     fragBlendMeta = vec2(0.0);
+    fragVoxelLight = vec2(1.0, 0.0);
     gl_Position = mvp * worldPos;
     #elif defined(INSTANCED)
+    fragVoxelLight = vertexTexCoord2;
     vec4 worldPos = instanceTransform * vec4(vertexPosition, 1.0);
     fragNormal = normalize(mat3(instanceTransform) * vertexNormal);
     gl_Position = (matProjection * (matView * instanceTransform)) * vec4(vertexPosition, 1.0);
     #else
+    fragVoxelLight = vertexTexCoord2;
     vec4 worldPos = matModel * vec4(vertexPosition, 1.0);
     fragNormal = normalize(vec3(matNormal * vec4(vertexNormal, 0.0)));
     gl_Position = mvp * vec4(vertexPosition, 1.0);
@@ -93,6 +98,7 @@ void main()
 #version 330
 
 in vec2 fragTexCoord;
+in vec2 fragVoxelLight;
 in vec4 fragColor;
 in vec3 fragPosition;
 in vec3 fragNormal;
@@ -158,6 +164,10 @@ uniform int uFluidPass;
 uniform int uLightCount;
 uniform vec4 uLightPosRadius[16];
 uniform vec4 uLightColorIntensity[16];
+
+uniform int uVoxelLightEnabled;
+uniform vec2 uFallbackVoxelLight;
+uniform float uCameraSkyExposure;
 
 out vec4 finalColor;
 
@@ -399,22 +409,34 @@ void main()
     float slopeContrast = mix(0.94, 1.02, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
     vec3 albedo = baseColor.rgb * mix(0.93, 1.07, macro) * slopeContrast;
 
-    // Directional sun + 3x3 PCF shadow map
+    // Dual-channel voxel skylight + blocklight (terrain samples TexCoords2; entities/props use fallback)
+    vec2 vLight = (uVoxelLightEnabled != 0) ? clamp(fragVoxelLight, 0.0, 1.0) : clamp(uFallbackVoxelLight, 0.0, 1.0);
+    float skyLight = vLight.x;
+    float blockLight = vLight.y;
+    float skyCurve = mix(skyLight * skyLight, skyLight, 0.30);
+    float blockCurve = pow(blockLight, 1.45);
+    float directSunMask = smoothstep(0.45, 0.92, skyLight);
+
+    // Directional sun + 3x3 PCF shadow map (masked by sky exposure so sun never leaks underground)
     float ndotl = dot(N, L);
     float sunDiff = clamp((ndotl + 0.08) / 1.08, 0.0, 1.0);
     float shadowVis = computeShadow(fragPosition, N, L, ndotl);
 
-    // Sky-to-ground hemisphere skylight (vertexColor already carries baked corner AO)
+    // Sky-to-ground hemisphere skylight attenuated by voxel sky exposure + subtle cave minimum
     float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 ambient = mix(groundAmbient, skyAmbient, hemi) * ambientIntensity;
-    vec3 sunLight = sunColor * (sunIntensity * sunDiff * shadowVis);
+    vec3 caveFloor = vec3(0.012, 0.014, 0.018);
+    vec3 ambient = mix(groundAmbient, skyAmbient, hemi) * ambientIntensity * skyCurve;
+    vec3 sunLight = sunColor * (sunIntensity * sunDiff * shadowVis * directSunMask);
 
-    // Subtle grazing specular highlight suppressed inside shadows
+    // Subtle grazing specular highlight suppressed inside shadows and caves
     vec3 V = normalize(viewPos - fragPosition);
     vec3 H = normalize(L + V);
     float specMask = sampleSpecular(sampleUv, blendT) * uSpecularStrength;
     float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.07 * shadowVis * step(0.0, ndotl) * specMask;
-    vec3 specColor = sunColor * (spec * sunIntensity);
+    vec3 specColor = sunColor * (spec * sunIntensity * directSunMask);
+
+    // Static voxel blocklight (warm orange-amber lava/torchlight, active day and night)
+    vec3 blockLightCol = vec3(1.0, 0.72, 0.38) * (blockCurve * 1.35);
 
     // Bounded dynamic local point lights (skipped entirely when uLightCount == 0)
     vec3 localLights = vec3(0.0);
@@ -437,10 +459,10 @@ void main()
         }
     }
 
-    vec3 lit = albedo * (ambient + sunLight + localLights) + specColor + sampleEmissive(sampleUv, blendT);
+    vec3 lit = albedo * (caveFloor + ambient + sunLight + blockLightCol + localLights) + specColor + sampleEmissive(sampleUv, blendT);
 
-    // Environmental height/exponential fog (atmospheric scattering), independent of the
-    // render-distance boundary fade.
+    // Environmental height/exponential fog (atmospheric scattering), attenuated underground so caves
+    // fade into dark stone gloom rather than glowing bright sky-blue.
     vec3 toFrag = fragPosition - viewPos;
     float dist3 = length(toFrag);
     float distXZ = length(toFrag.xz);
@@ -451,16 +473,19 @@ void main()
     float heightFog = 1.0 - exp(-dist3 * fogDensity * heightWeight);
     heightFog *= smoothstep(6.0, 34.0, dist3) * step(fogStart, 50000.0);
 
+    float fogSkyExposure = clamp(max(skyLight, uCameraSkyExposure * 0.65), 0.0, 1.0);
+    vec3 caveFogColor = vec3(0.008, 0.010, 0.014);
     float sunScatter = pow(max(dot(viewDir, L), 0.0), 4.0) * smoothstep(-0.08, 0.20, L.y);
-    vec3 envFogColor = mix(fogColor, fogSunScatter, clamp(sunScatter * 0.55, 0.0, 0.65));
+    vec3 skyEnvFog = mix(fogColor, fogSunScatter, clamp(sunScatter * 0.55, 0.0, 0.65));
+    vec3 envFogColor = mix(caveFogColor, skyEnvFog, fogSkyExposure);
 
-    vec3 outRgb = mix(lit, envFogColor, clamp(heightFog * 0.78, 0.0, 1.0));
+    vec3 outRgb = mix(lit, envFogColor, clamp(heightFog * mix(0.35, 0.78, fogSkyExposure), 0.0, 1.0));
 
-    // Render-distance fog (horizontal): fade to the SAME sky colour the dome draws in this
-    // exact direction, so fully fogged terrain equals the sky and dissolves into atmosphere.
+    // Render-distance fog (horizontal): fade to sky outdoors, dark cave fog underground.
     float horizonT = clamp((distXZ - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
     horizonT = horizonT * horizonT;
-    outRgb = mix(outRgb, atmosphereSkyColor(viewDir), horizonT);
+    vec3 horizonTarget = mix(caveFogColor, atmosphereSkyColor(viewDir), clamp(uCameraSkyExposure, 0.0, 1.0));
+    outRgb = mix(outRgb, horizonTarget, horizonT);
 
     finalColor = vec4(outRgb, baseColor.a);
 }
@@ -521,6 +546,12 @@ void main()
     private int _locLightCount = -1;
     private int _locLightPosRadius = -1;
     private int _locLightColorIntensity = -1;
+    private int _locVoxelLightEnabled = -1;
+    private int _locFallbackVoxelLight = -1;
+    private int _locCameraSkyExposure = -1;
+    private int _voxelLightEnabled = -1;
+    private Vector2 _fallbackVoxelLight = new(float.NaN, float.NaN);
+    private float _cameraSkyExposure = float.NaN;
     private int _locFluidTime = -1;
     private int _locFluidPass = -1;
     private int _locNormalAtlas = -1;
@@ -583,6 +614,9 @@ void main()
             int tangentLoc = Raylib.GetShaderLocationAttrib(_shader, "vertexTangent");
             if (tangentLoc >= 0 && _shader.Locs != null)
                 _shader.Locs[(int)ShaderLocationIndex.VertexTangent] = tangentLoc;
+            int tc2Loc = Raylib.GetShaderLocationAttrib(_shader, "vertexTexCoord2");
+            if (tc2Loc >= 0 && _shader.Locs != null)
+                _shader.Locs[(int)ShaderLocationIndex.VertexTexcoord02] = tc2Loc;
 
             _locViewPos = Raylib.GetShaderLocation(_shader, "viewPos");
             _locSunDir = Raylib.GetShaderLocation(_shader, "sunDir");
@@ -613,6 +647,9 @@ void main()
             _locLightCount = Raylib.GetShaderLocation(_shader, "uLightCount");
             _locLightPosRadius = Raylib.GetShaderLocation(_shader, "uLightPosRadius");
             _locLightColorIntensity = Raylib.GetShaderLocation(_shader, "uLightColorIntensity");
+            _locVoxelLightEnabled = Raylib.GetShaderLocation(_shader, "uVoxelLightEnabled");
+            _locFallbackVoxelLight = Raylib.GetShaderLocation(_shader, "uFallbackVoxelLight");
+            _locCameraSkyExposure = Raylib.GetShaderLocation(_shader, "uCameraSkyExposure");
             _locFluidTime = Raylib.GetShaderLocation(_shader, "uFluidTime");
             _locFluidPass = Raylib.GetShaderLocation(_shader, "uFluidPass");
             _locNormalAtlas = Raylib.GetShaderLocation(_shader, "normalAtlas");
@@ -641,6 +678,8 @@ void main()
             UpdateQualityUniforms();
             SetAlphaCutoff(0.0f);
             SetFluidPass(false, 0f);
+            SetVoxelLightMode(false, Vector2.UnitX);
+            SetCameraSkyExposure(1.0f);
             return true;
         }
         catch
@@ -656,6 +695,32 @@ void main()
             return;
         Raylib.SetShaderValue(_shader, _locAlphaCutoff, cutoff, ShaderUniformDataType.Float);
         _alphaCutoff = cutoff;
+    }
+
+    public void SetVoxelLightMode(bool enabled, Vector2? fallbackLight = null)
+    {
+        if (!IsReady)
+            return;
+        int flag = enabled ? 1 : 0;
+        if (_locVoxelLightEnabled >= 0 && _voxelLightEnabled != flag)
+        {
+            Raylib.SetShaderValue(_shader, _locVoxelLightEnabled, flag, ShaderUniformDataType.Int);
+            _voxelLightEnabled = flag;
+        }
+        if (fallbackLight.HasValue && _locFallbackVoxelLight >= 0 && _fallbackVoxelLight != fallbackLight.Value)
+        {
+            Raylib.SetShaderValue(_shader, _locFallbackVoxelLight, fallbackLight.Value, ShaderUniformDataType.Vec2);
+            _fallbackVoxelLight = fallbackLight.Value;
+        }
+    }
+
+    public void SetCameraSkyExposure(float exposure)
+    {
+        float clamped = Math.Clamp(exposure, 0f, 1f);
+        if (!IsReady || _locCameraSkyExposure < 0 || _cameraSkyExposure == clamped)
+            return;
+        Raylib.SetShaderValue(_shader, _locCameraSkyExposure, clamped, ShaderUniformDataType.Float);
+        _cameraSkyExposure = clamped;
     }
 
     public void SetFluidPass(bool enabled, float elapsedTime)
@@ -700,9 +765,10 @@ void main()
         SetSurfaceStrengths(normalStrength, specularStrength, emissiveStrength);
     }
 
-    internal void BeginBox(CompositeMaterial material)
+    internal void BeginBox(CompositeMaterial material, Vector2? fallbackVoxelLight = null)
     {
         Raylib.BeginShaderMode(_shader);
+        SetVoxelLightMode(false, fallbackVoxelLight ?? Vector2.UnitX);
         SetAlphaCutoff(material.Opacity == VoxelOpacity.Cutout ? 0.5f : 0f);
         BindSurfaceMaps(material.Normal.Texture, material.Specular.Texture, material.Emissive.Texture);
         SetUv(_normalUv, material.Normal);
@@ -841,5 +907,9 @@ void main()
         _loaded = false;
         _instancingAttempted = false;
         _alphaCutoff = float.NaN;
+        _fluidPass = -1;
+        _voxelLightEnabled = -1;
+        _fallbackVoxelLight = new(float.NaN, float.NaN);
+        _cameraSkyExposure = float.NaN;
     }
 }

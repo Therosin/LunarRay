@@ -291,6 +291,94 @@ local function removalPreflight(actor, ent, cell)
     return true
 end
 
+local function getNearbyEntities(cx, cy, cz, radius)
+    if not Entities then return nil end
+    if type(Entities.QueryRadius) == "function" then
+        return Entities.QueryRadius(cx, cy, cz, radius)
+    end
+    if type(Entities.GetAll) == "function" then
+        return Entities.GetAll()
+    end
+    return nil
+end
+
+local function isSpaceOccupied(baseX, baseY, baseZ, sx, sy, sz, ignoreEntityId)
+    baseX, baseY, baseZ = tonumber(baseX), tonumber(baseY), tonumber(baseZ)
+    if not (baseX and baseY and baseZ) then return false end
+    sx = tonumber(sx) or 1.0
+    sy = tonumber(sy) or 1.0
+    sz = tonumber(sz) or 1.0
+
+    local cx = baseX
+    local cy = baseY + (sy * 0.5)
+    local cz = baseZ
+    local radius = math.max(sx, sy, sz) * 0.6 + 0.5
+
+    local candidates = getNearbyEntities(cx, cy, cz, radius)
+    if type(candidates) ~= "table" then return false end
+
+    -- Shrink Y slightly so entities resting on top of a surface/grid do not collide across the shared boundary.
+    local candMinY = baseY + 0.05
+    local candMaxY = baseY + sy - 0.05
+    if candMaxY < candMinY then
+        candMinY, candMaxY = cy, cy
+    end
+
+    local halfX = math.max(0.25, sx * 0.45)
+    local halfZ = math.max(0.25, sz * 0.45)
+
+    for _, other in ipairs(candidates) do
+        if other and (type(other.IsValid) ~= "function" or other:IsValid()) then
+            local otherId = type(other.GetId) == "function" and other:GetId() or nil
+            if ignoreEntityId == nil or otherId ~= ignoreEntityId then
+                local ox, oy, oz
+                if type(other.GetCenter) == "function" then
+                    ox, oy, oz = other:GetCenter()
+                end
+                local px, py, pz
+                if type(other.GetPosition) == "function" then
+                    px, py, pz = other:GetPosition()
+                end
+                if ox == nil then ox, oy, oz = px, py, pz end
+                if px == nil then px, py, pz = ox, oy, oz end
+
+                if ox ~= nil and math.abs(ox - cx) < halfX and math.abs(oz - cz) < halfZ then
+                    local halfH = math.max(0.25, math.abs(oy - py))
+                    local otherMinY = math.min(py, oy - halfH)
+                    local otherMaxY = math.max(py + 0.25, oy + halfH)
+                    if otherMaxY > candMinY and otherMinY < candMaxY then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function isGridCellOccupied(gridEnt, cx, cy, cz, sx, sy, sz)
+    if not gridEnt then return false end
+    if type(gridEnt.HasVoxel) == "function" and gridEnt:HasVoxel(cx, cy, cz) then
+        return true
+    end
+    if type(gridEnt.GetCellBaseWorldPosition) == "function" then
+        local bx, by, bz = gridEnt:GetCellBaseWorldPosition(cx, cy, cz)
+        if bx ~= nil then
+            local sc = 1.0
+            if sx == nil or sy == nil or sz == nil then
+                local _, by2 = gridEnt:GetCellBaseWorldPosition(cx, cy + 1, cz)
+                if by2 ~= nil and math.abs(by2 - by) > 0.01 then
+                    sc = math.abs(by2 - by)
+                end
+            end
+            local ignoreId = type(gridEnt.GetId) == "function" and gridEnt:GetId() or nil
+            return isSpaceOccupied(bx, by, bz, sx or sc, sy or sc, sz or sc, ignoreId)
+        end
+    end
+    return false
+end
+
 local function requestBuild(event, payload)
     if not GridBuilder._channel then return false, "build channel unavailable" end
     GridBuilder._channel.RequestServer(event, payload, function(err, res)
@@ -314,7 +402,7 @@ local function serverPlace(actor, entry, req)
         -- so a build extension must require an empty destination before it
         -- mutates the grid or charges the player. (The overwrite primitive
         -- itself stays available to intentional repaint callers.)
-        if type(ent.HasVoxel) == "function" and ent:HasVoxel(x, y, z) then
+        if isGridCellOccupied(ent, x, y, z, entry.voxelScale, entry.voxelScale, entry.voxelScale) then
             return false, "Cell already occupied."
         end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
@@ -331,6 +419,10 @@ local function serverPlace(actor, entry, req)
         local gx, gy, gz = tonumber(req.x), tonumber(req.y), tonumber(req.z)
         local reachOk, reachErr = reachOkForCoords(actor, gx, gy, gz)
         if not reachOk then return false, reachErr end
+        local sc = entry.voxelScale or 1.0
+        if isSpaceOccupied(gx, gy, gz, sc, sc, sc, nil) then
+            return false, "Space already occupied."
+        end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
         local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", gx, gy, gz, {
             yaw = normalizeYaw(req.yaw),
@@ -348,6 +440,10 @@ local function serverPlace(actor, entry, req)
     end
 
     if entry.kind == "entity" and req.mode == "entity" then
+        local sizeSpec = entry.size or { x = 1, y = 1, z = 1 }
+        local esx = sizeSpec.x or 1
+        local esy = sizeSpec.y or 1
+        local esz = sizeSpec.z or 1
         local attachParent = nil
         local cellX, cellY, cellZ = toCellIndex(req.cellX), toCellIndex(req.cellY), toCellIndex(req.cellZ)
         local spawnX, spawnY, spawnZ
@@ -366,11 +462,17 @@ local function serverPlace(actor, entry, req)
             end
             local bx, by, bz = attachParent:GetCellBaseWorldPosition(cellX, cellY + 1, cellZ)
             if bx == nil then return false, "cannot resolve cell position" end
+            if isGridCellOccupied(attachParent, cellX, cellY + 1, cellZ, esx, esy, esz) then
+                return false, "Space already occupied."
+            end
             spawnX, spawnY, spawnZ = bx, by, bz
         else
             spawnX, spawnY, spawnZ = tonumber(req.x), tonumber(req.y), tonumber(req.z)
             local reachOk, reachErr = reachOkForCoords(actor, spawnX, spawnY, spawnZ)
             if not reachOk then return false, reachErr end
+            if isSpaceOccupied(spawnX, spawnY, spawnZ, esx, esy, esz, nil) then
+                return false, "Space already occupied."
+            end
         end
         if not canAfford(actor, entry) then return false, "Insufficient resources." end
         local yaw = normalizeYaw(req.yaw)
@@ -533,23 +635,26 @@ function GridBuilder.UpdatePreview(actorId, hitOverride)
         if hit.kind == "entity" and hit.entity and hit.entity:IsValid()
             and hit.entity:HasVoxelGrid() and hit.adjacentCellX ~= nil then
             local canEdit = not Access or Access.Can(actor, hit.entity, "configure")
+            local occupied = isGridCellOccupied(hit.entity, hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ,
+                entry.voxelScale, entry.voxelScale, entry.voxelScale)
             World.Preview.SetGridCell(hit.entity, hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ, {
-                valid = canEdit and affordable,
+                valid = canEdit and affordable and not occupied,
                 showArrow = false,
-                label = entry.name,
+                label = occupied and "Space occupied" or (not canEdit and "No Permission" or entry.name),
             })
             return true
         end
 
         local gx, gy, gz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
         local sc = entry.voxelScale or 1.0
+        local occupied = isSpaceOccupied(gx, gy, gz, sc, sc, sc, nil)
         World.Preview.SetBox({
             x = gx, y = gy + (sc * 0.5), z = gz,
             sx = sc, sy = sc, sz = sc,
             yaw = GridBuilder._yawDeg,
-            valid = affordable,
+            valid = affordable and not occupied,
             showArrow = true,
-            label = entry.name,
+            label = occupied and "Space occupied" or entry.name,
         })
         return true
     end
@@ -565,6 +670,7 @@ function GridBuilder.UpdatePreview(actorId, hitOverride)
             local canEdit = not Access or Access.Can(actor, hit.entity, "configure")
             local bx, by, bz = hit.entity:GetCellBaseWorldPosition(hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ)
             if bx ~= nil then
+                local occupied = isGridCellOccupied(hit.entity, hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ, sx, sy, szz)
                 local combinedYaw = ((hit.entity:GetYaw() or 0) + GridBuilder._yawDeg) % 360
                 World.Preview.SetBox({
                     x = bx,
@@ -574,22 +680,23 @@ function GridBuilder.UpdatePreview(actorId, hitOverride)
                     sy = sy,
                     sz = szz,
                     yaw = combinedYaw,
-                    valid = canEdit and affordable,
+                    valid = canEdit and affordable and not occupied,
                     showArrow = true,
-                    label = entry.name,
+                    label = occupied and "Space occupied" or (not canEdit and "No Permission" or entry.name),
                 })
                 return true
             end
         end
 
         local gx, gy, gz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
+        local occupied = isSpaceOccupied(gx, gy, gz, sx, sy, szz, nil)
         World.Preview.SetBox({
             x = gx, y = gy + (sy * 0.5), z = gz,
             sx = sx, sy = sy, sz = szz,
             yaw = GridBuilder._yawDeg,
-            valid = affordable,
+            valid = affordable and not occupied,
             showArrow = true,
-            label = entry.name,
+            label = occupied and "Space occupied" or entry.name,
         })
         return true
     end
@@ -655,8 +762,8 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             -- Same empty-destination rule as the server path: PlaceVoxel
             -- overwrites occupied cells, so never charge for a repaint via
             -- build extension (and never roll back by deleting that cell).
-            if type(hit.entity.HasVoxel) == "function"
-                and hit.entity:HasVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ) then
+            if isGridCellOccupied(hit.entity, hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ,
+                entry.voxelScale, entry.voxelScale, entry.voxelScale) then
                 return false, "Cell already occupied."
             end
             local ok = hit.entity:PlaceVoxel(hit.adjacentCellX, hit.adjacentCellY, hit.adjacentCellZ, entry.brush or "stone")
@@ -675,6 +782,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
 
         -- Start a brand new buildable voxel grid on terrain/world
         local gx, gy, gz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
+        local sc = entry.voxelScale or 1.0
+        if isSpaceOccupied(gx, gy, gz, sc, sc, sc, nil) then
+            return false, "Space already occupied."
+        end
         local grid = Entities.SpawnBuildableGrid(entry.brush or "stone", gx, gy, gz, {
             yaw = GridBuilder._yawDeg,
             voxelScale = entry.voxelScale or 1.0,
@@ -713,6 +824,10 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             return false, "Insufficient resources."
         end
 
+        local sizeSpec = entry.size or { x = 1, y = 1, z = 1 }
+        local esx = sizeSpec.x or 1
+        local esy = sizeSpec.y or 1
+        local esz = sizeSpec.z or 1
         local attachParent = nil
         local attachCellX, attachCellY, attachCellZ = nil, nil, nil
         local sx, sy, sz
@@ -722,11 +837,17 @@ function GridBuilder.PrimaryAction(actorId, hitOverride)
             if Access and not Access.Can(actor, hit.entity, "configure") then
                 return false, "Permission denied (configure)."
             end
+            if isGridCellOccupied(hit.entity, hit.hitCellX, hit.hitCellY + 1, hit.hitCellZ, esx, esy, esz) then
+                return false, "Space already occupied."
+            end
             attachParent = hit.entity
             attachCellX, attachCellY, attachCellZ = hit.hitCellX, hit.hitCellY, hit.hitCellZ
             sx, sy, sz = hit.hitX, hit.hitY, hit.hitZ
         else
             sx, sy, sz = Entities.SnapToGrid(hit.hitX, hit.hitY, hit.hitZ, hit.normalX, hit.normalY, hit.normalZ)
+            if isSpaceOccupied(sx, sy, sz, esx, esy, esz, nil) then
+                return false, "Space already occupied."
+            end
         end
 
         local spawned

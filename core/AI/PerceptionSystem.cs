@@ -19,6 +19,8 @@
 
 using System.Numerics;
 using LunarRay.Core.Entities;
+using LunarRay.Core.IO;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.Renderer;
@@ -47,7 +49,10 @@ public static class PerceptionSystem
         WorldContentRegistry registry,
         StimulusBus bus,
         OctreeChunkStreamer? streamer,
-        double now)
+        double now,
+        GameKeyRegistry? gameKeys = null,
+        PlayerDataStore? playerData = null,
+        Action<FactBag, NpcAgentComponent, EntityNode, string?>? factProjector = null)
     {
         float dt = (float)Math.Max(0.0, now - agent.Mind.LastPerceptionAt);
         agent.Mind.LastPerceptionAt = now;
@@ -139,8 +144,9 @@ public static class PerceptionSystem
             }
         }
 
-        // 3. Build FactBag & evaluate Situations
-        var facts = BuildFactBag(agent, self, streamer, nearbyThreats, nearbyAllies);
+        // 3. Build FactBag & evaluate Situations (ambient perception projects world-global keys only, never per-player state)
+        var facts = BuildFactBag(agent, self, streamer, nearbyThreats, nearbyAllies,
+            gameKeys: gameKeys, playerData: playerData, focusActorId: null, factProjector: factProjector);
         float cooldown = agent.DecisionCooldown;
         agent.Situations.Evaluate(
             registry.Situations,
@@ -160,6 +166,141 @@ public static class PerceptionSystem
         agent.Mind.Prune();
     }
 
+    public static string ResolveSocialId(NpcAgentComponent? agent, EntityNode self)
+    {
+        if (!string.IsNullOrWhiteSpace(agent?.Spec.SocialId))
+            return agent.Spec.SocialId.Trim();
+
+        foreach (var tag in self.Tags)
+        {
+            if (tag.StartsWith("npc:", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("faction:", StringComparison.OrdinalIgnoreCase))
+            {
+                return tag;
+            }
+        }
+
+        return self.EntityId;
+    }
+
+    public static string? ResolveFactionTag(EntityNode self)
+    {
+        foreach (var tag in self.Tags)
+        {
+            if (tag.StartsWith("faction:", StringComparison.OrdinalIgnoreCase))
+                return tag;
+        }
+        return null;
+    }
+
+    public static string ClassifyRelationshipTier(double value) => value switch
+    {
+        <= -7.0 => "hatred",
+        <= -4.0 => "strong_dislike",
+        < 0.0 => "distrust",
+        < 1e-6 => "neutral",
+        < 4.0 => "acquaintance",
+        < 7.0 => "friendly",
+        < 9.0 => "trusted_ally",
+        < 10.0 => "close_companion",
+        _ => "deep_bond",
+    };
+
+    private static double LookupNumericEntry(IOValue section, string key)
+    {
+        if (section.Kind != IOValueKind.Table || section.TableEntries is null || string.IsNullOrWhiteSpace(key))
+            return 0.0;
+
+        foreach (var kv in section.TableEntries)
+        {
+            if (kv.Key.Kind == IOValueKind.String &&
+                string.Equals(kv.Key.StringKey, key, StringComparison.OrdinalIgnoreCase) &&
+                kv.Value.Kind == IOValueKind.Number &&
+                double.IsFinite(kv.Value.NumberValue))
+            {
+                return kv.Value.NumberValue;
+            }
+        }
+        return 0.0;
+    }
+
+    public static void ProjectNarrativeFacts(
+        FactBag bag,
+        NpcAgentComponent agent,
+        EntityNode self,
+        GameKeyRegistry? gameKeys,
+        PlayerDataStore? playerData,
+        string? focusActorId)
+    {
+        string socialId = ResolveSocialId(agent, self);
+        bag.Set("self.socialId", socialId);
+
+        if (gameKeys is not null)
+        {
+            foreach (var key in gameKeys.List())
+            {
+                bag.Set($"world.key.{key.Name}.state", key.State.ToString().ToLowerInvariant());
+                if (key.TryGetValue(out var val))
+                {
+                    if (val is bool b)
+                    {
+                        bag.Set($"world.key.{key.Name}", b);
+                        if (b) bag.AddTag($"world_key:{key.Name}");
+                    }
+                    else if (val is double or float or int or long or string)
+                    {
+                        bag.Set($"world.key.{key.Name}", val);
+                    }
+                }
+            }
+        }
+
+        if (playerData is not null && !string.IsNullOrWhiteSpace(focusActorId))
+        {
+            string actor = focusActorId.Trim();
+            bag.Set("focus.actorId", actor);
+
+            var rels = playerData.GetSection(actor, "relationships");
+            double relVal = LookupNumericEntry(rels, socialId);
+            string tier = ClassifyRelationshipTier(relVal);
+            bag.Set("social.relationship", relVal);
+            bag.Set("social.relationshipTier", tier);
+            bag.AddTag($"relationship_tier:{tier}");
+
+            string? factionTag = ResolveFactionTag(self);
+            if (factionTag is not null)
+                bag.Set("social.factionRelationship", LookupNumericEntry(rels, factionTag));
+
+            var lore = playerData.GetSection(actor, "lore_keys");
+            if (lore.Kind == IOValueKind.Table && lore.TableEntries is not null)
+            {
+                foreach (var kv in lore.TableEntries)
+                {
+                    if (kv.Key.Kind == IOValueKind.String && kv.Value.Kind == IOValueKind.Boolean)
+                    {
+                        bag.Set($"player.lore.{kv.Key.StringKey}", kv.Value.BoolValue);
+                        if (kv.Value.BoolValue)
+                            bag.AddTag($"player_lore:{kv.Key.StringKey}");
+                    }
+                }
+            }
+
+            var events = playerData.GetSection(actor, "world_events");
+            if (events.Kind == IOValueKind.Table && events.TableEntries is not null)
+            {
+                foreach (var kv in events.TableEntries)
+                {
+                    if (kv.Key.Kind == IOValueKind.String && kv.Value.Kind == IOValueKind.Number)
+                    {
+                        bag.Set($"player.event.{kv.Key.StringKey}", kv.Value.NumberValue);
+                        if (kv.Value.NumberValue > 0)
+                            bag.AddTag($"player_event:{kv.Key.StringKey}");
+                    }
+                }
+            }
+        }
+    }
+
     public static FactBag BuildFactBag(
         NpcAgentComponent agent,
         EntityNode self,
@@ -168,7 +309,11 @@ public static class PerceptionSystem
         int? nearbyAllies = 0,
         string? focusName = null,
         float focusDistance = 0f,
-        IReadOnlyCollection<string>? focusTags = null)
+        IReadOnlyCollection<string>? focusTags = null,
+        GameKeyRegistry? gameKeys = null,
+        PlayerDataStore? playerData = null,
+        string? focusActorId = null,
+        Action<FactBag, NpcAgentComponent, EntityNode, string?>? factProjector = null)
     {
         var bag = new FactBag();
         bag.Set("self.hpRatio", agent.HpRatio);
@@ -224,6 +369,9 @@ public static class PerceptionSystem
             foreach (var tag in focusTags)
                 bag.AddTag(tag);
         }
+
+        ProjectNarrativeFacts(bag, agent, self, gameKeys, playerData, focusActorId);
+        factProjector?.Invoke(bag, agent, self, focusActorId);
 
         return bag;
     }

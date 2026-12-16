@@ -463,6 +463,7 @@ public sealed partial class ServerWorldHost : IDisposable
             var ioNetwork = new IONetworkManager(entityManager, accessManager, lua, settings.LogicTickHz);
             var sandboxManager = new SandboxManager(entityManager, ioNetwork);
             var playerDataStore = new PlayerDataStore();
+            entityManager.Ai.AttachWorldContext(gameKeys, playerDataStore);
             var conditionHost = new ConditionObserverHost(defaultIntervalMs: 250);
             var netRuntime = new NetExposeRuntime(transport, isDedicated, msg => _logger.LogError(msg));
 

@@ -101,7 +101,7 @@ public sealed class AtmosphereManager
     public bool ShadowsEnabled { get; set; } = true;
     public int ShadowMapSize { get; private set; } = 2048;
     public float ShadowDistance { get; private set; } = 110.0f;
-    public float ShadowStrength { get; private set; } = 0.65f;
+    public float ShadowStrength { get; private set; } = 0.95f;
     public int MaxPointLights { get; private set; } = 12;
     public float PointLightDistance { get; private set; } = 96.0f;
 

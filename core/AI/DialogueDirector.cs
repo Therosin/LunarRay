@@ -18,6 +18,7 @@
  */
 
 using LunarRay.Core.Entities;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.Renderer;
@@ -54,7 +55,10 @@ public sealed class DialogueDirector
         OctreeChunkStreamer? streamer,
         double now,
         Random? rng = null,
-        EntityManager? entities = null)
+        EntityManager? entities = null,
+        GameKeyRegistry? gameKeys = null,
+        PlayerDataStore? playerData = null,
+        Action<FactBag, NpcAgentComponent, EntityNode, string?>? factProjector = null)
     {
         if (agents.Count == 0 || registry.DialoguePools.Count == 0)
             return;
@@ -74,7 +78,7 @@ public sealed class DialogueDirector
             if (triggerKeys.Count == 0)
                 continue;
 
-            TrySpeakForTriggers(agents, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities);
+            TrySpeakForTriggers(agents, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities, gameKeys, playerData, factProjector);
         }
 
         // Occasional idle chatter when an agent hasn't spoken recently
@@ -90,7 +94,7 @@ public sealed class DialogueDirector
             if (rng.NextDouble() > 0.08)
                 continue;
 
-            TrySpeakSingle(agent, self, entityLookup, registry, streamer, ["idle"], null, now, rng, entities);
+            TrySpeakSingle(agent, self, entityLookup, registry, streamer, ["idle"], null, now, rng, entities, gameKeys, playerData, factProjector);
         }
     }
 
@@ -103,11 +107,14 @@ public sealed class DialogueDirector
         Stimulus? stimulus,
         double now,
         Random? rng = null,
-        EntityManager? entities = null)
+        EntityManager? entities = null,
+        GameKeyRegistry? gameKeys = null,
+        PlayerDataStore? playerData = null,
+        Action<FactBag, NpcAgentComponent, EntityNode, string?>? factProjector = null)
     {
         rng ??= Random.Shared;
 
-        // Prefer the stimulus actor if they are an AI agent; otherwise pick any nearby eligible agent.
+        // Prefer the stimulus actor or explicit target if they are an AI agent; otherwise pick any nearby eligible agent.
         if (stimulus?.ActorId is not null)
         {
             for (int i = 0; i < agents.Count; i++)
@@ -116,7 +123,21 @@ public sealed class DialogueDirector
                     entityLookup.TryGetValue(agents[i].EntityId, out var self) &&
                     self.IsAlive && ReferenceEquals(self.Ai, agents[i]))
                 {
-                    if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
+                    if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities, gameKeys, playerData, factProjector))
+                        return true;
+                }
+            }
+        }
+
+        if (stimulus?.TargetId is not null)
+        {
+            for (int i = 0; i < agents.Count; i++)
+            {
+                if (string.Equals(agents[i].EntityId, stimulus.TargetId, StringComparison.OrdinalIgnoreCase) &&
+                    entityLookup.TryGetValue(agents[i].EntityId, out var self) &&
+                    self.IsAlive && ReferenceEquals(self.Ai, agents[i]))
+                {
+                    if (TrySpeakSingle(agents[i], self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities, gameKeys, playerData, factProjector))
                         return true;
                 }
             }
@@ -131,12 +152,16 @@ public sealed class DialogueDirector
             if (stimulus is not null && !PerceptionSystem.IsStimulusRelevant(agent, self, stimulus))
                 continue;
 
-            if (TrySpeakSingle(agent, self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities))
+            if (TrySpeakSingle(agent, self, entityLookup, registry, streamer, triggerKeys, stimulus, now, rng, entities, gameKeys, playerData, factProjector))
                 return true;
         }
 
         return false;
     }
+
+    private static bool IsPlayerActorId(string? id, PlayerDataStore? playerData)
+        => !string.IsNullOrWhiteSpace(id) &&
+           (id.StartsWith("player:", StringComparison.OrdinalIgnoreCase) || (playerData is not null && playerData.Has(id)));
 
     private bool TrySpeakSingle(
         NpcAgentComponent agent,
@@ -148,23 +173,37 @@ public sealed class DialogueDirector
         Stimulus? stimulus,
         double now,
         Random rng,
-        EntityManager? entities = null)
+        EntityManager? entities = null,
+        GameKeyRegistry? gameKeys = null,
+        PlayerDataStore? playerData = null,
+        Action<FactBag, NpcAgentComponent, EntityNode, string?>? factProjector = null)
     {
         if ((now - agent.Mind.LastSpokeAt) < 4.0)
             return false;
 
+        string? focusActorId = IsPlayerActorId(stimulus?.ActorId, playerData)
+            ? stimulus!.ActorId!.Trim()
+            : (IsPlayerActorId(stimulus?.TargetId, playerData) ? stimulus!.TargetId!.Trim() : null);
+
         string? focusName = null;
         float focusDist = 0f;
         IReadOnlyCollection<string>? focusTags = null;
-        if (stimulus?.EntityId is not null && entityLookup.TryGetValue(stimulus.EntityId, out var targetEntity))
+        if (stimulus?.EntityId is not null &&
+            (focusActorId is null || !string.Equals(stimulus.EntityId, self.EntityId, StringComparison.OrdinalIgnoreCase)) &&
+            entityLookup.TryGetValue(stimulus.EntityId, out var targetEntity))
         {
             focusName = targetEntity.DisplayName;
             focusDist = System.Numerics.Vector3.Distance(self.WorldCenter, targetEntity.WorldCenter);
             focusTags = targetEntity.Tags;
         }
+        else if (focusActorId is not null)
+        {
+            focusName = focusActorId;
+        }
 
         var facts = PerceptionSystem.BuildFactBag(agent, self, streamer,
-            agent.NearbyThreats, agent.NearbyAllies, focusName, focusDist, focusTags);
+            agent.NearbyThreats, agent.NearbyAllies, focusName, focusDist, focusTags,
+            gameKeys, playerData, focusActorId, factProjector);
 
         var eligible = new List<(DialoguePoolDefinition Pool, List<DialogueLineDefinition> Lines)>();
         foreach (var pool in registry.DialoguePools.Values)

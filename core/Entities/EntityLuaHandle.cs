@@ -22,6 +22,7 @@ using LunarRay.Core.AI;
 using LunarRay.Core.Animation;
 using LunarRay.Core.IO;
 using LunarRay.Core.Materials;
+using LunarRay.Core.Renderer;
 using MoonSharp.Interpreter;
 using Raylib_cs;
 
@@ -248,6 +249,55 @@ public sealed class EntityLuaHandle
         return DynValue.NewTable(tbl);
     }
 
+    private static object? ExtractColorObject(DynValue val)
+    {
+        if (val.Type == DataType.String)
+            return val.String;
+        if (val.Type != DataType.Table || val.Table is null)
+            return null;
+
+        var c = val.Table;
+        var rv = c.Get("r"); if (rv.IsNil()) rv = c.Get(1);
+        var gv = c.Get("g"); if (gv.IsNil()) gv = c.Get(2);
+        var bv = c.Get("b"); if (bv.IsNil()) bv = c.Get(3);
+        if (rv.Type == DataType.Number && gv.Type == DataType.Number && bv.Type == DataType.Number)
+            return new[] { (float)rv.Number, (float)gv.Number, (float)bv.Number };
+        return null;
+    }
+
+    private static bool TryReadOffset(Table tbl, Vector3 defaultBase, out Vector3 offset)
+    {
+        var offVal = tbl.Get("offset");
+        if (offVal.Type == DataType.Table && offVal.Table is not null)
+        {
+            var ot = offVal.Table;
+            var x = ot.Get("x"); if (x.IsNil()) x = ot.Get(1);
+            var y = ot.Get("y"); if (y.IsNil()) y = ot.Get(2);
+            var z = ot.Get("z"); if (z.IsNil()) z = ot.Get(3);
+            if (x.Type == DataType.Number || y.Type == DataType.Number || z.Type == DataType.Number)
+            {
+                offset = new Vector3(
+                    x.Type == DataType.Number ? (float)x.Number : defaultBase.X,
+                    y.Type == DataType.Number ? (float)y.Number : defaultBase.Y,
+                    z.Type == DataType.Number ? (float)z.Number : defaultBase.Z);
+                return true;
+            }
+        }
+
+        var ox = tbl.Get("offsetX"); var oy = tbl.Get("offsetY"); var oz = tbl.Get("offsetZ");
+        if (ox.Type == DataType.Number || oy.Type == DataType.Number || oz.Type == DataType.Number)
+        {
+            offset = new Vector3(
+                ox.Type == DataType.Number ? (float)ox.Number : defaultBase.X,
+                oy.Type == DataType.Number ? (float)oy.Number : defaultBase.Y,
+                oz.Type == DataType.Number ? (float)oz.Number : defaultBase.Z);
+            return true;
+        }
+
+        offset = defaultBase;
+        return false;
+    }
+
     /// <summary>Attaches or updates a dynamic local point light following this entity.</summary>
     public bool SetLight(DynValue opts)
     {
@@ -265,30 +315,13 @@ public sealed class EntityLuaHandle
         {
             var t = opts.Table;
             var c = t.Get("color");
-            if (c.Type == DataType.Table && c.Table is not null)
-            {
-                var ct = c.Table;
-                var rv = ct.Get("r"); if (rv.IsNil()) rv = ct.Get(1);
-                var gv = ct.Get("g"); if (gv.IsNil()) gv = ct.Get(2);
-                var bv = ct.Get("b"); if (bv.IsNil()) bv = ct.Get(3);
-                if (rv.Type == DataType.Number && gv.Type == DataType.Number && bv.Type == DataType.Number)
-                {
-                    float r = (float)rv.Number, g = (float)gv.Number, b = (float)bv.Number;
-                    if (r > 1.001f || g > 1.001f || b > 1.001f) { r /= 255f; g /= 255f; b /= 255f; }
-                    col = new Vector3(r, g, b);
-                }
-            }
+            if (!c.IsNil())
+                col = EntityVisualEffect.ParseColorVec3(ExtractColorObject(c), col);
             var iv = t.Get("intensity"); if (iv.Type == DataType.Number) intensity = (float)iv.Number;
             var rv2 = t.Get("radius"); if (rv2.Type == DataType.Number) radius = (float)rv2.Number;
             var ev = t.Get("enabled"); if (!ev.IsNil()) enabled = ev.CastToBool();
-            var ox = t.Get("offsetX"); var oy = t.Get("offsetY"); var oz = t.Get("offsetZ");
-            if (ox.Type == DataType.Number || oy.Type == DataType.Number || oz.Type == DataType.Number)
-            {
-                offset = new Vector3(
-                    ox.Type == DataType.Number ? (float)ox.Number : 0f,
-                    oy.Type == DataType.Number ? (float)oy.Number : 0.5f,
-                    oz.Type == DataType.Number ? (float)oz.Number : 0f);
-            }
+            if (TryReadOffset(t, new Vector3(0f, 0.5f, 0f), out var parsedOffset))
+                offset = parsedOffset;
         }
 
         _manager.PointLights.SetEntityLight(_entity, col, intensity, radius, offset, enabled);
@@ -303,6 +336,106 @@ public sealed class EntityLuaHandle
 
     public bool HasLight()
         => _entity.IsAlive && _manager.PointLights is not null && _manager.PointLights.HasEntityLight(_entity.EntityId);
+
+    public bool SetStaticLight(int level, DynValue? opts = null)
+    {
+        EnsureValid();
+        var offset = Vector3.Zero;
+        if (opts is { Type: DataType.Table, Table: not null } && TryReadOffset(opts.Table, Vector3.Zero, out var parsed))
+            offset = parsed;
+        _manager.SetEntityStaticLight(_entity, level, offset);
+        return true;
+    }
+
+    public bool ClearStaticLight()
+    {
+        EnsureValid();
+        _manager.ClearEntityStaticLight(_entity);
+        return true;
+    }
+
+    public bool SetEffect(string id, DynValue opts)
+    {
+        EnsureValid();
+        if (string.IsNullOrWhiteSpace(id) || opts is not { Type: DataType.Table, Table: var tbl })
+            return false;
+
+        string key = id.Trim();
+        var existing = _entity.VisualEffects.TryGetValue(key, out var cur) ? cur : null;
+
+        string type = existing?.Type ?? "fire";
+        if (tbl.Get("type").Type == DataType.String && !string.IsNullOrWhiteSpace(tbl.Get("type").String))
+            type = tbl.Get("type").String.Trim();
+
+        TryReadOffset(tbl, existing?.Offset ?? Vector3.Zero, out var offset);
+        float width = tbl.Get("width").Type == DataType.Number
+            ? MathF.Max(0.02f, (float)tbl.Get("width").Number)
+            : (existing?.Width ?? 0.35f);
+        float height = tbl.Get("height").Type == DataType.Number
+            ? MathF.Max(0.02f, (float)tbl.Get("height").Number)
+            : (existing?.Height ?? 0.65f);
+        float intensity = tbl.Get("intensity").Type == DataType.Number
+            ? Math.Clamp((float)tbl.Get("intensity").Number, 0f, 1.5f)
+            : (existing?.Intensity ?? 1.0f);
+        var enabledVal = tbl.Get("enabled");
+        bool enabled = !enabledVal.IsNil() ? enabledVal.CastToBool() : (existing?.Enabled ?? true);
+
+        var coreColor = existing?.CoreColor ?? FireShader.DefaultCoreColor;
+        var midColor = existing?.MidColor ?? FireShader.DefaultMidColor;
+        var tipColor = existing?.TipColor ?? FireShader.DefaultTipColor;
+
+        var colorsVal = tbl.Get("colors");
+        if (colorsVal.Type == DataType.Table && colorsVal.Table is not null)
+        {
+            var ct = colorsVal.Table;
+            coreColor = EntityVisualEffect.ParseColorVec3(ExtractColorObject(ct.Get("core")), coreColor);
+            midColor = EntityVisualEffect.ParseColorVec3(ExtractColorObject(ct.Get("mid")), midColor);
+            tipColor = EntityVisualEffect.ParseColorVec3(ExtractColorObject(ct.Get("tip")), tipColor);
+        }
+
+        _entity.VisualEffects[key] = new EntityVisualEffect
+        {
+            Id = key,
+            Type = type,
+            Offset = offset,
+            Width = width,
+            Height = height,
+            Intensity = intensity,
+            Enabled = enabled,
+            CoreColor = coreColor,
+            MidColor = midColor,
+            TipColor = tipColor,
+        };
+        return true;
+    }
+
+    public bool SetEffectEnabled(string id, bool enabled)
+    {
+        EnsureValid();
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+        if (_entity.VisualEffects.TryGetValue(id.Trim(), out var effect))
+        {
+            effect.Enabled = enabled;
+            return true;
+        }
+        return false;
+    }
+
+    public bool RemoveEffect(string id)
+    {
+        EnsureValid();
+        return !string.IsNullOrWhiteSpace(id) && _entity.VisualEffects.Remove(id.Trim());
+    }
+
+    public bool HasEffect(string id)
+        => !string.IsNullOrWhiteSpace(id) && _entity.VisualEffects.ContainsKey(id.Trim());
+
+    public void ClearEffects()
+    {
+        EnsureValid();
+        _entity.VisualEffects.Clear();
+    }
 
     public void SetVisualScale(double sx, double sy, double sz)
     {
@@ -475,6 +608,7 @@ public sealed class EntityLuaHandle
         float sight = 18f;
         float hearing = 28f;
         float speed = 3.6f;
+        string? socialId = null;
 
         if (opts is { Type: DataType.Table, Table: var tbl })
         {
@@ -482,18 +616,23 @@ public sealed class EntityLuaHandle
             if (tbl.Get("sightRadius").Type == DataType.Number) sight = (float)tbl.Get("sightRadius").Number;
             if (tbl.Get("hearingRadius").Type == DataType.Number) hearing = (float)tbl.Get("hearingRadius").Number;
             if (tbl.Get("moveSpeed").Type == DataType.Number) speed = (float)tbl.Get("moveSpeed").Number;
+            if (tbl.Get("socialId").Type == DataType.String && !string.IsNullOrWhiteSpace(tbl.Get("socialId").String))
+                socialId = tbl.Get("socialId").String.Trim();
         }
 
         _entity.Ai ??= new NpcAgentComponent(_entity.EntityId, new PrefabAiSpec
         {
             Enabled = true,
             Role = role,
+            SocialId = socialId,
             SightRadius = sight,
             HearingRadius = hearing,
             MoveSpeed = speed,
         }, now: _manager.Ai.ElapsedSec);
         return true;
     }
+
+    public string GetSocialId() => PerceptionSystem.ResolveSocialId(_entity.Ai, _entity);
 
     public DynValue GetTraits()
     {
@@ -548,37 +687,19 @@ public sealed class EntityLuaHandle
         if (!IsValid() || string.IsNullOrWhiteSpace(kind))
             return;
 
-        float radius = 20f;
-        float intensity = 0.5f;
-        bool loud = false;
-        List<string>? tags = null;
-
-        if (opts is { Type: DataType.Table, Table: var tbl })
-        {
-            if (tbl.Get("radius").Type == DataType.Number) radius = (float)tbl.Get("radius").Number;
-            if (tbl.Get("intensity").Type == DataType.Number) intensity = (float)tbl.Get("intensity").Number;
-            if (tbl.Get("loud").Type == DataType.Boolean) loud = tbl.Get("loud").Boolean;
-            var tagsVal = tbl.Get("tags");
-            if (tagsVal.Type == DataType.Table)
-            {
-                tags = [];
-                foreach (var item in tagsVal.Table.Values)
-                {
-                    if (item.Type == DataType.String && !string.IsNullOrWhiteSpace(item.String))
-                        tags.Add(item.String);
-                }
-            }
-        }
-
+        var parsed = EntityManager.ParseStimulusOptions(opts, _entity.EntityId, _entity.EntityId);
         _manager.Ai.EmitStimulus(
             kind: kind.Trim(),
-            tags: tags,
+            tags: parsed.Tags,
             worldPos: _entity.WorldCenter,
-            radius: radius,
-            loud: loud,
-            intensity: intensity,
-            actorId: _entity.EntityId,
-            entityId: _entity.EntityId);
+            radius: parsed.Radius,
+            loud: parsed.Loud,
+            intensity: parsed.Intensity,
+            actorId: parsed.ActorId,
+            targetId: parsed.TargetId,
+            entityId: parsed.EntityId,
+            situationId: parsed.SituationId,
+            itemId: parsed.ItemId);
     }
 
     private void EnsureValid()

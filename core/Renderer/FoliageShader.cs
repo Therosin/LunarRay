@@ -119,6 +119,7 @@ uniform float shadowDistance;
 uniform int uLightCount;
 uniform vec4 uLightPosRadius[16];
 uniform vec4 uLightColorIntensity[16];
+uniform float uCameraSkyExposure;
 
 out vec4 finalColor;
 
@@ -181,7 +182,10 @@ void main()
     float sunDiff = clamp((ndotl + 0.18) / 1.18, 0.0, 1.0);
     float shadowVis = computeShadow(fragPosition, N);
 
+    float skyExposure = clamp(uCameraSkyExposure, 0.0, 1.0);
+
     float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 caveFloor = vec3(0.012, 0.014, 0.018);
     vec3 ambient = mix(groundAmbient, skyAmbient, hemi) * ambientIntensity;
     vec3 sunLight = sunColor * (sunIntensity * sunDiff * shadowVis);
 
@@ -205,7 +209,7 @@ void main()
     float tipHeight = clamp(1.0 - fragTexCoord.y, 0.0, 1.0);
     float rootAo = mix(0.68, 1.05, tipHeight);
 
-    vec3 lit = baseColor * (ambient + sunLight + localLights) * rootAo;
+    vec3 lit = baseColor * (caveFloor + ambient + sunLight + localLights) * rootAo;
 
     // Environmental height/exponential fog (atmospheric scattering), independent of the
     // render-distance boundary fade.
@@ -219,16 +223,19 @@ void main()
     float heightFog = 1.0 - exp(-dist3 * fogDensity * heightWeight);
     heightFog *= smoothstep(6.0, 34.0, dist3) * step(fogStart, 50000.0);
 
+    vec3 caveFogColor = vec3(0.008, 0.010, 0.014);
     float sunScatter = pow(max(dot(viewDir, L), 0.0), 4.0) * smoothstep(-0.08, 0.20, L.y);
-    vec3 envFogColor = mix(fogColor, fogSunScatter, clamp(sunScatter * 0.55, 0.0, 0.65));
+    vec3 skyEnvFog = mix(fogColor, fogSunScatter, clamp(sunScatter * 0.55, 0.0, 0.65));
+    vec3 envFogColor = mix(caveFogColor, skyEnvFog, skyExposure);
 
-    vec3 outRgb = mix(lit, envFogColor, clamp(heightFog * 0.78, 0.0, 1.0));
+    vec3 outRgb = mix(lit, envFogColor, clamp(heightFog * mix(0.35, 0.78, skyExposure), 0.0, 1.0));
 
     // Render-distance fog (horizontal): fade to the SAME sky colour the dome draws in this
     // exact direction, so fully fogged terrain equals the sky and dissolves into atmosphere.
     float horizonT = clamp((distXZ - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
     horizonT = horizonT * horizonT;
-    outRgb = mix(outRgb, atmosphereSkyColor(viewDir), horizonT);
+    vec3 horizonTarget = mix(caveFogColor, atmosphereSkyColor(viewDir), skyExposure);
+    outRgb = mix(outRgb, horizonTarget, horizonT);
 
     finalColor = vec4(outRgb, 1.0);
 }
@@ -268,6 +275,8 @@ void main()
     private int _locLightCount = -1;
     private int _locLightPosRadius = -1;
     private int _locLightColorIntensity = -1;
+    private int _locCameraSkyExposure = -1;
+    private float _cameraSkyExposure = float.NaN;
 
     public bool IsReady => _loaded && _shader.Id > 0;
     public Shader Shader => _shader;
@@ -320,8 +329,10 @@ void main()
             _locLightCount = Raylib.GetShaderLocation(_shader, "uLightCount");
             _locLightPosRadius = Raylib.GetShaderLocation(_shader, "uLightPosRadius");
             _locLightColorIntensity = Raylib.GetShaderLocation(_shader, "uLightColorIntensity");
+            _locCameraSkyExposure = Raylib.GetShaderLocation(_shader, "uCameraSkyExposure");
 
             _loaded = true;
+            SetCameraSkyExposure(1.0f);
             return true;
         }
         catch
@@ -424,6 +435,15 @@ void main()
         }
     }
 
+    public void SetCameraSkyExposure(float exposure)
+    {
+        float clamped = Math.Clamp(exposure, 0f, 1f);
+        if (!IsReady || _locCameraSkyExposure < 0 || _cameraSkyExposure == clamped)
+            return;
+        Raylib.SetShaderValue(_shader, _locCameraSkyExposure, clamped, ShaderUniformDataType.Float);
+        _cameraSkyExposure = clamped;
+    }
+
     public void Dispose()
     {
         if (_loaded && _shader.Id > 0 && Raylib.IsWindowReady())
@@ -432,5 +452,6 @@ void main()
         }
         _shader = default;
         _loaded = false;
+        _cameraSkyExposure = float.NaN;
     }
 }

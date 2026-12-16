@@ -148,10 +148,21 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
     private readonly List<SimulationInterestRegion> _voxelSimInterests = [];
 
     private readonly TerrainMaterialCache _materials;
+    public VoxelLightEngine LightEngine { get; }
 
     public OctreeChunkStreamer()
     {
         _materials = new TerrainMaterialCache(_terrainShader, _foliageShader, _textureCompositor);
+        LightEngine = new VoxelLightEngine(
+            coord => _multiChunkStreamingEnabled
+                ? (_chunkWorlds.TryGetValue(coord, out var w) ? w : null)
+                : (coord == default ? EditableWorld : null),
+            coord => _multiChunkStreamingEnabled
+                ? GetChunkRevision(coord)
+                : _replicationRootRevision,
+            null,
+            col => _columnSurfaceChunkYCache.TryGetValue(col, out var ext) ? ext.MaxChunkY : null,
+            ChunkWorldSize);
     }
 
     // Chunk streaming queues & state machine
@@ -817,6 +828,8 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         _streamChunkDepth = Math.Clamp(chunkDepth, 2, 6);
         ChunkResolution = 1 << _streamChunkDepth;
         ResetColumnSurfaceCache();
+        LightEngine.Clear();
+        LightEngine.ChunkWorldSize = ChunkWorldSize;
         _multiChunkStreamingEnabled = true;
         ForceDemandRefresh();
     }
@@ -828,6 +841,14 @@ public sealed partial class OctreeChunkStreamer : Node, IWorldEditHost
         WorldTimeSeconds += safeWorldDt;
         PumpGenerationApply();
         CurrentBiome = BiomeProvider.GetBiomeAt(FocusPosition.X, FocusPosition.Z);
+
+        LightEngine.ContentRegistry = ContentRegistry;
+        LightEngine.ChunkWorldSize = ChunkWorldSize;
+        if (!_multiChunkStreamingEnabled && LightEngine.VolumeCount == 0)
+            LightEngine.OnChunkLoaded(default);
+        var changedLights = LightEngine.ProcessDirty(WarmingTerrain ? 64 : 12);
+        if (changedLights.Count > 0)
+            _surfaceRenderer?.NotifyLightChanged(changedLights);
 
         long tSim = System.Diagnostics.Stopwatch.GetTimestamp();
         if (EnableFluidSimulation && _voxelSim.Enabled && ContentRegistry is not null)

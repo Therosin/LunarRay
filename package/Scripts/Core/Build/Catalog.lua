@@ -204,6 +204,7 @@ function Catalog.RegisterDefaultPack()
         { id = "logic_xor", name = "XOR Gate", shortLabel = "XOR", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-controls.png#0,0@2x2", color = { r = 190, g = 145, b = 235, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
         { id = "logic_delay", name = "Delay Gate", shortLabel = "DLY", category = "Logic", icon = "Textures/Atlas/LunarRay/logic-controls.png#0,1@2x2", color = { r = 225, g = 190, b = 105, a = 255 }, size = { x = 0.8, y = 0.8, z = 0.8 } },
         { id = "treasure_chest", name = "Supply Chest", shortLabel = "SUP", category = "Devices", icon = "Textures/UI/treasure_chest.png", color = { r = 195, g = 145, b = 70, a = 255 }, size = { x = 0.9, y = 0.8, z = 0.9 } },
+        { id = "torch", name = "Standing Torch", shortLabel = "TOR", category = "Devices", color = { r = 245, g = 160, b = 56, a = 255 }, size = { x = 0.4, y = 1.45, z = 0.4 } },
     }
 
     local available = {}

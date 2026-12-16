@@ -98,7 +98,7 @@ distance = 96.0                     # prop render radius in world units (24..320
 enabled = true                      # directional sun shadow map pass
 map_size = 2048                     # depth texture resolution (512 | 1024 | 2048 | 4096)
 distance = 110.0                    # independent shadow radius in world units (24..320; decoupled from render_distance)
-strength = 0.65                     # shadow darkening intensity (0.0..1.0)
+strength = 0.95                     # shadow darkening intensity (0.0..1.0)
 terrain_taps = 4                    # 4 for lower pixel cost, 9 for softer terrain shadows
 
 [rendering.lighting]

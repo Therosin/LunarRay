@@ -22,6 +22,7 @@ public interface ISurfaceContent
     bool AllowsBiomeBlend(string? block, string? resource, string? cover);
     float FoliageDensity(string? cover);
     BiomeSurfaceBlend? SampleBiome(Vector3 worldPosition) => null;
+    int BlockLightEmission(string? id) => 0;
     float WaterRecess => 0.12f;
 }
 

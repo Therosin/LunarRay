@@ -109,6 +109,9 @@ public sealed class EntityNode : Node3D
     public SkeletalAnimationState EnsureSkeletalAnimation() => SkeletalAnimation ??= new SkeletalAnimationState();
     public EntityEquipmentComponent? Equipment { get; internal set; }
     public EntityEquipmentComponent EnsureEquipment() => Equipment ??= new EntityEquipmentComponent();
+    public Dictionary<string, EntityVisualEffect> VisualEffects { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int StaticLightLevel { get; set; }
+    public Vector3 StaticLightOffset { get; set; }
     public EntityAffordances? CustomAffordances { get; set; }
     public Table? StateTable { get; internal set; }
     public CompiledScriptBinding? PrefabScript { get; internal set; }
@@ -292,6 +295,22 @@ public sealed class EntityNode : Node3D
         }
     }
 
+    private Vector2 SampleEntityVoxelLight()
+        => RenderStreamer is not null ? RenderStreamer.SampleVoxelLight(WorldCenter) : Vector2.UnitX;
+
+    private Color ModulateColorByVoxelLight(Color color)
+    {
+        if (IsEmissive || RenderStreamer is null)
+            return color;
+        var vlight = SampleEntityVoxelLight();
+        float factor = Math.Clamp(MathF.Max(vlight.X, vlight.Y), 0.04f, 1.0f);
+        return new Color(
+            (byte)(color.R * factor),
+            (byte)(color.G * factor),
+            (byte)(color.B * factor),
+            color.A);
+    }
+
     public override void Draw3D()
     {
         if (!Visible || !IsAlive)
@@ -308,10 +327,18 @@ public sealed class EntityNode : Node3D
                 var (min, max) = VoxelGrid.GetRenderBounds(Position, RotationEulerDeg, Scale);
                 if (!frustum.IntersectsAabb(min, max)) return;
             }
-            if (SurfaceOverrides is { Count: > 0 })
-                RenderStreamer.VoxelEntityDrawCalls += DrawVoxelGridWithSurfaceOverrides(RenderStreamer, RenderContentRegistry);
-            else
-                RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg, Scale);
+            RenderStreamer.SetFallbackVoxelLight(SampleEntityVoxelLight());
+            try
+            {
+                if (SurfaceOverrides is { Count: > 0 })
+                    RenderStreamer.VoxelEntityDrawCalls += DrawVoxelGridWithSurfaceOverrides(RenderStreamer, RenderContentRegistry);
+                else
+                    RenderStreamer.VoxelEntityDrawCalls += VoxelGrid.Draw3D(RenderStreamer, RenderContentRegistry, Position, RotationEulerDeg, Scale);
+            }
+            finally
+            {
+                RenderStreamer.SetFallbackVoxelLight(Vector2.UnitX);
+            }
             return;
         }
 
@@ -346,17 +373,25 @@ public sealed class EntityNode : Node3D
                                    * rotMat
                                    * Matrix4x4.CreateTranslation(Position + VisualOffset);
 
-                if (SurfaceOverrides is { Count: > 0 } && modelAsset.IsObjFormat && modelAsset.CpuObj is not null)
+                RenderStreamer?.SetFallbackVoxelLight(SampleEntityVoxelLight());
+                try
                 {
-                    DrawObjWithSurfaceOverrides(modelAsset, worldTransform, litMat);
-                }
-                else
-                {
-                    DrawModelWithOptionalOverride(modelAsset, worldTransform, litMat);
-                }
+                    if (SurfaceOverrides is { Count: > 0 } && modelAsset.IsObjFormat && modelAsset.CpuObj is not null)
+                    {
+                        DrawObjWithSurfaceOverrides(modelAsset, worldTransform, litMat);
+                    }
+                    else
+                    {
+                        DrawModelWithOptionalOverride(modelAsset, worldTransform, litMat);
+                    }
 
-                if (Equipment is { HasAny: true })
-                    Equipment.DrawAttachments(modelAsset, worldTransform, SkeletalAnimation, litMat, GetDrawTint());
+                    if (Equipment is { HasAny: true })
+                        Equipment.DrawAttachments(modelAsset, worldTransform, SkeletalAnimation, litMat, GetDrawTint());
+                }
+                finally
+                {
+                    RenderStreamer?.SetFallbackVoxelLight(Vector2.UnitX);
+                }
 
                 if (DrawWireframeBorder)
                 {
@@ -402,11 +437,12 @@ public sealed class EntityNode : Node3D
         if (string.Equals(VisualShape, "voxels", StringComparison.OrdinalIgnoreCase) &&
             VoxelVisuals is { Count: > 0 })
         {
+            var voxelColor = ModulateColorByVoxelLight(fillColor);
             for (int i = 0; i < VoxelVisuals.Count; i++)
             {
                 var v = VoxelVisuals[i];
                 var vPos = new Vector3(v.X + 0.5f, v.Y + 0.5f, v.Z + 0.5f) + VisualOffset;
-                Raylib.DrawCube(vPos, VisualScale.X, VisualScale.Y, VisualScale.Z, fillColor);
+                Raylib.DrawCube(vPos, VisualScale.X, VisualScale.Y, VisualScale.Z, voxelColor);
                 if (DrawWireframeBorder)
                     Raylib.DrawCubeWires(vPos, VisualScale.X, VisualScale.Y, VisualScale.Z, borderColor);
             }
@@ -415,7 +451,7 @@ public sealed class EntityNode : Node3D
         {
             if (SurfaceOverrides is { Count: > 0 })
             {
-                DrawBoxWithSurfaceOverrides(localCenter, drawSize, fillColor);
+                DrawBoxWithSurfaceOverrides(localCenter, drawSize, ModulateColorByVoxelLight(fillColor));
             }
             else if (TryResolveVisualComposite(out var composite))
             {
@@ -424,14 +460,17 @@ public sealed class EntityNode : Node3D
                 if (TryBeginBoxMaterialShader(composite))
                 {
                     DrawTexturedBox(localCenter, drawSize, composite.Albedo.Texture, tint, uv.X, uv.Y, uv.X + uv.Width, uv.Y + uv.Height);
+                    Rlgl.DrawRenderBatchActive();
                     Raylib.EndShaderMode();
+                    RenderStreamer?.SetFallbackVoxelLight(Vector2.UnitX);
                 }
                 else
                     DrawTexturedBox(localCenter, drawSize, composite.Albedo.Texture, tint, uv.X, uv.Y, uv.X + uv.Width, uv.Y + uv.Height);
             }
             else
             {
-                Raylib.DrawCube(localCenter, drawSize.X, drawSize.Y, drawSize.Z, fillColor);
+                var cubeColor = ModulateColorByVoxelLight(fillColor);
+                Raylib.DrawCube(localCenter, drawSize.X, drawSize.Y, drawSize.Z, cubeColor);
             }
             if (DrawWireframeBorder)
                 Raylib.DrawCubeWires(localCenter, drawSize.X + 0.004f, drawSize.Y + 0.004f, drawSize.Z + 0.004f, borderColor);
@@ -458,9 +497,9 @@ public sealed class EntityNode : Node3D
     // Use world lighting for authored surfaces and retain the unlit fallback for previews.
     private bool TryBeginBoxMaterialShader(CompositeMaterial material)
     {
-        if (material.HasNormal && RenderStreamer?.BoxShader is { } lighting)
+        if (RenderStreamer?.BoxShader is { } lighting)
         {
-            lighting.BeginBox(material);
+            lighting.BeginBox(material, SampleEntityVoxelLight());
             return true;
         }
         if (!material.HasEmissive && material.Opacity != VoxelOpacity.Cutout)
@@ -1004,7 +1043,11 @@ public sealed class EntityNode : Node3D
                 Rlgl.End();
                 Rlgl.SetTexture(0);
                 if (useShader)
+                {
+                    Rlgl.DrawRenderBatchActive();
                     Raylib.EndShaderMode();
+                    RenderStreamer?.SetFallbackVoxelLight(Vector2.UnitX);
+                }
                 return;
             }
 
@@ -1023,7 +1066,11 @@ public sealed class EntityNode : Node3D
                 Rlgl.End();
                 Rlgl.SetTexture(0);
                 if (materialShader)
+                {
+                    Rlgl.DrawRenderBatchActive();
                     Raylib.EndShaderMode();
+                    RenderStreamer?.SetFallbackVoxelLight(Vector2.UnitX);
+                }
                 return;
             }
 

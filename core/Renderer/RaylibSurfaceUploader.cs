@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using LunarRay.Core.Mesher;
+using LunarRay.Core.World;
 using Raylib_cs;
 
 namespace LunarRay.Core.Renderer;
@@ -10,6 +11,11 @@ internal sealed class RaylibSurfaceBatch : IDisposable
 {
     private Mesh _mesh;
     private readonly int _graphicsThreadId;
+    private readonly byte[]? _baseRgba;
+    private readonly byte _uniformR;
+    private readonly byte _uniformG;
+    private readonly byte _uniformB;
+    private readonly byte _uniformA;
     private bool _disposed;
     internal SurfaceMaterial Material { get; }
     internal int AtlasPage { get; }
@@ -17,7 +23,8 @@ internal sealed class RaylibSurfaceBatch : IDisposable
     internal string? MaterialKey { get; }
     internal Mesh Mesh => _disposed ? throw new ObjectDisposedException(nameof(RaylibSurfaceBatch)) : _mesh;
 
-    private RaylibSurfaceBatch(Mesh mesh, SurfaceMaterial material, int atlasPage, BoundingBox bounds, int graphicsThreadId, string? materialKey)
+    private RaylibSurfaceBatch(Mesh mesh, SurfaceMaterial material, int atlasPage, BoundingBox bounds, int graphicsThreadId, string? materialKey,
+        byte uniformR, byte uniformG, byte uniformB, byte uniformA, byte[]? baseRgba)
     {
         _mesh = mesh;
         Material = material;
@@ -25,6 +32,11 @@ internal sealed class RaylibSurfaceBatch : IDisposable
         Bounds = bounds;
         _graphicsThreadId = graphicsThreadId;
         MaterialKey = materialKey;
+        _uniformR = uniformR;
+        _uniformG = uniformG;
+        _uniformB = uniformB;
+        _uniformA = uniformA;
+        _baseRgba = baseRgba;
     }
 
     /// <summary>Raylib's native Matrix field order places translation in the last column.</summary>
@@ -43,15 +55,54 @@ internal sealed class RaylibSurfaceBatch : IDisposable
             mesh.TexCoords = Allocate<float>(batch.Vertices.Length * 2);
             mesh.Indices = Allocate<ushort>(batch.Indices.Length);
             mesh.Colors = Allocate<byte>(batch.Vertices.Length * 4);
+            mesh.TexCoords2 = Allocate<float>(batch.Vertices.Length * 2);
             if (batch.AtlasMetadata is { } atlas)
             {
                 mesh.Tangents = Allocate<float>(batch.Vertices.Length * 4);
                 atlas.AsSpan().CopyTo(new Span<Vector4>(mesh.Tangents, batch.Vertices.Length));
             }
-            if (batch.VertexColors is { } colors)
+            byte uniformR = 255, uniformG = 255, uniformB = 255, uniformA = 255;
+            byte[]? baseRgba = null;
+            if (batch.VertexColors is { } colors && colors.Length > 0)
+            {
                 colors.AsSpan().CopyTo(new Span<Color>(mesh.Colors, batch.Vertices.Length));
+                Color first = colors[0];
+                bool uniform = true;
+                for (int i = 1; i < colors.Length; i++)
+                {
+                    if (colors[i].R != first.R || colors[i].G != first.G || colors[i].B != first.B || colors[i].A != first.A)
+                    {
+                        uniform = false;
+                        break;
+                    }
+                }
+                if (uniform)
+                {
+                    uniformR = first.R;
+                    uniformG = first.G;
+                    uniformB = first.B;
+                    uniformA = first.A;
+                }
+                else
+                {
+                    baseRgba = new byte[batch.Vertices.Length * 4];
+                    new Span<byte>(mesh.Colors, batch.Vertices.Length * 4).CopyTo(baseRgba);
+                }
+            }
             else
+            {
                 new Span<byte>(mesh.Colors, batch.Vertices.Length * 4).Fill(255);
+            }
+
+            if (batch.VoxelLight is { } voxelLight)
+            {
+                voxelLight.AsSpan().CopyTo(new Span<Vector2>(mesh.TexCoords2, batch.Vertices.Length));
+            }
+            else
+            {
+                var tc2 = new Span<Vector2>(mesh.TexCoords2, batch.Vertices.Length);
+                tc2.Fill(new Vector2(1f, 0f));
+            }
             batch.Indices.AsSpan().CopyTo(new Span<ushort>(mesh.Indices, batch.Indices.Length));
             var min = new Vector3(float.PositiveInfinity);
             var max = new Vector3(float.NegativeInfinity);
@@ -110,7 +161,8 @@ internal sealed class RaylibSurfaceBatch : IDisposable
             Raylib.UploadMesh(ref mesh, false);
             if (mesh.VboId is null || mesh.VboId[0] == 0)
                 throw new InvalidOperationException("Raylib did not create a vertex buffer for the terrain mesh.");
-            return new RaylibSurfaceBatch(mesh, batch.Material, batch.AtlasPage, new BoundingBox(min, max), graphicsThreadId, batch.MaterialKey);
+            return new RaylibSurfaceBatch(mesh, batch.Material, batch.AtlasPage, new BoundingBox(min, max), graphicsThreadId, batch.MaterialKey,
+                uniformR, uniformG, uniformB, uniformA, baseRgba);
         }
         catch
         {
@@ -126,6 +178,30 @@ internal sealed class RaylibSurfaceBatch : IDisposable
             return buffer;
         }
     }
+
+#if !HEADLESS_MESHER_TESTS
+    internal unsafe void UpdateVoxelLighting(Vector3 chunkOrigin, VoxelLightEngine lightEngine)
+    {
+        if (_disposed || _mesh.VertexCount <= 0)
+            return;
+        RequireGraphicsThread(_graphicsThreadId);
+        if (_mesh.Vertices is null || _mesh.Normals is null || _mesh.TexCoords2 is null || _mesh.Colors is null)
+            return;
+
+        lightEngine.SampleBatchVertices(
+            chunkOrigin,
+            (float*)_mesh.Vertices,
+            (float*)_mesh.Normals,
+            _mesh.VertexCount,
+            (float*)_mesh.TexCoords2,
+            (byte*)_mesh.Colors,
+            _uniformR, _uniformG, _uniformB, _uniformA,
+            _baseRgba);
+
+        Raylib.UpdateMeshBuffer(_mesh, 3, _mesh.Colors, _mesh.VertexCount * 4, 0);
+        Raylib.UpdateMeshBuffer(_mesh, 5, _mesh.TexCoords2, _mesh.VertexCount * 2 * sizeof(float), 0);
+    }
+#endif
 
     public void Dispose()
     {

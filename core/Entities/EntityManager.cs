@@ -182,6 +182,7 @@ public sealed class EntityManager
         ApplyPrefabDefinition(entity, prefab);
         AttachPrefabVoxelGrid(entity, prefab);
         entity.SetTransform(position, yawDeg);
+        ApplyPrefabLight(entity, prefab);
 
         if (!string.IsNullOrWhiteSpace(ownerId))
             entity.Access.OwnerId = ownerId.Trim();
@@ -415,6 +416,8 @@ public sealed class EntityManager
             OnEntityDestroying?.Invoke(entity);
             DispatchEntityEvent(entity, "on_destroy");
             Animations.CancelForTarget($"entity:{entity.EntityId}");
+            ClearEntityStaticLight(entity);
+            PointLights?.ClearEntityLight(entity.EntityId);
 
             entity.IsAlive = false;
             entity.OnBoundsChanged = null;
@@ -532,11 +535,16 @@ public sealed class EntityManager
 
         if (prefab is not null)
         {
+            ApplyPrefabEffects(entity, prefab);
+
             if (prefab.Animation is not null)
                 entity.EnsureSkeletalAnimation().Configure(prefab.Animation);
 
             if (!replica && (prefab.Clothing is { Count: > 0 } || prefab.Equipment is { Count: > 0 }))
                 entity.EnsureEquipment().ApplyPrefabDefaults(prefab.Clothing, prefab.Equipment);
+
+            if (!replica)
+                ApplyPrefabLight(entity, prefab);
         }
 
         if (tags is not null)
@@ -1041,6 +1049,60 @@ public sealed class EntityManager
         return null;
     }
 
+    internal static (
+        float Radius,
+        float Intensity,
+        bool Loud,
+        List<string>? Tags,
+        string? ActorId,
+        string? TargetId,
+        string? EntityId,
+        string? SituationId,
+        string? ItemId) ParseStimulusOptions(DynValue? opts, string? defaultActorId = null, string? defaultEntityId = null)
+    {
+        float radius = 20f;
+        float intensity = 0.5f;
+        bool loud = false;
+        List<string>? tags = null;
+        string? actorId = defaultActorId;
+        string? targetId = null;
+        string? entityId = defaultEntityId;
+        string? situationId = null;
+        string? itemId = null;
+
+        if (opts is { Type: DataType.Table, Table: var tbl })
+        {
+            if (tbl.Get("radius").Type == DataType.Number) radius = (float)tbl.Get("radius").Number;
+            if (tbl.Get("intensity").Type == DataType.Number) intensity = (float)tbl.Get("intensity").Number;
+            if (tbl.Get("loud").Type == DataType.Boolean) loud = tbl.Get("loud").Boolean;
+
+            string? ReadOptString(string key, string? fallback)
+            {
+                var v = tbl.Get(key);
+                return v.Type == DataType.String && !string.IsNullOrWhiteSpace(v.String) ? v.String.Trim() : fallback;
+            }
+
+            actorId = ReadOptString("actorId", actorId);
+            targetId = ReadOptString("targetId", targetId);
+            entityId = ReadOptString("entityId", entityId);
+            situationId = ReadOptString("situationId", situationId);
+            itemId = ReadOptString("itemId", itemId);
+
+            var tagsVal = tbl.Get("tags");
+            if (tagsVal.Type == DataType.Table)
+            {
+                tags = [];
+                foreach (var item in tagsVal.Table.Values)
+                {
+                    if (item.Type == DataType.String && !string.IsNullOrWhiteSpace(item.String))
+                        tags.Add(item.String);
+                }
+            }
+        }
+
+        return (radius, intensity, loud, tags, actorId, targetId, entityId, situationId, itemId);
+    }
+
     [LuaBindingGroup("Entities and world raycasts")]
     [LuaBinding("Entities.Spawn", "prefabId:string;x:number;y:number;z:number;opts?:any|nil", "EntityLuaHandle", "spawn.")]
     [LuaBinding("Entities.SpawnBuildableGrid", "brushSpec:string;x:number;y:number;z:number;opts?:any|nil", "EntityLuaHandle", "spawn buildable grid.")]
@@ -1054,6 +1116,7 @@ public sealed class EntityManager
     [LuaBinding("Entities.FindByPrefab", "prefabId:string", "EntityLuaHandle[]", "find by prefab.")]
     [LuaBinding("Entities.FindByTag", "tag:string", "EntityLuaHandle[]", "find by tag.")]
     [LuaBinding("Entities.Interact", "entityOrId:any;actorId?:string|nil", "boolean, string|nil", "interact.")]
+    [LuaBinding("Entities.EmitStimulus", "x:number;y:number;z:number;kind:string;opts?:table|nil", "void", "Emit a world stimulus at (x, y, z) into the AI StimulusBus.")]
     [LuaBinding("Entities.SnapToGrid", "x:number;y:number;z:number;nx?:number|nil;ny?:number|nil;nz?:number|nil", "number, number, number", "snap to grid.")]
     [LuaBinding("Entities.GetPrefabIds", "", "string[]", "get prefab ids.")]
     [LuaBinding("World.Raycast", "ox:number;oy:number;oz:number;dx:number;dy:number;dz:number;maxDist?:number|nil;opts?:RaycastOptions|nil", "RaycastHit|nil", "raycast.")]
@@ -1232,6 +1295,26 @@ public sealed class EntityManager
             return ok
                 ? DynValue.NewTuple(DynValue.True, DynValue.Nil)
                 : DynValue.NewTuple(DynValue.False, DynValue.NewString(reason ?? "Interaction failed."));
+        }));
+
+        lua.RegisterFunction("Entities.EmitStimulus", new Action<double, double, double, string, DynValue?>((x, y, z, kind, opts) =>
+        {
+            if (string.IsNullOrWhiteSpace(kind) || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                return;
+
+            var parsed = ParseStimulusOptions(opts);
+            Ai.EmitStimulus(
+                kind: kind.Trim(),
+                tags: parsed.Tags,
+                worldPos: new Vector3((float)x, (float)y, (float)z),
+                radius: parsed.Radius,
+                loud: parsed.Loud,
+                intensity: parsed.Intensity,
+                actorId: parsed.ActorId,
+                targetId: parsed.TargetId,
+                entityId: parsed.EntityId,
+                situationId: parsed.SituationId,
+                itemId: parsed.ItemId);
         }));
 
         lua.RegisterFunction("Entities.SnapToGrid", new Func<double, double, double, double?, double?, double?, DynValue>((x, y, z, nx, ny, nz) =>
@@ -1419,8 +1502,82 @@ public sealed class EntityManager
         }
     }
 
+    private static void ApplyPrefabEffects(EntityNode entity, PrefabDefinition prefab)
+    {
+        if (prefab.Effects is not { Count: > 0 })
+            return;
+
+        foreach (var spec in prefab.Effects)
+        {
+            string id = string.IsNullOrWhiteSpace(spec.Id) ? "default" : spec.Id.Trim();
+            string type = string.IsNullOrWhiteSpace(spec.Type) ? "fire" : spec.Type.Trim();
+            var offset = spec.Offset is { Length: >= 3 } o
+                ? new Vector3(o[0], o[1], o[2])
+                : Vector3.Zero;
+
+            entity.VisualEffects[id] = new EntityVisualEffect
+            {
+                Id = id,
+                Type = type,
+                Offset = offset,
+                Width = MathF.Max(0.02f, spec.Width),
+                Height = MathF.Max(0.02f, spec.Height),
+                Intensity = Math.Clamp(spec.Intensity, 0f, 1.5f),
+                Enabled = spec.Enabled,
+                CoreColor = EntityVisualEffect.ParseColorVec3(spec.Colors?.Core, FireShader.DefaultCoreColor),
+                MidColor = EntityVisualEffect.ParseColorVec3(spec.Colors?.Mid, FireShader.DefaultMidColor),
+                TipColor = EntityVisualEffect.ParseColorVec3(spec.Colors?.Tip, FireShader.DefaultTipColor),
+            };
+        }
+    }
+
+    private void ApplyPrefabLight(EntityNode entity, PrefabDefinition prefab)
+    {
+        if (prefab.Light is not { } spec)
+            return;
+
+        var color = EntityVisualEffect.ParseColorVec3(spec.Color, new Vector3(1f, 0.9f, 0.7f));
+        var offset = spec.Offset is { Length: >= 3 } o
+            ? new Vector3(o[0], o[1], o[2])
+            : new Vector3(0f, 0.5f, 0f);
+
+        PointLights?.SetEntityLight(entity, color, spec.Intensity, spec.Radius, offset, spec.Enabled);
+        if (spec.StaticLevel > 0 && spec.Enabled)
+            SetEntityStaticLight(entity, spec.StaticLevel, offset);
+    }
+
+    internal void SetEntityStaticLight(EntityNode entity, int level, Vector3 offset)
+    {
+        if (entity.StaticLightLevel > 0)
+            _renderStreamer?.LightEngine.ClearStaticLight(entity.Position + entity.StaticLightOffset);
+
+        if (level > 0)
+        {
+            int clamped = Math.Clamp(level, 1, 15);
+            entity.StaticLightLevel = clamped;
+            entity.StaticLightOffset = offset;
+            _renderStreamer?.LightEngine.SetStaticLight(entity.Position + offset, clamped);
+        }
+        else
+        {
+            entity.StaticLightLevel = 0;
+            entity.StaticLightOffset = Vector3.Zero;
+        }
+    }
+
+    internal void ClearEntityStaticLight(EntityNode entity)
+    {
+        if (entity.StaticLightLevel > 0)
+        {
+            _renderStreamer?.LightEngine.ClearStaticLight(entity.Position + entity.StaticLightOffset);
+            entity.StaticLightLevel = 0;
+            entity.StaticLightOffset = Vector3.Zero;
+        }
+    }
+
     private static void ApplyPrefabDefinition(EntityNode entity, PrefabDefinition prefab)
     {
+        ApplyPrefabEffects(entity, prefab);
         if (prefab.Tags is { Count: > 0 })
         {
             foreach (var tag in prefab.Tags)

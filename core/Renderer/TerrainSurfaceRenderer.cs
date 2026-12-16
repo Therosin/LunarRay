@@ -17,6 +17,10 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     private readonly record struct DrawBatch(DrawItem Item, Vector3 Min, Vector3 Max, int Triangles);
     private readonly record struct DrawChunk(Vector3 Origin, int Level, DrawBatch[] Batches, TerrainChunkGraphics Graphics);
     private readonly Dictionary<OctreeChunkCoord, DrawChunk> _scene = [];
+    private readonly Dictionary<OctreeChunkCoord, long> _appliedLightRevisions = [];
+    private readonly HashSet<OctreeChunkCoord> _pendingLightRefresh = [];
+    private readonly List<OctreeChunkCoord> _lightRefreshScratch = [];
+    private VoxelLightEngine? _lightEngine;
     private struct TranslucentSortEntry : IComparable<TranslucentSortEntry>
     {
         public float Key;
@@ -181,9 +185,93 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
                     batch.Bounds.Max + origin, mesh.TriangleCount);
         }
         if (draws is null)
+        {
             _scene.Remove(chunk.Coord);
+            _appliedLightRevisions.Remove(chunk.Coord);
+            _pendingLightRefresh.Remove(chunk.Coord);
+        }
         else
-            _scene.Add(chunk.Coord, new DrawChunk(origin, level, draws, chunk.Graphics));
+        {
+            var drawChunk = new DrawChunk(origin, level, draws, chunk.Graphics);
+            _scene.Add(chunk.Coord, drawChunk);
+            if (_lightEngine is { } le && le.TryGetVolume(chunk.Coord, out var vol) && vol.IsLit)
+            {
+                ApplyChunkLighting(chunk.Coord, drawChunk, le, vol);
+            }
+            else
+            {
+                _pendingLightRefresh.Add(chunk.Coord);
+            }
+        }
+    }
+
+    internal void SetLightEngine(VoxelLightEngine? engine)
+    {
+        if (ReferenceEquals(_lightEngine, engine))
+            return;
+        _lightEngine = engine;
+        _appliedLightRevisions.Clear();
+        _pendingLightRefresh.Clear();
+        if (_lightEngine is not null)
+        {
+            foreach (var coord in _scene.Keys)
+                _pendingLightRefresh.Add(coord);
+        }
+    }
+
+    internal void NotifyLightChanged(IReadOnlyList<OctreeChunkCoord> coords)
+    {
+        if (_lightEngine is null || coords.Count == 0)
+            return;
+        for (int i = 0; i < coords.Count; i++)
+        {
+            var coord = coords[i];
+            if (_scene.ContainsKey(coord))
+                _pendingLightRefresh.Add(coord);
+        }
+    }
+
+    private void ApplyChunkLighting(OctreeChunkCoord coord, DrawChunk drawChunk, VoxelLightEngine le, ChunkLightVolume vol)
+    {
+        var surfaceBatches = drawChunk.Graphics.Surface.Batches;
+        for (int i = 0; i < surfaceBatches.Count; i++)
+            surfaceBatches[i].UpdateVoxelLighting(drawChunk.Origin, le);
+        _appliedLightRevisions[coord] = vol.Revision;
+        _pendingLightRefresh.Remove(coord);
+    }
+
+    private void RefreshPendingLighting(int budget)
+    {
+        if (_lightEngine is not { } le || _pendingLightRefresh.Count == 0 || budget <= 0)
+            return;
+
+        _lightRefreshScratch.Clear();
+        foreach (var coord in _pendingLightRefresh)
+        {
+            _lightRefreshScratch.Add(coord);
+            if (_lightRefreshScratch.Count >= budget * 2)
+                break;
+        }
+
+        int updated = 0;
+        for (int i = 0; i < _lightRefreshScratch.Count && updated < budget; i++)
+        {
+            var coord = _lightRefreshScratch[i];
+            if (!_scene.TryGetValue(coord, out var drawChunk))
+            {
+                _pendingLightRefresh.Remove(coord);
+                continue;
+            }
+            if (!le.TryGetVolume(coord, out var vol) || !vol.IsLit)
+                continue;
+            if (_appliedLightRevisions.TryGetValue(coord, out long rev) && rev == vol.Revision)
+            {
+                _pendingLightRefresh.Remove(coord);
+                continue;
+            }
+            ApplyChunkLighting(coord, drawChunk, le, vol);
+            updated++;
+        }
     }
 
     private void CountRequested(RenderQuality displayed, RenderQuality requested, int delta)
@@ -371,6 +459,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         _work.Tick(epoch, observation.Chunks, Score, workers, uploadBudget, releaseBudget, streamed, Retain,
             demandRefreshRequested: demandRefresh, departures: observation.Departures,
             uploadBudgetMs: warming ? double.PositiveInfinity : 2.0);
+        RefreshPendingLighting(warming ? 64 : 16);
         LastSchedulerMs = System.Diagnostics.Stopwatch.GetElapsedTime(tStart).TotalMilliseconds;
 
         long tAtlas = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -653,12 +742,14 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
     {
         try
         {
+            _shader.SetVoxelLightMode(true);
             _shader.SetAlphaCutoff(0);
             foreach (var item in _opaque)
                 Draw(item);
             _shader.SetAlphaCutoff(0.45f);
             foreach (var item in _cutout)
                 Draw(item);
+            _shader.SetVoxelLightMode(false);
             if (_foliageDraw.Count > 0)
             {
                 Rlgl.DisableBackfaceCulling();
@@ -682,6 +773,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         }
         finally
         {
+            _shader.SetVoxelLightMode(false);
             _shader.SetAlphaCutoff(0);
             _shader.ClearSurfaceMaps();
         }
@@ -694,6 +786,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         Rlgl.DisableDepthMask();
         try
         {
+            _shader.SetVoxelLightMode(true);
             _shader.SetAlphaCutoff(0.02f);
             foreach (var item in _translucent)
             {
@@ -704,6 +797,7 @@ internal sealed class TerrainSurfaceRenderer : IDisposable
         }
         finally
         {
+            _shader.SetVoxelLightMode(false);
             _shader.SetAlphaCutoff(0);
             _shader.SetFluidPass(false, _elapsed);
             _shader.ClearSurfaceMaps();

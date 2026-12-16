@@ -133,6 +133,7 @@ public sealed class PrefabAiSpec
     public bool Enabled { get; init; }
     public string Role { get; init; } = "scout";
     public string DialogueRole { get; init; } = "any";
+    public string? SocialId { get; init; }
     public float SightRadius { get; init; } = 18f;
     public float HearingRadius { get; init; } = 28f;
     public float MoveSpeed { get; init; } = 3.6f;

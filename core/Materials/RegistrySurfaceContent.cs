@@ -26,6 +26,8 @@ public sealed class RegistrySurfaceContent(
 
     public BiomeSurfaceBlend? SampleBiome(Vector3 worldPosition) => sampleBiome?.Invoke(worldPosition);
 
+    public int BlockLightEmission(string? id) => _registry?.ResolveLightEmission(id) ?? 0;
+
     public float WaterRecess => OctreeBiomeTerrainGenerator.WaterSurfaceRecess;
 
     public static string CompositorKey(SurfaceMaterial material) => LayeredMaterialKey.Compose(material);

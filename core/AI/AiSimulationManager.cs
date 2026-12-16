@@ -19,6 +19,7 @@
 
 using System.Numerics;
 using LunarRay.Core.Entities;
+using LunarRay.Core.Persistence;
 using LunarRay.Core.World;
 using LunarRay.Core.World.Content;
 using LunarRay.Core.Renderer;
@@ -32,12 +33,21 @@ namespace LunarRay.Core.AI;
 public sealed class AiSimulationManager
 {
     private readonly List<NpcAgentComponent> _agentsScratch = new(32);
+    private GameKeyRegistry? _gameKeys;
+    private PlayerDataStore? _playerData;
 
     public StimulusBus Stimuli { get; } = new();
     public DialogueDirector Dialogue { get; } = new();
     public double ElapsedSec { get; private set; }
+    public Action<FactBag, NpcAgentComponent, EntityNode, string?>? FactProjector { get; set; }
 
     public event Action<string, UtilityActionCandidate>? OnDecisionMade;
+
+    public void AttachWorldContext(GameKeyRegistry? gameKeys, PlayerDataStore? playerData)
+    {
+        _gameKeys = gameKeys;
+        _playerData = playerData;
+    }
 
     public Stimulus EmitStimulus(
         string kind,
@@ -103,7 +113,8 @@ public sealed class AiSimulationManager
                     ? agent.Mind.Situations.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)
                     : null;
 
-                PerceptionSystem.Perceive(agent, self, entities, registry, Stimuli, streamer, ElapsedSec);
+                PerceptionSystem.Perceive(agent, self, entities, registry, Stimuli, streamer, ElapsedSec,
+                    _gameKeys, _playerData, FactProjector);
 
                 if (prevSituations is not null && self.PrefabScript is not null)
                 {
@@ -171,6 +182,7 @@ public sealed class AiSimulationManager
                 NpcLocomotion.Step(agent, self, streamer, entities, dt);
         }
 
-        Dialogue.Tick(_agentsScratch, entityMap, registry, Stimuli, streamer, ElapsedSec, entities: entities);
+        Dialogue.Tick(_agentsScratch, entityMap, registry, Stimuli, streamer, ElapsedSec,
+            entities: entities, gameKeys: _gameKeys, playerData: _playerData, factProjector: FactProjector);
     }
 }

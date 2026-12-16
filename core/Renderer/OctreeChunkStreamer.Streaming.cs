@@ -43,6 +43,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (world is null) return;
         world.SetWorldBounds(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[coord] = world;
+        LightEngine.OnChunkLoaded(coord);
         RecordTerrainChange(coord);
         _pinnedChunks.Add(coord);
         _rayBoundsCaches.TryRemove(coord, out _);
@@ -140,6 +141,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!_chunkWorlds.ContainsKey(coord)) return;
         world.SetWorldBounds(coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[coord] = world;
+        LightEngine.OnChunkLoaded(coord);
         _rayBoundsCaches.TryRemove(coord, out _);
         _chunkHasSolid.TryRemove(coord, out _);
         MarkEditedRegionDirty(coord, coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);

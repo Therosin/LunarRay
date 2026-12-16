@@ -18,6 +18,7 @@ local Session = require("Core.Session")
 local Devices = require("Core.Devices")
 local DeviceEditor = require("GUI.DeviceEditor")
 local Stats = require("Core.Stats")
+local ActorMeta = require("Core.ActorMeta")
 local StatusEffects = require("Core.StatusEffects")
 local Vitals = require("Core.Vitals")
 local Containers = require("Core.Containers")
@@ -28,6 +29,8 @@ local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
 local Fieldwork = require("Core.Fieldwork")
+local WorldEvents = require("Core.WorldEvents")
+local NpcBridge = require("Core.NpcBridge")
 local BuildSystem = require("Core.BuildSystem")
 local WorldEditor = require("Core.WorldEditor")
 
@@ -75,6 +78,7 @@ function OnInitAllLoaded()
     -- Initialize session & Core subsystems (authority-first: works in standalone & MP)
     Session.Init()
     Stats.Init()
+    ActorMeta.Init()
     StatusEffects.Init()
     Vitals.Init()
     Containers.Init()
@@ -85,6 +89,8 @@ function OnInitAllLoaded()
     Crafting.Init()
     Engineering.Init()
     Fieldwork.Init()
+    WorldEvents.Init()
+    NpcBridge.Init()
     local actor = Session.GetLocalActorId()
     Devices.Init({ actorId = actor })
     BuildSystem.Init({ actorId = actor })
@@ -133,6 +139,8 @@ function OnWorldUnloading()
         BuildSystem.Shutdown,
         DeviceEditor.Destroy,
         Devices.Shutdown,
+        NpcBridge.Shutdown,
+        WorldEvents.Shutdown,
         Fieldwork.Shutdown,
         Engineering.Shutdown,
         Crafting.Shutdown,
@@ -142,6 +150,7 @@ function OnWorldUnloading()
         Stamina.Shutdown,
         Vitals.Shutdown,
         StatusEffects.Shutdown,
+        ActorMeta.Shutdown,
         Stats.Shutdown,
         Session.Shutdown,
         Console.Destroy,

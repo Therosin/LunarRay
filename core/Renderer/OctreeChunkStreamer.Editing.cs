@@ -540,12 +540,14 @@ public sealed partial class OctreeChunkStreamer : Node
             long previous = _replicationRootRevision;
             _replicationRootRevision = previous + 1;
             RecordChunkChange(new OctreeChunkCoord(0, 0, 0), previous, previous + 1, changed);
+            LightEngine.OnChunkEdited(default);
             return;
         }
 
         long from = _chunkRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1) - 1;
         _chunkContentRevisions.AddOrUpdate(coord, 1, static (_, previous) => previous + 1);
         RecordChunkChange(coord, from, from + 1, changed);
+        LightEngine.OnChunkEdited(coord);
         RecordTerrainChange(coord);
     }
 

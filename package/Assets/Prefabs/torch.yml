@@ -1,0 +1,50 @@
+id: torch
+name: Standing Torch
+kind: entity
+solid: false
+tags: [light, fire, torch, device]
+bounds:
+  size: [0.35, 1.45, 0.35]
+  offset: [0.0, 0.725, 0.0]
+visual:
+  model: Objects/Equipment/staff.obj
+  scale: [0.65, 0.65, 0.65]
+  wireframeBorder: false
+effects:
+  - id: flame
+    type: fire
+    offset: [0.0, 1.32, 0.0]
+    width: 0.28
+    height: 0.42
+    intensity: 1.0
+    enabled: true
+    colors:
+      core: "#FFF5C7"
+      mid: "#FF8A1F"
+      tip: "#D62908"
+light:
+  color: "#FFAD52"
+  radius: 13.0
+  intensity: 1.7
+  offset: [0.0, 1.45, 0.0]
+  enabled: true
+  staticLevel: 12
+affordances:
+  comfort: 0.55
+  curiosity: 0.35
+  danger: 0.25
+  interaction: 0.50
+io:
+  inputs:
+    on:
+      type: boolean
+      mode: single
+      default: true
+      anchor: [0.0, 0.7, 0.0]
+script:
+  file: Core/Devices/Prefabs/Torch.lua
+  events:
+    on_spawn: on_spawn
+    on_load: on_load
+    on_interact: on_interact
+    on_input_changed: on_input_changed

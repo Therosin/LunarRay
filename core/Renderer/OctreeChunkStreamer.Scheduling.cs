@@ -966,6 +966,7 @@ public sealed partial class OctreeChunkStreamer : Node
         world.SetWorldBounds(completion.Coord.ToWorldOrigin(ChunkWorldSize), ChunkWorldSize);
         _chunkWorlds[completion.Coord] = world;
         _chunkRevisions[completion.Coord] = 0;
+        LightEngine.OnChunkLoaded(completion.Coord);
         RecordTerrainChange(completion.Coord);
         if (completion.Snapshot is { } snapshot && ReferenceEquals(_surfaceContentContext?.Content, completion.Content))
             _surfaceRenderer?.SeedSnapshot(completion.Epoch,
@@ -1100,6 +1101,7 @@ public sealed partial class OctreeChunkStreamer : Node
         if (!keepWorld)
         {
             _chunkWorlds.TryRemove(coord, out _);
+            LightEngine.OnChunkUnloaded(coord);
             RecordTerrainChange(coord);
             _rayBoundsCaches.TryRemove(coord, out _);
             _chunkRevisions.TryRemove(coord, out _);

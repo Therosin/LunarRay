@@ -106,7 +106,7 @@ public sealed record EngineSettings(
     bool ShadowsEnabled = true,
     int ShadowMapSize = 2048,
     float ShadowDistance = 110.0f,
-    float ShadowStrength = 0.65f,
+    float ShadowStrength = 0.95f,
     int MaxPointLights = 12,
     float PointLightDistance = 96.0f,
     // [audio] VFS-backed 2D/3D audio buses

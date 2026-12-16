@@ -6,6 +6,8 @@ collision: fluid
 canHostCover: false
 canContainResource: false
 alpha: 0.92
+emissive: true
+lightEmission: 14
 textures:
   all: Textures/Atlas/LunarRay/wilds.png#0,1@2x2
 fluid:
