@@ -1,0 +1,10 @@
+id: pa_wall_window
+name: Window Wall (Makeshift)
+kind: entity
+solid: true
+tags: [structure, wall, window, base]
+bounds:
+  size: [2.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wall_1_window_1.glb

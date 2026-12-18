@@ -1,0 +1,10 @@
+id: pa_wall_brick
+name: Brick Wall (Makeshift)
+kind: entity
+solid: true
+tags: [structure, wall, base]
+bounds:
+  size: [2.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wall_1_brick.glb

@@ -1,0 +1,10 @@
+id: tent_assembled
+name: Assembled Tent
+kind: entity
+solid: true
+tags: [structure, tent, shelter]
+bounds:
+  size: [3.0, 2.0, 2.5]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/SurvivalKit/Assembled_Tent_A.gltf

@@ -1,0 +1,10 @@
+id: pa_wall_spiked
+name: Spiked Wall
+kind: entity
+solid: true
+tags: [structure, wall, defense, base]
+bounds:
+  size: [2.0, 2.0, 0.5]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wall_spiked.glb

@@ -42,6 +42,7 @@ function Catalog.Register(spec)
         name = spec.name or id,
         shortLabel = spec.shortLabel or (spec.name or id):sub(1, 4):upper(),
         category = spec.category or "Misc",
+        subcategory = spec.subcategory or spec.subCategory or nil,
         kind = spec.kind or "entity", -- "grid_block" | "entity" | "tool" | "item"
         color = spec.color or { r = 130, g = 148, b = 175, a = 255 },
         icon = spec.icon,
@@ -91,14 +92,17 @@ function Catalog.Get(id)
     return key and Catalog._entries[key] or nil
 end
 
-function Catalog.List(category)
+function Catalog.List(category, subcategory)
     if Catalog._brushesEnabled then Catalog.SyncBrushes() end
     local out = {}
     local filter = (type(category) == "string" and category ~= "" and category:lower() ~= "all") and category:lower() or nil
+    local subFilter = (type(subcategory) == "string" and subcategory ~= "" and subcategory:lower() ~= "all") and subcategory:lower() or nil
     for i = 1, #Catalog._order do
         local entry = Catalog._entries[Catalog._order[i]]
         -- Items live in the Inventory window; the Build Library lists placeables only.
-        if entry and entry.kind ~= "item" and (not filter or entry.category:lower() == filter) then
+        if entry and entry.kind ~= "item"
+            and (not filter or entry.category:lower() == filter)
+            and (not subFilter or (entry.subcategory and entry.subcategory:lower() == subFilter)) then
             table.insert(out, entry)
         end
     end
@@ -117,6 +121,27 @@ function Catalog.Categories()
             table.insert(list, entry.category)
         end
     end
+    return list
+end
+
+--- Returns sorted unique subcategories for a given top-level category.
+--- Pass "all" or nil to aggregate across all categories.
+function Catalog.Subcategories(category)
+    if Catalog._brushesEnabled then Catalog.SyncBrushes() end
+    local seen = {}
+    local list = {}
+    local filter = (type(category) == "string" and category ~= "" and category:lower() ~= "all") and category:lower() or nil
+    for i = 1, #Catalog._order do
+        local entry = Catalog._entries[Catalog._order[i]]
+        if entry and entry.kind ~= "item" and (not filter or entry.category:lower() == filter) then
+            local sub = entry.subcategory
+            if type(sub) == "string" and sub ~= "" and not seen[sub] then
+                seen[sub] = true
+                table.insert(list, sub)
+            end
+        end
+    end
+    table.sort(list)
     return list
 end
 
@@ -245,6 +270,52 @@ function Catalog.RegisterDefaultPack()
         })
     end
 
+    -- 2b. Structure prefabs (modular building parts)
+    local structurePresets = {
+        -- Medieval Village Kit
+        { id = "floor_wood_dark", name = "Wood Floor (Dark)", shortLabel = "FLR", subcategory = "Foundations", prefabId = "floor_wood_dark", color = { r = 120, g = 90, b = 55, a = 255 }, size = { x = 1.0, y = 0.15, z = 1.0 } },
+        { id = "wall_plaster_straight", name = "Plaster Wall", shortLabel = "WAL", subcategory = "Walls", prefabId = "wall_plaster_straight", color = { r = 195, g = 185, b = 165, a = 255 }, size = { x = 1.0, y = 2.0, z = 0.3 } },
+        { id = "wall_plaster_door_flat", name = "Plaster Wall (Door)", shortLabel = "DOR", subcategory = "Walls", prefabId = "wall_plaster_door_flat", color = { r = 195, g = 185, b = 165, a = 255 }, size = { x = 1.0, y = 2.0, z = 0.3 } },
+        { id = "wall_plaster_window_wide", name = "Plaster Wall (Window)", shortLabel = "WIN", subcategory = "Walls", prefabId = "wall_plaster_window_wide", color = { r = 195, g = 185, b = 165, a = 255 }, size = { x = 1.0, y = 2.0, z = 0.3 } },
+        { id = "roof_roundtiles_4x4", name = "Round Tile Roof (4x4)", shortLabel = "ROF", subcategory = "Roofs", prefabId = "roof_roundtiles_4x4", color = { r = 160, g = 100, b = 60, a = 255 }, size = { x = 4.0, y = 0.5, z = 4.0 } },
+        { id = "stairs_exterior_straight", name = "Exterior Stairs", shortLabel = "STR", subcategory = "Stairs", prefabId = "stairs_exterior_straight", color = { r = 170, g = 160, b = 140, a = 255 }, size = { x = 1.0, y = 1.0, z = 2.0 } },
+        { id = "balcony_simple_straight", name = "Balcony (Simple)", shortLabel = "BAL", subcategory = "Balconies", prefabId = "balcony_simple_straight", color = { r = 150, g = 130, b = 100, a = 255 }, size = { x = 1.0, y = 0.3, z = 1.0 } },
+        -- Medieval Camp Kit
+        { id = "tent_01", name = "Tent (Small)", shortLabel = "TNT", subcategory = "Tents", prefabId = "tent_01", color = { r = 140, g = 110, b = 70, a = 255 }, size = { x = 2.0, y = 1.5, z = 2.0 } },
+        { id = "tent_02", name = "Tent (Medium)", shortLabel = "TNT", subcategory = "Tents", prefabId = "tent_02", color = { r = 140, g = 110, b = 70, a = 255 }, size = { x = 3.0, y = 2.0, z = 3.0 } },
+        { id = "tent_03", name = "Tent (Large)", shortLabel = "TNT", subcategory = "Tents", prefabId = "tent_03", color = { r = 140, g = 110, b = 70, a = 255 }, size = { x = 4.0, y = 2.5, z = 4.0 } },
+        { id = "camp_flooring", name = "Camp Flooring", shortLabel = "FLR", subcategory = "Foundations", prefabId = "camp_flooring", color = { r = 110, g = 90, b = 60, a = 255 }, size = { x = 2.0, y = 0.1, z = 2.0 } },
+        -- Survival Kit
+        { id = "tent_survival_a", name = "Survival Tent", shortLabel = "TNT", subcategory = "Tents", prefabId = "tent_survival_a", color = { r = 100, g = 120, b = 80, a = 255 }, size = { x = 2.5, y = 1.8, z = 2.0 } },
+        { id = "tent_assembled", name = "Assembled Tent", shortLabel = "TNT", subcategory = "Tents", prefabId = "tent_assembled", color = { r = 100, g = 120, b = 80, a = 255 }, size = { x = 3.0, y = 2.0, z = 2.5 } },
+        -- Post-Apocalyptic
+        { id = "pa_wall_1", name = "Makeshift Wall", shortLabel = "WAL", subcategory = "Walls", prefabId = "pa_wall_1", color = { r = 130, g = 120, b = 100, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.3 } },
+        { id = "pa_wall_brick", name = "Brick Wall (Makeshift)", shortLabel = "BRK", subcategory = "Walls", prefabId = "pa_wall_brick", color = { r = 140, g = 110, b = 90, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.3 } },
+        { id = "pa_wall_door_boarded", name = "Boarded Door Wall", shortLabel = "DOR", subcategory = "Walls", prefabId = "pa_wall_door_boarded", color = { r = 130, g = 110, b = 85, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.3 } },
+        { id = "pa_wall_window", name = "Window Wall (Makeshift)", shortLabel = "WIN", subcategory = "Walls", prefabId = "pa_wall_window", color = { r = 130, g = 120, b = 100, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.3 } },
+        { id = "pa_wall_spiked", name = "Spiked Wall", shortLabel = "SPK", subcategory = "Defense", prefabId = "pa_wall_spiked", color = { r = 120, g = 110, b = 90, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.5 } },
+        { id = "pa_wooden_wall", name = "Wooden Wall", shortLabel = "WOD", subcategory = "Walls", prefabId = "pa_wooden_wall", color = { r = 120, g = 90, b = 55, a = 255 }, size = { x = 2.0, y = 2.0, z = 0.3 } },
+        { id = "pa_wooden_spike_barricade", name = "Spike Barricade", shortLabel = "BAR", subcategory = "Defense", prefabId = "pa_wooden_spike_barricade", color = { r = 110, g = 85, b = 50, a = 255 }, size = { x = 2.0, y = 1.5, z = 0.5 } },
+        { id = "pa_ground_planks", name = "Plank Floor", shortLabel = "PLK", subcategory = "Foundations", prefabId = "pa_ground_planks", color = { r = 115, g = 85, b = 50, a = 255 }, size = { x = 2.0, y = 0.1, z = 2.0 } },
+    }
+
+    for _, s in ipairs(structurePresets) do
+        if next(available) == nil or available[s.id:lower()] then
+            Catalog.Register({
+                id = s.id,
+                name = s.name,
+                shortLabel = s.shortLabel,
+                category = "Structures",
+                subcategory = s.subcategory,
+                kind = "entity",
+                prefabId = s.prefabId,
+                color = s.color,
+                size = s.size,
+                description = "Placeable structure: " .. s.name,
+            })
+        end
+    end
+
     -- Auto-register any additional custom entity prefabs authored by the game!
     for pid, _ in pairs(available) do
         if not Catalog.Get(pid) then
@@ -253,6 +324,7 @@ function Catalog.RegisterDefaultPack()
                 name = pid,
                 shortLabel = pid:sub(1, 3):upper(),
                 category = "Devices",
+                subcategory = "Misc",
                 kind = "entity",
                 prefabId = pid,
                 color = { r = 145, g = 165, b = 200, a = 255 },

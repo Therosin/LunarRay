@@ -64,6 +64,16 @@ internal static class Program
     [LuaBinding("Game.Quit", "saveArg:any", "void", "quit.")]
     public static void Main(string[] args)
     {
+        // Ensure uncaught exceptions are written to the log file, not just the console.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            try { _logger.LogError($"Unhandled exception: {e.ExceptionObject}"); } catch { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            try { _logger.LogError($"Unobserved task exception: {e.Exception}"); e.SetObserved(); } catch { }
+        };
+
         if (Bindings.TryHandleCli(args))
             return;
 

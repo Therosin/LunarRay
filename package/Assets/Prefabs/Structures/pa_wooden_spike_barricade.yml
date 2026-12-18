@@ -1,0 +1,10 @@
+id: pa_wooden_spike_barricade
+name: Spike Barricade
+kind: entity
+solid: true
+tags: [structure, defense, base]
+bounds:
+  size: [2.0, 1.5, 0.5]
+  offset: [0.0, 0.75, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wooden_spike_barricade.glb

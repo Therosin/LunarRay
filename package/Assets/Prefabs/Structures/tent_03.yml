@@ -1,0 +1,10 @@
+id: tent_03
+name: Tent (Large)
+kind: entity
+solid: true
+tags: [structure, tent, shelter]
+bounds:
+  size: [4.0, 2.5, 4.0]
+  offset: [0.0, 1.25, 0.0]
+visual:
+  model: Objects/MedievalCampKit/Tent_03.gltf

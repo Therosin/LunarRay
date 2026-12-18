@@ -1,0 +1,10 @@
+id: pa_wooden_wall
+name: Wooden Wall
+kind: entity
+solid: true
+tags: [structure, wall, base]
+bounds:
+  size: [2.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wooden_wall.glb

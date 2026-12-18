@@ -1,0 +1,10 @@
+id: pa_wall_1
+name: Makeshift Wall
+kind: entity
+solid: true
+tags: [structure, wall, base]
+bounds:
+  size: [2.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/PostApocalyptic/wall_1.glb

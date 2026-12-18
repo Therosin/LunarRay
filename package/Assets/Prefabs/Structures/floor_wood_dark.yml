@@ -1,0 +1,10 @@
+id: floor_wood_dark
+name: Wood Floor (Dark)
+kind: entity
+solid: true
+tags: [structure, floor, foundation]
+bounds:
+  size: [1.0, 0.15, 1.0]
+  offset: [0.0, 0.075, 0.0]
+visual:
+  model: Objects/MedievalVillageKit/Floor_WoodDark.gltf

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 
+using Logger = LunarRay.Logger;
+
 namespace LunarRay.Lua;
 
 /// <summary>
@@ -12,6 +14,7 @@ namespace LunarRay.Lua;
 /// </summary>
 public static class LuaMainThread
 {
+    private static readonly Logger _logger = new("LuaMainThread");
     private static int _mainId;
     private static readonly ConcurrentQueue<Action> _queue = new();
 
@@ -38,7 +41,8 @@ public static class LuaMainThread
         int n = 0;
         while (n < max && _queue.TryDequeue(out var a))
         {
-            try { a(); } catch { }
+            try { a(); }
+            catch (Exception ex) { try { _logger.LogError($"Queued work failed: {ex.GetType().Name}: {ex.Message}"); } catch { } }
             n++;
         }
     }

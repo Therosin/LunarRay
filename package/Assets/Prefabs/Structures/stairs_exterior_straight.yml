@@ -1,0 +1,10 @@
+id: stairs_exterior_straight
+name: Exterior Stairs
+kind: entity
+solid: true
+tags: [structure, stairs]
+bounds:
+  size: [1.0, 1.0, 2.0]
+  offset: [0.0, 0.5, 0.0]
+visual:
+  model: Objects/MedievalVillageKit/Stairs_Exterior_Straight.gltf

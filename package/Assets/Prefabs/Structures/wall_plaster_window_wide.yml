@@ -1,0 +1,10 @@
+id: wall_plaster_window_wide
+name: Plaster Wall (Window)
+kind: entity
+solid: true
+tags: [structure, wall, window]
+bounds:
+  size: [1.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/MedievalVillageKit/Wall_Plaster_Window_Wide_Flat.gltf

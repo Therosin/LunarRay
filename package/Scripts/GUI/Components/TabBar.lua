@@ -10,7 +10,8 @@
 --]]
 
 -- GUI/Components/TabBar.lua
--- Reusable horizontal tab strip with active-tab highlight and change callback.
+-- Reusable tab strip (horizontal or vertical) with active-tab highlight and change callback.
+-- Pass direction="column" (or vertical=true) for a side-tabbed sidebar.
 
 local UI = require("lib.LunarUI")
 local Theme = require("GUI.Components.Theme")
@@ -24,11 +25,21 @@ function TabBar:Init(opts)
     self._activeId = nil
     self._onSelect = opts.onSelect
 
+    local vertical = (opts.direction == "column" or opts.vertical == true)
+    local panelWidth, panelHeight
+    if vertical then
+        panelWidth = opts.width or 130
+        panelHeight = nil
+    else
+        panelWidth = nil
+        panelHeight = opts.height or 28
+    end
     local style = {
-        direction = "row",
+        direction = vertical and "column" or "row",
         gap = opts.gap or 4,
         alignItems = "stretch",
-        height = opts.height or 28,
+        width = panelWidth,
+        height = panelHeight,
     }
     if opts.style then
         for k, v in pairs(opts.style) do style[k] = v end
@@ -55,11 +66,13 @@ function TabBar:SetTabs(tabs, activeId)
         local tab = tabs[i]
         local id = tostring(tab.id or i)
         self._tabs[#self._tabs + 1] = { id = id, label = tostring(tab.label or id) }
+        local vertical = (self.style.direction == "column")
         local btn = self:Button({
             name = "tab_" .. id,
             text = tostring(tab.label or id),
             style = {
-                height = self.style.height or 28,
+                height = vertical and 26 or (self.style.height or 28),
+                width = vertical and "100%" or nil,
                 padding = { x = 10, y = 3 },
                 fontSize = Theme.FontSize.sm,
                 background = Theme.Colors.surface,

@@ -1,0 +1,10 @@
+id: wall_plaster_door_flat
+name: Plaster Wall (Door)
+kind: entity
+solid: true
+tags: [structure, wall, door]
+bounds:
+  size: [1.0, 2.0, 0.3]
+  offset: [0.0, 1.0, 0.0]
+visual:
+  model: Objects/MedievalVillageKit/Wall_Plaster_Door_Flat.gltf

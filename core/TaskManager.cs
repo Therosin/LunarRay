@@ -7,6 +7,8 @@ using LunarRay.Lua;
 using System.Threading;
 using System.Threading.Tasks;
 
+using Logger = LunarRay.Logger;
+
 namespace LunarRay.Core;
 
 /// <summary>
@@ -18,6 +20,7 @@ namespace LunarRay.Core;
 /// </summary>
 public static class TaskManager
 {
+    private static readonly Logger _logger = new("TaskManager");
     private static readonly object _lock = new();
     private static Thread? _thread;
     private static readonly AutoResetEvent _wakeSignal = new(initialState: false);
@@ -62,7 +65,11 @@ public static class TaskManager
                 var f = fn; // capture
                 LuaMainThread.Post(() =>
                 {
-                    if (lifetime.Take(id)) { try { f.Function?.OwnerScript?.Call(f); } catch { } }
+                    if (lifetime.Take(id))
+                    {
+                        try { f.Function?.OwnerScript?.Call(f); }
+                        catch (Exception ex) { LogSchedulerError("lua-timeout", ex); }
+                    }
                 });
             }, TimeSpan.FromMilliseconds(ms));
             return lifetime.Add(id);
@@ -79,7 +86,11 @@ public static class TaskManager
                 var f = fn;
                 LuaMainThread.Post(() =>
                 {
-                    if (lifetime.Contains(id)) { try { f.Function?.OwnerScript?.Call(f); } catch { } }
+                    if (lifetime.Contains(id))
+                    {
+                        try { f.Function?.OwnerScript?.Call(f); }
+                        catch (Exception ex) { LogSchedulerError("lua-interval", ex); }
+                    }
                 });
             }, TimeSpan.FromMilliseconds(ms));
             return lifetime.Add(id);
@@ -95,7 +106,11 @@ public static class TaskManager
                 var f = fn;
                 LuaMainThread.Post(() =>
                 {
-                    if (lifetime.Contains(id)) { try { f.Function?.OwnerScript?.Call(f, DynValue.NewNumber(dt)); } catch { } }
+                    if (lifetime.Contains(id))
+                    {
+                        try { f.Function?.OwnerScript?.Call(f, DynValue.NewNumber(dt)); }
+                        catch (Exception ex) { LogSchedulerError("lua-frame", ex); }
+                    }
                 });
             });
             return lifetime.Add(id);
@@ -367,5 +382,6 @@ public static class TaskManager
     private static void LogSchedulerError(string channel, Exception ex)
     {
         try { Console.Error.WriteLine($"[TaskManager:{channel}] {ex.GetType().Name}: {ex.Message}"); } catch { }
+        try { _logger.LogError($"[{channel}] {ex.GetType().Name}: {ex.Message}"); } catch { }
     }
 }

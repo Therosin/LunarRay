@@ -24,11 +24,14 @@ local Session = require("Core.Session")
 local BuildCatalog = {
     _window = nil,
     _tabs = nil,
+    _contentRow = nil,
+    _subTabs = nil,
     _list = nil,
     _statusLabel = nil,
     _gate = Theme.CreateModalGate("gui_build_catalog", "Build Catalog window"),
     _actorId = "player:Player01",
     _activeCategory = "All",
+    _activeSubCategory = "All",
 }
 
 local function ensureBuilt()
@@ -65,11 +68,37 @@ local function ensureBuilt()
         height = 26,
         onSelect = function(cat)
             BuildCatalog._activeCategory = cat
+            BuildCatalog._activeSubCategory = "All"
             BuildCatalog.Refresh()
         end,
     }))
 
-    BuildCatalog._list = win:Add(SearchList({
+    -- Content row: side-tabbed for Structures, flat list otherwise.
+    BuildCatalog._contentRow = win:Add(UI.Panel({
+        name = "catalog_content_row",
+        style = {
+            direction = "row",
+            gap = 8,
+            flexGrow = 1,
+            minHeight = 0,
+            alignItems = "stretch",
+        },
+    }))
+
+    -- Vertical subcategory sidebar (only meaningful for Structures).
+    BuildCatalog._subTabs = BuildCatalog._contentRow:Add(TabBar({
+        name = "catalog_structure_sub_tabs",
+        direction = "column",
+        width = 130,
+        gap = 3,
+        onSelect = function(sub)
+            BuildCatalog._activeSubCategory = sub
+            BuildCatalog.Refresh()
+        end,
+    }))
+    BuildCatalog._subTabs:SetVisible(false)
+
+    BuildCatalog._list = BuildCatalog._contentRow:Add(SearchList({
         name = "catalog_items_list",
         placeholder = "Filter buildables...",
         emptyText = "No buildable items in this category.",
@@ -77,7 +106,7 @@ local function ensureBuilt()
             return SelectableCard({
                 name = "catalog_card_" .. tostring(entry.id),
                 title = entry.name or entry.id,
-                subtitle = entry.category or "General",
+                subtitle = entry.subcategory or entry.category or "General",
                 icon = entry.icon,
                 iconOverlays = entry.iconOverlays,
                 swatchColor = entry.color or Theme.Colors.accent,
@@ -117,6 +146,7 @@ end
 function BuildCatalog.Open(actorId)
     ensureBuilt()
     BuildCatalog._actorId = actorId or Session.GetLocalActorId()
+    BuildCatalog._activeSubCategory = BuildCatalog._activeSubCategory or "All"
     BuildCatalog.Refresh()
     BuildCatalog._window:SetVisible(true)
     BuildCatalog._gate:Acquire()
@@ -132,8 +162,39 @@ function BuildCatalog.Refresh()
         end
     end
     BuildCatalog._tabs:SetTabs(cats, BuildCatalog._activeCategory)
-    local entries = Catalog.List(BuildCatalog._activeCategory)
-    BuildCatalog._list:SetItems(entries)
+
+    local isStructures = (BuildCatalog._activeCategory == "Structures")
+
+    -- Toggle sidebar visibility and adjust window width.
+    if BuildCatalog._subTabs then
+        BuildCatalog._subTabs:SetVisible(isStructures)
+    end
+    if BuildCatalog._window and BuildCatalog._window.SetStyle then
+        BuildCatalog._window:SetStyle({ width = isStructures and 760 or 620 })
+    end
+
+    if isStructures then
+        -- Populate vertical subcategory tabs.
+        local subs = { { id = "All", label = "All" } }
+        if Catalog.Subcategories then
+            for _, s in ipairs(Catalog.Subcategories("Structures")) do
+                subs[#subs + 1] = { id = s, label = s }
+            end
+        end
+        if #subs == 1 then
+            -- No subcategories yet; hide sidebar.
+            if BuildCatalog._subTabs then BuildCatalog._subTabs:SetVisible(false) end
+            BuildCatalog._window:SetStyle({ width = 620 })
+        end
+        if BuildCatalog._subTabs then
+            BuildCatalog._subTabs:SetTabs(subs, BuildCatalog._activeSubCategory)
+        end
+        local entries = Catalog.List("Structures", BuildCatalog._activeSubCategory)
+        BuildCatalog._list:SetItems(entries)
+    else
+        local entries = Catalog.List(BuildCatalog._activeCategory)
+        BuildCatalog._list:SetItems(entries)
+    end
 end
 
 function BuildCatalog.Close()
@@ -154,6 +215,8 @@ function BuildCatalog.Destroy()
     end
     BuildCatalog._window = nil
     BuildCatalog._tabs = nil
+    BuildCatalog._contentRow = nil
+    BuildCatalog._subTabs = nil
     BuildCatalog._list = nil
     BuildCatalog._statusLabel = nil
 end
