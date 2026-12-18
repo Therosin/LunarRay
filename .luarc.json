@@ -1,0 +1,12 @@
+{
+    "$schema": "https://raw.githubusercontent.com/sumneko/vscode-lua/master/setting/schema.json",
+
+    "workspace.library": [
+        "./package/LunarRay.d.lua"
+    ],
+    "runtime.version": "LuaJIT",
+    "telemetry": { "enable": false },
+    "diagnostics.disable": [
+        "lowercase-global"
+    ]
+}

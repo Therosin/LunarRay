@@ -23,16 +23,15 @@ local function pack_args(...)
     return { n = select("#", ...), ... }
 end
 
-
---- Expand a string containing ${var} or $var substitutions.
---- Substitution values should be strings or numbers.
---- Unresolved variables retain their original representation.
---- The host registers a native ExpandString; this Lua fallback keeps plain-Lua
---- tooling working when common.lua is loaded outside the engine.
---- @param s string
---- @param subst table|function
---- @return string
 if type(ExpandString) ~= "function" then
+    --- Expand a string containing ${var} or $var substitutions.
+    --- Substitution values should be strings or numbers.
+    --- Unresolved variables retain their original representation.
+    --- The host registers a native ExpandString; this Lua fallback keeps plain-Lua
+    --- tooling working when common.lua is loaded outside the engine.
+    --- @param s string
+    --- @param subst table|function
+    --- @return string
     function ExpandString(s, subst)
         local function resolve(key, original)
             local value
@@ -61,7 +60,6 @@ if type(ExpandString) ~= "function" then
         end))
     end
 end
-
 
 --- Validate an argument's runtime type.
 --- Returns nil if valid, or true and an error message otherwise.

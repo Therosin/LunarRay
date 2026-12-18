@@ -1,3 +1,4 @@
+---@diagnostic disable: undefined-field
 -- LunarUI.lua | Retained Lua elements, immediate-mode overlay rendering.
 -- The host owns root registration, input polling and the overlay draw lifecycle.
 local UI = {}
@@ -772,6 +773,8 @@ local function paintControl(self,ctx)
     if self.focused then s.borderColor=s.focusColor or T.accent end
     ctx:Box(self.bounds,s)
 end
+
+---@class LunarUI.Label : LunarUIPanel
 local Label=Panel:Extend('LunarUILabel')
 function Label:Init(o)
     o=controlOptions(o,{},true); if o.pointerEvents==nil then o.pointerEvents=false end
@@ -788,12 +791,14 @@ end
 Label.MeasureContent=textMeasure
 function Label:Draw(ctx) Panel.Draw(self,ctx); ctx:Text(self.text,self.contentBounds,self.style,self.align) end
 
+---@class LunarUI.Button : LunarUIPanel
 local Button=Panel:Extend('LunarUIButton')
 function Button:Init(o) Panel.Init(self,controlOptions(o,controlStyle(),false,true)); self.text=o.text or '' end
 Button.SetText=Label.SetText; Button.MeasureContent=textMeasure
 function Button:Draw(ctx) paintControl(self,ctx); if self.text~='' then ctx:Text(self.text,self.contentBounds,self.style,'center') end end
 function Button:DefaultKeyDown(e) if e.key=='Enter' or e.key=='Space' then self:Emit('Click',{context=e.context,keyboard=true},true) end end
 
+---@class LunarUI.Toggle : LunarUIPanel
 local Toggle=Panel:Extend('LunarUIToggle')
 function Toggle:Init(o) Panel.Init(self,controlOptions(o,controlStyle(),true,true)); self.text=o.text or ''; self.value=o.value==true end
 Toggle.SetText=Label.SetText
@@ -811,6 +816,7 @@ function Toggle:Draw(ctx)
     ctx:Text(self.text,rect(r.x+n+8,r.y,r.width-n-8,r.height),self.style)
 end
 
+---@class LunarUI.Slider : LunarUIPanel
 local Slider=Panel:Extend('LunarUISlider')
 function Slider:Init(o)
     Panel.Init(self,controlOptions(o,controlStyle(),true,true)); self.min=o.min or 0; self.max=o.max or 1
@@ -838,6 +844,7 @@ function Slider:Draw(ctx)
     ctx.draw.fill(rect(clamp(r.x+r.width*f-4,r.x,max(r.x,r.x+r.width-8)),r.y,min(8,r.width),r.height),T.accent)
 end
 
+---@class LunarUI.Input : LunarUIPanel
 local Input=Panel:Extend('LunarUIInput')
 local function previousChar(s,p)
     if p<=0 then return 0 end
@@ -906,6 +913,7 @@ function Input:Draw(ctx)
 end
 
 -- Read-only log / multiline text view with wrapping and wheel scrolling.
+---@class LunarUI.TextBox : LunarUIPanel
 local TextBox=Panel:Extend('LunarUITextBox')
 local function splitLines(text)
     local r={}; for line in (tostring(text or '')..'\n'):gmatch('(.-)\n') do r[#r+1]=line end; return r
@@ -972,6 +980,7 @@ function TextBox:Draw(ctx)
 end
 
 -- A decorated panel is a Window, not a requirement for using a Panel.
+---@class LunarUI.Window : LunarUIPanel
 local Window=Panel:Extend('LunarUIWindow')
 function Window:Init(o)
     local titleHeight=o.titleHeight or 26; local s=merge({width=320,height=240,background=T.panel,borderColor=T.border,borderWidth=1,overflow='hidden'},o.style)
@@ -1044,6 +1053,7 @@ function Window:DrawOverlay(ctx)
 end
 
 -- Editable multi-line code / text area with cursor navigation, indentation, scrolling, and clipboard paste.
+---@class LunarUI.TextArea : LunarUIPanel
 local TextArea=Panel:Extend('LunarUITextArea')
 function TextArea:Init(o)
     local defaults=controlStyle(); defaults.height=160; defaults.background=T.input
@@ -1208,6 +1218,7 @@ function TextArea:Draw(ctx)
 end
 
 -- Vertical scrollable container with clipped children, wheel scrolling, and scrollbar overlay.
+---@class LunarUI.ScrollView : LunarUIPanel
 local ScrollView=Panel:Extend('LunarUIScrollView')
 function ScrollView:Init(o)
     o=controlOptions(o,{direction='column',overflow='hidden',gap=4,padding=4},false,false)
@@ -1242,6 +1253,7 @@ function ScrollView:DrawOverlay(ctx)
     ctx.draw.fill(rect(trackX,thumbY,trackW,thumbH),T.accent)
 end
 
+---@class LunarUI.Image : LunarUIElement
 local Image=Element:Extend('LunarUIImage')
 function Image:Init(o)
     o=copy(o); o.acceptsChildren=false; if o.pointerEvents==nil then o.pointerEvents=false end

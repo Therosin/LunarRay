@@ -7,14 +7,23 @@ local Inspect = require("lib.Inspect")
 local ActionBar = require("GUI.Components.ActionBar")
 
 local CodeTerminal = {
+    ---@type LunarUI.Window
     _window = nil,
+    ---@type LunarUI.Label
     _headerLabel = nil,
+    ---@type LunarUI.Label
     _portsLabel = nil,
+    ---@type LunarUI.TextArea
     _editor = nil,
+    ---@type LunarUI.TextBox
     _logBox = nil,
+    ---@type LunarUI.Label
     _memHeader = nil,
+    ---@type LunarUI.ScrollView
     _memKeysScroll = nil,
+    ---@type LunarUI.Label
     _memValHeader = nil,
+    ---@type LunarUI.TextBox
     _memValueBox = nil,
     _selectedMemKey = nil,
     _entityId = nil,

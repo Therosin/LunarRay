@@ -1,3 +1,5 @@
+---@diagnostic disable: lowercase-global
+
 -- Devices/Prefabs/AutoDoor.lua
 -- Flyweight automatic door: toggles collision (SetSolid) and animates visual slide/tint.
 -- Driven by 'open' input when wired, or toggled manually via interact when unwired.

@@ -12,7 +12,9 @@
 
 # Runtime distribution
 # Ignore compiled runtime files but retain game content.
-/package/*
+/package/*.*
+/package/data
+/package/runtimes
 !/package/Scripts/
 !/package/Assets/
 # Default game assets are included; optional models and legacy materials are not.

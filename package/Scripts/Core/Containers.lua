@@ -146,6 +146,8 @@ local watched = {}
 
 local function updateViewers(c, snap, owner)
     local channel = Containers._channel
+    if channel == nil then error("Channel somehow nil", 2) end
+
     for peer, watchedBy in pairs(c.viewers) do
         local actor = Session.GetSenderActorId(peer)
         if not Session.SameActor(actor, watchedBy) or not checkAccess(c, actor) then
@@ -297,7 +299,7 @@ function Containers.Open(containerId, opts)
             if type(s) == "table" and type(s.id) == "string" and (tonumber(s.count) or 0) > 0 then
                 slots[i] = {
                     id = normalizeItemId(s.id),
-                    count = math.floor(tonumber(s.count)),
+                    count = math.floor(tonumber(s.count) or 0),
                     durability = s.durability,
                     meta = cloneMeta(s.meta),
                 }
@@ -309,7 +311,8 @@ function Containers.Open(containerId, opts)
         id = containerId,
         capacity = capacity,
         slots = slots,
-        ownerActorId = opts.ownerActorId and Session.NormalizeActorId(opts.ownerActorId) or (saved and saved.ownerActorId) or nil,
+        ownerActorId = opts.ownerActorId and Session.NormalizeActorId(opts.ownerActorId) or
+        (saved and saved.ownerActorId) or nil,
         entityId = opts.entityId or (saved and saved.entityId) or nil,
         accessAction = opts.accessAction or (saved and saved.accessAction) or "operate",
         public = opts.public == true or (saved and saved.public == true) or false,
@@ -518,7 +521,7 @@ function Containers.PlanRemoval(containerId, requirements)
         end
         while need > 0 do
             local taken = reserve(row, need, {})
-            if taken == 0 then return false, "missing " .. (id or "tag:" .. tag) end
+            if taken == 0 then return false, ("missing " .. (id or "tag:") .. tag) end
             need = need - taken
         end
         rows[#rows + 1] = row
@@ -529,6 +532,7 @@ function Containers.PlanRemoval(containerId, requirements)
         for _, i in ipairs(row.matches) do
             if (row.used[i] or 0) > 0 then
                 local item = cloneSlot(c.slots[i])
+                if item == nil then error("Item undefined", 2) end
                 item.count = row.used[i]
                 plan[#plan + 1] = { index = i, take = item.count, item = item }
             end

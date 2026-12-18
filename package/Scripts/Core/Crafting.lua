@@ -271,6 +271,7 @@ function Crafting.Craft(recipeId, inputContainerId, outputContainerId, opts)
 
     local ok, err, recipe, plan = Crafting.CanCraft(recipeId, inputContainerId, opts)
     if not ok then return false, err end
+    if recipe == nil then error("Recipe somehow undefined", 2) end
 
     local ctx = {
         recipeId = recipe.id,
