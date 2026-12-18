@@ -156,12 +156,10 @@ internal static class Program
 
         // Bind engine-owned tokens into Screen.Cursor and Input.Suppress gates
         var altCursorToken = Tokens.Create("cursor_alt_hold", "Hold Alt cursor unlock");
-        var tabCursorToken = Tokens.Create("cursor_tab_latch", "Manual Tab cursor unlock latch");
         var menuCursorToken = Tokens.Create("cursor_main_menu", "Main Menu / Loading cursor unlock");
         var pauseCursorToken = Tokens.Create("cursor_pause_menu", "Pause Menu cursor unlock");
         var pauseSuppressToken = Tokens.Create("suppress_pause_menu", "Pause Menu gameplay input suppression");
         screenOverlay.CursorGate.BindToken(altCursorToken);
-        screenOverlay.CursorGate.BindToken(tabCursorToken);
         screenOverlay.CursorGate.BindToken(menuCursorToken);
         screenOverlay.CursorGate.BindToken(pauseCursorToken);
         KeyBindingManager.SuppressGate.BindToken(screenOverlay.TextInputToken);
@@ -249,7 +247,6 @@ internal static class Program
         double? lastAutosaveMs = null;
 
         IDisposable? altCursorClaim = null;
-        IDisposable? tabCursorClaim = null;
         IDisposable? menuCursorClaim = menuCursorToken.Acquire("Engine", "Menu");
         IDisposable? pauseCursorClaim = null;
         IDisposable? pauseSuppressClaim = null;
@@ -347,8 +344,6 @@ internal static class Program
             InvokeLuaGlobal("OnWorldReady", session.Persistence.WorldId);
             menuCursorClaim?.Dispose();
             menuCursorClaim = null;
-            if (!engineSettings.CaptureCursorOnStart)
-                tabCursorClaim ??= tabCursorToken.Acquire("Engine", "StartUnlocked");
             gameState = GameLifecycleState.Playing;
             InvokeLuaGlobal("OnGameStateChanged", "playing");
             _logger.LogInfo($"Entered play for '{session.Persistence.WorldId}' with {session.Streamer?.VisibleChunkCount ?? 0} visible terrain chunks.");
@@ -408,8 +403,6 @@ internal static class Program
             pauseSuppressClaim = null;
             altCursorClaim?.Dispose();
             altCursorClaim = null;
-            tabCursorClaim?.Dispose();
-            tabCursorClaim = null;
             editMode = false;
 
             session.Dispose();
@@ -983,17 +976,8 @@ internal static class Program
                 altCursorClaim = null;
             }
 
-            bool tabDismiss = DismissShares(dismissPressed, dismissChord, "cursor_toggle");
-            if (!isPaused && !tabDismiss && !KeyBindingManager.SuppressGate.IsActive
-                && KeyBindingManager.WasPressed("cursor_toggle"))
-            {
-                if (tabCursorClaim is null) tabCursorClaim = tabCursorToken.Acquire("Input", "TabLatch");
-                else
-                {
-                    tabCursorClaim.Dispose();
-                    tabCursorClaim = null;
-                }
-            }
+            // Tab cursor toggle removed: game authors can implement cursor toggling
+            // via Input.RegisterPressAction + Tokens if desired.
 
             bool consoleToggleGrave = !isPaused && KeyBindingManager.TryGetBinding("toggle_console", out var consoleChord)
                 && consoleChord.Key == KeyboardKey.Grave && KeyBindingManager.WasPressed("toggle_console");
@@ -1487,7 +1471,6 @@ internal static class Program
         pauseCursorClaim?.Dispose();
         pauseSuppressClaim?.Dispose();
         altCursorClaim?.Dispose();
-        tabCursorClaim?.Dispose();
         audioManager.Dispose();
         screenOverlay.ClearAll();
         conditionHost.Dispose();

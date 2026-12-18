@@ -48,7 +48,6 @@ local KEYBIND_ORDER = {
     { key = "toggle_console", label = "Toggle Lua Console" },
     { key = "ui_dismiss", label = "Dismiss UI / Pause" },
     { key = "cursor_unlock", label = "Hold Unlock Cursor" },
-    { key = "cursor_toggle", label = "Toggle Cursor Lock" },
     { key = "wire_toggle", label = "Toggle Wire Overlay" },
     { key = "wire_select", label = "Select Wire Source" },
     { key = "wire_connect", label = "Connect Wire" },

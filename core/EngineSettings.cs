@@ -77,7 +77,6 @@ public sealed record EngineSettings(
     bool OrganicBiomeBlending,
     string BootScript,
     // [diagnostics]
-    bool CaptureCursorOnStart,
     bool ShowDevHud,
     string? SourcePath,
     // [keybindings]
@@ -229,7 +228,6 @@ public sealed record EngineSettings(
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["cursor_unlock"] = "LeftAlt",
-            ["cursor_toggle"] = "Tab",
             ["ui_dismiss"] = "Escape",
             ["toggle_console"] = "Grave",
             ["interact"] = "E",
@@ -712,7 +710,6 @@ public sealed record EngineSettings(
         BiomeRegionSize: 256,
         OrganicBiomeBlending: true,
         BootScript: "init.lua",
-        CaptureCursorOnStart: true,
         ShowDevHud: false,
         SourcePath: null);
 
@@ -926,7 +923,6 @@ public sealed record EngineSettings(
             Default.GeometryCleanupStrength, 0f, 4f, generation, world);
         string bootScript = ReadString(root, engine, "boot_script", Default.BootScript);
 
-        bool captureCursorOnStart = ReadBool(root, diagnostics, "capture_cursor_on_start", Default.CaptureCursorOnStart);
         bool showDevHud = ReadBool(root, diagnostics, "show_dev_hud", Default.ShowDevHud);
 
         string dataDir = ReadString(root, storage, "data_dir", Default.DataDir);
@@ -1102,7 +1098,6 @@ public sealed record EngineSettings(
             BiomeRegionSize: biomeRegionSize,
             OrganicBiomeBlending: organicBiomeBlending,
             BootScript: string.IsNullOrWhiteSpace(bootScript) ? Default.BootScript : bootScript.Trim(),
-            CaptureCursorOnStart: captureCursorOnStart,
             ShowDevHud: showDevHud,
             SourcePath: sourcePath,
             KeyBindings: keyBindings,

@@ -341,7 +341,6 @@ and Lua-scripted block/cover/resource/effect updates.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `capture_cursor_on_start` | `true` | Lock the cursor at launch |
 | `show_dev_hud` | `false` | Show the developer HUD |
 
 The chunk lifecycle overlay is off by default; **F4** toggles it.
@@ -365,7 +364,7 @@ my_action = "Ctrl+Shift+M"
 
 Invalid chords are logged and ignored. The shipped `engine.toml` binds these actions
 (built-in defaults in `EngineSettings.DefaultKeyBindings` are the same set):
-`cursor_unlock`, `cursor_toggle`, `ui_dismiss`, `toggle_console`, `interact`,
+`cursor_unlock`, `ui_dismiss`, `toggle_console`, `interact`,
 `wire_toggle`, `wire_select`, `wire_connect`, `toggle_inventory`, `toggle_crafting`,
 `toggle_progression`, `toggle_build`, `build_rotate`, `build_place`, `build_remove`,
 `move_forward`, `move_backward`, `move_left`, `move_right`, `jump`, `crouch`, `sprint`,

@@ -192,12 +192,10 @@ save_on_exit = true                 # save world state automatically on clean sh
 autosave_interval_seconds = 120     # periodic autosave interval in seconds (0 = disabled)
 
 [diagnostics]
-capture_cursor_on_start = true
 show_dev_hud = false
 
 [keybindings]
 cursor_unlock = "LeftAlt"           # hold to unlock cursor for UI; focusing a text Input keeps it unlocked until blurred/tapped
-cursor_toggle = "Tab"               # manual latch toggle for cursor lock/unlock
 ui_dismiss = "Escape"               # contextual dismissal: close the topmost UI layer, otherwise pause/resume
 toggle_console = "Grave"            # open/close the in-game Lua Console (` / ~)
 interact = "E"                      # interact with looked-at entity/device

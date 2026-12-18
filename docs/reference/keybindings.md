@@ -25,7 +25,6 @@ All actions live in `[keybindings]`. Defaults:
 | Action | Default | Function |
 |---|---|---|
 | `cursor_unlock` | `LeftAlt` | Hold to free the cursor |
-| `cursor_toggle` | `Tab` | Toggle the cursor latch |
 | `ui_dismiss` | `Escape` | Contextual dismissal: close the topmost UI layer; otherwise pause/resume in a world |
 | `toggle_console` | `Grave` | Open/close the console |
 
@@ -190,7 +189,7 @@ last for the session.
   / `Screen.IsTextInputActive()` in `Core/WorldEditor/init.lua` — typing in a field
   must not toggle edit mode), not by the cursor lock, so holding `Alt` or latching
   `Tab` no longer blocks entering or leaving edit mode.
-- `cursor_unlock` and `cursor_toggle` are separate leases; either can unlock the cursor.
+- `cursor_unlock` (hold Alt) unlocks the cursor while held.
 - Focusing a LunarUI text field claims `ui_text_input`, which is bound to both the cursor and
   the `Input.Suppress` gates: the cursor stays free, the player controller stops reading
   input, and suppressible action handlers are skipped. Window toggles opt out, so the console
