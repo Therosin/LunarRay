@@ -68,6 +68,135 @@ public sealed class AnimationSystemTests
     }
 
     [TestMethod]
+    public void HostRegistrationSupportsNamespacedBuildersAndNativeCallbacks()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+        int callbacks = 0;
+        lua.RegisterFunction("native_done", new Action<DynValue>(ctx =>
+        {
+            Assert.AreEqual(DataType.Table, ctx.Type);
+            callbacks++;
+        }));
+        var target = lua.GetNamespace("animation_consumer").DoString("""
+            local widget = {x = 0, y = 0}
+            local animation = Animation():Tween({duration = 1}):translateX(2)
+                :parallel(function(child) child:TranslateY(3) end)
+                :call(native_done)
+            local playback = animation(widget)
+            playback:Pause()
+            assert(not playback:isPlaying())
+            playback:Resume()
+            return widget
+            """).Table;
+        Assert.AreEqual(1, entities.Animations.ActiveCount);
+        entities.Tick(1f);
+        Assert.AreEqual(2d, target.Get("x").Number, 1e-6);
+        Assert.AreEqual(0d, target.Get("y").Number, 1e-6);
+        entities.Tick(1f);
+        Assert.AreEqual(3d, target.Get("y").Number, 1e-6);
+        Assert.AreEqual(1, callbacks);
+        Assert.AreEqual(0, entities.Animations.ActiveCount);
+    }
+
+    [TestMethod]
+    public void NativeCallbacksUseTheScriptCallingTheConstructor()
+    {
+        LuaMainThread.MarkMainThread();
+        using var host = new LuaState();
+        using var caller = new LuaState();
+        var scheduler = new AnimationScheduler();
+        AnimationLuaBindings.BindLua(host, scheduler);
+        caller.Global.SetValue("Animation", host.Global.GetValue("Animation"));
+        var owners = new List<Script>();
+        caller.Global.SetValue("record_owner", DynValue.NewCallback((ctx, args) =>
+        {
+            owners.Add(ctx.GetScript());
+            return DynValue.Nil;
+        }));
+        var ns = caller.GetNamespace("entity");
+        Assert.AreSame(caller.Global.Script, ns.Script);
+        ns.DoString("""
+            Animation():parallel(record_owner):wait(0.1)
+                :parallel(function(child) child:call(record_owner) end)
+                :run({})
+            """);
+        Assert.AreEqual(1, owners.Count);
+        scheduler.Tick(0.2f);
+        Assert.AreEqual(2, owners.Count);
+        foreach (var owner in owners)
+            Assert.AreSame(caller.Global.Script, owner);
+    }
+
+    [TestMethod]
+    public void BuilderTableShapesAndExplicitInvocationRemainCompatible()
+    {
+        var (lua, _, _, _) = CreateTestWorld();
+        using var _ = lua;
+        lua.Global.DoString("""
+            local a = Animation():tween():colorTo({g=10}):colorTo({1,2,3}, 0.2)
+                :colorTo(1,2,3,{duration=1}):colorTo(1,2,3,4,0.2)
+                :property("position", {x=1,y=2,z=3}, {relative=true})
+                :property("position", {1,2,3}):property("color", {r=1,g=2,b=3})
+            for _, value in ipairs({{x=1}, {r=1,g=2}, {1,2}}) do
+                assert(not pcall(function() a:property("test", value) end))
+            end
+            Animation():loop()
+            Animation():loop(nil)
+            assert(a:Invoke(a, {}):isPlaying())
+            assert(a({}):isPlaying())
+            """);
+    }
+
+    [TestMethod]
+    public void EntityOptionsSupportPartialComponentsAndArrayFallbacks()
+    {
+        var (lua, entities, _, _) = CreateTestWorld();
+        using var _ = lua;
+        var entity = SpawnTestEntity(entities);
+        lua.Global.SetValue("actor", entities.GetHandle(entity));
+        lua.Global.DoString("""
+            actor.Equipment:equip("hand", "hand_r", "Objects/Equipment/sword_1handed.obj", {
+                offset = {x=2}, rotation = {10,20}, scale = {z=3},
+                tint = {1,2,r=10}, visible = false
+            })
+            actor.Animation:setBoneMap({arm="upperArm"})
+            actor.Animation:setBoneMap()
+            """);
+        var item = entity.Equipment!.Equipment["hand"];
+        Assert.AreEqual(new Vector3(2, 0, 0), item.LocalOffset);
+        Assert.AreEqual(new Vector3(10, 20, 0), item.LocalRotationDeg);
+        Assert.AreEqual(new Vector3(1, 1, 3), item.LocalScale);
+        Assert.AreEqual(new Color(10, 2, 255, 255), item.Tint!.Value);
+        Assert.IsFalse(item.Visible);
+        Assert.IsNull(entity.SkeletalAnimation!.EffectiveBoneMap);
+    }
+
+    [TestMethod]
+    public void RebindingKeepsExistingBuildersAttachedToTheirOriginalScheduler()
+    {
+        LuaMainThread.MarkMainThread();
+        using var lua = new LuaState();
+        var first = new AnimationScheduler();
+        var second = new AnimationScheduler();
+        AnimationLuaBindings.BindLua(lua, first);
+        lua.Global.DoString("existing = Animation():translateX(3, 1)");
+        AnimationLuaBindings.BindLua(lua, second);
+        lua.Global.DoString("""
+            a = {x = 0}; b = {x = 0}
+            existing(a)
+            Animation():translateX(4, 1):run(b)
+            """);
+        Assert.AreEqual(1, first.ActiveCount);
+        Assert.AreEqual(1, second.ActiveCount);
+        first.Tick(1f);
+        Assert.AreEqual(3d, lua.Global.DoString("return a.x").Number, 1e-6);
+        Assert.AreEqual(0d, lua.Global.DoString("return b.x").Number, 1e-6);
+        second.Tick(1f);
+        Assert.AreEqual(4d, lua.Global.DoString("return b.x").Number, 1e-6);
+    }
+
+    [TestMethod]
     public void LuaDsl_ParallelClipAndTranslate_CallableAndReusable()
     {
         var (lua, entities, _, _) = CreateTestWorld();

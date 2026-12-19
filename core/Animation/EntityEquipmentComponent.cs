@@ -285,6 +285,7 @@ public sealed class EntityEquipmentLuaHandle
         _entity = entity ?? throw new ArgumentNullException(nameof(entity));
     }
 
+    [LuaMember("Wear a skinned clothing model.", Parameters = "slot:string;modelPath:string;opts?:EquipmentWearOptions|nil")]
     public void Wear(string slot, string modelPath, DynValue? opts = null)
     {
         if (!_entity.IsAlive) return;
@@ -305,6 +306,7 @@ public sealed class EntityEquipmentLuaHandle
             throw new ScriptRuntimeException(ex.Message);
         }
     }
+    [LuaMember("Wear a skinned clothing model.", Parameters = "slot:string;modelPath:string;opts?:EquipmentWearOptions|nil")]
     public void wear(string slot, string modelPath, DynValue? opts = null) => Wear(slot, modelPath, opts);
 
     public bool RemoveClothing(string slot) => _entity.Equipment?.RemoveClothing(slot) ?? false;
@@ -313,11 +315,14 @@ public sealed class EntityEquipmentLuaHandle
     public void ClearClothing() => _entity.Equipment?.ClearClothing();
     public void clearClothing() => ClearClothing();
 
+    [LuaMember("Get the equipped model path, if present.", Returns = "string|nil")]
     public string? GetClothing(string slot)
         => (_entity.Equipment is not null && !string.IsNullOrWhiteSpace(slot) && _entity.Equipment.Clothing.TryGetValue(slot.Trim(), out var part))
             ? part.ModelPath : null;
+    [LuaMember("Get the equipped model path, if present.", Returns = "string|nil")]
     public string? getClothing(string slot) => GetClothing(slot);
 
+    [LuaMember("Attach an equipment model to a bone.", Parameters = "slot:string;boneName:string;modelPath:string;opts?:EquipmentSocketOptions|nil")]
     public void Equip(string slot, string boneName, string modelPath, DynValue? opts = null)
     {
         if (!_entity.IsAlive) return;
@@ -346,6 +351,7 @@ public sealed class EntityEquipmentLuaHandle
             throw new ScriptRuntimeException(ex.Message);
         }
     }
+    [LuaMember("Attach an equipment model to a bone.", Parameters = "slot:string;boneName:string;modelPath:string;opts?:EquipmentSocketOptions|nil")]
     public void equip(string slot, string boneName, string modelPath, DynValue? opts = null) => Equip(slot, boneName, modelPath, opts);
 
     public bool Unequip(string slot) => _entity.Equipment?.Unequip(slot) ?? false;
@@ -354,9 +360,11 @@ public sealed class EntityEquipmentLuaHandle
     public void ClearEquipment() => _entity.Equipment?.ClearEquipment();
     public void clearEquipment() => ClearEquipment();
 
+    [LuaMember("Get the equipped model path, if present.", Returns = "string|nil")]
     public string? GetEquipped(string slot)
         => (_entity.Equipment is not null && !string.IsNullOrWhiteSpace(slot) && _entity.Equipment.Equipment.TryGetValue(slot.Trim(), out var item))
             ? item.ModelPath : null;
+    [LuaMember("Get the equipped model path, if present.", Returns = "string|nil")]
     public string? getEquipped(string slot) => GetEquipped(slot);
 
     private static Vector3 ParseVec3(DynValue val, Vector3 fallback)

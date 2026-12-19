@@ -12,6 +12,7 @@
 using System.Numerics;
 using LunarRay.Core.Entities;
 using LunarRay.Core.Renderer;
+using LunarRay.Lua;
 using MoonSharp.Interpreter;
 
 namespace LunarRay.Core.Animation;
@@ -42,6 +43,7 @@ public sealed class LuaAnimationBuilder
 
     // --- Scoped tween options ---
 
+    [LuaMember("Set default tween duration and easing.", Parameters = "opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder Tween(DynValue? opts = null)
     {
         ParseTweenOpts(opts, out float dur, out EasingKind easing);
@@ -49,112 +51,138 @@ public sealed class LuaAnimationBuilder
         _defaultEasing = easing;
         return this;
     }
+    [LuaMember("Set default tween duration and easing.", Parameters = "opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder tween(DynValue? opts = null) => Tween(opts);
 
     // --- Translation / Position ---
 
+    [LuaMember("Move by an XYZ offset.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder Translate(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("position", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Move by an XYZ offset.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder translate(double x, double y, double z, DynValue? opts = null) => Translate(x, y, z, opts);
 
+    [LuaMember("Move by an X offset.", Parameters = "dx:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder TranslateX(double dx, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("x", AnimationValue.FromScalar((float)dx), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Move by an X offset.", Parameters = "dx:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder translateX(double dx, DynValue? opts = null) => TranslateX(dx, opts);
 
+    [LuaMember("Move by a Y offset.", Parameters = "dy:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder TranslateY(double dy, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("y", AnimationValue.FromScalar((float)dy), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Move by a Y offset.", Parameters = "dy:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder translateY(double dy, DynValue? opts = null) => TranslateY(dy, opts);
 
+    [LuaMember("Move by a Z offset.", Parameters = "dz:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder TranslateZ(double dz, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("z", AnimationValue.FromScalar((float)dz), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Move by a Z offset.", Parameters = "dz:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder translateZ(double dz, DynValue? opts = null) => TranslateZ(dz, opts);
 
+    [LuaMember("Move to an absolute XYZ position.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder MoveTo(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("position", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Move to an absolute XYZ position.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder moveTo(double x, double y, double z, DynValue? opts = null) => MoveTo(x, y, z, opts);
 
+    [LuaMember("Set the visual offset over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder VisualOffsetTo(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("visualOffset", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Set the visual offset over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder visualOffsetTo(double x, double y, double z, DynValue? opts = null) => VisualOffsetTo(x, y, z, opts);
 
     // --- Rotation ---
 
+    [LuaMember("Rotate around X by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder RotateX(double degrees, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("rotationX", AnimationValue.FromScalar((float)degrees), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Rotate around X by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder rotateX(double degrees, DynValue? opts = null) => RotateX(degrees, opts);
 
+    [LuaMember("Rotate around Y by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder RotateY(double degrees, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("rotationY", AnimationValue.FromScalar((float)degrees), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Rotate around Y by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder rotateY(double degrees, DynValue? opts = null) => RotateY(degrees, opts);
 
+    [LuaMember("Rotate around Z by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder RotateZ(double degrees, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("rotationZ", AnimationValue.FromScalar((float)degrees), isRelative: true, dur, easing));
         return this;
     }
+    [LuaMember("Rotate around Z by a relative number of degrees.", Parameters = "degrees:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder rotateZ(double degrees, DynValue? opts = null) => RotateZ(degrees, opts);
 
+    [LuaMember("Set the Euler rotation over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder RotateTo(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("rotation", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Set the Euler rotation over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder rotateTo(double x, double y, double z, DynValue? opts = null) => RotateTo(x, y, z, opts);
 
     // --- Scale ---
 
+    [LuaMember("Set the scale over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder ScaleTo(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("scale", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Set the scale over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder scaleTo(double x, double y, double z, DynValue? opts = null) => ScaleTo(x, y, z, opts);
 
+    [LuaMember("Set the visual scale over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder VisualScaleTo(double x, double y, double z, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("visualScale", AnimationValue.FromVec3(new Vector3((float)x, (float)y, (float)z)), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Set the visual scale over time.", Parameters = "x:number;y:number;z:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder visualScaleTo(double x, double y, double z, DynValue? opts = null) => VisualScaleTo(x, y, z, opts);
 
     // --- Color / Opacity / Emission / Light ---
 
+    [LuaMember("Pass a color table and optional tween options, or RGB with optional alpha and options. A numeric fourth argument is alpha.", Parameters = "colorOrR:AnimationColor|number[]|number;gOrOpts?:AnimationTweenOptions|number|nil;b?:number|nil;a?:number|AnimationTweenOptions|nil;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder ColorTo(DynValue colorOrR, DynValue? gOrOpts = null, DynValue? b = null, DynValue? a = null, DynValue? opts = null)
     {
         AnimationValue colorVal;
@@ -188,35 +216,43 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new TweenNode("color", colorVal, isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Pass a color table and optional tween options, or RGB with optional alpha and options. A numeric fourth argument is alpha.", Parameters = "colorOrR:AnimationColor|number[]|number;gOrOpts?:AnimationTweenOptions|number|nil;b?:number|nil;a?:number|AnimationTweenOptions|nil;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder colorTo(DynValue colorOrR, DynValue? gOrOpts = null, DynValue? b = null, DynValue? a = null, DynValue? opts = null)
         => ColorTo(colorOrR, gOrOpts, b, a, opts);
 
+    [LuaMember("Tween opacity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder OpacityTo(double value, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("opacity", AnimationValue.FromScalar((float)value), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Tween opacity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder opacityTo(double value, DynValue? opts = null) => OpacityTo(value, opts);
 
+    [LuaMember("Tween emission intensity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder EmissionTo(double value, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("emission", AnimationValue.FromScalar((float)value), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Tween emission intensity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder emissionTo(double value, DynValue? opts = null) => EmissionTo(value, opts);
 
+    [LuaMember("Tween light intensity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder LightIntensityTo(double value, DynValue? opts = null)
     {
         ResolveOpts(opts, out float dur, out EasingKind easing);
         _steps.Add(new TweenNode("lightIntensity", AnimationValue.FromScalar((float)value), isRelative: false, dur, easing));
         return this;
     }
+    [LuaMember("Tween light intensity.", Parameters = "value:number;opts?:AnimationTweenOptions|number|nil")]
     public LuaAnimationBuilder lightIntensityTo(double value, DynValue? opts = null) => LightIntensityTo(value, opts);
 
     // --- Generic property ---
 
+    [LuaMember("Tween a scalar, complete XYZ vector or RGB color. Arrays require three numbers and always mean XYZ.", Parameters = "name:string;value:number|AnimationVector3|AnimationPropertyColor|number[];opts?:AnimationPropertyOptions|number|nil")]
     public LuaAnimationBuilder Property(string name, DynValue value, DynValue? opts = null)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -233,10 +269,12 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new TweenNode(name.Trim(), ParseValue(value), relative, dur, easing));
         return this;
     }
+    [LuaMember("Tween a scalar, complete XYZ vector or RGB color. Arrays require three numbers and always mean XYZ.", Parameters = "name:string;value:number|AnimationVector3|AnimationPropertyColor|number[];opts?:AnimationPropertyOptions|number|nil")]
     public LuaAnimationBuilder property(string name, DynValue value, DynValue? opts = null) => Property(name, value, opts);
 
     // --- Skeletal clip ---
 
+    [LuaMember("Play a skeletal state or clip in the timeline.", Parameters = "name:string;opts?:AnimationClipOptions|nil")]
     public LuaAnimationBuilder Clip(string name, DynValue? opts = null)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -258,10 +296,12 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new ClipNode(name.Trim(), loop, speed, blend, wait));
         return this;
     }
+    [LuaMember("Play a skeletal state or clip in the timeline.", Parameters = "name:string;opts?:AnimationClipOptions|nil")]
     public LuaAnimationBuilder clip(string name, DynValue? opts = null) => Clip(name, opts);
 
     // --- Timeline combinators ---
 
+    [LuaMember("Append a delay.", Parameters = "seconds:number")]
     public LuaAnimationBuilder Wait(double seconds)
     {
         if (!double.IsFinite(seconds) || seconds < 0 || !float.IsFinite((float)seconds))
@@ -269,8 +309,10 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new WaitNode((float)seconds));
         return this;
     }
+    [LuaMember("Append a delay.", Parameters = "seconds:number")]
     public LuaAnimationBuilder wait(double seconds) => Wait(seconds);
 
+    [LuaMember("Build a group of steps that run in parallel.", Parameters = "fn:fun(builder:LuaAnimationBuilder)")]
     public LuaAnimationBuilder Parallel(DynValue fn)
     {
         if (fn.Type != DataType.Function && fn.Type != DataType.ClrFunction)
@@ -286,8 +328,10 @@ public sealed class LuaAnimationBuilder
             _steps.Add(new ParallelNode(childBuilder._steps.ToArray()));
         return this;
     }
+    [LuaMember("Build a group of steps that run in parallel.", Parameters = "fn:fun(builder:LuaAnimationBuilder)")]
     public LuaAnimationBuilder parallel(DynValue fn) => Parallel(fn);
 
+    [LuaMember("Repeat the current timeline; zero or a negative count means indefinitely.", Parameters = "count?:number|nil")]
     public LuaAnimationBuilder Loop(int count = 0)
     {
         var body = BuildCurrentNode();
@@ -295,8 +339,10 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new LoopNode(body, count));
         return this;
     }
+    [LuaMember("Repeat the current timeline; zero or a negative count means indefinitely.", Parameters = "count?:number|nil")]
     public LuaAnimationBuilder loop(int count = 0) => Loop(count);
 
+    [LuaMember("Reverse the current timeline.", Parameters = "")]
     public LuaAnimationBuilder Reverse()
     {
         var body = BuildCurrentNode();
@@ -304,8 +350,10 @@ public sealed class LuaAnimationBuilder
         _steps.Add(new ReverseNode(body));
         return this;
     }
+    [LuaMember("Reverse the current timeline.", Parameters = "")]
     public LuaAnimationBuilder reverse() => Reverse();
 
+    [LuaMember("Append a callback receiving the target context.", Parameters = "fn:fun(context:any)")]
     public LuaAnimationBuilder Call(DynValue fn)
     {
         if (fn.Type != DataType.Function && fn.Type != DataType.ClrFunction)
@@ -341,12 +389,15 @@ public sealed class LuaAnimationBuilder
             throw new ScriptRuntimeException("Native CLR animation callbacks require an owning Lua script.");
         }
     }
+    [LuaMember("Append a callback receiving the target context.", Parameters = "fn:fun(context:any)")]
     public LuaAnimationBuilder call(DynValue fn) => Call(fn);
 
     // --- Compilation & Execution ---
 
+    [LuaMember("Compile the CLR-only timeline definition.", OmitMethod = true)]
     public AnimationDefinition Build() => new(BuildCurrentNode());
 
+    [LuaMember("Start an independent playback on a target.", Parameters = "targetOrCtx:EntityScriptContext|EntityLuaHandle|PointLightLuaHandle|table;opts?:AnimationRunOptions|nil")]
     public AnimationPlayback Run(DynValue targetOrCtx, DynValue? opts = null)
     {
         bool replace = false;
@@ -360,9 +411,11 @@ public sealed class LuaAnimationBuilder
         var definition = Build();
         return _scheduler.Run(definition, target, context, replaceExistingForTarget: replace);
     }
+    [LuaMember("Start an independent playback on a target.", Parameters = "targetOrCtx:EntityScriptContext|EntityLuaHandle|PointLightLuaHandle|table;opts?:AnimationRunOptions|nil")]
     public AnimationPlayback run(DynValue targetOrCtx, DynValue? opts = null) => Run(targetOrCtx, opts);
 
     [MoonSharpUserDataMetamethod("__call")]
+    [LuaMember("Call the builder to start a playback.", OmitMethod = true, Parameters = "self:any;targetOrCtx:EntityScriptContext|EntityLuaHandle|PointLightLuaHandle|table;opts?:AnimationRunOptions|nil")]
     public AnimationPlayback Invoke(DynValue self, DynValue targetOrCtx, DynValue? opts = null) => Run(targetOrCtx, opts);
 
     private AnimationNode BuildCurrentNode() => _steps.Count switch
@@ -506,21 +559,23 @@ public sealed class LuaAnimationBuilder
 /// </summary>
 public static class AnimationLuaBindings
 {
-    public static void Install(Table globals, AnimationScheduler scheduler, EntityManager? entityManager = null)
+    [LuaBindingGroup("Animation and entity equipment")]
+    [LuaBinding("Animation", "", "LuaAnimationBuilder", "Create a reusable, callable animation timeline builder.")]
+    [LuaBindingType(typeof(LuaAnimationBuilder))]
+    [LuaBindingType(typeof(AnimationPlayback))]
+    [LuaBindingType(typeof(EntityAnimationHandle))]
+    [LuaBindingType(typeof(EntityEquipmentLuaHandle))]
+    public static void BindLua(LuaState lua, AnimationScheduler scheduler, EntityManager? entityManager = null)
     {
-        ArgumentNullException.ThrowIfNull(globals);
+        ArgumentNullException.ThrowIfNull(lua);
         ArgumentNullException.ThrowIfNull(scheduler);
 
-        if (!UserData.IsTypeRegistered<LuaAnimationBuilder>())
-            UserData.RegisterType<LuaAnimationBuilder>();
-        if (!UserData.IsTypeRegistered<AnimationPlayback>())
-            UserData.RegisterType<AnimationPlayback>();
-        if (!UserData.IsTypeRegistered<EntityAnimationHandle>())
-            UserData.RegisterType<EntityAnimationHandle>();
-        if (!UserData.IsTypeRegistered<EntityEquipmentLuaHandle>())
-            UserData.RegisterType<EntityEquipmentLuaHandle>();
-
-        globals.Set("Animation", DynValue.NewCallback((ctx, _) =>
+        lua.RegisterType<LuaAnimationBuilder>();
+        lua.RegisterType<AnimationPlayback>();
+        lua.RegisterType<EntityAnimationHandle>();
+        lua.RegisterType<EntityEquipmentLuaHandle>();
+        // RegisterFunction maps only positional arguments. Keep the calling VM for native callbacks.
+        lua.Global.SetValue("Animation", DynValue.NewCallback((ctx, _) =>
             UserData.Create(new LuaAnimationBuilder(scheduler, entityManager, ctx.GetScript()))));
     }
 }

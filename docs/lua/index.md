@@ -94,7 +94,7 @@ These wrappers gate a local function call. To send work to another process, use
 | `Audio` | music/ambient/SFX playback, buses, muting | [Audio](/lua/audio) |
 | `PlayerData` | schema-free persisted per-actor storage | [PlayerData](/lua/playerdata) |
 | `Materials` | runtime-installed composite-material userdata | [Materials](/lua/materials) |
-| `Animation` | runtime-installed skeletal-animation userdata | [Animation](/lua/animation) |
+| `Animation` | timeline builders, playback and skeletal animation | [Animation](/lua/animation) |
 
 Bundled gameplay modules live under `Core/*` and are initialised by both entry points
 (`Scripts/main.lua` for singleplayer/host, `Scripts/Server/main.lua` for a dedicated server).

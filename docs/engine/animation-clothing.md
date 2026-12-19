@@ -21,7 +21,7 @@ Script-facing usage lives in [Animation](/lua/animation) and
 
 | File | Role |
 |---|---|
-| `core/Animation/AnimationLuaBindings.cs` | Lua `Animation()` constructor and fluent builder (`LuaAnimationBuilder`); also installs `EntityAnimationHandle` registration helpers |
+| `core/Animation/AnimationLuaBindings.cs` | Lua `Animation()` constructor and fluent builder (`LuaAnimationBuilder`); registers animation and equipment userdata through `LuaState` |
 | `core/Animation/AnimationScheduler.cs` | Frame-rate-independent playback scheduler, owned by `EntityManager` and usable standalone |
 | `core/Animation/AnimationPlayback.cs`, `AnimationDefinition.cs`, `EasingFunctions.cs`, `IAnimationTarget.cs` | Playback nodes, value unions (scalar/Vec3/color), easing curves and the target abstraction |
 | `core/Animation/SkeletalAnimationState.cs` | Per-entity skeletal state machine: `PrefabAnimationSpec`/`PrefabAnimationStateSpec`, `TryPlayState`/`PlayClip`/`Stop`/`Tick`, crossfade blending, replication (`ApplyReplicated`), and the Lua `EntityAnimationHandle` |
@@ -32,7 +32,7 @@ Script-facing usage lives in [Animation](/lua/animation) and
 
 ## Timeline DSL (`Animation()`)
 
-`AnimationLuaBindings` installs a global `Animation()` constructor that returns a
+`AnimationLuaBindings.BindLua` registers a global `Animation()` constructor that returns a
 fluent `LuaAnimationBuilder`. Steps are recorded as nodes (`TweenNode` and friends)
 and only executed when the builder is run:
 

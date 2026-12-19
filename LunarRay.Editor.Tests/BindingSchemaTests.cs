@@ -71,6 +71,9 @@ internal sealed class MemberReferenceFixture
 
     [LuaMember("Unresolved schema reference.", Returns = "MissingMemberSchema")]
     public object? Missing { get; set; }
+
+    [LuaMember("Unresolved parameter schema.", Parameters = "opts?:MissingParameterSchema|nil")]
+    public void SetOptions(object? opts = null) { }
 }
 
 internal static class MemberReferenceFixtureHost
@@ -83,6 +86,107 @@ internal static class MemberReferenceFixtureHost
 [TestClass]
 public sealed class BindingSchemaTests
 {
+    [TestMethod]
+    public void AnimationAndEquipmentAreDiscoverableInJsonAndLuaLs()
+    {
+        var catalog = Bindings.Collect("host");
+        Assert.AreEqual(0, catalog.Diagnostics.Length, string.Join("; ", catalog.Diagnostics));
+        var group = catalog.Groups.Single(g => g.Title == "Animation and entity equipment");
+        var constructor = group.Functions.Single(f => f.Name == "Animation");
+        Assert.AreEqual("LuaAnimationBuilder", constructor.Returns);
+        var builder = group.Types.Single(t => t.Name == "LuaAnimationBuilder");
+        foreach (string name in new[] { "Tween", "tween", "translateY", "parallel", "run", "call" })
+            Assert.IsTrue(builder.Members.Any(m => m.Name == name && m.Kind == "method"), name);
+        Assert.IsFalse(builder.Members.Any(m => m.Name is "Build" or "Invoke"));
+        var tween = builder.Members.Single(m => m.Name == "tween");
+        Assert.AreEqual("AnimationTweenOptions|number|nil", tween.Parameters.Single().Type);
+        Assert.IsTrue(tween.Parameters.Single().Optional);
+        var call = builder.Members.Single(m => m.Kind == "operator" && m.Name == "call");
+        Assert.AreEqual("AnimationPlayback", call.Type);
+        CollectionAssert.AreEqual(new[] { "targetOrCtx", "opts" }, call.Parameters.Select(p => p.Name).ToArray());
+        Assert.AreEqual("EntityScriptContext|EntityLuaHandle|PointLightLuaHandle|table", call.Parameters[0].Type);
+        Assert.AreEqual("AnimationRunOptions|nil", call.Parameters[1].Type);
+        Assert.AreEqual("fun(builder:LuaAnimationBuilder)", builder.Members.Single(m => m.Name == "parallel").Parameters.Single().Type);
+        foreach (string name in new[] { "AnimationPlayback", "EntityAnimationHandle", "EntityEquipmentLuaHandle" })
+            Assert.IsTrue(group.Types.Any(t => t.Name == name), name);
+        var equipment = group.Types.Single(t => t.Name == "EntityEquipmentLuaHandle");
+        Assert.AreEqual("EquipmentSocketOptions|nil", equipment.Members.Single(m => m.Name == "equip").Parameters.Last().Type);
+        Assert.AreEqual("string|nil", equipment.Members.Single(m => m.Name == "getEquipped").Type);
+        var entity = catalog.Groups.SelectMany(g => g.Types).Single(t => t.Name == "EntityLuaHandle");
+        Assert.AreEqual("EntityAnimationHandle", entity.Members.Single(m => m.Name == "Animation").Type);
+        Assert.AreEqual("EntityEquipmentLuaHandle", entity.Members.Single(m => m.Name == "Equipment").Type);
+        Assert.IsTrue(catalog.Schemas.Any(s => s.Name == "AnimationClipOptions" && s.Fields.Any(f => f.Name == "wait")));
+        Assert.IsTrue(catalog.Schemas.Any(s => s.Name == "EquipmentSocketOptions" && s.Fields.Any(f => f.Name == "offset")));
+
+        string lua = Bindings.LuaLs(catalog);
+        StringAssert.Contains(lua, "function Animation() end");
+        StringAssert.Contains(lua, "---@overload fun(targetOrCtx:EntityScriptContext|EntityLuaHandle|PointLightLuaHandle|table, opts?:AnimationRunOptions|nil):AnimationPlayback");
+        StringAssert.Contains(lua, "---@class AnimationTweenOptions");
+        StringAssert.Contains(lua, "---@class EntityEquipmentLuaHandle");
+        StringAssert.Contains(lua, "function LuaAnimationBuilder:tween(opts) end");
+        StringAssert.Contains(lua, "function EntityAnimationHandle:play(stateOrClip, opts) end");
+        _ = new MoonSharp.Interpreter.Script().LoadString(lua);
+        using var json = System.Text.Json.JsonDocument.Parse(Bindings.ToJson(catalog));
+        var groupJson = json.RootElement.GetProperty("groups").EnumerateArray()
+            .Single(g => g.GetProperty("title").GetString() == "Animation and entity equipment");
+        var builderJson = groupJson.GetProperty("types").EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "LuaAnimationBuilder");
+        Assert.IsTrue(builderJson.GetProperty("members").EnumerateArray().Any(m =>
+            m.GetProperty("kind").GetString() == "operator" && m.GetProperty("type").GetString() == "AnimationPlayback"));
+        Assert.IsTrue(json.RootElement.GetProperty("schemas").EnumerateArray().Any(s =>
+            s.GetProperty("name").GetString() == "EquipmentSocketOptions"));
+        Assert.IsFalse(Bindings.Collect("sandbox").Groups.SelectMany(g => g.Functions).Any(f => f.Name == "Animation"));
+    }
+
+    [TestMethod]
+    public void AnimationSchemasDistinguishCompleteValuesFromPartialOptions()
+    {
+        var catalog = Bindings.Collect("host");
+        var types = catalog.Groups.Single(g => g.Title == "Animation and entity equipment").Types;
+        var builder = types.Single(t => t.Name == "LuaAnimationBuilder");
+        var schemas = catalog.Schemas.ToDictionary(s => s.Name);
+        string[] Fields(string name) => schemas[name].Fields.Select(f => f.Name + (f.Optional ? "?" : "")).ToArray();
+
+        CollectionAssert.AreEquivalent(new[] { "x", "y", "z" }, Fields("AnimationVector3"));
+        CollectionAssert.AreEquivalent(new[] { "r", "g", "b", "a?" }, Fields("AnimationPropertyColor"));
+        CollectionAssert.AreEquivalent(new[] { "x?", "y?", "z?" }, Fields("EquipmentVector3"));
+        CollectionAssert.AreEquivalent(new[] { "r?", "g?", "b?", "a?" }, Fields("AnimationColor"));
+        CollectionAssert.AreEquivalent(new[] { "duration?", "easing?" }, Fields("AnimationTweenOptions"));
+        CollectionAssert.AreEquivalent(new[] { "duration?", "easing?", "relative?" }, Fields("AnimationPropertyOptions"));
+        CollectionAssert.AreEquivalent(new[] { "loop?", "speed?", "blend?" }, Fields("AnimationPlayOptions"));
+        CollectionAssert.AreEquivalent(new[] { "loop?", "speed?", "blend?", "wait?" }, Fields("AnimationClipOptions"));
+        var property = builder.Members.Single(m => m.Name == "property");
+        Assert.AreEqual("number|AnimationVector3|AnimationPropertyColor|number[]", property.Parameters[1].Type);
+        Assert.AreEqual("AnimationPropertyOptions|number|nil", property.Parameters[2].Type);
+        Assert.AreEqual("AnimationColor|number[]|number", builder.Members.Single(m => m.Name == "colorTo").Parameters[0].Type);
+        var skeletal = types.Single(t => t.Name == "EntityAnimationHandle");
+        Assert.IsTrue(skeletal.Members.Single(m => m.Name == "setBoneMap").Parameters.Single().Optional);
+        foreach (string method in new[] { "Play", "play", "PlayClip", "playClip" })
+            Assert.AreEqual("AnimationPlayOptions|nil", skeletal.Members.Single(m => m.Name == method).Parameters.Last().Type);
+    }
+
+    [TestMethod]
+    public void AnimationMemberMetadataMatchesTheRuntimeParameterNames()
+    {
+        foreach (var type in new[]
+        {
+            typeof(LunarRay.Core.Animation.LuaAnimationBuilder),
+            typeof(LunarRay.Core.Animation.EntityAnimationHandle),
+            typeof(LunarRay.Core.Animation.EntityEquipmentLuaHandle),
+        })
+        {
+            foreach (var method in type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                var metadata = Attribute.GetCustomAttribute(method, typeof(LuaMemberAttribute)) as LuaMemberAttribute;
+                if (metadata?.Parameters is null) continue;
+                var declared = metadata.Parameters.Split(';', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(part => part.Split(':', 2)[0].TrimEnd('?')).ToArray();
+                var actual = method.GetParameters().Select(parameter => parameter.Name).ToArray();
+                CollectionAssert.AreEqual(actual, declared, $"{type.Name}.{method.Name}");
+            }
+        }
+    }
+
     [TestMethod]
     public void RaycastBindingsUseDeclaredSchemas()
     {
@@ -204,6 +308,7 @@ public sealed class BindingSchemaTests
     {
         var catalog = Bindings.Collect(typeof(BindingSchemaTests).Assembly, "host");
         Assert.IsTrue(catalog.Diagnostics.Any(d => d.Contains("Unresolved Lua type reference 'MissingMemberSchema'")));
+        Assert.IsTrue(catalog.Diagnostics.Any(d => d.Contains("Unresolved Lua type reference 'MissingParameterSchema'")));
         Assert.IsFalse(catalog.Diagnostics.Any(d => d.Contains("Unresolved Lua type reference 'FixtureChild'")),
             "A valid member reference must resolve against a declared schema.");
     }

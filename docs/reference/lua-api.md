@@ -18,13 +18,11 @@ Generate the engine binding catalog yourself (headless; see
 package\LunarRay.exe --lua-bindings json --out $env:TEMP\lunar-audit-bindings.json --binding-scope all
 ```
 
-> **Manual supplement — runtime-installed types.** The catalog is built from
-> `[LuaBinding]` attributes. A few types are installed at runtime without
-> attributes and may be absent or partial in the catalog: the `Animation()`
-> builder/playback and `EntityAnimationHandle`, the `EntityEquipmentLuaHandle`
-> (`ent.Equipment`), and `LuaCompositeMaterial` (`Materials.*`) — installed by
-> `AnimationLuaBindings.Install` / `CompositeMaterialLuaBindings.Install`
-> (`EntityManager.cs:1074-1075`). Their detail pages below are authoritative.
+> **Manual supplement — composite materials.** The catalog is built from
+> binding attributes. `LuaCompositeMaterial` and `Materials.*` are installed by
+> `CompositeMaterialLuaBindings.Install` and may be absent or partial in the
+> catalog; see [Materials](/lua/materials) for that API. Animation and entity
+> equipment bindings are included in the generated catalog.
 
 `ServerOnly(fn)` / `ClientOnly(fn)` return side-aware wrappers (both run in
 standalone). Dedicated-server control: `Server.On/Off/ClearOwner`,

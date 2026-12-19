@@ -18,7 +18,10 @@ They compose: a timeline step can also trigger a skeletal clip with `:clip(...)`
 
 ## The timeline builder
 
-`Animation()` is a global installed at runtime (`AnimationLuaBindings.Install`).
+`Animation()` is a global registered through `LuaState` when the entity manager
+binds its Lua API. The generated binding catalog includes the builder, playback
+and entity animation/equipment handles, including callable-builder and option
+types.
 Every builder method returns the builder, so calls chain. Methods exist in both
 camelCase (`:moveTo`) and PascalCase (`:MoveTo`); examples use camelCase.
 

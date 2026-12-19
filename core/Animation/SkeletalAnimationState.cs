@@ -482,6 +482,7 @@ public sealed class EntityAnimationHandle
         _manager = manager;
     }
 
+    [LuaMember("Play a skeletal animation state or clip.", Parameters = "stateOrClip:string;opts?:AnimationPlayOptions|nil")]
     public bool Play(string stateOrClip, DynValue? opts = null)
     {
         if (!_entity.IsAlive || string.IsNullOrWhiteSpace(stateOrClip))
@@ -507,8 +508,10 @@ public sealed class EntityAnimationHandle
         skeletal.PlayClip(stateOrClip, loop ?? true, speed ?? 1f, blend ?? 0f);
         return true;
     }
+    [LuaMember("Play a skeletal animation state or clip.", Parameters = "stateOrClip:string;opts?:AnimationPlayOptions|nil")]
     public bool play(string stateOrClip, DynValue? opts = null) => Play(stateOrClip, opts);
 
+    [LuaMember("Play a skeletal clip directly.", Parameters = "clipName:string;opts?:AnimationPlayOptions|nil")]
     public void PlayClip(string clipName, DynValue? opts = null)
     {
         if (!_entity.IsAlive || string.IsNullOrWhiteSpace(clipName))
@@ -529,6 +532,7 @@ public sealed class EntityAnimationHandle
 
         _entity.EnsureSkeletalAnimation().PlayClip(clipName, loop, speed, blend);
     }
+    [LuaMember("Play a skeletal clip directly.", Parameters = "clipName:string;opts?:AnimationPlayOptions|nil")]
     public void playClip(string clipName, DynValue? opts = null) => PlayClip(clipName, opts);
 
     public void Stop()
@@ -544,6 +548,7 @@ public sealed class EntityAnimationHandle
     public void SetSpeed(double speed) => _entity.SkeletalAnimation?.SetSpeed((float)speed);
     public void setSpeed(double speed) => SetSpeed(speed);
 
+    [LuaMember("Set or clear the model-to-animation bone map.", Parameters = "mapTable?:table<string,string>|nil")]
     public void SetBoneMap(DynValue? mapTable)
     {
         if (mapTable is null || mapTable.IsNil())
@@ -562,12 +567,17 @@ public sealed class EntityAnimationHandle
         }
         _entity.EnsureSkeletalAnimation().SetBoneMap(dict);
     }
+    [LuaMember("Set or clear the model-to-animation bone map.", Parameters = "mapTable?:table<string,string>|nil")]
     public void setBoneMap(DynValue? mapTable) => SetBoneMap(mapTable);
 
+    [LuaMember("Get the current skeletal animation name, if any.", Returns = "string|nil")]
     public string? GetState() => _entity.SkeletalAnimation?.ActiveState;
+    [LuaMember("Get the current skeletal animation name, if any.", Returns = "string|nil")]
     public string? getState() => GetState();
 
+    [LuaMember("Get the current skeletal animation name, if any.", Returns = "string|nil")]
     public string? GetClip() => _entity.SkeletalAnimation?.ActiveClip;
+    [LuaMember("Get the current skeletal animation name, if any.", Returns = "string|nil")]
     public string? getClip() => GetClip();
 
     public bool IsPlaying() => _entity.SkeletalAnimation?.IsPlaying ?? false;

@@ -35,7 +35,12 @@ public void BindLua(LuaState lua) { /* register Example.Ping */ }
 
 `DynValue` is recorded as `any` unless a narrower shape is specified. Attributes are
 maintained alongside the registrations; adding a runtime binding without its metadata
-will not automatically add it to either export.
+will not automatically add it to either export. On userdata methods, use
+`[LuaMember("description", Parameters = "opts?:MyOptions|nil")]` when a
+`DynValue` parameter has a known Lua shape. Its parameter syntax is the same as
+`LuaBinding`, and the exporter validates references to declared schemas.
+Registered userdata methods marked with MoonSharp's `__call` metamethod also
+produce a callable LuaLS `---@overload fun(...)` and a corresponding JSON operator entry.
 
 ## Declaring structured table types
 

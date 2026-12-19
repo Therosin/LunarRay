@@ -30,12 +30,16 @@ internal sealed class LuaBindingTypeAttribute(Type type) : Attribute
     public Type Type { get; } = type;
 }
 
-/// <summary>Overrides inferred userdata member documentation for dynamic Lua values.</summary>
+/// <summary>Overrides inferred userdata member documentation and signatures for dynamic Lua values.</summary>
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property)]
 internal sealed class LuaMemberAttribute(string description) : Attribute
 {
     public string Description { get; } = description;
     public string? Returns { get; set; }
+    /// <summary>Omit the CLR method name from documentation without changing MoonSharp access.</summary>
+    public bool OmitMethod { get; set; }
+    /// <summary>Overrides reflected parameters using the same name:type syntax as LuaBinding.</summary>
+    public string? Parameters { get; set; }
 }
 
 /// <summary>Declares a reusable, named structured Lua table independent of CLR userdata.</summary>
@@ -256,7 +260,20 @@ internal static class Bindings
                 pars = [new Parameter("fn", "function", false), new Parameter("...", "any", false)];
             var metadata = method.GetCustomAttribute<LuaMemberAttribute>();
             if (metadata?.Returns is not null) declaredMemberReferences.AddRange(TypeReferences(metadata.Returns));
-            members.Add(new Member(method.Name, "method", metadata?.Returns ?? LuaType(method.ReturnType), pars, false, metadata?.Description ?? $"{method.Name} on {type.Name}."));
+            if (metadata?.Parameters is not null)
+            {
+                pars = ParseParameters(metadata.Parameters);
+                declaredMemberReferences.AddRange(pars.SelectMany(p => TypeReferences(p.Type)));
+            }
+            string resultType = metadata?.Returns ?? LuaType(method.ReturnType);
+            string description = metadata?.Description ?? $"{method.Name} on {type.Name}.";
+            if (metadata?.OmitMethod != true)
+                members.Add(new Member(method.Name, "method", resultType, pars, false, description));
+            if (method.GetCustomAttribute<MoonSharpUserDataMetamethodAttribute>()?.Name == "__call")
+            {
+                // The first declared parameter is the userdata supplied by MoonSharp.
+                members.Add(new Member("call", "operator", resultType, pars.Skip(1).ToArray(), false, description));
+            }
         }
         return new UserType(type.Name, type.FullName ?? type.Name, members.OrderBy(m => m.Name, StringComparer.Ordinal).ToArray());
     }
@@ -315,6 +332,11 @@ internal static class Bindings
         {
             b.Append("---@class ").AppendLine(t.Name);
             foreach (var p in t.Members.Where(m => m.Kind == "property")) b.Append("---@field ").Append(p.Name).Append(' ').AppendLine(p.Type);
+            foreach (var op in t.Members.Where(m => m.Kind == "operator" && m.Name == "call"))
+            {
+                var arguments = op.Parameters.Select(p => p.Name + (p.Optional ? "?:" : ":") + p.Type);
+                b.Append("---@overload fun(").Append(string.Join(", ", arguments)).Append("):").AppendLine(op.Type);
+            }
             b.Append("local ").Append(t.Name).AppendLine(" = {}\n");
             foreach (var m in t.Members.Where(m => m.Kind == "method"))
             {
