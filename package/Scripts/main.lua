@@ -27,6 +27,7 @@ local Stamina = require("Core.Stamina")
 local Interaction = require("Core.Interaction")
 local InteractionContext = require("Core.InteractionContext")
 local Hotbar = require("Core.Hotbar")
+local HotbarUI = require("GUI.Hotbar")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
@@ -85,6 +86,7 @@ function OnInitAllLoaded()
     StatusEffects.Init()
     Vitals.Init()
     Containers.Init()
+    Hotbar.Init({ pageCount = 3 })
     Inventory.Init()
     Stamina.Init()
     Interaction.Init()
@@ -96,19 +98,37 @@ function OnInitAllLoaded()
     NpcBridge.Init()
     local actor = Session.GetLocalActorId()
     Devices.Init({ actorId = actor })
-    BuildSystem.Init({ actorId = actor })
-    WorldEditor.Init()
 
     -- Game-defined interaction contexts (Lua gameplay state only).
     InteractionContext.Init()
     InteractionContext.Register("play")
     InteractionContext.Register("build")
 
+    BuildSystem.Init({
+        actorId = actor,
+        canOpenCatalog = function(id)
+            return InteractionContext.IsActive("build") and Hotbar.GetProfile(id) == "build"
+        end,
+    })
+    WorldEditor.Init()
+
+    -- Keep the catalog consistent even if another gameplay system switches profiles directly.
+    table.insert(_contextUnsubs, Hotbar.OnChanged(function(changedActor)
+        if Session.SameActor(changedActor, actor) and Hotbar.GetProfile(actor) ~= "build"
+            and BuildSystem.BuildCatalogUI.IsOpen() then
+            BuildSystem.BuildCatalogUI.Close()
+        end
+    end))
+
     table.insert(_contextUnsubs, InteractionContext.OnChanged(function(previous, current)
         if current == "play" then
             Hotbar.SetProfile(actor, "play")
         elseif current == "build" then
             Hotbar.SetProfile(actor, "build")
+        end
+        HotbarUI.SetMode(current)
+        if current ~= "build" and BuildSystem.BuildCatalogUI.IsOpen() then
+            BuildSystem.BuildCatalogUI.Close()
         end
     end))
 
@@ -154,6 +174,7 @@ end
 
 -- Invoked when Game.ReturnToMenu() unloads the active world; isolated with pcall so one failure never aborts teardown.
 function OnWorldUnloading()
+    HotbarUI.SetMode(nil)
     for i = 1, #_contextUnsubs do
         if type(_contextUnsubs[i]) == "function" then pcall(_contextUnsubs[i]) end
     end

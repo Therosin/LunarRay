@@ -19,6 +19,7 @@ local SearchList = require("GUI.Components.SearchList")
 local SelectableCard = require("GUI.Components.SelectableCard")
 local Catalog = require("Core.Build.Catalog")
 local Hotbar = require("Core.Hotbar")
+local HotbarShortcuts = require("GUI.Components.HotbarShortcuts")
 local Session = require("Core.Session")
 
 local BuildCatalog = {
@@ -33,6 +34,11 @@ local BuildCatalog = {
     _activeCategory = "All",
     _activeSubCategory = "All",
 }
+
+local function releaseHotbarShortcuts()
+    if BuildCatalog._hotbarShortcuts then BuildCatalog._hotbarShortcuts() end
+    BuildCatalog._hotbarShortcuts = nil
+end
 
 local function ensureBuilt()
     if BuildCatalog._window and not BuildCatalog._window.destroyed then return end
@@ -57,6 +63,7 @@ local function ensureBuilt()
         },
         events = {
             Closed = function()
+                releaseHotbarShortcuts()
                 BuildCatalog._gate:Release()
                 if Screen and Screen.ClearFocus then Screen.ClearFocus() end
             end,
@@ -150,6 +157,9 @@ function BuildCatalog.Open(actorId)
     BuildCatalog.Refresh()
     BuildCatalog._window:SetVisible(true)
     BuildCatalog._gate:Acquire()
+    if not BuildCatalog._hotbarShortcuts then
+        BuildCatalog._hotbarShortcuts = HotbarShortcuts.Open("gui_build_catalog", function() return BuildCatalog._actorId end, BuildCatalog.IsOpen)
+    end
     return BuildCatalog
 end
 
@@ -198,6 +208,7 @@ function BuildCatalog.Refresh()
 end
 
 function BuildCatalog.Close()
+    releaseHotbarShortcuts()
     if BuildCatalog._window and not BuildCatalog._window.destroyed then
         BuildCatalog._window:SetVisible(false)
     end

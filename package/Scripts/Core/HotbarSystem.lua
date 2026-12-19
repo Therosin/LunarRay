@@ -104,8 +104,8 @@ local function syncPageBindings(actor)
     local count = Hotbar.GetPageCount(actor)
     local directCount = count > 1 and math.min(count, 9) or 0
     if count > 1 and not Shared._pagePrev then
-        Shared._pagePrev = bindPageAction(actor, "hotbar_page_prev", "Ctrl+MouseWheelUp", nil, -1)
-        Shared._pageNext = bindPageAction(actor, "hotbar_page_next", "Ctrl+MouseWheelDown", nil, 1)
+        Shared._pagePrev = bindPageAction(actor, "hotbar_page_prev", "Ctrl+MouseWheelDown", nil, -1)
+        Shared._pageNext = bindPageAction(actor, "hotbar_page_next", "Ctrl+MouseWheelUp", nil, 1)
     elseif count <= 1 and Shared._pagePrev then
         releasePageBinding(Shared._pagePrev)
         releasePageBinding(Shared._pageNext)

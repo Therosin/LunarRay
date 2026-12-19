@@ -89,6 +89,7 @@ function Build.Init(opts)
                 return true
             end
             if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
+            if type(opts.canOpenCatalog) == "function" and not opts.canOpenCatalog(actorId) then return false end
             BuildCatalogUI.Open(actorId)
             return true
         end, 50, { suppressible = false }))

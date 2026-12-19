@@ -118,6 +118,243 @@ public sealed class CoreGameplaySystemsTests
     }
 
     [TestMethod]
+    public void ShippedHotbarPagingInitializesAndCleansUpAcrossWorlds()
+    {
+        var keys = new KeyBindingRegistry();
+        using var lua = LoadGameplay(keys, out var screen);
+        for (int world = 0; world < 2; world++)
+        {
+            lua.Global.DoString("""
+                OnInitAllLoaded()
+                local bar = require('Core.Hotbar')
+                local actor = require('Core.Session').GetLocalActorId()
+                local root = require('GUI.Hotbar').GetRoot()
+                assert(bar.GetPageCount(actor) == 3)
+                assert(root and root:Find('hotbar_page_label').visible)
+                priorPage = bar.GetPage(actor)
+                assert(root:Find('hotbar_page_label').text == tostring(priorPage) .. ' / 3')
+                """);
+            lua.Global.DoString($"assert(priorPage == {world + 1})");
+            Assert.IsTrue(keys.TryGetBinding("hotbar_page_next", out _));
+            Assert.IsTrue(keys.TriggerActionPress("hotbar_page_next"));
+            lua.Global.DoString("""
+                local root = require('GUI.Hotbar').GetRoot()
+                assert(root:Find('hotbar_page_label').text == tostring(priorPage % 3 + 1) .. ' / 3')
+                OnWorldUnloading()
+                assert(root.destroyed and require('GUI.Hotbar').GetRoot() == nil)
+                assert(require('Core.Hotbar').GetPageCount() == 1)
+                """);
+            Assert.AreEqual(0, screen.RootCount);
+            Assert.IsFalse(keys.TryGetBinding("hotbar_page_next", out _));
+            Assert.IsFalse(keys.TriggerActionPress("hotbar_page_next"));
+        }
+    }
+
+    [TestMethod]
+    public void ModalHotbarShortcutsNavigateAndAssignWithoutReleasingInputGates()
+    {
+        var backend = new InputBindingTests.ScriptedInputBackend();
+        var keys = new KeyBindingRegistry(backend);
+        using var lua = LoadGameplay(keys, out var screen);
+        for (int i = 1; i <= 9; i++)
+            Assert.IsTrue(keys.RegisterBinding("palette_" + i, i.ToString()));
+        Assert.IsTrue(keys.RegisterBinding("test_world", "F"));
+        lua.Global.DoString("""
+            OnInitAllLoaded()
+            actor = require('Core.Session').GetLocalActorId()
+            bar = require('Core.Hotbar')
+            inventory = require('GUI.Inventory')
+            catalog = require('GUI.BuildCatalog')
+            inventoryCore = require('Core.Inventory')
+            bar.SetProfile(actor, 'play')
+            assert(inventoryCore.Add(actor, 'stone', 1))
+            inventory.Open(actor)
+            worldActions = 0
+            stopWorld = Input.RegisterPressAction('test_world', function() worldActions = worldActions + 1; return true end)
+            """);
+        Assert.IsTrue(keys.SuppressGate.IsActive);
+        Assert.IsTrue(screen.CursorGate.IsActive);
+        void Press(KeyboardKey key, bool ctrl = false)
+        {
+            if (ctrl) backend.Down.Add(KeyboardKey.LeftControl);
+            backend.Pressed.Add(key);
+            keys.Update();
+            backend.Pressed.Clear();
+            backend.Down.Clear();
+        }
+        Press(KeyboardKey.Two, ctrl: true);
+        Assert.IsTrue(keys.HandledAny);
+        Press(KeyboardKey.Four);
+        Press(KeyboardKey.Two, ctrl: true); // Re-selecting the page must not also select slot 2.
+        Assert.IsTrue(keys.HandledAny);
+        lua.Global.DoString("""
+            assert(bar.GetPage(actor) == 2 and bar.GetActiveIndex(actor) == 4)
+            local inv = inventory.GetRoot()
+            local grid = inv:Find('inventory_slot_grid')
+            local slots = inventoryCore.GetSlots(actor)
+            local index
+            for i, item in ipairs(slots) do if item and item.id == 'stone' then index = i; break end end
+            assert(index)
+            grid:GetSlot(index):Emit('Click', {})
+            inv:Find('btn_assign_hotbar'):Emit('Click', {})
+            assert(bar.GetSlot(actor, 4) == 'stone')
+            """);
+        Press(KeyboardKey.F);
+        lua.Global.DoString("assert(worldActions == 0)");
+        Assert.IsTrue(keys.RegisterBinding("palette_3", "J"));
+        Press(KeyboardKey.J);
+        lua.Global.DoString("assert(bar.GetActiveIndex(actor) == 3)");
+        Assert.IsTrue(keys.RegisterBinding("palette_3", "3"));
+        Assert.IsTrue(keys.RegisterBinding("palette_4", "MouseLeft"));
+        backend.MousePressed.Add(MouseButton.Left);
+        keys.Update();
+        backend.MousePressed.Clear();
+        lua.Global.DoString("assert(bar.GetActiveIndex(actor) == 3)");
+        Assert.IsTrue(keys.RegisterBinding("palette_4", "4"));
+        Press(KeyboardKey.Four);
+        Assert.IsTrue(keys.SuppressGate.IsActive);
+        keys.ReservePressChord(InputChord.FromKey(KeyboardKey.Three));
+        Press(KeyboardKey.Three);
+        lua.Global.DoString("assert(bar.GetActiveIndex(actor) == 4)");
+        lua.Global.DoString("""
+            Screen.Focus(inventory.GetRoot():Find('btn_assign_hotbar'))
+            assert(Screen.IsKeyboardCaptured())
+            """);
+        Press(KeyboardKey.Three);
+        lua.Global.DoString("assert(bar.GetActiveIndex(actor) == 4); Screen.ClearFocus()");
+        lua.Global.DoString("""
+            extra = Tokens.Create('test_other_modal')
+            Input.Suppress.BindToken(extra)
+            releaseExtra = extra:Acquire()
+            """);
+        Press(KeyboardKey.Three);
+        lua.Global.DoString("""
+            assert(bar.GetActiveIndex(actor) == 4)
+            releaseExtra()
+            inventory.GetRoot():Close()
+            assert(not inventory.IsOpen() and inventory._hotbarShortcuts == nil)
+            inventory.Open(actor)
+            """);
+        Press(KeyboardKey.Three);
+        lua.Global.DoString("assert(bar.GetActiveIndex(actor) == 3); inventory.Close(); assert(inventory._hotbarShortcuts == nil)");
+        Assert.IsFalse(keys.SuppressGate.IsActive);
+        lua.Global.DoString("""
+            bar.SetProfile(actor, 'build')
+            require('Core.Build.Catalog').Register({id = 'modal_test', name = 'Modal Test'})
+            catalog.Open(actor)
+            """);
+        Assert.IsTrue(keys.SuppressGate.IsActive);
+        Press(KeyboardKey.Three, ctrl: true);
+        Press(KeyboardKey.Five);
+        lua.Global.DoString("""
+            assert(bar.GetPage(actor) == 3 and bar.GetActiveIndex(actor) == 5)
+            local card = catalog._window:Find('catalog_card_modal_test')
+            assert(card)
+            card:Emit('Click', {})
+            assert(bar.GetSlot(actor, 5) == 'modal_test')
+            Screen.Focus(catalog._window:Find('search_input'))
+            assert(Screen.IsTextInputActive())
+            """);
+        Press(KeyboardKey.One);
+        Press(KeyboardKey.One, ctrl: true);
+        lua.Global.DoString("""
+            assert(bar.GetPage(actor) == 3 and bar.GetActiveIndex(actor) == 5)
+            Screen.ClearFocus()
+            """);
+        Assert.IsFalse(keys.TriggerActionPress("hotbar_slot_next"));
+        Assert.IsFalse(keys.TriggerActionPress("hotbar_page_next"));
+        lua.Global.DoString("""
+            catalog.Close()
+            assert(bar.GetPage(actor) == 3 and bar.GetActiveIndex(actor) == 5)
+            bar.SetProfile(actor, 'play')
+            assert(bar.GetPage(actor) == 2 and bar.GetActiveIndex(actor) == 3 and bar.GetSlot(actor, 4) == 'stone')
+            stopWorld()
+            catalog.Destroy()
+            OnWorldUnloading()
+            """);
+        Assert.IsFalse(keys.SuppressGate.IsActive);
+        Assert.AreEqual(0, screen.RootCount);
+    }
+
+    [TestMethod]
+    public void BuildCatalogToggleFollowsTheSelectedHotbarProfileAcrossWorlds()
+    {
+        var backend = new InputBindingTests.ScriptedInputBackend();
+        var keys = new KeyBindingRegistry(backend);
+        using var lua = LoadGameplay(keys, out var screen);
+        Assert.IsTrue(keys.RegisterBinding("toggle_build", "B"));
+        void Press(KeyboardKey key)
+        {
+            backend.Pressed.Add(key);
+            keys.Update();
+            backend.Pressed.Clear();
+        }
+        for (int world = 0; world < 2; world++)
+        {
+            lua.Global.DoString("""
+                OnInitAllLoaded()
+                actor = require('Core.Session').GetLocalActorId()
+                bar = require('Core.Hotbar')
+                context = require('Core.InteractionContext')
+                catalog = require('GUI.BuildCatalog')
+                root = require('GUI.Hotbar').GetRoot()
+                assert(bar.GetProfile(actor) == 'play' and root:Find('hotbar_mode_label').text == 'PLAY')
+                """);
+            Press(KeyboardKey.B);
+            Assert.IsFalse(keys.HandledAny);
+            lua.Global.DoString("assert(not catalog.IsOpen())");
+            Press(KeyboardKey.Tab);
+            lua.Global.DoString("assert(bar.GetProfile(actor) == 'build' and root:Find('hotbar_mode_label').text == 'BUILD')");
+            Press(KeyboardKey.B);
+            Assert.IsTrue(keys.HandledAny);
+            lua.Global.DoString("assert(catalog.IsOpen())");
+            Press(KeyboardKey.B);
+            Assert.IsTrue(keys.HandledAny);
+            lua.Global.DoString("assert(not catalog.IsOpen())");
+            Press(KeyboardKey.B);
+            lua.Global.DoString("""
+                assert(catalog.IsOpen())
+                Screen.Focus(catalog._window:Find('search_input'))
+                """);
+            Press(KeyboardKey.B);
+            lua.Global.DoString("""
+                assert(catalog.IsOpen())
+                Screen.ClearFocus()
+                bar.SetProfile('player:Other', 'play')
+                assert(catalog.IsOpen())
+                bar.SetProfile(actor, 'play')
+                assert(not catalog.IsOpen() and root:Find('hotbar_mode_label').text == 'BUILD')
+                """);
+            Press(KeyboardKey.B);
+            Assert.IsFalse(keys.HandledAny);
+            lua.Global.DoString("""
+                assert(not catalog.IsOpen())
+                context.Switch('play')
+                assert(root:Find('hotbar_mode_label').text == 'PLAY')
+                bar.SetProfile(actor, 'build')
+                assert(root:Find('hotbar_mode_label').text == 'PLAY')
+                """);
+            Press(KeyboardKey.B);
+            Assert.IsFalse(keys.HandledAny);
+            lua.Global.DoString("""
+                assert(not catalog.IsOpen())
+                context.Switch('build')
+                assert(root:Find('hotbar_mode_label').text == 'BUILD')
+                """);
+            Press(KeyboardKey.B);
+            lua.Global.DoString("""
+                assert(catalog.IsOpen())
+                context.Switch('play')
+                assert(not catalog.IsOpen() and root:Find('hotbar_mode_label').text == 'PLAY')
+                catalog.Destroy()
+                OnWorldUnloading()
+                """);
+            Assert.AreEqual(0, screen.RootCount);
+            Assert.IsFalse(keys.TriggerActionPress("toggle_build"));
+        }
+    }
+
+    [TestMethod]
     public void ShippedContextBindingsAcrossWorlds()
     {
         var backend = new InputBindingTests.ScriptedInputBackend();

@@ -59,7 +59,7 @@ public sealed class HotbarPageInputTests
             bar.OnChanged(function() changes = changes + 1 end)
             """);
         backend.Down.Add(KeyboardKey.LeftControl);
-        backend.Wheel = -2;
+        backend.Wheel = 2;
         keys.Update();
         Assert.IsTrue(keys.HandledAny);
         lua.Global.DoString("assert(page() == 3 and slot() == 1 and changes == 2); bar.Select(actor, 7)");
@@ -80,7 +80,7 @@ public sealed class HotbarPageInputTests
             assert(page() == 1 and slot() == 1)
             """);
         backend.Pressed.Clear();
-        backend.Wheel = 1;
+        backend.Wheel = -1;
         keys.Update();
         lua.Global.DoString("""
             assert(page() == 3 and slot() == 1)
@@ -113,12 +113,14 @@ public sealed class HotbarPageInputTests
         keys.Update();
         lua.Global.DoString("assert(page() == 1 and slot() == 2); bar.Init({pageCount = 3})");
         Assert.IsTrue(keys.TryGetBinding("hotbar_page_next", out var next));
-        Assert.AreEqual("Ctrl+MouseWheelDown", next.ToString());
+        Assert.AreEqual("Ctrl+MouseWheelUp", next.ToString());
+        Assert.IsTrue(keys.TryGetBinding("hotbar_page_prev", out var prev));
+        Assert.AreEqual("Ctrl+MouseWheelDown", prev.ToString());
         Assert.IsTrue(keys.TryGetBinding("hotbar_page3", out var third));
         Assert.IsTrue(KeyBindingRegistry.TryParseChord("Ctrl+3", out var expectedThird));
         Assert.AreEqual(expectedThird, third);
         Assert.IsFalse(keys.TryGetBinding("hotbar_page4", out _));
-        backend.Wheel = -2;
+        backend.Wheel = 2;
         keys.Update();
         lua.Global.DoString("assert(page() == 3); bar.Init({pageCount = 2})");
         Assert.IsFalse(keys.TryGetBinding("hotbar_page3", out _));

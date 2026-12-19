@@ -23,6 +23,9 @@ local Session = require("Core.Session")
 local HotbarUI = {
     _root = nil,
     _titleLabel = nil,
+    _modeLabel = nil,
+    _mode = nil,
+    _pageLabel = nil,
     _grid = nil,
     _actorId = "player:Player01",
     _resolve = nil,
@@ -72,12 +75,34 @@ function HotbarUI.Init(actorId, resolve)
         },
     })
 
-    HotbarUI._titleLabel = root:Label({
+    local header = root:Panel({
+        name = "hotbar_header",
+        pointerEvents = false,
+        style = { width = "100%", height = 18, direction = "row", alignItems = "center" },
+    })
+    header:Panel({ pointerEvents = false, style = { width = 90, height = 18 } })
+    HotbarUI._titleLabel = header:Label({
         name = "hotbar_active_label",
         text = "",
         align = "center",
         pointerEvents = false,
-        style = { width = "100%", height = 18, fontSize = Theme.FontSize.sm, color = Theme.Colors.text },
+        style = { flexGrow = 1, minWidth = 0, height = 18, fontSize = Theme.FontSize.sm, color = Theme.Colors.text },
+    })
+    HotbarUI._modeLabel = header:Label({
+        name = "hotbar_mode_label",
+        text = "",
+        align = "end",
+        pointerEvents = false,
+        style = { width = 90, height = 18, fontSize = Theme.FontSize.xs, color = Theme.Colors.muted },
+    })
+
+    HotbarUI._pageLabel = root:Label({
+        name = "hotbar_page_label",
+        text = "",
+        align = "center",
+        pointerEvents = false,
+        visible = false,
+        style = { width = "100%", height = 14, fontSize = Theme.FontSize.xs, color = Theme.Colors.muted },
     })
 
     HotbarUI._grid = root:Add(SlotGrid({
@@ -119,6 +144,15 @@ function HotbarUI.Refresh()
     local actor = HotbarUI._actorId
     local count = HotbarData.SLOT_COUNT or 9
     local activeIdx = HotbarData.GetActiveIndex(actor)
+    if HotbarUI._modeLabel then
+        HotbarUI._modeLabel:SetText((HotbarUI._mode or ""):upper())
+    end
+    local pageCount = HotbarData.GetPageCount(actor)
+    local page = HotbarData.GetPage(actor)
+    if HotbarUI._pageLabel then
+        HotbarUI._pageLabel:SetText(tostring(page) .. " / " .. tostring(pageCount))
+        HotbarUI._pageLabel:SetVisible(pageCount > 1)
+    end
 
     local entries = {}
     local activeTitle = ""
@@ -142,6 +176,14 @@ function HotbarUI.Refresh()
     HotbarUI._grid:SetSelected(activeIdx)
     if HotbarUI._titleLabel then
         HotbarUI._titleLabel:SetText(activeTitle)
+    end
+end
+
+-- Gameplay supplies the interaction context; profiles and contexts are independent.
+function HotbarUI.SetMode(mode)
+    HotbarUI._mode = type(mode) == "string" and mode or nil
+    if HotbarUI._modeLabel then
+        HotbarUI._modeLabel:SetText((HotbarUI._mode or ""):upper())
     end
 end
 
@@ -170,6 +212,8 @@ function HotbarUI.Destroy()
     end
     HotbarUI._root = nil
     HotbarUI._titleLabel = nil
+    HotbarUI._modeLabel = nil
+    HotbarUI._pageLabel = nil
     HotbarUI._grid = nil
 end
 

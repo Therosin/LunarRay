@@ -25,6 +25,7 @@ local Items = require("Core.Items")
 local Inventory = require("Core.Inventory")
 local Containers = require("Core.Containers")
 local Hotbar = require("Core.Hotbar")
+local HotbarShortcuts = require("GUI.Components.HotbarShortcuts")
 
 local GRID_COLS = 9
 
@@ -81,6 +82,11 @@ local function syncGridLayout()
     InventoryUI._grid:SetLayout(GRID_COLS, math.max(1, math.ceil(cap / GRID_COLS)), cap)
 end
 
+local function releaseHotbarShortcuts()
+    if InventoryUI._hotbarShortcuts then InventoryUI._hotbarShortcuts() end
+    InventoryUI._hotbarShortcuts = nil
+end
+
 local function ensureBuilt()
     if InventoryUI._root and not InventoryUI._root.destroyed then return end
 
@@ -104,6 +110,7 @@ local function ensureBuilt()
         },
         events = {
             Closed = function()
+                releaseHotbarShortcuts()
                 InventoryUI._gate:Release()
                 if InventoryUI._tooltip then InventoryUI._tooltip:Hide() end
             end,
@@ -247,6 +254,9 @@ function InventoryUI.Open(actorId, resolver)
     InventoryUI.Refresh()
     InventoryUI._root:SetVisible(true)
     InventoryUI._gate:Acquire()
+    if not InventoryUI._hotbarShortcuts then
+        InventoryUI._hotbarShortcuts = HotbarShortcuts.Open("gui_inventory", function() return InventoryUI._actorId end, InventoryUI.IsOpen)
+    end
     return InventoryUI
 end
 
@@ -294,6 +304,7 @@ function InventoryUI.Refresh()
 end
 
 function InventoryUI.Close()
+    releaseHotbarShortcuts()
     if InventoryUI._root and not InventoryUI._root.destroyed then
         InventoryUI._root:SetVisible(false)
     end
