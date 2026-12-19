@@ -21,6 +21,7 @@ already registered.
 Key                     -- W, Space, LeftShift, F1, Grave
 Modifier[+Modifier]+Key -- Ctrl+Z, Shift+MouseLeft, Alt+Tab
 MouseLeft / MouseRight / MouseMiddle / MouseSide / MouseExtra
+MouseWheelUp / MouseWheelDown
 ```
 
 Modifiers are `Ctrl`, `Shift` and `Alt` (also `Control`). Key names accept Raylib's
@@ -41,12 +42,13 @@ Input.UnregisterBinding("dash")
 | Call | Returns | Meaning |
 |---|---|---|
 | `Input.RegisterBinding(action, chord)` | bool | Add/replace a binding |
+| `Input.RegisterDefaultBinding(action, chord)` | function or nil | Bind only if absent. The returned function releases this registration and leaves later replacements intact. An existing binding or invalid input returns nil. |
 | `Input.UnregisterBinding(action)` | bool | Remove a binding |
 | `Input.IsDown(actionOrChord)` | bool | Currently held |
 | `Input.WasPressed(actionOrChord)` | bool | Pressed this frame |
 | `Input.IsPressed(actionOrChord)` | bool | Alias of `WasPressed` (LostMoon parity; `KeyBindingManager.cs:424,532,986`) |
 | `Input.WasReleased(actionOrChord)` | bool | Released this frame |
-| `Input.GetMouseWheel()` | number | Wheel delta |
+| `Input.GetMouseWheel()` | number | Cached raw wheel delta for the current input frame |
 | `Input.GetBinding(actionOrChord)` | string? | Configured display text (for hints) |
 | `Input.HandledAny()` | bool | Whether a higher-priority handler claimed input |
 
@@ -181,3 +183,21 @@ end)
 Press handlers run inside the frame. Keep them short — set a flag, play a sound,
 enqueue work. Do not wait.
 :::
+
+## Mouse wheel bindings
+
+Bind `MouseWheelUp` or `MouseWheelDown` alone or with modifiers such as `Ctrl+MouseWheelUp`.
+Each completed step dispatches a press with its own claim. `Input.WasPressed` reports
+whether at least one unreserved step completed, even before action dispatch.
+`Input.IsDown` and `Input.WasReleased` always return false for wheel chords.
+
+Opposite movement cancels signed fractional movement. Changing modifiers, entering
+or leaving suppression, skipping dispatch, or handing the wheel to UI discards the
+partial step. During continuous suppression, unsuppressible handlers still receive
+every completed step.
+
+With the pointer enabled, LunarUI routes wheel movement to the active element
+under the pointer and bubbles it through its parents. That route owns the wheel
+even at a scroll limit. Pointer capture alone does not redirect wheel events.
+`Input.GetMouseWheel()` always returns the frame's raw sample, including when UI
+owns it. Raw polling code must still check UI ownership.

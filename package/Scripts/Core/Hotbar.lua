@@ -1,36 +1,84 @@
 --[[
- Copyright (C) 2026 Theros <https://github.com/therosin>
+  Copyright (C) 2026 Theros <https://github.com/therosin>
 
- This file is part of LunarRay.
+  This file is part of LunarRay.
 
- LunarRay is free software: you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
+  LunarRay is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
 --]]
 
--- lib/Hotbar.lua
+-- Core/Hotbar.lua
 -- Generic persisted 9-slot quickbar backed by PlayerData ("hotbar").
+--
+-- Named profiles:
+--   * The legacy/default profile uses the existing "hotbar" PlayerData section.
+--   * A named profile uses "hotbar:<profile>".
+--   * Runtime profile selection is per actor and is not coupled to any context system.
 
 local Hotbar = {
     SLOT_COUNT = 9,
     _fallback = {},
+    _profiles = {},
     _listeners = {},
 }
 
-local SECTION = "hotbar"
+local DEFAULT_PROFILE = "default"
 
 local function resolveActor(actorId)
-    return (type(actorId) == "string" and actorId ~= "") and actorId or "player:Player01"
+    local actor = type(actorId) == "string" and actorId:match("^%s*(.-)%s*$") or ""
+    if actor == "" then actor = "player:Player01" end
+    if PlayerData and PlayerData.NormalizeActorId then
+        return PlayerData.NormalizeActorId(actor)
+    end
+    return actor:upper()
 end
 
-local function readState(actorId)
+local function normalizeProfile(profileName)
+    if profileName == nil then
+        return DEFAULT_PROFILE
+    end
+    if type(profileName) ~= "string" then
+        return nil
+    end
+    local trimmed = profileName:match("^%s*(.-)%s*$")
+    if not trimmed or trimmed == "" then
+        return nil
+    end
+    return trimmed:lower()
+end
+
+local function selectedProfile(actor)
+    return Hotbar._profiles[actor] or DEFAULT_PROFILE
+end
+
+local function sectionForProfile(profile)
+    if profile == DEFAULT_PROFILE then
+        return "hotbar"
+    end
+    return "hotbar:" .. profile
+end
+
+local function readState(actorId, profileName)
     local actor = resolveActor(actorId)
+    local profile
+    if profileName == nil then
+        profile = selectedProfile(actor)
+    else
+        profile = normalizeProfile(profileName)
+        if not profile then
+            return nil
+        end
+    end
+
+    local section = sectionForProfile(profile)
     local data
     if PlayerData and PlayerData.Get then
-        data = PlayerData.Get(actor, SECTION)
+        data = PlayerData.Get(actor, section)
     else
-        data = Hotbar._fallback[actor]
+        local profiles = Hotbar._fallback[actor]
+        data = profiles and profiles[profile]
     end
     if type(data) ~= "table" then
         data = { active = 1, slots = {} }
@@ -44,16 +92,43 @@ local function readState(actorId)
     return data
 end
 
-local function writeState(actorId, state)
-    local actor = resolveActor(actorId)
-    if PlayerData and PlayerData.Set then
-        PlayerData.Set(actor, SECTION, state)
-    else
-        Hotbar._fallback[actor] = state
-    end
+local function notify(actor, state, profile)
+    local snapshot = {}
     for i = 1, #Hotbar._listeners do
-        pcall(Hotbar._listeners[i], actor, state)
+        snapshot[i] = Hotbar._listeners[i]
     end
+
+    for i = 1, #snapshot do
+        local fn = snapshot[i]
+        if type(fn) == "function" then
+            local ok, err = pcall(fn, actor, state, profile)
+            if not ok then
+                print("[Hotbar] OnChanged listener failed: " .. tostring(err))
+            end
+        end
+    end
+end
+
+local function writeState(actorId, state, profileName)
+    local actor = resolveActor(actorId)
+    local profile
+    if profileName == nil then
+        profile = selectedProfile(actor)
+    else
+        profile = normalizeProfile(profileName)
+        if not profile then
+            return
+        end
+    end
+
+    local section = sectionForProfile(profile)
+    if PlayerData and PlayerData.Set then
+        PlayerData.Set(actor, section, state)
+    else
+        Hotbar._fallback[actor] = Hotbar._fallback[actor] or {}
+        Hotbar._fallback[actor][profile] = state
+    end
+    notify(actor, state, profile)
 end
 
 function Hotbar.OnChanged(fn)
@@ -69,22 +144,69 @@ function Hotbar.OnChanged(fn)
     end
 end
 
-function Hotbar.EnsureDefaults(actorId, defaultItems)
-    if type(defaultItems) ~= "table" then return end
+function Hotbar.GetProfile(actorId)
     local actor = resolveActor(actorId)
-    local alreadyInitialized
-    if PlayerData and PlayerData.Has then
-        alreadyInitialized = PlayerData.Has(actor, SECTION)
-    else
-        alreadyInitialized = Hotbar._fallback[actor] ~= nil
-    end
-    if alreadyInitialized then return end
+    return selectedProfile(actor)
+end
 
-    local state = readState(actor)
+function Hotbar.SetProfile(actorId, profileName)
+    local actor = resolveActor(actorId)
+    local profile = normalizeProfile(profileName)
+    if not profile then
+        return false
+    end
+
+    if selectedProfile(actor) == profile then
+        return true
+    end
+
+    if profile == DEFAULT_PROFILE then
+        Hotbar._profiles[actor] = nil
+    else
+        Hotbar._profiles[actor] = profile
+    end
+
+    notify(actor, readState(actor), profile)
+    return true
+end
+
+function Hotbar.Shutdown()
+    Hotbar._profiles = {}
+    Hotbar._fallback = {}
+    Hotbar._listeners = {}
+    return Hotbar
+end
+
+function Hotbar.EnsureDefaults(actorId, defaultItems, profileName)
+    if type(defaultItems) ~= "table" then return false end
+    local actor = resolveActor(actorId)
+
+    local profile
+    if profileName == nil then
+        profile = selectedProfile(actor)
+    else
+        profile = normalizeProfile(profileName)
+        if not profile then
+            return false
+        end
+    end
+
+    local alreadyInitialized
+    local section = sectionForProfile(profile)
+    if PlayerData and PlayerData.Has then
+        alreadyInitialized = PlayerData.Has(actor, section)
+    else
+        local profiles = Hotbar._fallback[actor]
+        alreadyInitialized = profiles ~= nil and profiles[profile] ~= nil
+    end
+    if alreadyInitialized then return true end
+
+    local state = readState(actor, profile)
     for i = 1, math.min(Hotbar.SLOT_COUNT, #defaultItems) do
         state.slots[i] = defaultItems[i]
     end
-    writeState(actor, state)
+    writeState(actor, state, profile)
+    return true
 end
 
 function Hotbar.GetSlots(actorId)

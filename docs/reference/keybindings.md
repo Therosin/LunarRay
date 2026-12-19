@@ -94,6 +94,7 @@ Keys: Raylib `KeyboardKey` names, case-insensitive, plus single characters
 (`1`, `[`, `]`, `-`, `=`, `,`, `.`, `/`, `\`, `;`, `'`, `` ` ``).
 Mouse: `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseSide`, `MouseExtra` (and
 `Mouse0..Mouse5` aliases).
+Wheel: `MouseWheelUp`, `MouseWheelDown` (modifier combinations supported, e.g. `Ctrl+MouseWheelUp`).
 
 ## Adding actions
 

@@ -41,7 +41,9 @@ public sealed class UiDismissTests
         public bool IsMouseButtonDown(MouseButton button) => false;
         public bool IsMouseButtonPressed(MouseButton button) => false;
         public bool IsMouseButtonReleased(MouseButton button) => false;
-        public float GetMouseWheelMove() => 0f;
+        public float Wheel;
+        public int WheelCalls;
+        public float GetMouseWheelMove() { WheelCalls++; return Wheel; }
     }
 
     private sealed class ScriptedScreenBackend : IScreenDrawBackend
@@ -95,6 +97,117 @@ public sealed class UiDismissTests
         overlay = new ScreenOverlay(backend ?? new NoopScreenBackend());
         overlay.BindLua(lua);
         return lua;
+    }
+
+    [TestMethod]
+    public void WheelRoutesCachedSampleThroughLuaAndScrollViewBeforeDispatch()
+    {
+        var pointer = new ScriptedScreenBackend { MouseX = 10, MouseY = 10 };
+        using var lua = NewHostLua(out var overlay, pointer);
+        var backend = new ScriptedKeyBackend { Wheel = -1.5f };
+        var registry = new KeyBindingRegistry(backend);
+        registry.BindLua(lua);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            view = UI.ScrollView({ style = { width = 200, height = 100 }, scrollSpeed = 20 })
+            local child = view:Add(UI.Panel({ style = { width = 150, height = 500 } }))
+            child:On('Wheel', function(_, e) routed = e.delta end)
+            Screen.AddRoot(view)
+            calls = 0
+            Input.RegisterBinding('scroll', 'MouseWheelDown')
+            Input.RegisterPressAction('scroll', function() calls = calls + 1; return true end)
+            """);
+        var down = InputChord.FromWheel(MouseWheelDirection.Down);
+        registry.BeginFrame();
+        backend.Wheel = -9;
+        lua.Global.DoString("assert(Input.WasPressed('scroll') and Input.GetMouseWheel() == -1.5)");
+        var result = overlay.ProcessInput(true, registry.WasPressed("scroll"), down, input: registry);
+        Assert.IsTrue(result.ConsumedWheel);
+        Assert.IsTrue(result.DismissReserved);
+        Assert.IsFalse(result.DismissHandled);
+        registry.Update();
+        lua.Global.DoString("""
+            assert(routed == -1.5 and view.scrollY == 30)
+            assert(Input.GetMouseWheel() == -1.5 and not Input.WasPressed('scroll') and calls == 0)
+            """);
+        Assert.AreEqual(1, backend.WheelCalls);
+
+        // UI-only frames (menus and paused worlds) still scroll without dispatch.
+        backend.Wheel = -.75f;
+        for (int i = 0; i < 2; i++)
+        {
+            registry.BeginFrame();
+            Assert.IsTrue(overlay.ProcessInput(true, false, null, input: registry).ConsumedWheel);
+        }
+        lua.Global.DoString("assert(view.scrollY == 60 and calls == 0)");
+        backend.Wheel = -2.25f;
+        registry.BeginFrame();
+        Assert.IsFalse(overlay.ProcessInput(false, false, null, input: registry).ConsumedWheel);
+        registry.Update();
+        lua.Global.DoString("assert(view.scrollY == 60 and calls == 2 and Input.GetMouseWheel() == -2.25)");
+        Assert.AreEqual(4, backend.WheelCalls);
+    }
+
+    [TestMethod]
+    public void WheelAlreadyRoutedBeforeUiFailureCannotDispatchAgain()
+    {
+        var pointer = new ScriptedScreenBackend { MouseX = 10, MouseY = 10 };
+        using var lua = NewHostLua(out var overlay, pointer);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            local panel = UI.Panel({ style = { width = 120, height = 80 } })
+            panel:On('Wheel', function() routed = true; error('failed after routing') end)
+            Screen.AddRoot(panel)
+            """);
+        var backend = new ScriptedKeyBackend { Wheel = 1.75f };
+        var registry = new KeyBindingRegistry(backend);
+        registry.RegisterBinding("up", "MouseWheelUp");
+        int calls = 0;
+        registry.RegisterPressAction("up", () => { calls++; return true; });
+        registry.BeginFrame();
+        Assert.IsTrue(overlay.ProcessInput(true, false, null, input: registry).ConsumedWheel);
+        Assert.IsTrue(lua.Global.GetValue("routed").Boolean);
+        registry.Update();
+        backend.Wheel = .5f;
+        registry.Update();
+        Assert.AreEqual(0, calls);
+    }
+
+    [TestMethod]
+    public void WheelOwnershipFollowsHitTargetEvenWhenStationaryOrDragging()
+    {
+        var pointer = new ScriptedScreenBackend { MouseX = 500, MouseY = 10 };
+        using var lua = NewHostLua(out var overlay, pointer);
+        lua.Global.DoString("""
+            local UI = require('lib.LunarUI')
+            Screen.AddRoot(UI.Panel({ style = { width = 120, height = 80 } }))
+            """);
+        var backend = new ScriptedKeyBackend { Wheel = .75f };
+        var registry = new KeyBindingRegistry(backend);
+        registry.RegisterBinding("up", "MouseWheelUp");
+        int calls = 0;
+        registry.RegisterPressAction("up", () => { calls++; return true; });
+        registry.Update();
+        pointer.MouseX = 10;
+        pointer.Pressed = pointer.Down = true;
+        backend.Wheel = 0;
+        registry.BeginFrame();
+        Assert.IsTrue(overlay.ProcessInput(true, false, null, input: registry).PointerPressConsumed);
+        registry.Update();
+        pointer.Pressed = false;
+        pointer.MouseX = 500;
+        backend.Wheel = .75f;
+        registry.BeginFrame();
+        var drag = overlay.ProcessInput(true, false, null, input: registry);
+        Assert.IsTrue(drag.ConsumedPointer);
+        Assert.IsFalse(drag.ConsumedWheel);
+        registry.Update();
+        Assert.AreEqual(0, calls);
+        backend.Wheel = .25f;
+        registry.BeginFrame();
+        overlay.ProcessInput(true, false, null, input: registry);
+        registry.Update();
+        Assert.AreEqual(1, calls);
     }
 
     [TestMethod]

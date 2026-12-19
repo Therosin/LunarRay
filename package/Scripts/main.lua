@@ -25,6 +25,8 @@ local Containers = require("Core.Containers")
 local Inventory = require("Core.Inventory")
 local Stamina = require("Core.Stamina")
 local Interaction = require("Core.Interaction")
+local InteractionContext = require("Core.InteractionContext")
+local Hotbar = require("Core.Hotbar")
 local Harvesting = require("Core.Harvesting")
 local Crafting = require("Core.Crafting")
 local Engineering = require("Core.Engineering")
@@ -46,6 +48,7 @@ local ContainerUI = require("GUI.Container")
 local PauseMenu = require("GUI.PauseMenu")
 
 local _inputUnsubs = {}
+local _contextUnsubs = {}
 
 local function bindWindowToggle(action, uiModule, openFn)
     if not (Input and Input.RegisterPressAction) then return end
@@ -96,6 +99,38 @@ function OnInitAllLoaded()
     BuildSystem.Init({ actorId = actor })
     WorldEditor.Init()
 
+    -- Game-defined interaction contexts (Lua gameplay state only).
+    InteractionContext.Init()
+    InteractionContext.Register("play")
+    InteractionContext.Register("build")
+
+    table.insert(_contextUnsubs, InteractionContext.OnChanged(function(previous, current)
+        if current == "play" then
+            Hotbar.SetProfile(actor, "play")
+        elseif current == "build" then
+            Hotbar.SetProfile(actor, "build")
+        end
+    end))
+
+    InteractionContext.Switch("play")
+
+    if Input and Input.RegisterDefaultBinding then
+        local release = Input.RegisterDefaultBinding("toggle_context", "Tab")
+        if release then table.insert(_inputUnsubs, release) end
+    end
+    if Input and Input.RegisterPressAction then
+        table.insert(_inputUnsubs, Input.RegisterPressAction("toggle_context", function()
+            if World and World.IsEditMode and World.IsEditMode() then return false end
+            if Game and Game.IsPaused and Game.IsPaused() then return false end
+            if Screen and Screen.IsTextInputActive and Screen.IsTextInputActive() then return false end
+            if Input.Suppress and Input.Suppress.IsActive and Input.Suppress.IsActive() then return false end
+            local current = InteractionContext.GetActive()
+            local nextContext = (current == "play") and "build" or "play"
+            InteractionContext.Switch(nextContext)
+            return true
+        end))
+    end
+
     -- Initialize componentized HUDs & menus
     Console.Init({ visible = false })
     -- VitalsHud.Init()
@@ -119,6 +154,11 @@ end
 
 -- Invoked when Game.ReturnToMenu() unloads the active world; isolated with pcall so one failure never aborts teardown.
 function OnWorldUnloading()
+    for i = 1, #_contextUnsubs do
+        if type(_contextUnsubs[i]) == "function" then pcall(_contextUnsubs[i]) end
+    end
+    _contextUnsubs = {}
+
     for i = 1, #_inputUnsubs do
         if type(_inputUnsubs[i]) == "function" then pcall(_inputUnsubs[i]) end
     end
@@ -139,6 +179,7 @@ function OnWorldUnloading()
         BuildSystem.Shutdown,
         DeviceEditor.Destroy,
         Devices.Shutdown,
+        InteractionContext.Shutdown,
         NpcBridge.Shutdown,
         WorldEvents.Shutdown,
         Fieldwork.Shutdown,
@@ -146,6 +187,7 @@ function OnWorldUnloading()
         Crafting.Shutdown,
         Interaction.Shutdown,
         Inventory.Shutdown,
+        Hotbar.Shutdown,
         Containers.Shutdown,
         Stamina.Shutdown,
         Vitals.Shutdown,

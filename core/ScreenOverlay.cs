@@ -47,9 +47,10 @@ public readonly record struct ScreenUiInputResult(
     bool ConsumedPointer,
     bool PointerPressConsumed,
     bool ConsumedKeyboard,
-    bool ConsumedTextInput)
+    bool ConsumedTextInput,
+    bool ConsumedWheel = false)
 {
-    public static ScreenUiInputResult None => new(false, false, false, false, false, false);
+    public static ScreenUiInputResult None => new(false, false, false, false, false, false, false);
 }
 
 /// <summary>
@@ -262,7 +263,7 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
         bool down = false;
         bool pressed = false;
         bool released = false;
-        float wheel = 0f;
+        const float wheel = 0f; // The input registry supplies wheel movement to the overlay.
 
         if (pointerEnabled)
         {
@@ -272,7 +273,6 @@ public sealed class RaylibScreenDrawBackend : IScreenDrawBackend
             down = Raylib.IsMouseButtonDown(MouseButton.Left);
             pressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
             released = Raylib.IsMouseButtonReleased(MouseButton.Left);
-            wheel = Raylib.GetMouseWheelMove();
         }
 
         if (keyboardEnabled)
@@ -664,7 +664,7 @@ public sealed class ScreenOverlay
     /// the dismiss intent and whether its chord must be claimed from action dispatch.
     /// </summary>
     public ScreenUiInputResult ProcessInput(bool cursorUnlocked, bool dismissPressed, InputChord? dismissChord,
-        bool consoleToggleGrave = false)
+        bool consoleToggleGrave = false, KeyBindingRegistry? input = null)
     {
         // On unlocked -> locked transition, cancel active drags/hovers cleanly BEFORE polling
         // so dragged windows never jump to off-screen coordinates, and clear non-text button focus.
@@ -708,6 +708,7 @@ public sealed class ScreenOverlay
             _dismissTable = dismissTable = new Table(script);
         dismissTable["pressed"] = false;
         dismissTable["pointer"] = false;
+        dismissTable["wheel"] = dismissChord?.Wheel.HasValue == true;
         dismissTable["key"] = DynValue.Nil;
         dismissTable["protectText"] = false;
         dismissTable["printable"] = false;
@@ -733,7 +734,8 @@ public sealed class ScreenOverlay
         inputTable["down"] = polled.Down;
         inputTable["pressed"] = polled.Pressed;
         inputTable["released"] = polled.Released;
-        inputTable["wheel"] = polled.Wheel;
+        float wheel = cursorUnlocked ? (input?.GetMouseWheelMove() ?? polled.Wheel) : 0f;
+        inputTable["wheel"] = wheel;
         inputTable["keys"] = keysTable;
         inputTable["text"] = polled.Text;
         inputTable["consoleToggleGrave"] = consoleToggleGrave;
@@ -748,13 +750,18 @@ public sealed class ScreenOverlay
                 ConsumedKeyboard = consumed.Table.Get("keyboard").CastToBool();
                 ConsumedTextInput = consumed.Table.Get("textInput").CastToBool();
                 SyncTextInputToken(ConsumedTextInput);
+                // Even a stationary frame over a wheel target breaks gameplay accumulation.
+                if (consumed.Table.Get("wheelOwned").CastToBool())
+                    input?.ReserveWheel();
+                bool consumedWheel = consumed.Table.Get("wheelConsumed").CastToBool();
                 return new ScreenUiInputResult(
                     consumed.Table.Get("dismiss").CastToBool(),
                     consumed.Table.Get("dismissReserved").CastToBool(),
                     ConsumedPointer,
                     consumed.Table.Get("pointerPress").CastToBool(),
                     ConsumedKeyboard,
-                    ConsumedTextInput);
+                    ConsumedTextInput,
+                    consumedWheel);
             }
         }
         catch (ScriptRuntimeException ex)
@@ -771,8 +778,10 @@ public sealed class ScreenOverlay
 
         ClearConsumedInput();
         ClearFocus();
-        // Lua may have already acted on this press before failing.
-        return ScreenUiInputResult.None with { DismissReserved = dismissPressed };
+        // Lua may have already acted on a press or scrolled before failing.
+        if (wheel != 0f)
+            input?.ReserveWheel();
+        return ScreenUiInputResult.None with { DismissReserved = dismissPressed, ConsumedWheel = wheel != 0f };
     }
 
     private void ClearConsumedInput()

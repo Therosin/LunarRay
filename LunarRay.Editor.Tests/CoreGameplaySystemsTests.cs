@@ -74,24 +74,30 @@ public sealed class CoreGameplaySystemsTests
         return entities;
     }
 
-    [TestMethod]
-    public void ShippedEntryPointBindsAndReleasesGameplayWindowsAcrossWorlds()
+    private static LuaState LoadGameplay(KeyBindingRegistry keys, out ScreenOverlay screen)
     {
         LuaMainThread.MarkMainThread();
         LuaFSBinder.MountVFS(new VirtualFileSystem("scripts", TestLua.ScriptsRoot));
         LuaFSBinder.MountVFS(new VirtualFileSystem("assets", TestLua.AssetsRoot));
-        using var lua = new LuaState();
+        var lua = new LuaState();
         var tokens = new TokenRegistry();
         tokens.BindLua(lua);
-        var screen = new ScreenOverlay(new NoopScreenBackend(), tokens);
+        screen = new ScreenOverlay(new NoopScreenBackend(), tokens);
         screen.BindLua(lua);
-        var keys = new KeyBindingRegistry();
         keys.BindLua(lua, tokens);
         TaskManager.BindLua(lua);
         new PlayerDataStore().BindLua(lua);
         BindEntities(lua);
         lua.Global.DoString(TestLua.ReadScript("init.lua"));
         lua.Global.DoString(TestLua.ReadScript("main.lua"));
+        return lua;
+    }
+
+    [TestMethod]
+    public void ShippedEntryPointBindsAndReleasesGameplayWindowsAcrossWorlds()
+    {
+        var keys = new KeyBindingRegistry();
+        using var lua = LoadGameplay(keys, out var screen);
         for (int world = 0; world < 2; world++)
         {
             lua.Global.DoString("OnInitAllLoaded()");
@@ -108,6 +114,132 @@ public sealed class CoreGameplaySystemsTests
             lua.Global.DoString("OnWorldUnloading()");
             Assert.AreEqual(0, screen.RootCount);
             Assert.IsFalse(keys.TriggerActionPress("toggle_progression"));
+        }
+    }
+
+    [TestMethod]
+    public void ShippedContextBindingsAcrossWorlds()
+    {
+        var backend = new InputBindingTests.ScriptedInputBackend();
+        var keys = new KeyBindingRegistry(backend);
+        using var lua = LoadGameplay(keys, out var screen);
+        lua.RegisterFunction("PressKey", new Action<string>(name =>
+        {
+            var key = Enum.Parse<KeyboardKey>(name);
+            backend.Pressed.Add(key);
+            keys.Update();
+            backend.Pressed.Clear();
+        }));
+        const string action = "toggle_context";
+        var exercise = TestLua.ReadScript("../../tests/lua/context_hotbar_integration.lua");
+        void World(string expected, string? replacement = null)
+        {
+            lua.Global.DoString("OnInitAllLoaded()");
+            Assert.IsTrue(keys.TryGetBinding(action, out var chord));
+            Assert.AreEqual(expected, chord.ToString());
+            lua.Global.DoString(exercise);
+            if (replacement != null)
+                Assert.IsTrue(keys.RegisterBinding(action, replacement));
+            lua.Global.DoString("OnWorldUnloading()");
+            Assert.AreEqual(0, screen.RootCount);
+            lua.Global.DoString("""
+                local context = require('Core.InteractionContext')
+                assert(not pcall(context.GetActive))
+                assert(require('Core.Hotbar').GetProfile() == 'default')
+                -- A stale handler must not hide behind a caught "not initialized" error.
+                context.Init()
+                assert(#context.List() == 0)
+                """);
+            Assert.IsFalse(keys.TriggerActionPress(action));
+            lua.Global.DoString("require('Core.InteractionContext').Shutdown()");
+        }
+
+        World("Tab");
+        Assert.IsFalse(keys.TryGetBinding(action, out _));
+        World("Tab", "Tab"); // Another owner can even replace the default with the same chord.
+        Assert.IsTrue(keys.TryGetBinding(action, out var tab));
+        Assert.AreEqual(KeyboardKey.Tab, tab.Key);
+        World("Tab"); // Already configured to Tab before this world started.
+        Assert.IsTrue(keys.UnregisterBinding(action));
+        World("Tab", "F8");
+        Assert.IsTrue(keys.TryGetBinding(action, out var replacement));
+        Assert.AreEqual(KeyboardKey.F8, replacement.Key);
+        keys.ApplySettings(EngineSettings.Default with { KeyBindings = new Dictionary<string, string> { [action] = "F9" } });
+        World("F9");
+        Assert.IsTrue(keys.TryGetBinding(action, out var configured));
+        Assert.AreEqual(KeyboardKey.F9, configured.Key);
+    }
+
+    [TestMethod]
+    public void HotbarCanonicalProfilesSurviveWorldSaveAndFreshLoad()
+    {
+        var directory = Directory.CreateTempSubdirectory("LunarRay_Hotbar_");
+        WorldPersistenceService BindStore(LuaState lua)
+        {
+            var store = new PlayerDataStore();
+            store.BindLua(lua);
+            var world = new WorldPersistenceService(directory.FullName, "profiles");
+            world.BindRuntime(null, null, null, null, null, null, lua, playerData: store);
+            return world;
+        }
+        try
+        {
+            using (var lua = CreateHostLua())
+            {
+                var world = BindStore(lua);
+                lua.Global.DoString("""
+                    local h = require('Core.Hotbar')
+                    local id = 'player:Player01'
+                    PlayerData.Set(id, 'hotbar', { active = 3, slots = { [3] = 'legacy' } })
+                    PlayerData.Set(id, 'hotbar:Build', { active = 7, slots = { [7] = 'existing' } })
+                    local notices = {}
+                    local off = h.OnChanged(function(actor, state, name)
+                        table.insert(notices, actor .. '/' .. name)
+                    end)
+                    assert(h.SetProfile(nil, ' BuILD '))
+                    assert(h.GetProfile(' PLAYER:player01 ') == 'build')
+                    assert(h.GetActiveItemId('  ') == 'existing')
+                    assert(h.SetProfile(id, 'BUILD') and #notices == 1)
+                    h.SetSlot(id, 9, 'tool')
+                    h.Select(nil, 9)
+                    h.EnsureDefaults(nil, {'potion'}, ' PlAy ')
+                    assert(#notices == 4)
+                    for i = 1, 3 do assert(notices[i] == 'PLAYER:PLAYER01/build') end
+                    assert(notices[4] == 'PLAYER:PLAYER01/play')
+                    assert(h.SetProfile(id, ' DeFaUlT '))
+                    assert(notices[5] == 'PLAYER:PLAYER01/default')
+                    off()
+                    h.EnsureDefaults(id, {'replacement'}, 'DEFAULT')
+                    assert(h.GetActiveItemId() == 'legacy')
+                    assert(not PlayerData.Has(id, 'hotbar:default'))
+                    local sections = {}
+                    for _, name in ipairs(PlayerData.ListSections(id)) do sections[name] = true end
+                    assert(sections['hotbar:play'])
+                    h.SetProfile('player:Other', 'BUILD')
+                    h.SetSlot('PLAYER:OTHER', 9, 'other')
+                    assert(h.GetProfile() == 'default')
+                    """);
+                Assert.IsTrue(world.SaveWorld(out var error), error);
+            }
+            using var fresh = CreateHostLua();
+            var restored = BindStore(fresh);
+            Assert.IsTrue(restored.LoadWorld("profiles", out var loadError, reloadChunks: false), loadError);
+            fresh.Global.DoString("""
+                local h = require('Core.Hotbar')
+                assert(h.GetActiveItemId() == 'legacy')
+                h.SetProfile('player:player01', 'BUILD')
+                assert(h.GetActiveIndex() == 9 and h.GetActiveItemId() == 'tool')
+                assert(h.GetSlot(nil, 7) == 'existing')
+                h.SetProfile(nil, 'play')
+                assert(h.GetActiveItemId() == 'potion')
+                h.SetProfile('player:other', 'Build')
+                assert(h.GetSlot('PLAYER:OTHER', 9) == 'other')
+                assert(h.GetProfile() == 'play')
+                """);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

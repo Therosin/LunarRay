@@ -903,7 +903,7 @@ internal static class Program
                 // is needed for subsequent action dispatch here.
                 bool menuUnlocked = screenOverlay.CursorGate.IsActive;
                 screenOverlay.ProcessInput(menuUnlocked,
-                    KeyBindingManager.WasPressed("ui_dismiss"), ResolveDismissChord());
+                    KeyBindingManager.WasPressed("ui_dismiss"), ResolveDismissChord(), input: KeyBindingManager.Default);
                 menuUnlocked = screenOverlay.CursorGate.IsActive;
                 if (!menuUnlocked != cameraCaptured)
                 {
@@ -983,7 +983,7 @@ internal static class Program
                 && consoleChord.Key == KeyboardKey.Grave && KeyBindingManager.WasPressed("toggle_console");
             var inputSession = session;
             var uiInput = screenOverlay.ProcessInput(screenOverlay.CursorGate.IsActive, dismissPressed, dismissChord,
-                consoleToggleGrave);
+                consoleToggleGrave, KeyBindingManager.Default);
             // UI click callbacks may unload the world (PauseMenu → Return to Menu/Quit).
             // Do not continue this frame with disposed session locals.
             if (quitRequested || !ReferenceEquals(session, inputSession)

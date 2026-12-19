@@ -56,6 +56,8 @@ public sealed class RaylibInputBackend : IInputBackend
     public float GetMouseWheelMove() => Raylib.IsWindowReady() ? Raylib.GetMouseWheelMove() : 0f;
 }
 
+public enum MouseWheelDirection { Up, Down }
+
 /// <summary>
 /// Normalized keyboard or mouse input chord with optional Ctrl/Shift/Alt modifiers
 /// (e.g. "E", "Space", "Ctrl+Z", "Shift+F", "MouseLeft", "[").
@@ -65,16 +67,20 @@ public readonly record struct InputChord(
     MouseButton? Mouse,
     bool Ctrl = false,
     bool Shift = false,
-    bool Alt = false)
+    bool Alt = false,
+    MouseWheelDirection? Wheel = null)
 {
     public int ModifierCount => (Ctrl ? 1 : 0) + (Shift ? 1 : 0) + (Alt ? 1 : 0);
-    public bool IsValid => Key.HasValue || Mouse.HasValue;
+    public bool IsValid => Key.HasValue || Mouse.HasValue || Wheel.HasValue;
 
     public static InputChord FromKey(KeyboardKey key, bool ctrl = false, bool shift = false, bool alt = false)
         => new(key, null, ctrl, shift, alt);
 
     public static InputChord FromMouse(MouseButton button, bool ctrl = false, bool shift = false, bool alt = false)
         => new(null, button, ctrl, shift, alt);
+
+    public static InputChord FromWheel(MouseWheelDirection direction, bool ctrl = false, bool shift = false, bool alt = false)
+        => new(null, null, ctrl, shift, alt, direction);
 
     public override string ToString()
     {
@@ -84,6 +90,7 @@ public readonly record struct InputChord(
         if (Alt) parts.Add("Alt");
         if (Key.HasValue) parts.Add(Key.Value.ToString());
         else if (Mouse.HasValue) parts.Add("Mouse" + Mouse.Value);
+        else if (Wheel.HasValue) parts.Add("MouseWheel" + Wheel.Value);
         return string.Join('+', parts);
     }
 }
@@ -105,15 +112,27 @@ public sealed class KeyBindingRegistry
     }
 
     private readonly IInputBackend _backend;
-    private readonly Dictionary<string, InputChord> _bindings = new(StringComparer.OrdinalIgnoreCase);
+    // Each registration has its own identity, even when a rebind keeps the same chord.
+    private sealed class Binding(InputChord chord)
+    {
+        public InputChord Chord { get; } = chord;
+    }
+
+    private readonly Dictionary<string, Binding> _bindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<HandlerEntry>> _pressHandlers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<HandlerEntry>> _holdHandlers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<HandlerEntry>> _releaseHandlers = new(StringComparer.OrdinalIgnoreCase);
     private long _nextSequence;
     private bool _handledAny;
-    private bool _reservationPending;
+    private enum FrameState { Ended, PendingReservations, Begun }
+    private FrameState _frame;
     private HashSet<KeyboardKey>? _reservedPressKeys;
     private HashSet<MouseButton>? _reservedPressMouse;
+    private bool _reservedWheel;
+    private float _sampledWheel;
+    private float _wheelRemainder;
+    private int _wheelStepsThisFrame;
+    private (bool Ctrl, bool Shift, bool Alt, bool Suppressed) _wheelContext;
 
     public bool HandledAny => _handledAny;
     public TokenGate SuppressGate { get; } = new("Input.Suppress");
@@ -134,7 +153,7 @@ public sealed class KeyBindingRegistry
     public void RegisterBinding(string action, InputChord chord)
     {
         if (string.IsNullOrWhiteSpace(action) || !chord.IsValid) return;
-        _bindings[action.Trim()] = chord;
+        _bindings[action.Trim()] = new Binding(chord);
     }
 
     public bool RegisterBinding(string action, string chordSpec)
@@ -142,8 +161,25 @@ public sealed class KeyBindingRegistry
         if (string.IsNullOrWhiteSpace(action) || !TryParseChord(chordSpec, out var chord))
             return false;
 
-        _bindings[action.Trim()] = chord;
+        _bindings[action.Trim()] = new Binding(chord);
         return true;
+    }
+
+    private DynValue RegisterDefaultBinding(string action, string chordSpec)
+    {
+        if (string.IsNullOrWhiteSpace(action) || !TryParseChord(chordSpec, out var chord))
+            return DynValue.Nil;
+
+        string key = action.Trim();
+        var binding = new Binding(chord);
+        if (!_bindings.TryAdd(key, binding))
+            return DynValue.Nil;
+
+        return WrapUnsub(new UnsubscribeAction(() =>
+        {
+            if (_bindings.TryGetValue(key, out var current) && ReferenceEquals(current, binding))
+                _bindings.Remove(key);
+        }));
     }
 
     /// <summary>Loads all configured action bindings from EngineSettings ([keybindings] in engine.toml).</summary>
@@ -252,9 +288,11 @@ public sealed class KeyBindingRegistry
         _holdHandlers.Clear();
         _releaseHandlers.Clear();
         _handledAny = false;
-        _reservationPending = false;
-        _reservedPressKeys = null;
-        _reservedPressMouse = null;
+        _frame = FrameState.Ended;
+        ClearReservations();
+        _sampledWheel = 0f;
+        _wheelRemainder = 0f;
+        _wheelStepsThisFrame = 0;
     }
 
     // -------- Frame Update (Snapshot-Safe + Modifier Specificity) --------
@@ -266,53 +304,107 @@ public sealed class KeyBindingRegistry
     /// </summary>
     public void BeginFrame()
     {
-        _handledAny = false;
-        _reservationPending = false;
-        _reservedPressKeys = null;
-        _reservedPressMouse = null;
+        ClearReservations();
+        SampleFrame();
     }
 
-    /// <summary>
-    /// Reserves one primary key/mouse button for the current frame after the UI input pass.
-    /// Action dispatch and raw WasPressed/IsDown/WasReleased queries for any modifier
-    /// variant of that primary input will not fire this frame.
-    /// </summary>
+    private void ClearReservations()
+    {
+        _reservedPressKeys = null;
+        _reservedPressMouse = null;
+        _reservedWheel = false;
+    }
+
+    private void SampleFrame()
+    {
+        // A second explicit begin abandons the previous sample and its partial step.
+        if (_frame == FrameState.Begun)
+            _wheelRemainder = 0f;
+        _frame = FrameState.Begun;
+        _handledAny = false;
+        _sampledWheel = _backend.GetMouseWheelMove();
+        _wheelStepsThisFrame = 0;
+        if (_sampledWheel != 0f || _wheelRemainder != 0f)
+            NormalizeWheel(SuppressGate.IsActive);
+    }
+
+    private void NormalizeWheel(bool suppressed)
+    {
+        var context = (IsCtrlDown(), IsShiftDown(), IsAltDown(), suppressed);
+        if (_reservedWheel || context != _wheelContext)
+            _wheelRemainder = 0f;
+        _wheelContext = context;
+        // Truncate toward zero so opposite movement cancels the signed remainder.
+        float total = _reservedWheel ? 0f : _wheelRemainder + _sampledWheel;
+        _wheelStepsThisFrame = (int)total;
+        _wheelRemainder = total - _wheelStepsThisFrame;
+    }
+
+    private void PrepareReservation()
+    {
+        // Direct callers may reserve several primaries before Update samples input.
+        if (_frame != FrameState.Ended) return;
+        ClearReservations();
+        _frame = FrameState.PendingReservations;
+    }
+
+    /// <summary>Reserve the entire wheel sample, including any fractional movement.</summary>
+    public void ReserveWheel()
+    {
+        PrepareReservation();
+        _reservedWheel = true;
+        _wheelStepsThisFrame = 0;
+        _wheelRemainder = 0f;
+    }
+
+    /// <summary>Reserve a primary for all modifier variants for this frame.</summary>
     public void ReservePressChord(InputChord chord)
     {
         if (!chord.IsValid)
             return;
+        PrepareReservation();
         if (chord.Key.HasValue)
             (_reservedPressKeys ??= new HashSet<KeyboardKey>()).Add(chord.Key.Value);
         else if (chord.Mouse.HasValue)
             (_reservedPressMouse ??= new HashSet<MouseButton>()).Add(chord.Mouse.Value);
-        _reservationPending = true;
+        else if (chord.Wheel.HasValue)
+            ReserveWheel();
     }
 
     public void Update()
     {
-        // Direct callers keep the previous one-Update-per-frame semantics. Program calls
-        // BeginFrame first, then reserves any UI-consumed chord before Update.
-        if (!_reservationPending)
+        if (_frame == FrameState.Ended)
             BeginFrame();
-        else
-            _handledAny = false;
-        _reservationPending = false;
+        else if (_frame == FrameState.PendingReservations)
+            SampleFrame();
 
+        // UI focus can change suppression after the pre-dispatch queries. Recompute
+        // from this sample alone if the old partial step no longer belongs here.
+        bool suppressed = SuppressGate.IsActive;
+        if ((_sampledWheel != 0f || _wheelRemainder != 0f) &&
+            _wheelContext != (IsCtrlDown(), IsShiftDown(), IsAltDown(), suppressed))
+            NormalizeWheel(suppressed);
         if (_bindings.Count == 0)
+        {
+            _frame = FrameState.Ended;
             return;
+        }
 
         // Snapshot and sort by modifier count descending so chords like Ctrl+Z run before plain Z
         var snapshot = _bindings.ToArray();
-        Array.Sort(snapshot, static (a, b) => b.Value.ModifierCount.CompareTo(a.Value.ModifierCount));
+        Array.Sort(snapshot, static (a, b) => b.Value.Chord.ModifierCount.CompareTo(a.Value.Chord.ModifierCount));
 
-        bool suppressed = SuppressGate.IsActive;
         HashSet<KeyboardKey>? claimedPressKeys = null;
         HashSet<MouseButton>? claimedPressMouse = null;
 
         for (int i = 0; i < snapshot.Length; i++)
         {
             string action = snapshot[i].Key;
-            var chord = snapshot[i].Value;
+            var chord = snapshot[i].Value.Chord;
+
+            // Wheel bindings are handled separately, per completed step, below.
+            if (chord.Wheel.HasValue)
+                continue;
 
             // Check modifier requirements
             if (!AreModifiersSatisfied(chord))
@@ -344,6 +436,31 @@ public sealed class KeyBindingRegistry
                     _handledAny = true;
             }
         }
+
+        // Wheel bindings: one press dispatch per completed step, with independent claiming.
+        if (!_reservedWheel && _wheelStepsThisFrame != 0)
+        {
+            int stepCount = Math.Abs(_wheelStepsThisFrame);
+            MouseWheelDirection stepDir = _wheelStepsThisFrame > 0 ? MouseWheelDirection.Up : MouseWheelDirection.Down;
+            for (int step = 0; step < stepCount; step++)
+            {
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    string action = snapshot[i].Key;
+                    var chord = snapshot[i].Value.Chord;
+                    if (!chord.Wheel.HasValue || chord.Wheel.Value != stepDir)
+                        continue;
+                    if (!AreModifiersSatisfied(chord))
+                        continue;
+                    if (DispatchHandlers(_pressHandlers, action, suppressed))
+                    {
+                        _handledAny = true;
+                        break;
+                    }
+                }
+            }
+        }
+        _frame = FrameState.Ended;
     }
 
     // -------- State Queries --------
@@ -353,8 +470,11 @@ public sealed class KeyBindingRegistry
         if (!string.IsNullOrWhiteSpace(action))
         {
             string trimmed = action.Trim();
-            if (_bindings.TryGetValue(trimmed, out chord))
+            if (_bindings.TryGetValue(trimmed, out var binding))
+            {
+                chord = binding.Chord;
                 return true;
+            }
 
             if (TryParseChord(trimmed, out chord))
                 return true;
@@ -376,7 +496,7 @@ public sealed class KeyBindingRegistry
         => TryGetBinding(actionOrChord, out var chord) && !IsReserved(chord)
             && AreModifiersSatisfied(chord) && IsPrimaryReleased(chord);
 
-    public float GetMouseWheelMove() => _backend.GetMouseWheelMove();
+    public float GetMouseWheelMove() => _sampledWheel;
 
     /// <summary>
     /// Manually invokes press handlers registered for a specific action.
@@ -399,6 +519,8 @@ public sealed class KeyBindingRegistry
     [LuaBindingGroup("Input")]
     [LuaBinding("Input.RegisterBinding", "action:string;chordSpec:string", "boolean", "register binding.")]
     [LuaBinding("KeyBindingManager.RegisterBinding", "action:string;chordSpec:string", "boolean", "register binding.")]
+    [LuaBinding("Input.RegisterDefaultBinding", "action:string;chordSpec:string", "function|nil", "Bind an unconfigured action and return a function that releases only that registration.")]
+    [LuaBinding("KeyBindingManager.RegisterDefaultBinding", "action:string;chordSpec:string", "function|nil", "Bind an unconfigured action and return a function that releases only that registration.")]
     [LuaBinding("Input.UnregisterBinding", "action:string", "boolean", "unregister binding.")]
     [LuaBinding("KeyBindingManager.UnregisterBinding", "arg1:string", "boolean", "unregister binding.")]
     [LuaBinding("Input.RegisterAction", "action:string;fn:function;prio?:integer|nil;opts?:table|nil", "function", "register action.")]
@@ -461,6 +583,7 @@ public sealed class KeyBindingRegistry
             return false;
         }));
 
+        RegisterBoth("RegisterDefaultBinding", new Func<string, string, DynValue>(RegisterDefaultBinding));
         RegisterBoth("UnregisterBinding", new Func<string, bool>(UnregisterBinding));
 
         RegisterBoth("RegisterAction", new Func<string, DynValue, DynValue?, DynValue?, DynValue>((action, fn, prio, opts) =>
@@ -613,6 +736,12 @@ public sealed class KeyBindingRegistry
             }
         }
 
+        if (TryParseMouseWheel(primaryToken, out var wheelDir))
+        {
+            chord = InputChord.FromWheel(wheelDir, ctrl, shift, alt);
+            return true;
+        }
+
         if (TryParseMouseButton(primaryToken, out var mouseBtn))
         {
             chord = InputChord.FromMouse(mouseBtn, ctrl, shift, alt);
@@ -662,6 +791,25 @@ public sealed class KeyBindingRegistry
             case "mouse5":
             case "mouseextra":
                 button = MouseButton.Extra;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public static bool TryParseMouseWheel(string? token, out MouseWheelDirection direction)
+    {
+        direction = default;
+        if (string.IsNullOrWhiteSpace(token)) return false;
+        switch (NormalizeToken(token))
+        {
+            case "mousewheelup":
+            case "wheelup":
+                direction = MouseWheelDirection.Up;
+                return true;
+            case "mousewheeldown":
+            case "wheeldown":
+                direction = MouseWheelDirection.Down;
                 return true;
             default:
                 return false;
@@ -804,31 +952,42 @@ public sealed class KeyBindingRegistry
         return false;
     }
 
+    private bool IsCtrlDown() => _backend.IsKeyDown(KeyboardKey.LeftControl) || _backend.IsKeyDown(KeyboardKey.RightControl);
+    private bool IsShiftDown() => _backend.IsKeyDown(KeyboardKey.LeftShift) || _backend.IsKeyDown(KeyboardKey.RightShift);
+    private bool IsAltDown() => _backend.IsKeyDown(KeyboardKey.LeftAlt) || _backend.IsKeyDown(KeyboardKey.RightAlt);
+
     private bool AreModifiersSatisfied(InputChord chord)
     {
-        if (chord.Ctrl && !(_backend.IsKeyDown(KeyboardKey.LeftControl) || _backend.IsKeyDown(KeyboardKey.RightControl)))
+        if (chord.Ctrl && !IsCtrlDown())
             return false;
-        if (chord.Shift && !(_backend.IsKeyDown(KeyboardKey.LeftShift) || _backend.IsKeyDown(KeyboardKey.RightShift)))
+        if (chord.Shift && !IsShiftDown())
             return false;
-        if (chord.Alt && !(_backend.IsKeyDown(KeyboardKey.LeftAlt) || _backend.IsKeyDown(KeyboardKey.RightAlt)))
+        if (chord.Alt && !IsAltDown())
             return false;
         return true;
     }
 
     private bool IsPrimaryDown(InputChord chord)
-        => chord.Key.HasValue ? _backend.IsKeyDown(chord.Key.Value)
+        => chord.Wheel.HasValue ? false
+         : chord.Key.HasValue ? _backend.IsKeyDown(chord.Key.Value)
          : chord.Mouse.HasValue && _backend.IsMouseButtonDown(chord.Mouse.Value);
 
     private bool IsPrimaryPressed(InputChord chord)
-        => chord.Key.HasValue ? _backend.IsKeyPressed(chord.Key.Value)
-         : chord.Mouse.HasValue && _backend.IsMouseButtonPressed(chord.Mouse.Value);
+        => chord.Wheel.HasValue
+            ? (_wheelStepsThisFrame != 0
+                && ((chord.Wheel.Value == MouseWheelDirection.Up && _wheelStepsThisFrame > 0)
+                    || (chord.Wheel.Value == MouseWheelDirection.Down && _wheelStepsThisFrame < 0)))
+            : chord.Key.HasValue ? _backend.IsKeyPressed(chord.Key.Value)
+             : chord.Mouse.HasValue && _backend.IsMouseButtonPressed(chord.Mouse.Value);
 
     private bool IsPrimaryReleased(InputChord chord)
-        => chord.Key.HasValue ? _backend.IsKeyReleased(chord.Key.Value)
+        => chord.Wheel.HasValue ? false
+         : chord.Key.HasValue ? _backend.IsKeyReleased(chord.Key.Value)
          : chord.Mouse.HasValue && _backend.IsMouseButtonReleased(chord.Mouse.Value);
 
     private bool IsReserved(InputChord chord)
-        => (chord.Key.HasValue && _reservedPressKeys is not null && _reservedPressKeys.Contains(chord.Key.Value))
+        => chord.Wheel.HasValue ? _reservedWheel
+        : (chord.Key.HasValue && _reservedPressKeys is not null && _reservedPressKeys.Contains(chord.Key.Value))
         || (chord.Mouse.HasValue && _reservedPressMouse is not null && _reservedPressMouse.Contains(chord.Mouse.Value));
 
     private static bool IsClaimed(InputChord chord, HashSet<KeyboardKey>? keys, HashSet<MouseButton>? mouse)

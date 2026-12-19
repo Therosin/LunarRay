@@ -19,7 +19,7 @@ public sealed class InputBindingTests
     }
 
     /// <summary>Backend whose key/mouse state is scripted directly by each test.</summary>
-    private sealed class ScriptedInputBackend : IInputBackend
+    internal sealed class ScriptedInputBackend : IInputBackend
     {
         public HashSet<KeyboardKey> Down { get; } = new();
         public HashSet<KeyboardKey> Pressed { get; } = new();

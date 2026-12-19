@@ -64,11 +64,11 @@ function Build.Init(opts)
 
     GridBuilder.Init(opts)
 
-    Hotbar.EnsureDefaults(actorId, defaultHotbar)
+    Hotbar.EnsureDefaults(actorId, defaultHotbar, "default")
 
     if Save and Save.OnWorldLoaded then
         table.insert(Build._unsubs, Save.OnWorldLoaded(function(_worldId, _isNewGame)
-            Hotbar.EnsureDefaults(actorId, defaultHotbar)
+            Hotbar.EnsureDefaults(actorId, defaultHotbar, "default")
             HotbarSystem.Refresh()
             if BuildCatalogUI.IsOpen() then
                 BuildCatalogUI.Refresh()

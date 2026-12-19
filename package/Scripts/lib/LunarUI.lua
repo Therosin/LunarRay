@@ -595,6 +595,7 @@ function Context:Update(roots,viewport,input)
     end
 
     local target=nil
+    local wheelOwned=false
     local pointerPress=false
     if pointerBlocked or input.pointerActive==false then
         self:CancelPointer()
@@ -630,13 +631,18 @@ function Context:Update(roots,viewport,input)
                 end
             end
         end
-        if active(target,roots) and input.wheel and input.wheel~=0 then target:Emit('Wheel',merge(data,{delta=input.wheel}),true) end
+        -- Wheel events bubble from the live hit target. Pointer capture only routes
+        -- drag/release, and reaching a scroll limit does not pass input to gameplay.
+        wheelOwned=active(target,roots) and true or false
+        if wheelOwned and input.wheel and input.wheel~=0 then target:Emit('Wheel',merge(data,{delta=input.wheel}),true) end
     end
 
     local suppressKey=nil
     if dismiss and dismiss.pressed==true and not pointerDismiss then
         local editing=active(self.focus,roots) and self.focus.capturesTextInput==true
-        if self:TryDismissCaptures() then
+        if dismiss.wheel and wheelOwned then
+            dismissReserved=true
+        elseif self:TryDismissCaptures() then
             dismissHandled=true; dismissReserved=true; suppressKey=dismiss.key
         elseif editing and dismiss.protectText==true then
             dismissReserved=true
@@ -675,6 +681,8 @@ function Context:Update(roots,viewport,input)
         pointerPress=pointerPress,
         keyboard=hasFocus,
         textInput=hasFocus and self.focus.capturesTextInput==true,
+        wheelOwned=wheelOwned,
+        wheelConsumed=wheelOwned and input.wheel~=nil and input.wheel~=0,
         dismiss=dismissHandled,
         dismissReserved=dismissReserved
     }
