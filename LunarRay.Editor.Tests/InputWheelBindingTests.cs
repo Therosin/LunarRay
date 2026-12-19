@@ -6,7 +6,7 @@ namespace LunarRay.Editor.Tests;
 [TestClass]
 public sealed class InputWheelBindingTests
 {
-    private sealed class WheelBackend : IInputBackend
+    internal sealed class WheelBackend : IInputBackend
     {
         public float Wheel;
         public int WheelCalls;

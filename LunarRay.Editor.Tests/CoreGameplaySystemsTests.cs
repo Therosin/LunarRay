@@ -38,7 +38,7 @@ public sealed class CoreGameplaySystemsTests
             => new(0, 0, false, false, false, 0, Array.Empty<string>(), string.Empty);
     }
 
-    private static LuaState CreateHostLua()
+    internal static LuaState CreateHostLua()
     {
         LuaMainThread.MarkMainThread();
         var lua = new LuaState();

@@ -206,6 +206,87 @@ local function exitFromUI()
     WorldEditor.Disable()
 end
 
+local function updateSelectionPreview(effectiveTool)
+    local selection = WorldEditor._selection
+    if not selection then
+        if World.Preview and World.Preview.Clear then World.Preview.Clear() end
+        return
+    end
+    if World.Preview and World.Preview.SetSelection then
+        local applied = World.Preview.SetSelection(selection, { mode = Tools.PreviewMode(effectiveTool) })
+        if not applied and World.Preview.Clear then World.Preview.Clear() end
+    end
+end
+
+local function resolveTarget()
+    -- Target and selection (read-only on remote clients too).
+    local reach = World.Edit.GetReach and World.Edit.GetReach() or WorldEditor._reach
+    WorldEditor._reach = reach
+    if World.RaycastFromCamera then
+        WorldEditor._hit = World.RaycastFromCamera(reach, { includeTerrain = true, includeEntities = false })
+    else
+        WorldEditor._hit = nil
+    end
+    WorldEditor._selection = Selection.Resolve(WorldEditor._hit, WorldEditor._depth)
+end
+
+local function refreshBrushesIfChanged()
+    local revision = Brushes and Brushes.GetRevision and Brushes.GetRevision() or nil
+    if revision ~= nil and revision ~= WorldEditor._brushRevision then
+        WorldEditor.RefreshBrushes()
+    end
+end
+
+local function currentTool()
+    local faceDown = Input and Input.IsDown and Input.IsDown("edit_face_mode") == true
+    local cornerDown = Input and Input.IsDown and Input.IsDown("edit_corner_mode") == true
+    return Tools.ResolveEffectiveTool(WorldEditor._tool, faceDown, cornerDown)
+end
+
+local function selectPaletteSlot()
+    -- Palette quick slots are editor-local while edit mode is active.
+    if Input and Input.WasPressed then
+        for i = 1, math.min(8, #WorldEditor._brushes) do
+            if Input.WasPressed("palette_" .. i) then
+                WorldEditor.SetBrushIndex(i)
+            end
+        end
+    end
+end
+
+local inputReleases = {}
+
+local function bindStep(action, chord, direction, changeDepth)
+    local release = Input.RegisterDefaultBinding(action, chord)
+    if release then table.insert(inputReleases, release) end
+    table.insert(inputReleases, Input.RegisterPressAction(action, function()
+        if not WorldEditor._active or isPaused() or isSuppressed() or isTextInputActive()
+            or not hasEditApi() or (Screen and Screen.IsPointerOverUI and Screen.IsPointerOverUI()) then
+            return false
+        end
+        if not changeDepth and Screen and Screen.IsCursorUnlocked and Screen.IsCursorUnlocked() then
+            return false
+        end
+
+        -- A previous step in this dispatch may have changed the terrain under the ray.
+        resolveTarget()
+        if not WorldEditor._selection then return changeDepth end
+        if changeDepth then
+            WorldEditor.SetGridDepth(WorldEditor._depth + direction)
+            WorldEditor._selection = Selection.Resolve(WorldEditor._hit, WorldEditor._depth)
+            updateSelectionPreview(currentTool())
+        else
+            refreshBrushesIfChanged()
+            selectPaletteSlot()
+            local ctx = dispatchContext(Tools.IsRemoteClient())
+            ctx.tool = currentTool()
+            ctx.scrollDir = direction
+            Tools.Run(ctx)
+        end
+        return true
+    end))
+end
+
 function WorldEditor.Init(opts)
     if WorldEditor._initialized then
         return WorldEditor
@@ -251,6 +332,13 @@ function WorldEditor.Init(opts)
         })
         WorldEditor._uiReady = true
         WorldEditorUI.SetVisible(false)
+    end
+
+    if Input and Input.RegisterDefaultBinding and Input.RegisterPressAction then
+        bindStep("editor_carve", "MouseWheelUp", 1, false)
+        bindStep("editor_place", "MouseWheelDown", -1, false)
+        bindStep("editor_depth_up", "Ctrl+MouseWheelUp", 1, true)
+        bindStep("editor_depth_down", "Ctrl+MouseWheelDown", -1, true)
     end
 
     if Tasks and Tasks.on_frame then
@@ -306,6 +394,10 @@ function WorldEditor.Toggle()
 end
 
 function WorldEditor.Shutdown()
+    for i = #inputReleases, 1, -1 do
+        pcall(inputReleases[i])
+        inputReleases[i] = nil
+    end
     if WorldEditor._frameTaskId and Tasks and Tasks.cancel then
         pcall(Tasks.cancel, WorldEditor._frameTaskId)
     end
@@ -335,18 +427,6 @@ function WorldEditor.GetState()
     }
 end
 
-local function updateSelectionPreview(effectiveTool)
-    local selection = WorldEditor._selection
-    if not selection then
-        if World.Preview and World.Preview.Clear then World.Preview.Clear() end
-        return
-    end
-    if World.Preview and World.Preview.SetSelection then
-        local applied = World.Preview.SetSelection(selection, { mode = Tools.PreviewMode(effectiveTool) })
-        if not applied and World.Preview.Clear then World.Preview.Clear() end
-    end
-end
-
 function WorldEditor.Update()
     if not WorldEditor._initialized then return end
 
@@ -354,7 +434,6 @@ function WorldEditor.Update()
     local suppressed = isSuppressed()
     local textInput = isTextInputActive()
 
-    -- Toggle is handled here so the module owns no permanent key handlers.
     if not paused and not suppressed and not textInput
         and Input and Input.WasPressed and Input.WasPressed("toggle_edit") then
         WorldEditor.Toggle()
@@ -378,35 +457,13 @@ function WorldEditor.Update()
         return
     end
 
-    local revision = Brushes and Brushes.GetRevision and Brushes.GetRevision() or nil
-    if revision ~= nil and revision ~= WorldEditor._brushRevision then
-        WorldEditor.RefreshBrushes()
-    end
-
-    local faceDown = Input and Input.IsDown and Input.IsDown("edit_face_mode") == true
-    local cornerDown = Input and Input.IsDown and Input.IsDown("edit_corner_mode") == true
-    local effectiveTool = Tools.ResolveEffectiveTool(WorldEditor._tool, faceDown, cornerDown)
+    refreshBrushesIfChanged()
+    local effectiveTool = currentTool()
     local remote = Tools.IsRemoteClient()
     local localAuthority = World.Edit.IsLocalAuthority and World.Edit.IsLocalAuthority() == true
 
-    -- Palette quick slots are editor-local while edit mode is active.
-    if not suppressed and not textInput and Input and Input.WasPressed then
-        for i = 1, math.min(8, #WorldEditor._brushes) do
-            if Input.WasPressed("palette_" .. i) then
-                WorldEditor.SetBrushIndex(i)
-            end
-        end
-    end
-
-    -- Target and selection (read-only on remote clients too).
-    local reach = World.Edit.GetReach and World.Edit.GetReach() or WorldEditor._reach
-    WorldEditor._reach = reach
-    if World.RaycastFromCamera then
-        WorldEditor._hit = World.RaycastFromCamera(reach, { includeTerrain = true, includeEntities = false })
-    else
-        WorldEditor._hit = nil
-    end
-    WorldEditor._selection = Selection.Resolve(WorldEditor._hit, WorldEditor._depth)
+    if not suppressed and not textInput then selectPaletteSlot() end
+    resolveTarget()
     updateSelectionPreview(effectiveTool)
 
     -- Undo/redo work with a free cursor, matching the previous engine behaviour.
@@ -439,32 +496,6 @@ function WorldEditor.Update()
         elseif Input.WasPressed("edit_subdivide") then
             Tools.Cycle("effect", dispatchContext(remote))
         end
-    end
-
-    local wheelAllowed = WorldEditor._hit ~= nil and WorldEditor._selection ~= nil
-        and not overUI and not suppressed and not textInput
-    if wheelAllowed and Input and Input.GetMouseWheel then
-        local wheel = Input.GetMouseWheel() or 0
-        if math.abs(wheel) > 0.05 then
-            local dir = wheel > 0 and 1 or -1
-            local ctrl = Input.IsDown and (Input.IsDown("LeftControl") or Input.IsDown("RightControl"))
-            if ctrl then
-                -- Grid depth is navigation, not a terrain mutation; it matches the
-                -- previous engine behaviour with a free cursor.
-                WorldEditor.SetGridDepth(WorldEditor._depth + dir)
-                WorldEditor._selection = Selection.Resolve(WorldEditor._hit, WorldEditor._depth)
-                updateSelectionPreview(effectiveTool)
-            elseif not cursorUnlocked then
-                local ctx = dispatchContext(remote)
-                ctx.tool = effectiveTool
-                ctx.scrollDir = dir
-                Tools.Run(ctx)
-            end
-        end
-    end
-
-    if not WorldEditor._selection then
-        canEdit = false
     end
 
     if canEdit and Input and Input.WasPressed then
