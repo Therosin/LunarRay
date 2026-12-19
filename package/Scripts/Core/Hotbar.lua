@@ -19,6 +19,8 @@
 
 local Hotbar = {
     SLOT_COUNT = 9,
+    _pageCount = 1,
+    _actors = {},
     _fallback = {},
     _profiles = {},
     _listeners = {},
@@ -60,36 +62,46 @@ local function sectionForProfile(profile)
     return "hotbar:" .. profile
 end
 
+local function stateForPage(data, page)
+    local state = data.pages[page]
+    if type(state) ~= "table" then
+        state = { active = 1, slots = {} }
+        data.pages[page] = state
+    end
+    if type(state.slots) ~= "table" then state.slots = {} end
+    local active = tonumber(state.active) or 1
+    if active ~= active or active == math.huge or active == -math.huge then active = 1 end
+    active = math.floor(active)
+    state.active = (active >= 1 and active <= Hotbar.SLOT_COUNT) and active or 1
+    return state
+end
+
+-- Page 1 retains the legacy top-level fields for existing stored records.
+-- Reading does not persist an empty section, so EnsureDefaults can still
+-- distinguish a new profile from an intentionally empty one.
 local function readState(actorId, profileName)
     local actor = resolveActor(actorId)
-    local profile
-    if profileName == nil then
-        profile = selectedProfile(actor)
-    else
-        profile = normalizeProfile(profileName)
-        if not profile then
-            return nil
-        end
-    end
+    local profile = profileName == nil and selectedProfile(actor) or normalizeProfile(profileName)
+    if not profile then return nil end
+    Hotbar._actors[actor] = true
 
-    local section = sectionForProfile(profile)
     local data
     if PlayerData and PlayerData.Get then
-        data = PlayerData.Get(actor, section)
+        data = PlayerData.Get(actor, sectionForProfile(profile))
     else
         local profiles = Hotbar._fallback[actor]
         data = profiles and profiles[profile]
     end
-    if type(data) ~= "table" then
-        data = { active = 1, slots = {} }
+    if type(data) ~= "table" then data = {} end
+    if type(data.pages) ~= "table" then data.pages = {} end
+    if type(data.pages[1]) ~= "table" then
+        data.pages[1] = { active = data.active, slots = data.slots }
     end
-    if type(data.slots) ~= "table" then
-        data.slots = {}
-    end
-    local active = math.floor(tonumber(data.active) or 1)
-    if active < 1 or active > Hotbar.SLOT_COUNT then active = 1 end
-    data.active = active
-    return data
+
+    local page = tonumber(data.activePage) or 1
+    if page ~= page or page == math.huge or page == -math.huge then page = 1 end
+    page = math.max(1, math.min(Hotbar._pageCount, math.floor(page)))
+    return stateForPage(data, page), data, page
 end
 
 local function notify(actor, state, profile)
@@ -109,26 +121,76 @@ local function notify(actor, state, profile)
     end
 end
 
-local function writeState(actorId, state, profileName)
+local function writeState(actorId, state, data, profileName)
     local actor = resolveActor(actorId)
-    local profile
-    if profileName == nil then
-        profile = selectedProfile(actor)
-    else
-        profile = normalizeProfile(profileName)
-        if not profile then
-            return
-        end
-    end
+    local profile = profileName == nil and selectedProfile(actor) or normalizeProfile(profileName)
+    if not profile then return end
 
-    local section = sectionForProfile(profile)
+    -- Keep the original fields as a page-1 compatibility view. The tables are
+    -- acyclic; PlayerData serializes each occurrence independently.
+    local first = stateForPage(data, 1)
+    data.active = first.active
+    data.slots = first.slots
     if PlayerData and PlayerData.Set then
-        PlayerData.Set(actor, section, state)
+        PlayerData.Set(actor, sectionForProfile(profile), data)
     else
         Hotbar._fallback[actor] = Hotbar._fallback[actor] or {}
-        Hotbar._fallback[actor][profile] = state
+        Hotbar._fallback[actor][profile] = data
     end
     notify(actor, state, profile)
+end
+
+local function positiveInteger(value)
+    return type(value) == "number" and value == value and value ~= math.huge
+        and value ~= -math.huge and value >= 1 and value == math.floor(value)
+end
+
+function Hotbar.Init(opts)
+    if opts ~= nil and type(opts) ~= "table" then return false end
+    if opts and opts.pageCount ~= nil then
+        if not positiveInteger(opts.pageCount) then return false end
+        if opts.pageCount ~= Hotbar._pageCount then
+            local actors = {}
+            for actor in pairs(Hotbar._actors) do
+                actors[#actors + 1] = actor
+            end
+            Hotbar._pageCount = opts.pageCount
+            for _, actor in ipairs(actors) do
+                local state = readState(actor)
+                notify(actor, state, selectedProfile(actor))
+            end
+        end
+    end
+    return Hotbar
+end
+
+function Hotbar.GetPageCount(actorId)
+    return Hotbar._pageCount
+end
+
+function Hotbar.GetPage(actorId)
+    local _, _, page = readState(actorId)
+    return page
+end
+
+function Hotbar.SetPage(actorId, page)
+    if not positiveInteger(page) or page > Hotbar._pageCount then return false end
+    local _, data, current = readState(actorId)
+    if current == page then return true end
+    data.activePage = page
+    local state = stateForPage(data, page)
+    writeState(actorId, state, data)
+    return true
+end
+
+function Hotbar.CyclePage(actorId, delta)
+    local step = tonumber(delta) or 0
+    if step ~= step or step == math.huge or step == -math.huge then step = 0 end
+    step = math.floor(step)
+    local page = Hotbar.GetPage(actorId)
+    local nextPage = ((page - 1 + step) % Hotbar._pageCount) + 1
+    Hotbar.SetPage(actorId, nextPage)
+    return nextPage
 end
 
 function Hotbar.OnChanged(fn)
@@ -172,6 +234,8 @@ end
 
 function Hotbar.Shutdown()
     Hotbar._profiles = {}
+    Hotbar._pageCount = 1
+    Hotbar._actors = {}
     Hotbar._fallback = {}
     Hotbar._listeners = {}
     return Hotbar
@@ -201,11 +265,11 @@ function Hotbar.EnsureDefaults(actorId, defaultItems, profileName)
     end
     if alreadyInitialized then return true end
 
-    local state = readState(actor, profile)
+    local state, data = readState(actor, profile)
     for i = 1, math.min(Hotbar.SLOT_COUNT, #defaultItems) do
         state.slots[i] = defaultItems[i]
     end
-    writeState(actor, state, profile)
+    writeState(actor, state, data, profile)
     return true
 end
 
@@ -222,9 +286,9 @@ end
 function Hotbar.SetSlot(actorId, index, itemId)
     local idx = math.floor(tonumber(index) or 0)
     if idx < 1 or idx > Hotbar.SLOT_COUNT then return false end
-    local state = readState(actorId)
+    local state, data = readState(actorId)
     state.slots[idx] = (type(itemId) == "string" and itemId ~= "") and itemId or nil
-    writeState(actorId, state)
+    writeState(actorId, state, data)
     return true
 end
 
@@ -244,20 +308,20 @@ end
 function Hotbar.Select(actorId, index)
     local idx = math.floor(tonumber(index) or 1)
     if idx < 1 or idx > Hotbar.SLOT_COUNT then return false end
-    local state = readState(actorId)
+    local state, data = readState(actorId)
     if state.active == idx then return true end
     state.active = idx
-    writeState(actorId, state)
+    writeState(actorId, state, data)
     return true
 end
 
 function Hotbar.Cycle(actorId, delta)
     local step = math.floor(tonumber(delta) or 0)
     if step == 0 then return Hotbar.GetActiveIndex(actorId) end
-    local state = readState(actorId)
+    local state, data = readState(actorId)
     local nextIdx = ((state.active - 1 + step) % Hotbar.SLOT_COUNT) + 1
     state.active = nextIdx
-    writeState(actorId, state)
+    writeState(actorId, state, data)
     return nextIdx
 end
 
