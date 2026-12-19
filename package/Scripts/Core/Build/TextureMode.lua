@@ -374,9 +374,27 @@ function TextureMode.Toggle()
     return TextureMode.SetActive(not TextureMode._active)
 end
 
+local inputReleases = {}
+
+local function bindCycle(action, chord, cycle, step)
+    local release = Input.RegisterDefaultBinding(action, chord)
+    if release then table.insert(inputReleases, release) end
+    table.insert(inputReleases, Input.RegisterPressAction(action, function()
+        if not TextureMode.IsActive() or isBlockedByContext() then return false end
+        cycle(step)
+        return true
+    end))
+end
+
 function TextureMode.Init(actorId)
     if type(actorId) == "string" and actorId ~= "" then
         TextureMode._actorId = actorId
+    end
+    if #inputReleases == 0 and Input and Input.RegisterDefaultBinding and Input.RegisterPressAction then
+        bindCycle("texture_mode_texture_prev", "MouseWheelUp", TextureMode.CycleTexture, -1)
+        bindCycle("texture_mode_texture_next", "MouseWheelDown", TextureMode.CycleTexture, 1)
+        bindCycle("texture_mode_folder_prev", "Shift+MouseWheelUp", TextureMode.CycleFolder, -1)
+        bindCycle("texture_mode_folder_next", "Shift+MouseWheelDown", TextureMode.CycleFolder, 1)
     end
     Hud.Init()
     TextureMode.RefreshLibrary()
@@ -410,18 +428,6 @@ function TextureMode.Update(hitOverride)
     local shift = isKeyDown("Shift")
     local ctrl = isKeyDown("Ctrl")
     local alt = isKeyDown("Alt")
-
-    if Input and Input.GetMouseWheel then
-        local wheel = Input.GetMouseWheel()
-        if wheel and wheel ~= 0 then
-            local step = wheel > 0 and -1 or 1
-            if shift then
-                TextureMode.CycleFolder(step)
-            else
-                TextureMode.CycleTexture(step, hitOverride)
-            end
-        end
-    end
 
     local nudgeStep = shift and 0.015625 or 0.0625
     if wasKeyPressed("Left") then TextureMode.NudgeOffset(-nudgeStep, 0, hitOverride) end
@@ -458,6 +464,10 @@ end
 
 function TextureMode.Destroy()
     TextureMode._active = false
+    for i = #inputReleases, 1, -1 do
+        pcall(inputReleases[i])
+        inputReleases[i] = nil
+    end
     Hud.Destroy()
 end
 

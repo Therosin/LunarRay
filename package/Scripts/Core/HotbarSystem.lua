@@ -67,6 +67,18 @@ function Shared.IsBlocked() return blocked() end
 function Shared.ValidateActor(actor)
     assert(not Shared._actor or Shared._actor == actor, "Shared hotbar requires the same actor for all owners")
 end
+local function bindCycle(actor, action, chord, delta)
+    local release = Input.RegisterDefaultBinding(action, chord)
+    if release then table.insert(Shared._unsubs, release) end
+    table.insert(Shared._unsubs, Input.RegisterPressAction(action, function()
+        if blocked() or not Screen or Screen.IsCursorUnlocked() or Screen.IsPointerOverUI() then
+            return false
+        end
+        Hotbar.Cycle(actor, delta)
+        return true
+    end))
+end
+
 function Shared.Acquire(name, actor, resolver, show, isBlocked)
     Shared.ValidateActor(actor)
     if not Shared._owners[name] then table.insert(Shared._order, name) end
@@ -81,15 +93,14 @@ function Shared.Acquire(name, actor, resolver, show, isBlocked)
                     Hotbar.Select(actor, index); return true
                 end))
             end
+            if Input.RegisterDefaultBinding then
+                bindCycle(actor, "hotbar_slot_prev", "MouseWheelUp", -1)
+                bindCycle(actor, "hotbar_slot_next", "MouseWheelDown", 1)
+            end
         end
         if Tasks and Tasks.on_frame then
             Shared._task = Tasks.on_frame(function()
-                local hidden = blocked()
-                UI.SetVisible(not hidden)
-                if not hidden and Input and Input.GetMouseWheel and Screen and not Screen.IsCursorUnlocked() and not Screen.IsPointerOverUI() then
-                    local wheel = Input.GetMouseWheel()
-                    if wheel and wheel ~= 0 then Hotbar.Cycle(actor, wheel > 0 and -1 or 1) end
-                end
+                UI.SetVisible(not blocked())
             end)
         end
     end

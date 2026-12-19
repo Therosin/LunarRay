@@ -7,10 +7,14 @@ package.loaded['GUI.TextureModeHud'] = {
     UpdateView = function() end,
 }
 
-local keys, wheel = {}, 0
+local keys, handlers = {}, {}
 Input = {
     GetRawKeyState = function(key) return keys[key] end,
-    GetMouseWheel = function() return wheel end,
+    RegisterDefaultBinding = function() end,
+    RegisterPressAction = function(action, handler)
+        handlers[action] = handler
+        return function() handlers[action] = nil end
+    end,
 }
 World = { IsEditMode = function() return false end }
 Assets = { List = function()
@@ -26,7 +30,7 @@ mode.Init()
 mode.SetActive(true)
 
 local function reset()
-    keys, wheel = {}, 0
+    keys = {}
     assert(mode.SelectTextureInLibrary('Textures/B/two.png'))
 end
 
@@ -37,24 +41,22 @@ local function check(folder, texture, label)
 end
 
 reset()
-wheel = 1
+assert(handlers.texture_mode_texture_prev())
 assert(mode.Update())
 check('Textures/B', 'Textures/B/one.png', 'wheel up')
 
 reset()
-wheel = -1
+assert(handlers.texture_mode_texture_next())
 assert(mode.Update())
 check('Textures/B', 'Textures/B/one.png', 'wheel down wraps')
 
 reset()
-keys.Shift = { isDown = true }
-wheel = 1
+assert(handlers.texture_mode_folder_prev())
 assert(mode.Update())
 check('Textures/A', 'Textures/A/one.png', 'shift wheel up')
 
 reset()
-keys.Shift = { isDown = true }
-wheel = -1
+assert(handlers.texture_mode_folder_next())
 assert(mode.Update())
 check('Textures/C', 'Textures/C/one.png', 'shift wheel down')
 
