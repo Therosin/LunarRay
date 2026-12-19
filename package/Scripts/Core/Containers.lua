@@ -521,7 +521,7 @@ function Containers.PlanRemoval(containerId, requirements)
         end
         while need > 0 do
             local taken = reserve(row, need, {})
-            if taken == 0 then return false, ("missing " .. (id or "tag:") .. tag) end
+            if taken == 0 then return false, "missing " .. (id or ("tag:" .. tag)) end
             need = need - taken
         end
         rows[#rows + 1] = row

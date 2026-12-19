@@ -812,6 +812,42 @@ public sealed class CoreGameplaySystemsTests
     }
 
     [TestMethod]
+    public void MissingRemovalRequirementsReturnReasonsWithoutChangingItems()
+    {
+        using var lua = CreateHostLua();
+        new PlayerDataStore().BindLua(lua);
+        lua.Global.DoString("""
+            local Containers = require('Core.Containers')
+            local Crafting = require('Core.Crafting')
+            local Items = require('Core.Items')
+            Containers.Init()
+            Crafting.Init({registerDefaults = false})
+            Items.Register({id = 'test_stone', name = 'Test Stone', tags = {'stone'}, maxStack = 64})
+            local id = 'test:missing_requirements'
+            Containers.Open(id, {capacity = 3})
+            assert(Containers.Add(id, 'test_stone', 1))
+
+            local ok, reason = Containers.PlanRemoval(id, {{id = ' TEST_STONE ', count = 2}})
+            assert(not ok and reason == 'missing test_stone')
+            ok, reason = Containers.PlanRemoval(id, {{tag = 'ORE', count = 1}})
+            assert(not ok and reason == 'missing tag:ore')
+            ok, reason = Containers.PlanRemoval(id, {{id = 'test_stone', tag = 'ore', count = 2}})
+            assert(not ok and reason == 'missing test_stone')
+            ok, reason = Containers.PlanRemoval(id, {{count = 1}})
+            assert(not ok and reason == 'invalid requirement')
+            assert(Containers.Count(id, 'test_stone') == 1)
+
+            Crafting.RegisterRecipe({id = 'missing_stone_recipe', inputs = {{id = 'test_stone', count = 2}},
+                outputs = {{id = 'test_stone', count = 1}}})
+            ok, reason = Crafting.CanCraft('missing_stone_recipe', id)
+            assert(not ok and reason == 'missing test_stone')
+            ok, reason = Crafting.Craft('missing_stone_recipe', id)
+            assert(not ok and reason == 'missing test_stone')
+            assert(Containers.Count(id, 'test_stone') == 1)
+            """);
+    }
+
+    [TestMethod]
     public void ConservationRollbackOwnershipMigrationAndUiBugsAreFixed()
     {
         using var lua = CreateHostLua();
