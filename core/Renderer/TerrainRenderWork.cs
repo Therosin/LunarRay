@@ -488,7 +488,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         if (!MeshDiagnostics.Enabled)
             return string.Empty;
         double ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+#pragma warning disable CS0162 // MeshDiagnostics.Enabled is constant false in shipping builds.
         long samples = Math.Max(1, _jobSamples);
+#pragma warning restore CS0162
         string per(long ticks) => $"{ms(ticks / samples):0.0}";
         string p95(long[] ring) => $"{ms(Percentile95(ring)):0.0}";
         var m = _meshTotals;
@@ -1150,7 +1152,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
 
             if (MeshDiagnostics.Enabled)
             {
+#pragma warning disable CS0162 // Compiled out without LUNARRAY_DIAGNOSTICS.
                 long drainedTicks = Stopwatch.GetTimestamp();
+#pragma warning restore CS0162
                 _completedBuilds++;
                 _jobSamples++;
                 _sumJobTicks += drainedTicks - job.StartTicks;
@@ -1951,9 +1955,10 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
             long segAllocStart = GC.GetAllocatedBytesForCurrentThread();
             try
             {
-                long startTicks = MeshDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
-            if (MeshDiagnostics.Enabled)
-                job.StartTicks = startTicks;
+                if (MeshDiagnostics.Enabled)
+#pragma warning disable CS0162 // Compiled out without LUNARRAY_DIAGNOSTICS.
+                    job.StartTicks = Stopwatch.GetTimestamp();
+#pragma warning restore CS0162
 
             string? persistentKey = null;
             byte[]? persistentKeyBytes = null;
@@ -1990,7 +1995,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                                 product.Foliage.ToList(), Array.Empty<FeatherBoundary>(),
                                 Array.Empty<BiomeBlendPoint>(), Array.Empty<MeshRegion>(), product.Stats);
                             if (MeshDiagnostics.Enabled)
+#pragma warning disable CS0162 // Compiled out without LUNARRAY_DIAGNOSTICS.
                                 job.EndTicks = Stopwatch.GetTimestamp();
+#pragma warning restore CS0162
                             Interlocked.Increment(ref _persistentTerrainDecodes);
                             return new SurfaceReady(cachedSurface, product.Batches, 0, 0, 0, 0, metrics, stage?.Invoke(product.Batches));
                         }
@@ -2051,7 +2058,9 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
                 }
             }
             if (MeshDiagnostics.Enabled)
+#pragma warning disable CS0162 // Compiled out without LUNARRAY_DIAGNOSTICS.
                 job.EndTicks = Stopwatch.GetTimestamp();
+#pragma warning restore CS0162
             return new SurfaceReady(surface, batches, meshTicks, quantizeTicks, quantizeMisses, convertTicks, metrics, stage?.Invoke(batches));
             }
             finally

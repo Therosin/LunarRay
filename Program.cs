@@ -624,7 +624,6 @@ internal static class Program
         double frameDiagRead = 0;
         double frameDiagAllocWorld = 0, frameDiagAllocFrust = 0, frameDiagAllocShadow = 0, frameDiagAllocColor = 0, frameDiagAllocUi = 0;
         double frameDiagAllocLight = 0;
-        long frameDiagPrevPauseTicks = 0;
         string? captureDirectory = Environment.GetEnvironmentVariable("LUNARRAY_CAPTURE_FRAMES");
         bool capturedLoading = false;
         int capturedWorldFrames = 0;

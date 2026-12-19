@@ -1,4 +1,3 @@
-using System.Reflection;
 using LunarRay.Core.World;
 
 namespace LunarRay.Editor.Tests;
@@ -73,16 +72,20 @@ public sealed class TerrainGeometryCleanupTests
         }
     }
 
-    // The generator's test sampler and column cache are internal to the application. Reflection
-    // keeps this focused regression independent of rendering and avoids widening production APIs.
     private static float[] Column(int x, int z, int size, Func<float, float, float> sampler,
         float quantum, bool enabled = true, float strength = 1)
     {
-        var type = typeof(OctreeBiomeTerrainGenerator).GetNestedType("ColumnSampleCache", BindingFlags.NonPublic)!;
-        var column = Activator.CreateInstance(type,
-            [x, z, size, 42, NoOpBiomeProvider.Instance,
-                new Dictionary<string, BiomeAssetDefinition> { ["Plains"] = new() },
-                new TemplateCatalog(), null, sampler, quantum, enabled, strength])!;
-        return (float[])type.GetField("CornerHeights")!.GetValue(column)!;
+        var column = new OctreeBiomeTerrainGenerator.ColumnSampleCache(
+            x, z, size, 42, NoOpBiomeProvider.Instance,
+            new Dictionary<string, BiomeAssetDefinition> { ["Plains"] = new() },
+            new TemplateCatalog(), null, sampler, quantum, enabled, strength);
+        try
+        {
+            return column.CornerHeights[..(column.CornerStride * column.CornerStride)];
+        }
+        finally
+        {
+            column.Dispose();
+        }
     }
 }
