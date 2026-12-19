@@ -79,6 +79,60 @@ local function bindCycle(actor, action, chord, delta)
     end))
 end
 
+-- Page bindings are owned separately so configuration changes can add or
+-- remove only the actions whose availability changed.
+local function releasePageBinding(binding)
+    if not binding then return end
+    if type(binding.handler) == "function" then pcall(binding.handler) end
+    if type(binding.default) == "function" then pcall(binding.default) end
+end
+
+local function bindPageAction(actor, action, chord, page, delta)
+    local binding = { default = Input.RegisterDefaultBinding(action, chord) }
+    binding.handler = Input.RegisterPressAction(action, function()
+        if blocked() or not Screen or Screen.IsCursorUnlocked() or Screen.IsPointerOverUI() then
+            return false
+        end
+        if page then return Hotbar.SetPage(actor, page) end
+        Hotbar.CyclePage(actor, delta)
+        return true
+    end)
+    return binding
+end
+
+local function syncPageBindings(actor)
+    local count = Hotbar.GetPageCount(actor)
+    local directCount = count > 1 and math.min(count, 9) or 0
+    if count > 1 and not Shared._pagePrev then
+        Shared._pagePrev = bindPageAction(actor, "hotbar_page_prev", "Ctrl+MouseWheelUp", nil, -1)
+        Shared._pageNext = bindPageAction(actor, "hotbar_page_next", "Ctrl+MouseWheelDown", nil, 1)
+    elseif count <= 1 and Shared._pagePrev then
+        releasePageBinding(Shared._pagePrev)
+        releasePageBinding(Shared._pageNext)
+        Shared._pagePrev = nil
+        Shared._pageNext = nil
+    end
+    for i = 1, 9 do
+        if i <= directCount and not Shared._pageDirect[i] then
+            Shared._pageDirect[i] = bindPageAction(actor, "hotbar_page" .. i, "Ctrl+" .. i, i)
+        elseif i > directCount and Shared._pageDirect[i] then
+            releasePageBinding(Shared._pageDirect[i])
+            Shared._pageDirect[i] = nil
+        end
+    end
+end
+
+local function releasePageBindings()
+    releasePageBinding(Shared._pagePrev)
+    releasePageBinding(Shared._pageNext)
+    Shared._pagePrev = nil
+    Shared._pageNext = nil
+    for i = 1, 9 do
+        releasePageBinding(Shared._pageDirect[i])
+    end
+    Shared._pageDirect = {}
+end
+
 function Shared.Acquire(name, actor, resolver, show, isBlocked)
     Shared.ValidateActor(actor)
     if not Shared._owners[name] then table.insert(Shared._order, name) end
@@ -96,6 +150,11 @@ function Shared.Acquire(name, actor, resolver, show, isBlocked)
             if Input.RegisterDefaultBinding then
                 bindCycle(actor, "hotbar_slot_prev", "MouseWheelUp", -1)
                 bindCycle(actor, "hotbar_slot_next", "MouseWheelDown", 1)
+                Shared._pageDirect = {}
+                -- Register the actor as known so later Init count changes notify us.
+                Hotbar.GetPage(actor)
+                syncPageBindings(actor)
+                Shared._pageChanged = Hotbar.OnChanged(function() syncPageBindings(actor) end)
             end
         end
         if Tasks and Tasks.on_frame then
@@ -123,6 +182,9 @@ function Shared.Release(name)
         if not visible then UI.Destroy() else Shared.Refresh() end
         return
     end
+    if Shared._pageChanged then pcall(Shared._pageChanged) end
+    Shared._pageChanged = nil
+    if Shared._pageDirect then releasePageBindings() end
     for _, unsub in ipairs(Shared._unsubs) do if type(unsub) == "function" then pcall(unsub) end end
     Shared._unsubs = {}
     if Shared._task and Tasks and Tasks.cancel then Tasks.cancel(Shared._task) end
