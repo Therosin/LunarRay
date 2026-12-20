@@ -18,11 +18,9 @@ Generate the engine binding catalog yourself (headless; see
 package\LunarRay.exe --lua-bindings json --out $env:TEMP\lunar-audit-bindings.json --binding-scope all
 ```
 
-> **Manual supplement — composite materials.** The catalog is built from
-> binding attributes. `LuaCompositeMaterial` and `Materials.*` are installed by
-> `CompositeMaterialLuaBindings.Install` and may be absent or partial in the
-> catalog; see [Materials](/lua/materials) for that API. Animation and entity
-> equipment bindings are included in the generated catalog.
+The generated host catalog includes [Materials](/lua/materials), animation and
+entity equipment. For example, the `Materials.Create` signature links to
+`CompositeMaterialOptions`, including its nested `CompositeMaterialTint` fields.
 
 `ServerOnly(fn)` / `ClientOnly(fn)` return side-aware wrappers (both run in
 standalone). Dedicated-server control: `Server.On/Off/ClearOwner`,

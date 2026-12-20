@@ -87,6 +87,37 @@ internal static class MemberReferenceFixtureHost
 public sealed class BindingSchemaTests
 {
     [TestMethod]
+    public void CompositeMaterialsExposeTypedHostBindings()
+    {
+        var catalog = Bindings.Collect("host");
+        Assert.AreEqual(0, catalog.Diagnostics.Length, string.Join(", ", catalog.Diagnostics));
+        var group = catalog.Groups.Single(g => g.Title == "Composite materials");
+        var create = group.Functions.Single(f => f.Name == "Materials.Create");
+        Assert.AreEqual("CompositeMaterialOptions", create.Parameters.Single().Type);
+        Assert.AreEqual("LuaCompositeMaterial", create.Returns);
+        var key = group.Functions.Single(f => f.Name == "Materials.LayeredKey");
+        Assert.AreEqual("LayeredMaterialOptions", key.Parameters[0].Type);
+        Assert.IsTrue(key.Parameters[1].Optional);
+        StringAssert.Contains(key.Parameters[1].Type, "'sides'");
+        var options = catalog.Schemas.Single(s => s.Name == "CompositeMaterialOptions");
+        Assert.AreEqual("albedo", options.Fields.Single(f => !f.Optional).Name);
+        Assert.AreEqual("CompositeMaterialTint", options.Fields.Single(f => f.Name == "tint").Type);
+        var tint = catalog.Schemas.Single(s => s.Name == "CompositeMaterialTint");
+        CollectionAssert.AreEquivalent(new[] { "r", "g", "b", "a" }, tint.Fields.Select(f => f.Name).ToArray());
+        Assert.IsTrue(tint.Fields.All(f => f.Optional && f.Type == "integer"));
+        var layers = catalog.Schemas.Single(s => s.Name == "LayeredMaterialOptions");
+        Assert.AreEqual("block", layers.Fields.Single(f => !f.Optional).Name);
+        var material = group.Types.Single(t => t.Name == "LuaCompositeMaterial");
+        foreach (var channel in new[] { "Normal", "Specular", "Emissive" })
+            Assert.AreEqual("string|nil", material.Members.Single(m => m.Name == channel).Type);
+        var lua = Bindings.LuaLs(catalog);
+        StringAssert.Contains(lua, "---@param options CompositeMaterialOptions");
+        StringAssert.Contains(lua, "---@param activeMaterial? LuaCompositeMaterial|nil");
+        StringAssert.Contains(lua, "function LuaCompositeMaterial:WithChannel(channel, asset) end");
+        Assert.IsFalse(Bindings.Collect("sandbox").Groups.Any(g => g.Title == group.Title));
+    }
+
+    [TestMethod]
     public void AnimationAndEquipmentAreDiscoverableInJsonAndLuaLs()
     {
         var catalog = Bindings.Collect("host");

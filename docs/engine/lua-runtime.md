@@ -42,6 +42,12 @@ will not automatically add it to either export. On userdata methods, use
 Registered userdata methods marked with MoonSharp's `__call` metamethod also
 produce a callable LuaLS `---@overload fun(...)` and a corresponding JSON operator entry.
 
+Use `[LuaMember("...", OmitMethod = true)]` to leave the CLR method name out of
+the JSON and LuaLS catalogs while preserving runtime access. For example,
+`LuaAnimationBuilder.Invoke` implements `__call`. The catalogs describe
+`anim(target, opts)` and omit the explicit `Invoke` method. Use
+`[MoonSharpHidden]` when a member must also be inaccessible to Lua at runtime.
+
 ## Declaring structured table types
 
 Structured Lua tables are declared with attributes on a marker class; no CLR userdata

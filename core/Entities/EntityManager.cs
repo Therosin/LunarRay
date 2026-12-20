@@ -1134,7 +1134,7 @@ public sealed class EntityManager
         lua.RegisterType<EntityLuaHandle>();
         lua.RegisterType<EntityScriptContext>();
         lua.RegisterType<AiActionView>();
-        CompositeMaterialLuaBindings.Install(lua.Global.Globals, LayeredTextureCompositor.ComposeKey);
+        CompositeMaterialLuaBindings.BindLua(lua);
         AnimationLuaBindings.BindLua(lua, Animations, this);
 
         lua.RegisterFunction("Entities.Spawn", new Func<string, double, double, double, DynValue?, EntityLuaHandle>((prefabId, x, y, z, opts) =>

@@ -10,6 +10,10 @@ optional normal/specular/emissive companion textures, an opacity mode, and an
 RGBA tint (`core/Materials/CompositeMaterialLuaBindings.cs`). Create one in Lua,
 then hand it to an entity with `ent:SetVisualMaterial(...)`.
 
+The generated host API describes `Materials.Create` with `CompositeMaterialOptions`
+and `Materials.LayeredKey` with `LayeredMaterialOptions`. Both are available to
+entity scripts through the shared `Materials` table.
+
 ## Creating a material
 
 ```lua

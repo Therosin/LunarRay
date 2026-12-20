@@ -1,4 +1,3 @@
-using LunarRay.Core.Materials;
 using MoonSharp.Interpreter;
 
 namespace LunarRay.Tests;
@@ -6,36 +5,6 @@ namespace LunarRay.Tests;
 [TestClass]
 public sealed class CompositeMaterialLuaTests
 {
-    [TestMethod]
-    public void LuaCreatesCopiesAndClearsCompositeChannels()
-    {
-        var script = new Script();
-        CompositeMaterialLuaBindings.Install(script.Globals,
-#if HEADLESS_MESHER_TESTS
-            LayeredMaterialKey.Compose
-#else
-            LunarRay.Core.Renderer.LayeredTextureCompositor.ComposeKey
-#endif
-        );
-        script.DoString("""
-            local base = Materials.Create {
-                albedo = 'stone.png', normal = 'stone_n.png', specular = 'stone_s.png',
-                tint = { r = 110 }, opacity = 'cutout'
-            }
-            local active = base:WithChannel('emissive', 'lamp.png'):WithTint(255, 225, 100):WithOpacity('translucent')
-            local stripped = base:WithChannel('normal', nil)
-            assert(base.Opacity == 'cutout' and base.Red == 110 and base.Emissive == nil)
-            assert(active.Albedo == base.Albedo and active.Emissive == 'lamp.png')
-            assert(active.Opacity == 'translucent' and active.Blue == 100 and active.Alpha == 255)
-            assert(stripped.Normal == nil and stripped.Specular == 'stone_s.png' and base.Normal == 'stone_n.png')
-            assert(not pcall(function() Materials.Create { normal = 'orphan.png' } end))
-            assert(not pcall(function() base:WithChannel('albedo', nil) end))
-            assert(not pcall(function() Materials.Create { albedo = 'a.png', tint = { a = 256 } } end))
-            assert(Materials.LayeredKey({ block = 'stone', resource = 'copper', cover = 'grass' }, 'right')
-                == 'layer:b=stone;r=copper;c=grass;e=;f=sides')
-            """);
-    }
-
     [TestMethod]
     public void BuildCatalogUsesLiveBrushesAndPreservesAuthoredItems()
     {

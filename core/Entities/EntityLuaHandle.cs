@@ -167,7 +167,8 @@ public sealed class EntityLuaHandle
             _entity.VisualActiveTexture = string.IsNullOrWhiteSpace(activeTexture) ? null : activeTexture.Trim();
     }
 
-    [LuaMember("Sets a runtime appearance on a box entity. Pass nil to return to the prefab texture.")]
+    [LuaMember("Sets a runtime appearance on a box entity. Pass nil to return to the prefab texture.",
+        Parameters = "material?:LuaCompositeMaterial|nil;activeMaterial?:LuaCompositeMaterial|nil")]
     public void SetVisualMaterial(LuaCompositeMaterial? material = null, LuaCompositeMaterial? activeMaterial = null)
     {
         EnsureValid();

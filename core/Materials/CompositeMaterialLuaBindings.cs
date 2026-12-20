@@ -1,4 +1,5 @@
 using LunarRay.Core.World;
+using LunarRay.Lua;
 using MoonSharp.Interpreter;
 
 namespace LunarRay.Core.Materials;
@@ -7,9 +8,13 @@ namespace LunarRay.Core.Materials;
 public sealed class LuaCompositeMaterial
 {
     public string Albedo { get; }
+    [LuaMember("Optional normal texture path.", Returns = "string|nil")]
     public string? Normal { get; }
+    [LuaMember("Optional specular texture path.", Returns = "string|nil")]
     public string? Specular { get; }
+    [LuaMember("Optional emissive texture path.", Returns = "string|nil")]
     public string? Emissive { get; }
+    [LuaMember("Normalized opacity mode.", Returns = CompositeMaterialLuaBindings.OpacityModes)]
     public string Opacity { get; }
     public byte Red { get; }
     public byte Green { get; }
@@ -36,7 +41,8 @@ public sealed class LuaCompositeMaterial
         Alpha = alpha;
     }
 
-    [LuaMember("Returns a copy with the named channel set to an asset path, or nil to clear an optional channel.")]
+    [LuaMember("Returns a copy with the named channel set to an asset path, or nil to clear an optional channel.",
+        Parameters = "channel:'albedo'|'normal'|'specular'|'emissive';asset?:string|nil")]
     public LuaCompositeMaterial WithChannel(string channel, string? asset = null) => channel?.Trim().ToLowerInvariant() switch
     {
         "albedo" => new(asset, Normal, Specular, Emissive, Opacity, Red, Green, Blue, Alpha),
@@ -46,11 +52,12 @@ public sealed class LuaCompositeMaterial
         _ => throw new ScriptRuntimeException("Material channel must be albedo, normal, specular, or emissive."),
     };
 
-    [LuaMember("Returns a copy with the given RGBA tint. Channels are integers from 0 through 255.")]
+    [LuaMember("Returns a copy with the given RGBA tint. Channels are integers from 0 through 255. Alpha defaults to 255.",
+        Parameters = "r:integer;g:integer;b:integer;a?:integer")]
     public LuaCompositeMaterial WithTint(double r, double g, double b, double a = 255) =>
         new(Albedo, Normal, Specular, Emissive, Opacity, ColorByte(r), ColorByte(g), ColorByte(b), ColorByte(a));
 
-    [LuaMember("Returns a copy with the given opacity mode.")]
+    [LuaMember("Returns a copy with the given opacity mode.", Parameters = "opacity:" + CompositeMaterialLuaBindings.OpacityModes)]
     public LuaCompositeMaterial WithOpacity(string opacity) =>
         new(Albedo, Normal, Specular, Emissive, opacity ?? "", Red, Green, Blue, Alpha);
 
@@ -61,50 +68,74 @@ public sealed class LuaCompositeMaterial
     private static string? PathOrNull(string? path) => string.IsNullOrWhiteSpace(path) ? null : path.Trim();
 }
 
+[LuaTableSchema("CompositeMaterialTint", "Named integer channels from 0 to 255. Omitted channels default to 255.")]
+[LuaTableField("r", "integer", Optional = true)]
+[LuaTableField("g", "integer", Optional = true)]
+[LuaTableField("b", "integer", Optional = true)]
+[LuaTableField("a", "integer", Optional = true)]
+internal static class CompositeMaterialTintSchema { }
+
+[LuaTableSchema("CompositeMaterialOptions", "Texture paths and appearance for Materials.Create.")]
+[LuaTableField("albedo", "string", Description = "Required non-blank texture path.")]
+[LuaTableField("normal", "string", Optional = true)]
+[LuaTableField("specular", "string", Optional = true)]
+[LuaTableField("emissive", "string", Optional = true)]
+[LuaTableField("opacity", CompositeMaterialLuaBindings.OpacityModes, Optional = true, Description = "Defaults to opaque.")]
+[LuaTableField("tint", "CompositeMaterialTint", Optional = true)]
+internal static class CompositeMaterialOptionsSchema { }
+
+[LuaTableSchema("LayeredMaterialOptions", "Layer IDs for Materials.LayeredKey.")]
+[LuaTableField("block", "string", Description = "Required non-blank block ID.")]
+[LuaTableField("resource", "string", Optional = true)]
+[LuaTableField("cover", "string", Optional = true)]
+[LuaTableField("effect", "string", Optional = true)]
+internal static class LayeredMaterialOptionsSchema { }
+
 internal static class CompositeMaterialLuaBindings
 {
+    internal const string OpacityModes = "'opaque'|'cutout'|'translucent'";
+
     [LuaBindingGroup("Composite materials")]
-    [LuaBinding("Materials.Create", "options:table", "LuaCompositeMaterial",
-        "Creates a material from albedo, optional normal/specular/emissive assets, opacity, and a tint table.")]
-    [LuaBinding("Materials.LayeredKey", "layers:table;face?:string", "string",
-        "Builds the compositor key for a block/resource/cover/effect table such as a Brushes entry.")]
+    [LuaBinding("Materials.Create", "options:CompositeMaterialOptions", "LuaCompositeMaterial",
+        "Create an immutable material from texture paths, opacity and tint.")]
+    [LuaBinding("Materials.LayeredKey", "layers:LayeredMaterialOptions;face?:'top'|'bottom'|'side'|'sides'|'left'|'right'|'front'|'back'|nil", "string",
+        "Build a compositor key for a layered block. The face defaults to top.")]
     [LuaBindingType(typeof(LuaCompositeMaterial))]
-    internal static void Install(Table globals, Func<string, string?, string?, string?, OctreeFace, string> composeLayeredKey)
+    internal static void BindLua(LuaState lua)
     {
-        if (!UserData.IsTypeRegistered<LuaCompositeMaterial>())
-            UserData.RegisterType<LuaCompositeMaterial>();
-        var table = globals.Get("Materials") is { Type: DataType.Table } value ? value.Table : new Table(globals.OwnerScript);
-        globals.Set("Materials", DynValue.NewTable(table));
-        table.Set("Create", DynValue.NewCallback((_, args) =>
+        lua.RegisterType<LuaCompositeMaterial>();
+        lua.RegisterFunction("Materials.Create", new Func<DynValue, LuaCompositeMaterial>(Create));
+        lua.RegisterFunction("Materials.LayeredKey", new Func<DynValue, DynValue, string>(LayeredKey));
+    }
+
+    private static LuaCompositeMaterial Create(DynValue value)
+    {
+        var options = RequireTable(value, "Materials.Create");
+        var result = new LuaCompositeMaterial(ReadString(options, "albedo"), ReadString(options, "normal"),
+            ReadString(options, "specular"), ReadString(options, "emissive"), ReadString(options, "opacity") ?? "opaque");
+        var tint = options.Get("tint");
+        if (tint.IsNil())
+            return result;
+
+        var channels = RequireTable(tint, "Material tint");
+        return result.WithTint(ReadColor(channels, "r"), ReadColor(channels, "g"), ReadColor(channels, "b"), ReadColor(channels, "a"));
+    }
+
+    private static string LayeredKey(DynValue value, DynValue face)
+    {
+        var layers = RequireTable(value, "Materials.LayeredKey");
+        string? block = ReadString(layers, "block");
+        if (string.IsNullOrWhiteSpace(block))
+            throw new ScriptRuntimeException("A layered material requires a block ID.");
+        var orientation = (face.IsNil() ? "top" : face.String?.Trim().ToLowerInvariant()) switch
         {
-            var options = RequireTable(args[0], "Materials.Create");
-            var result = new LuaCompositeMaterial(ReadString(options, "albedo"), ReadString(options, "normal"),
-                ReadString(options, "specular"), ReadString(options, "emissive"), ReadString(options, "opacity") ?? "opaque");
-            var tint = options.Get("tint");
-            if (!tint.IsNil())
-            {
-                var channels = RequireTable(tint, "Material tint");
-                result = result.WithTint(ReadColor(channels, "r"), ReadColor(channels, "g"), ReadColor(channels, "b"), ReadColor(channels, "a"));
-            }
-            return UserData.Create(result);
-        }));
-        table.Set("LayeredKey", DynValue.NewCallback((_, args) =>
-        {
-            var layers = RequireTable(args[0], "Materials.LayeredKey");
-            string? block = ReadString(layers, "block");
-            if (string.IsNullOrWhiteSpace(block))
-                throw new ScriptRuntimeException("A layered material requires a block ID.");
-            var face = args[1].IsNil() ? "top" : args[1].String?.Trim().ToLowerInvariant();
-            var orientation = face switch
-            {
-                "top" => OctreeFace.Top,
-                "bottom" => OctreeFace.Bottom,
-                "side" or "sides" or "left" or "right" or "front" or "back" => OctreeFace.Front,
-                _ => throw new ScriptRuntimeException("Face must be top, bottom, or a side."),
-            };
-            return DynValue.NewString(composeLayeredKey(block, ReadString(layers, "resource"),
-                ReadString(layers, "cover"), ReadString(layers, "effect"), orientation));
-        }));
+            "top" => OctreeFace.Top,
+            "bottom" => OctreeFace.Bottom,
+            "side" or "sides" or "left" or "right" or "front" or "back" => OctreeFace.Front,
+            _ => throw new ScriptRuntimeException("Face must be top, bottom, or a side."),
+        };
+        return LayeredMaterialKey.Compose(block, ReadString(layers, "resource"),
+            ReadString(layers, "cover"), ReadString(layers, "effect"), orientation);
     }
 
     private static Table RequireTable(DynValue value, string label)
