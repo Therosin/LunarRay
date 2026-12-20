@@ -368,7 +368,7 @@ public sealed class CoreGameplaySystemsTests
             backend.Pressed.Clear();
         }));
         const string action = "toggle_context";
-        var exercise = TestLua.ReadScript("../../tests/lua/context_hotbar_integration.lua");
+        var exercise = TestLua.ReadScript("../../tests/host/context_hotbar_integration.lua");
         void World(string expected, string? replacement = null)
         {
             lua.Global.DoString("OnInitAllLoaded()");

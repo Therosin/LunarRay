@@ -1,4 +1,4 @@
--- Executed by ShippedContextBindingsAcrossWorlds in a host running Scripts/main.lua.
+-- Host fixture for ShippedContextBindingsAcrossWorlds. Requires the running Scripts/main.lua environment.
 -- PressKey drives the registry's input backend and normal Update dispatch.
 local Context = require('Core.InteractionContext')
 local Hotbar = require('Core.Hotbar')
