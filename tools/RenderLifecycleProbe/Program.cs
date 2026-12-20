@@ -20,9 +20,6 @@ static TerrainRenderWork<Resource> Work(List<Resource> uploads, Func<OctreeChunk
     }, _ => { }, quality, foliage, applyFoliage, budgets, measure, persistentStore, contentFingerprint, 1337,
         foliageContentFingerprint);
 
-static TerrainReadChunk Chunk(int x, EditableOctreeWorld world) =>
-    new(new OctreeChunkCoord(x, 0, 0), new MeshRegion(new Vector3(x, 0, 0), 1), world, 0);
-
 static TerrainReadChunk SubdividedChunk(int x)
 {
     var world = new EditableOctreeWorld(OctreeCellState.Solid);
