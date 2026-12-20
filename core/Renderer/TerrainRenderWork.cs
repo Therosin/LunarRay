@@ -630,7 +630,7 @@ internal sealed class TerrainRenderWork<T> : IDisposable where T : IDisposable
         // Demand/rank/LOD selection only runs on cadence, camera, or policy changes —
         // not on every chunk arrival/departure while the player moves.
         bool cadenceRefresh = _tick - _lastRefreshTick >= Math.Max(1, _budgets.DemandRefreshTicks);
-        bool refresh = _policyChanged || cadenceRefresh;
+        bool refresh = demandRefreshRequested || _policyChanged || cadenceRefresh;
         if (refresh)
         {
             long demandStart = Stopwatch.GetTimestamp();

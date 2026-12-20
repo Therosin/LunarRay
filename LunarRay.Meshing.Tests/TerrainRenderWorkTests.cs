@@ -11,6 +11,31 @@ namespace LunarRay.Meshing.Tests;
 public sealed class TerrainRenderWorkTests
 {
     [TestMethod]
+    public void ExplicitDemandRefreshRescoresResidentsWhileArrivalsOnlyScoreNewChunks()
+    {
+        using var work = Work(new List<Resource>());
+        var first = Chunk(0);
+        var arriving = Chunk(1);
+        var scored = new List<OctreeChunkCoord>();
+        float? Score(TerrainReadChunk chunk)
+        {
+            scored.Add(chunk.Coord);
+            return 0f;
+        }
+
+        work.Tick(1, [first], Score, 0, 0, 0, demandRefreshRequested: true);
+        scored.Clear();
+        work.Tick(1, [arriving], Score, 0, 0, 0, demandRefreshRequested: false, departures: []);
+        CollectionAssert.AreEqual(new[] { arriving.Coord }, scored);
+
+        scored.Clear();
+        work.Tick(1, [], Score, 0, 0, 0, demandRefreshRequested: false, departures: []);
+        Assert.AreEqual(0, scored.Count);
+        work.Tick(1, [], Score, 0, 0, 0, demandRefreshRequested: true, departures: []);
+        CollectionAssert.AreEquivalent(new[] { first.Coord, arriving.Coord }, scored);
+    }
+
+    [TestMethod]
     public async Task TurningAndPublishingDoNotRevalidateSettledTerrain()
     {
         var uploads = new List<Resource>();
